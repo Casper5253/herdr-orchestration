@@ -4,9 +4,11 @@ The team mailbox is the transport and the lead is the router. ``hx muse poll``
 reads new mail over IMAP, keeps only mail from the configured Muse address whose
 provider reports DMARC or aligned DKIM pass, caps the size, strips quoted
 history, redacts secrets, journals every message outside any repo, and hands the
-text to the lead as data. ``hx muse send`` sends one plain-text message on one
-thread per Jotarium ref. Credentials live only in the Windows user environment
-and never reach the journal, a log or a printed line.
+text to the lead as data. ``hx muse watch`` holds one lock in the muse state dir
+and polls every five minutes. ``hx muse send`` sends one plain-text message on
+one thread per Jotarium ref. Each message body starts with a data-only envelope.
+Credentials live only in the Windows user environment and never reach the
+journal, a log or a printed line.
 
 Data shape:
 
@@ -20,11 +22,19 @@ Data shape:
     "smtp_host": str, "smtp_port": int,
   }
 
+  envelope = {
+    "ref": "Q-1154", "kind": "question" | "answer" | "status" | "artifact" |
+             "decision-needed",
+    "author": str, "artifact_count": int,
+  }
+
   journal record (JSON per line, append-only) = {
     "at": iso8601, "entry": hex, "kind": "inbound" | "outbound",
     "message_id": str | None, "status": str, "sender": str, "recipient": str,
     "subject": str, "thread": "Q-1154" | None, "body": str,
     "bytes": int, "reason": str | None, "mailbox_key": str | None,
+    "envelope": envelope | None, "envelope_error": str | None,
+    "in_reply_to": str | None, "references": str | None,
   }
 
 Inbound status is "pending", "delivered", "quarantined" or "delivery-failed"; outbound is
@@ -39,20 +49,24 @@ import dataclasses
 import datetime as dt
 import email
 import email.utils
+import errno
 import hashlib
 import imaplib
 import json
+import math
 import os
 import re
 import smtplib
 import ssl
+import sys
+import time
 import uuid
 from email import policy
 from email.message import EmailMessage
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable
 
-from hx import handoff, ledger
+from hx import handoff, ledger, spawn
 
 JOURNAL_NAME = "journal.jsonl"
 CONFIG_NAME = "config.json"
@@ -61,13 +75,28 @@ ENV_USER = "HX_MUSE_MAIL_USER"
 ENV_PASSWORD = "HX_MUSE_MAIL_APP_PASSWORD"
 
 REF_RE = re.compile(r"\b([PFQ]-\d+)\b")
+REF_VALUE_RE = re.compile(r"[PFQ]-[1-9]\d*")
 AUTH_TOKEN_RE = re.compile(r'\s+|\\.|[();=]|"(?:\\.|[^"\\])*"|[^\s();="\\]+')
 IMAP_SIZE_RE = re.compile(rb"\bRFC822\.SIZE (\d+)\b")
 MESSAGE_ID_RE = re.compile(r"<[^<>\s@]+@[^<>\s@]+>")
 QUOTE_END_RE = re.compile(r"(?i)^on\b.*\bwrote:$|^-{2,}\s*original message\s*-{2,}$")
+AUTHOR_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,79}")
+TASK_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}")
 JOURNAL_BODY_LIMIT = 8000
 SUMMARY_CHARS = 280
 RATE_WINDOW_SECONDS = 3600.0
+WATCH_INTERVAL_SECONDS = 300.0
+WATCH_LOCK_NAME = "watch.lock"
+POLL_STATUS_NAME = "last-poll.json"
+LOCK_BYTE = 65536
+ENVELOPE_MARKER = "hx-muse-envelope: v1"
+ENVELOPE_PREFIX = "hx-muse-envelope:"
+ENVELOPE_KINDS = ("question", "answer", "status", "artifact", "decision-needed")
+ENVELOPE_FIELDS = ("ref", "kind", "author", "artifacts")
+ENVELOPE_ID_FIELDS = ("message-id", "in-reply-to")
+ENVELOPE_HEADER_LIMIT = 2048
+POLL_COUNTS = ("fetched", "delivered", "quarantined", "skipped", "failed", "dropped")
+DEFAULT_TASK_NAME = "hx-muse-watch"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -94,6 +123,35 @@ class Inbound:
     uid: bytes = b""
     mailbox_key: str = ""
     content_error: str = ""
+    in_reply_to: str = ""
+    references: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class Envelope:
+    ref: str
+    kind: str
+    author: str
+    artifact_count: int
+    message_id: str
+    in_reply_to: str | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class ParsedEnvelope:
+    envelope: Envelope | None
+    body: str
+    error: str | None
+
+
+@dataclasses.dataclass(frozen=True)
+class TaskInstallPlan:
+    task_name: str
+    executable: str
+    arguments: str
+    working_directory: str
+    trigger: str
+    description: str
 
 
 def state_dir() -> Path:
@@ -108,6 +166,33 @@ def config_path() -> Path:
 
 def journal_path(state: Path | None = None) -> Path:
     return (state or state_dir()) / JOURNAL_NAME
+
+
+def _state_dir_for(journal: Path | None = None, state: Path | None = None) -> Path:
+    if state is not None:
+        return Path(state)
+    if journal is not None:
+        return Path(journal).parent
+    return state_dir()
+
+
+def poll_status_path(state: Path) -> Path:
+    return Path(state) / POLL_STATUS_NAME
+
+
+def _write_json_atomic(path: Path, value: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _read_json_object(path: Path) -> dict[str, Any] | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
 
 
 def load_config(path: Path | None = None) -> Config:
@@ -191,6 +276,86 @@ def append_journal(record: dict[str, Any], path: Path | None = None) -> Path:
     return target
 
 
+class WatcherActiveError(RuntimeError):
+    pass
+
+
+def _try_file_lock(handle: BinaryIO) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+            # Keep the lock byte beyond the PID metadata so status can read it.
+            handle.seek(LOCK_BYTE)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            return False
+        raise
+    return True
+
+
+def inspect_watch_lock(path: Path) -> dict[str, Any]:
+    target = Path(path)
+    result: dict[str, Any] = {
+        "path": str(target),
+        "held": False,
+        "state": "free",
+        "pid": None,
+        "reason": None,
+    }
+    try:
+        with target.open("r+b") as handle:
+            if _try_file_lock(handle):
+                return result
+            payload = _read_json_object(target) or {}
+    except FileNotFoundError:
+        return result
+    except OSError:
+        result.update(state="corrupt", reason="lock is unreadable")
+        return result
+    pid = payload.get("pid")
+    result.update(held=True, state="held", pid=pid if type(pid) is int and pid > 0 else None)
+    return result
+
+
+def _watcher_active_error(path: Path, operation: str, info: dict[str, Any]) -> WatcherActiveError:
+    pid = info.get("pid")
+    owner = f" (pid {pid})" if pid else ""
+    return WatcherActiveError(f"hx muse {operation} already running{owner}; lock {path}")
+
+
+class WatchLock:
+    def __init__(self, path: Path, operation: str = "watch") -> None:
+        self.path = Path(path)
+        self.operation = operation
+        self.handle: BinaryIO | None = None
+
+    def __enter__(self) -> "WatchLock":
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        handle = self.path.open("a+b")
+        try:
+            if not _try_file_lock(handle):
+                raise _watcher_active_error(self.path, self.operation, inspect_watch_lock(self.path))
+            handle.seek(0)
+            handle.truncate()
+            handle.write(json.dumps({"pid": os.getpid()}).encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        except BaseException:
+            handle.close()
+            raise
+        self.handle = handle
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        if self.handle is not None:
+            self.handle.close()
+            self.handle = None
+
+
 def redact(text: str, *secrets: str) -> str:
     out = text or ""
     for secret in secrets:
@@ -222,6 +387,89 @@ def strip_quoted(body: str) -> str:
 def thread_ref(subject: str) -> str | None:
     match = REF_RE.search(subject or "")
     return match.group(1) if match else None
+
+
+def _envelope_parts_error(ref: str, kind: str, author: str, artifact_count: int) -> str | None:
+    if not isinstance(ref, str) or len(ref) > 32 or not REF_VALUE_RE.fullmatch(ref):
+        return "invalid ref"
+    if not isinstance(kind, str) or kind not in ENVELOPE_KINDS:
+        return "unknown kind"
+    if not isinstance(author, str) or not AUTHOR_RE.fullmatch(author):
+        return "invalid author"
+    if type(artifact_count) is not int or not 0 <= artifact_count <= 999_999_999:
+        return "invalid artifact count"
+    return None
+
+
+def make_envelope(ref: str, kind: str, author: str, artifact_count: int,
+                  message_id: str, in_reply_to: str | None = None) -> Envelope:
+    error = _envelope_parts_error(ref, kind, author, artifact_count)
+    if error:
+        raise ValueError(f"hx muse envelope {error}")
+    if len(message_id) > 768 or not MESSAGE_ID_RE.fullmatch(message_id):
+        raise ValueError("hx muse envelope invalid message id")
+    if in_reply_to is not None and (len(in_reply_to) > 768 or not MESSAGE_ID_RE.fullmatch(in_reply_to)):
+        raise ValueError("hx muse envelope invalid in-reply-to id")
+    return Envelope(ref, kind, author, artifact_count, message_id, in_reply_to)
+
+
+def render_envelope(envelope: Envelope, body: str) -> str:
+    lines = [
+        ENVELOPE_MARKER,
+        f"ref: {envelope.ref}",
+        f"kind: {envelope.kind}",
+        f"author: {envelope.author}",
+        f"artifacts: {envelope.artifact_count}",
+        f"message-id: {envelope.message_id}",
+    ]
+    if envelope.in_reply_to is not None:
+        lines.append(f"in-reply-to: {envelope.in_reply_to}")
+    return "\n".join([*lines, "", body])
+
+
+def parse_envelope(text: str) -> ParsedEnvelope:
+    source = text or ""
+    if not source.startswith(ENVELOPE_PREFIX):
+        return ParsedEnvelope(None, source, None)
+    header, separator, body = source.replace("\r\n", "\n").partition("\n\n")
+    if len(header.encode("utf-8", "replace")) > ENVELOPE_HEADER_LIMIT:
+        return ParsedEnvelope(None, source, "envelope header too large")
+    marker, *header_lines = header.split("\n")
+    if marker != ENVELOPE_MARKER:
+        return ParsedEnvelope(None, source, "unsupported envelope version")
+    if not separator:
+        return ParsedEnvelope(None, source, "unterminated envelope")
+    fields: dict[str, str] = {}
+    for line in header_lines:
+        if ":" not in line:
+            return ParsedEnvelope(None, source, "malformed envelope line")
+        name, value = line.split(":", 1)
+        name = name.lower()
+        value = value.strip()
+        if not name or not value:
+            return ParsedEnvelope(None, source, "malformed envelope line")
+        if name not in (*ENVELOPE_FIELDS, *ENVELOPE_ID_FIELDS):
+            return ParsedEnvelope(None, source, "unknown envelope field")
+        if name in fields:
+            return ParsedEnvelope(None, source, "duplicate envelope field")
+        fields[name] = value
+    missing = [name for name in ENVELOPE_FIELDS if name not in fields]
+    if missing:
+        return ParsedEnvelope(None, source, f"missing envelope field {missing[0]}")
+    if not re.fullmatch(r"[0-9]{1,9}", fields["artifacts"]):
+        return ParsedEnvelope(None, source, "invalid artifact count")
+    artifact_count = int(fields["artifacts"])
+    error = _envelope_parts_error(fields["ref"], fields["kind"], fields["author"], artifact_count)
+    if error:
+        return ParsedEnvelope(None, source, error)
+    if "message-id" not in fields:
+        return ParsedEnvelope(None, source, "missing envelope field message-id")
+    try:
+        envelope = make_envelope(fields["ref"], fields["kind"], fields["author"], artifact_count,
+                                 fields["message-id"], fields.get("in-reply-to"))
+    except ValueError as exc:
+        return ParsedEnvelope(None, source, str(exc))
+    return ParsedEnvelope(envelope, body.rstrip("\n"), None)
 
 
 def _auth_clauses(value: str) -> list[list[str]]:
@@ -344,12 +592,75 @@ def _lead_text(record: dict[str, Any], journal: Path) -> str:
     )
 
 
-def _say_lead(text: str) -> Any:
+def _say_lead(text: str, entry: str) -> Any:
     from hx import say as say_mod
-    return say_mod.say("lead", text)
+    return say_mod.say("lead", text, delivery_id=entry)
+
+
+def _record_poll_status(
+    state: Path,
+    *,
+    result: dict[str, Any] | None = None,
+) -> str | None:
+    record: dict[str, Any] = {
+        "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "ok": result is not None,
+    }
+    if result is not None:
+        for key in POLL_COUNTS:
+            record[key] = result[key]
+    try:
+        _write_json_atomic(poll_status_path(state), record)
+    except OSError as exc:
+        return str(exc)
+    return None
+
+
+def _read_poll_status(state: Path) -> dict[str, Any] | None:
+    raw = _read_json_object(poll_status_path(state))
+    if raw is None or type(raw.get("ok")) is not bool or (stamp := _at(raw)) is None:
+        return None
+    result = {"at": stamp.isoformat(timespec="seconds"), "ok": raw["ok"]}
+    if raw["ok"]:
+        for key in POLL_COUNTS:
+            value = raw.get(key)
+            result[key] = value if type(value) is int and value >= 0 else 0
+    return result
 
 
 def poll(
+    *,
+    config: Config | None = None,
+    credentials_: tuple[str, str] | None = None,
+    mailbox: Any | None = None,
+    deliver: Callable[[str], Any] | None = None,
+    journal: Path | None = None,
+    state: Path | None = None,
+    limit: int = 20,
+) -> dict[str, Any]:
+    target = journal or journal_path(state)
+    state_path = _state_dir_for(journal, state)
+    password = credentials_[1] if credentials_ else os.environ.get(ENV_PASSWORD, "")
+    with WatchLock(target.with_name(target.name + ".poll.lock"), "poll"):
+        try:
+            result = _poll(
+                config=config,
+                credentials_=credentials_,
+                mailbox=mailbox,
+                deliver=deliver,
+                journal=target,
+                limit=limit,
+            )
+        except Exception:
+            _record_poll_status(state_path)
+            raise
+        status_error = _record_poll_status(state_path, result=result)
+    if status_error:
+        result["status_error"] = redact(status_error, password)[:200]
+    return result
+
+
+def _poll(
     *,
     config: Config | None = None,
     credentials_: tuple[str, str] | None = None,
@@ -361,11 +672,10 @@ def poll(
     cfg = config or load_config()
     user, password = credentials_ or credentials()
     box = mailbox or ImapMailbox(cfg, user, password)
-    send_to_lead = deliver or _say_lead
     target = journal or journal_path()
-    with ledger.LeaseLock(target.with_name(target.name + ".poll.lock")), box:
+    with box:
         messages, total = box.fetch(max(0, limit))
-        return _process_mail(cfg, box, messages, total, send_to_lead, target, password)
+        return _process_mail(cfg, box, messages, total, deliver, target, password)
 
 
 def _digest(value: str) -> str:
@@ -374,7 +684,7 @@ def _digest(value: str) -> str:
 
 def _process_mail(
     cfg: Config, box: ImapMailbox, messages: list[Inbound], total: int,
-    send_to_lead: Callable[[str], Any], target: Path, password: str,
+    send_to_lead: Callable[[str], Any] | None, target: Path, password: str,
 ) -> dict[str, Any]:
     records = [record for record in read_journal(target) if record.get("kind") == "inbound"]
     seen = {record.get("message_key") or _digest(record["message_id"])
@@ -382,8 +692,9 @@ def _process_mail(
             and record.get("message_id")}
     handled = {record["mailbox_key"] for record in records
                if record.get("mailbox_key") and record.get("status") != "pending"}
-    pending = {record["mailbox_key"]: record for record in records
-               if record.get("mailbox_key") and record.get("status") == "pending"}
+    pending = {record["message_key"]: record for record in records
+               if record.get("message_key") and record.get("status") == "pending"}
+    attempted = set()
     result: dict[str, Any] = {
         "fetched": total,
         "delivered": 0,
@@ -402,9 +713,22 @@ def _process_mail(
             box.acknowledge(mail)
             result["skipped"] += 1
             continue
-        body = redact(strip_quoted(mail.body), password)[:JOURNAL_BODY_LIMIT] if status == "ok" else ""
+        if status == "ok" and message_key in attempted:
+            continue
+        clean_body = redact(strip_quoted(mail.body), password) if status == "ok" else ""
+        parsed = parse_envelope(clean_body) if status == "ok" else ParsedEnvelope(None, "", None)
         subject = " ".join(redact(mail.subject, password).split())[:SUMMARY_CHARS]
-        previous = pending.get(mail.mailbox_key) if status == "ok" else None
+        subject_ref = thread_ref(subject)
+        if parsed.envelope and subject_ref and parsed.envelope.ref != subject_ref:
+            parsed = ParsedEnvelope(None, clean_body, "envelope ref does not match subject ref")
+        if parsed.envelope and parsed.envelope.message_id != redact(message_id, password):
+            parsed = ParsedEnvelope(None, clean_body, "envelope message id does not match mail header")
+        if (parsed.envelope and parsed.envelope.in_reply_to is not None
+                and parsed.envelope.in_reply_to != redact(mail.in_reply_to, password)):
+            parsed = ParsedEnvelope(None, clean_body, "envelope reply id does not match mail header")
+        body_source = parsed.body if parsed.envelope else clean_body
+        body = body_source[:JOURNAL_BODY_LIMIT]
+        previous = pending.get(message_key) if status == "ok" else None
         record = _record(
             kind="inbound",
             message_id=redact(message_id, password) or None,
@@ -414,25 +738,36 @@ def _process_mail(
             sender=redact(mail.sender, password)[:SUMMARY_CHARS],
             recipient=redact(cfg.address, password),
             subject=subject,
-            thread=thread_ref(subject),
+            thread=subject_ref or (parsed.envelope.ref if parsed.envelope else None),
             body=body,
             bytes=mail.size or len(body.encode("utf-8", "replace")),
             reason=reason,
+            envelope=dataclasses.asdict(parsed.envelope) if parsed.envelope else None,
+            envelope_error=parsed.error,
+            in_reply_to=redact(mail.in_reply_to, password)[:1000] or None,
+            references=redact(mail.references, password)[:2000] or None,
         )
         if previous is None:
             append_journal(record, target)
         else:
-            record["entry"] = previous["entry"]
+            record = {**previous, "mailbox_key": mail.mailbox_key or None}
         result["records"].append({"entry": record["entry"], "status": record["status"],
                                   "message_id": record["message_id"], "reason": reason})
         if record["status"] == "quarantined":
             result["quarantined"] += 1
             box.acknowledge(mail)
             continue
+        attempted.add(message_key)
         try:
-            if send_to_lead(_lead_text(record, target)) not in (0, None):
+            text = _lead_text(record, target)
+            receipt = (_say_lead(text, record["entry"]) if send_to_lead is None else send_to_lead(text))
+            if receipt not in (0, None):
                 raise RuntimeError("lead delivery did not confirm")
         except Exception as exc:
+            if send_to_lead is None:
+                result["failed"] += 1
+                result["records"][-1]["reason"] = "lead handoff pending"
+                continue
             final = dict(
                 record, status="delivery-failed",
                 reason=redact(str(exc), password)[:200],
@@ -458,8 +793,10 @@ def send(
     sender: Any | None = None,
     journal: Path | None = None,
     now: dt.datetime | None = None,
+    kind: str = "status",
+    author: str = "lead",
+    artifact_count: int = 0,
 ) -> dict[str, Any]:
-    cfg = config or load_config()
     if to != "muse":
         raise ValueError("hx muse send --to muse is the only target; the other side is the Muse address")
     if "\n" in subject or "\r" in subject:
@@ -467,26 +804,28 @@ def send(
     ref = thread_ref(subject)
     if not ref:
         raise ValueError("hx muse send needs a Jotarium ref in the subject, such as [Q-1154]")
+    if len(set(REF_RE.findall(subject))) > 1:
+        raise ValueError("hx muse send needs exactly one Jotarium ref in the subject")
+    if error := _envelope_parts_error(ref, kind, author, artifact_count):
+        raise ValueError(f"hx muse envelope {error}")
+    cfg = config or load_config()
     user, password = credentials_ or credentials()
     target = journal or journal_path()
     moment = now or dt.datetime.now(dt.timezone.utc)
     clean = redact(body, password).strip()
     subject = redact(subject, password)
+    if thread_ref(subject) != ref or redact(author, password) != author:
+        raise ValueError("hx muse thread metadata contains a secret")
     if password and (password in cfg.address or password in cfg.muse_address):
         raise ValueError("hx muse mailbox addresses contain the app password")
     if not clean:
         raise ValueError("hx muse send body is empty after redaction")
-    size = len(clean.encode("utf-8"))
-    if size > cfg.max_message_bytes:
-        raise ValueError(f"hx muse send body is {size} bytes over {cfg.max_message_bytes}")
     domain = (cfg.address.rsplit("@", 1)[-1] or "hx-muse.local").strip("> ")
     message = EmailMessage()
     message["From"] = cfg.address
     message["To"] = cfg.muse_address
-    message["Subject"] = subject
     message["Date"] = email.utils.format_datetime(moment)
     message["Message-ID"] = f"<hx-{uuid.uuid4().hex}@{domain}>"
-    message.set_content(clean)
     with ledger.LeaseLock(target.with_name(target.name + ".send.lock")):
         records = read_journal(target)
         recent = _sends_in_window(records, moment)
@@ -495,17 +834,36 @@ def send(
                 f"hx muse rate limit: {cfg.max_sends_per_hour} sends per hour; "
                 f"{recent} slots used in the last hour"
             )
-        previous_id = next(
-            (record["message_id"] for record in reversed(records)
-             if record.get("thread") == ref and record.get("status") in {"delivered", "sent"}
+        thread = [
+            record for record in records
+            if record.get("thread") == ref and record.get("status") in {"delivered", "sent"}
              and MESSAGE_ID_RE.fullmatch(record.get("message_id") or "")
+             and len(record["message_id"]) <= 768
              and redact(record["message_id"], password) == record["message_id"]
-             and "[redacted]" not in record["message_id"]),
-            None,
-        )
+             and "[redacted]" not in record["message_id"]
+        ]
+        previous_id = thread[-1]["message_id"] if thread else None
         if previous_id is not None:
+            original = next((row["subject"] for row in thread if thread_ref(row.get("subject")) == ref), subject)
+            subject = "Re: " + re.sub(r"^(?:re:\s*)+", "", " ".join(redact(original, password).split()),
+                                       flags=re.IGNORECASE)
+            parent = thread[-1]
+            history = redact(str(parent.get("references") or parent.get("in_reply_to") or ""), password)
+            chain = list(dict.fromkeys(
+                value for value in history.split()
+                if MESSAGE_ID_RE.fullmatch(value) and "[redacted]" not in value and value != previous_id
+            ))
+            while chain and len(" ".join([*chain, previous_id])) > 1800:
+                chain.pop(0)
             message["In-Reply-To"] = previous_id
-            message["References"] = previous_id
+            message["References"] = " ".join([*chain, previous_id])
+        message["Subject"] = subject
+        envelope = make_envelope(ref, kind, author, artifact_count, str(message["Message-ID"]), previous_id)
+        wire_body = render_envelope(envelope, clean)
+        size = len(wire_body.encode("utf-8"))
+        if size > cfg.max_message_bytes:
+            raise ValueError(f"hx muse send body is {size} bytes over {cfg.max_message_bytes}")
+        message.set_content(wire_body)
         append_journal(_record(at=moment, kind="outbound", status="sending",
                                message_id=message["Message-ID"]), target)
     try:
@@ -524,11 +882,18 @@ def send(
         body=clean[:JOURNAL_BODY_LIMIT],
         bytes=size,
         reason=None,
+        envelope=dataclasses.asdict(envelope),
+        envelope_error=None,
+        in_reply_to=message["In-Reply-To"],
+        references=message["References"],
     )
     append_journal(record, target)
     return {
         "message_id": message["Message-ID"],
         "thread": ref,
+        "kind": envelope.kind,
+        "author": envelope.author,
+        "artifact_count": envelope.artifact_count,
         "to": cfg.muse_address,
         "bytes": size,
         "reply_to": message["In-Reply-To"],
@@ -538,36 +903,45 @@ def send(
 
 
 def status(*, config: Config | None = None, journal: Path | None = None,
-           now: dt.datetime | None = None) -> dict[str, Any]:
-    target = journal or journal_path()
+           now: dt.datetime | None = None, state: Path | None = None) -> dict[str, Any]:
+    target = journal or journal_path(state)
+    state_path = _state_dir_for(journal, state)
+    user = (os.environ.get(ENV_USER) or "").strip()
+    password = os.environ.get(ENV_PASSWORD) or ""
     cfg: Config | None
     error: str | None = None
     try:
         cfg = config or load_config()
-    except ValueError as exc:
+    except (OSError, ValueError) as exc:
         cfg = None
-        error = str(exc)
-    user = (os.environ.get(ENV_USER) or "").strip()
-    password = os.environ.get(ENV_PASSWORD) or ""
+        error = redact(str(exc), password)
     records = read_journal(target)
     moment = now or dt.datetime.now(dt.timezone.utc)
     counts: dict[str, int] = {}
     for record in records:
-        key = f"{record.get('kind')}:{record.get('status')}"
+        kind, state_name = record.get("kind"), record.get("status")
+        if not (kind == "inbound" and state_name in ("pending", "delivered", "delivery-failed", "quarantined")
+                or kind == "outbound" and state_name in ("sending", "sent")):
+            continue
+        key = f"{kind}:{state_name}"
         counts[key] = counts.get(key, 0) + 1
+    watcher = inspect_watch_lock(state_path / WATCH_LOCK_NAME)
+    watcher["path"] = redact(watcher["path"], password)
     return {
-        "config": str(config_path()),
+        "config": redact(str(config_path()), password),
         "config_ok": cfg is not None,
         "config_error": error,
-        "address": cfg.address if cfg else None,
-        "muse_address": cfg.muse_address if cfg else None,
+        "address": redact(cfg.address, password) if cfg else None,
+        "muse_address": redact(cfg.muse_address, password) if cfg else None,
         "credentials": "set" if user and password else "missing",
-        "journal": str(target),
+        "journal": redact(str(target), password),
         "journal_exists": target.exists(),
         "entries": len(records),
         "counts": counts,
         "sends_last_hour": _sends_in_window(records, moment),
         "max_sends_per_hour": cfg.max_sends_per_hour if cfg else None,
+        "last_poll": _read_poll_status(state_path),
+        "watcher": watcher,
     }
 
 
@@ -611,7 +985,194 @@ def render_status(result: dict[str, Any]) -> str:
         f"sends last hour {result['sends_last_hour']}"
         + (f" of {limit}" if limit is not None else "")
     )
+    last_poll = result.get("last_poll")
+    if not last_poll:
+        lines.append("last poll never")
+    elif last_poll.get("ok"):
+        counts = ", ".join(
+            f"{key} {last_poll.get(key, 0)}"
+            for key in POLL_COUNTS
+        )
+        lines.append(f"last poll {last_poll.get('at')} ({counts})")
+    else:
+        lines.append(f"last poll {last_poll['at']} failed")
+    watcher = result.get("watcher") or {}
+    if watcher.get("held"):
+        owner = f" by pid {watcher['pid']}" if watcher.get("pid") else ""
+        lines.append(f"watcher lock held{owner}")
+    elif watcher.get("state") == "corrupt":
+        lines.append("watcher lock unreadable")
+    else:
+        lines.append("watcher lock free")
     return "\n".join(lines)
+
+
+def watch(
+    *,
+    config: Config | None = None,
+    credentials_: tuple[str, str] | None = None,
+    mailbox: Any | None = None,
+    deliver: Callable[[str], Any] | None = None,
+    journal: Path | None = None,
+    state: Path | None = None,
+    limit: int = 20,
+    interval_seconds: float = WATCH_INTERVAL_SECONDS,
+    iterations: int | None = None,
+    sleep: Callable[[float], Any] = time.sleep,
+    poll_once: Callable[[], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    if not math.isfinite(interval_seconds) or interval_seconds <= 0:
+        raise ValueError("hx muse watch interval must be positive and finite")
+    if iterations is not None and iterations < 1:
+        raise ValueError("hx muse watch iterations must be positive")
+    target = journal or journal_path(state)
+    state_path = _state_dir_for(journal, state)
+    password = credentials_[1] if credentials_ else os.environ.get(ENV_PASSWORD, "")
+    runs: list[dict[str, Any]] = []
+    with WatchLock(state_path / WATCH_LOCK_NAME):
+        while iterations is None or len(runs) < iterations:
+            started = time.monotonic()
+            try:
+                if poll_once is not None:
+                    outcome = poll_once()
+                else:
+                    outcome = poll(
+                        config=config,
+                        credentials_=credentials_,
+                        mailbox=mailbox,
+                        deliver=deliver,
+                        journal=target,
+                        state=state_path,
+                        limit=limit,
+                    )
+                if iterations is not None:
+                    runs.append({"ok": True, "result": outcome})
+            except Exception as exc:
+                if iterations is not None:
+                    runs.append({"ok": False, "error": redact(str(exc), password)[:500]})
+            if iterations is not None and len(runs) >= iterations:
+                break
+            sleep(max(0.0, interval_seconds - (time.monotonic() - started)))
+    return {
+        "polled": len(runs),
+        "runs": runs,
+        "interval_seconds": interval_seconds,
+        "lock": str(state_path / WATCH_LOCK_NAME),
+    }
+
+
+def render_watch(result: dict[str, Any]) -> str:
+    lines = [f"hx muse watch: polled {result['polled']} time(s), interval {result['interval_seconds']} seconds"]
+    for index, run in enumerate(result["runs"], 1):
+        if run["ok"]:
+            outcome = run["result"]
+            lines.append(
+                f"  poll {index}: fetched {outcome.get('fetched', 0)}, delivered {outcome.get('delivered', 0)}, "
+                f"quarantined {outcome.get('quarantined', 0)}, skipped {outcome.get('skipped', 0)}, "
+                f"failed {outcome.get('failed', 0)}"
+            )
+        else:
+            lines.append(f"  poll {index}: failed: {run['error']}")
+    lines.append(f"lock {result['lock']}")
+    return "\n".join(lines)
+
+
+def _hidden_python(executable: str | None) -> str:
+    path = Path(executable or sys.executable)
+    if path.name.lower() != "python.exe":
+        return str(path)
+    candidate = path.with_name("pythonw.exe")
+    if candidate.exists():
+        return str(candidate)
+    raise ValueError("hx muse install-task needs pythonw.exe next to python.exe for a hidden window")
+
+
+def build_task_install_plan(
+    *,
+    task_name: str = DEFAULT_TASK_NAME,
+    python_executable: str | None = None,
+    working_directory: Path | str | None = None,
+) -> TaskInstallPlan:
+    if not TASK_NAME_RE.fullmatch(task_name):
+        raise ValueError("hx muse task name must be letters, numbers, spaces, dots, underscores or hyphens")
+    root = Path(working_directory) if working_directory is not None else Path(__file__).resolve().parent.parent
+    return TaskInstallPlan(
+        task_name=task_name,
+        executable=_hidden_python(python_executable),
+        arguments="-m hx muse watch",
+        working_directory=str(root),
+        trigger="AtLogon",
+        description="hx: watch Muse mail and poll every five minutes",
+    )
+
+
+def _ps_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def render_task_script(plan: TaskInstallPlan) -> str:
+    return "\n".join([
+        f"$action = New-ScheduledTaskAction -Execute {_ps_quote(plan.executable)} "
+        f"-Argument {_ps_quote(plan.arguments)} -WorkingDirectory {_ps_quote(plan.working_directory)}",
+        "$trigger = New-ScheduledTaskTrigger -AtLogon -User ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)",
+        "$settings = New-ScheduledTaskSettingsSet -Hidden -StartWhenAvailable -MultipleInstances IgnoreNew "
+        "-ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries",
+        f"Register-ScheduledTask -TaskName {_ps_quote(plan.task_name)} -Action $action "
+        f"-Trigger $trigger -Settings $settings -Description {_ps_quote(plan.description)} -Force | Out-Null",
+    ])
+
+
+def install_task(
+    *,
+    register: bool = False,
+    task_name: str = DEFAULT_TASK_NAME,
+    python_executable: str | None = None,
+    working_directory: Path | str | None = None,
+    runner: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    plan = build_task_install_plan(
+        task_name=task_name,
+        python_executable=python_executable,
+        working_directory=working_directory,
+    )
+    script = render_task_script(plan)
+    result: dict[str, Any] = {
+        "dry_run": not register,
+        "registered": False,
+        "plan": dataclasses.asdict(plan),
+        "script": script,
+    }
+    if not register:
+        return result
+    if os.name != "nt":
+        raise ValueError("hx muse install-task can register only on Windows")
+    command = [
+        "powershell.exe",
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        script,
+    ]
+    completed = (runner or spawn.run)(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError("scheduled task registration failed") from None
+    result.update(dry_run=False, registered=True)
+    return result
+
+
+def render_install_task(result: dict[str, Any]) -> str:
+    plan = result["plan"]
+    if result["dry_run"]:
+        return "hx muse install-task dry run: nothing registered\n" + result["script"]
+    return f"hx muse install-task: registered {plan['task_name']}"
 
 
 class ImapMailbox:
@@ -713,6 +1274,8 @@ def _parse_mail(raw: bytes, uid: bytes, mailbox_key: str) -> Inbound:
             sender = str(from_headers[0].addresses[0])
         ids = message.get_all("Message-ID", [])
         body = _plain_body(message)
+        in_reply_headers = message.get_all("In-Reply-To", [])
+        reference_headers = message.get_all("References", [])
         return Inbound(
             message_id=str(ids[0]).strip() if len(ids) == 1 and not ids[0].defects else "",
             sender=sender,
@@ -723,6 +1286,10 @@ def _parse_mail(raw: bytes, uid: bytes, mailbox_key: str) -> Inbound:
             uid=uid,
             mailbox_key=mailbox_key,
             content_error="" if body.strip() else "no plain-text body",
+            in_reply_to=(str(in_reply_headers[0]).strip()
+                         if len(in_reply_headers) == 1 and not in_reply_headers[0].defects else ""),
+            references=(str(reference_headers[0]).strip()
+                        if len(reference_headers) == 1 and not reference_headers[0].defects else ""),
         )
     except (RecursionError, ValueError, TypeError, IndexError, email.errors.MessageError):
         return Inbound("", "", "", "", size=len(raw), uid=uid, mailbox_key=mailbox_key,
@@ -752,8 +1319,22 @@ def main(argv: list[str] | None = None) -> int:
     send_p.add_argument("--to", default="muse")
     send_p.add_argument("--subject", required=True)
     send_p.add_argument("--body-file", required=True)
+    send_p.add_argument("--kind", choices=ENVELOPE_KINDS, default="status")
+    send_p.add_argument("--author", default="lead")
+    send_p.add_argument("--artifact-count", type=int, default=0)
     send_p.add_argument("--json", action="store_true", dest="as_json")
-    status_p = sub.add_parser("status", help="show config, journal and rate-limit state")
+    watch_p = sub.add_parser("watch", help="poll Muse mail every five minutes")
+    watch_p.add_argument("--limit", type=int, default=20)
+    watch_p.add_argument("--interval-seconds", type=float, default=WATCH_INTERVAL_SECONDS)
+    watch_p.add_argument("--once", action="store_true")
+    watch_p.add_argument("--json", action="store_true", dest="as_json")
+    install_p = sub.add_parser("install-task", help="plan or register the Windows watcher task")
+    install_mode = install_p.add_mutually_exclusive_group()
+    install_mode.add_argument("--dry-run", action="store_true")
+    install_mode.add_argument("--register", action="store_true")
+    install_p.add_argument("--task-name", default=DEFAULT_TASK_NAME)
+    install_p.add_argument("--json", action="store_true", dest="as_json")
+    status_p = sub.add_parser("status", help="show config, journal, watcher and rate-limit state")
     status_p.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args(argv)
     if args.cmd == "poll":
@@ -762,8 +1343,27 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "send":
         body = Path(args.body_file).read_text(encoding="utf-8-sig")
-        result = send(args.subject, body, to=args.to)
+        result = send(
+            args.subject,
+            body,
+            to=args.to,
+            kind=args.kind,
+            author=args.author,
+            artifact_count=args.artifact_count,
+        )
         print(json.dumps(result, indent=2) if args.as_json else render_send(result))
+        return 0
+    if args.cmd == "watch":
+        result = watch(
+            limit=args.limit,
+            interval_seconds=args.interval_seconds,
+            iterations=1 if args.once else None,
+        )
+        print(json.dumps(result, indent=2) if args.as_json else render_watch(result))
+        return 0
+    if args.cmd == "install-task":
+        result = install_task(register=args.register and not args.dry_run, task_name=args.task_name)
+        print(json.dumps(result, indent=2) if args.as_json else render_install_task(result))
         return 0
     result = status()
     print(json.dumps(result, indent=2) if args.as_json else render_status(result))

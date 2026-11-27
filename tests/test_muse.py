@@ -8,6 +8,10 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
+import subprocess
+import sys
+import threading
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -15,6 +19,7 @@ import pytest
 
 from hx import __main__ as cli
 from hx import muse
+from hx import say
 
 CREDS = ("agents@example.com", "app-pass-secret")
 MUSE_ADDR = "muse@muse.ai"
@@ -371,6 +376,16 @@ def test_imap_accepts_size_metadata_after_literal(journal, monkeypatch):
     assert result["delivered"] == len(sent) == 1
 
 
+def test_imap_journals_reply_thread_metadata(journal, monkeypatch):
+    extra = "In-Reply-To: <prior@muse.ai>\r\nReferences: <prior@muse.ai>\r\n"
+    server = FakeImap(_raw_mail("mx.google.com; dmarc=pass", extra=extra))
+    result, sent = _imap_poll(journal, monkeypatch, server)
+    assert result["delivered"] == len(sent) == 1
+    record = muse.read_journal(journal)[-1]
+    assert record["in_reply_to"] == "<prior@muse.ai>"
+    assert record["references"] == "<prior@muse.ai>"
+
+
 def test_imap_rejects_deeply_nested_mime_and_continues(journal, monkeypatch):
     auth = "mx.google.com; dmarc=pass"
     nested = "".join(f'Content-Type: multipart/mixed; boundary="{i}"\r\n\r\n--{i}\r\n'
@@ -555,9 +570,10 @@ def test_send_keeps_one_thread_per_ref(journal: Path) -> None:
     assert second["In-Reply-To"] == first["Message-ID"]
     assert second["References"] == first["Message-ID"]
     assert third["In-Reply-To"] is None
-    assert [r["thread"] for r in muse.read_journal(journal) if r["status"] == "sent"] == [
-        "Q-1154", "Q-1154", "Q-9999"
-    ]
+    sent_records = [r for r in muse.read_journal(journal) if r["status"] == "sent"]
+    assert [r["thread"] for r in sent_records] == ["Q-1154", "Q-1154", "Q-9999"]
+    assert sent_records[1]["in_reply_to"] == first["Message-ID"]
+    assert sent_records[1]["references"] == first["Message-ID"]
 
 
 def test_send_rejects_a_multiline_subject(journal: Path) -> None:
@@ -635,3 +651,383 @@ def test_config_file_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     target.write_text(json.dumps({"address": "agents@example.com"}), encoding="utf-8")
     with pytest.raises(ValueError, match="needs address and muse_address"):
         muse.load_config(target)
+
+
+def test_two_watchers_leave_only_one_active(tmp_path: Path) -> None:
+    state = tmp_path / "muse-state"
+    started = threading.Event()
+    release = threading.Event()
+    polls: list[str] = []
+
+    def poll_once() -> dict:
+        polls.append("first")
+        return {"ok": True}
+
+    def sleep_seconds(_seconds: float) -> None:
+        started.set()
+        release.wait(2)
+
+    def run_first() -> None:
+        muse.watch(iterations=2, state=state, poll_once=poll_once, sleep=sleep_seconds)
+
+    thread = threading.Thread(target=run_first)
+    thread.start()
+    assert started.wait(2)
+    try:
+        with pytest.raises(muse.WatcherActiveError, match="already running"):
+            muse.watch(iterations=1, state=state, poll_once=lambda: {"ok": True}, sleep=lambda _seconds: None)
+    finally:
+        release.set()
+        thread.join(2)
+    assert not thread.is_alive()
+    assert polls == ["first", "first"]
+
+
+def test_stale_watch_lock_is_taken_over(tmp_path: Path) -> None:
+    state = tmp_path / "muse-state"
+    state.mkdir()
+    lock = state / "watch.lock"
+    lock.write_text(json.dumps({"pid": 99999999, "at": "2026-11-27T00:00:00+00:00"}), encoding="utf-8")
+    result = muse.watch(iterations=1, state=state, poll_once=lambda: {"ok": True}, sleep=lambda _seconds: None)
+    assert result["polled"] == 1
+    assert muse.inspect_watch_lock(lock)["held"] is False
+
+
+def test_watch_continues_after_a_poll_failure(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def unreliable() -> dict:
+        calls.append("poll")
+        if len(calls) == 1:
+            raise RuntimeError("mailbox offline")
+        return {"ok": True}
+
+    result = muse.watch(
+        iterations=2,
+        state=tmp_path / "muse-state",
+        poll_once=unreliable,
+        sleep=lambda _seconds: None,
+    )
+    assert result["polled"] == 2
+    assert result["runs"][0]["ok"] is False
+    assert "mailbox offline" in result["runs"][0]["error"]
+    assert result["runs"][1]["ok"] is True
+
+
+def test_cli_second_watcher_exits_with_a_clear_error(capsys: pytest.CaptureFixture) -> None:
+    state = muse.state_dir()
+    with muse.WatchLock(state / "watch.lock"):
+        assert cli.main(["muse", "watch", "--once"]) == 1
+    err = capsys.readouterr().err
+    assert "hx muse watch already running" in err
+    assert "watch.lock" in err
+
+
+def test_status_shows_last_poll_result_and_watch_lock(journal: Path, tmp_path: Path) -> None:
+    state = tmp_path / "muse-state"
+    delivered: list[str] = []
+    outcome = muse.poll(
+        config=_cfg(),
+        credentials_=CREDS,
+        mailbox=FakeMailbox([_mail()]),
+        deliver=delivered.append,
+        journal=journal,
+        state=state,
+    )
+    current = muse.status(config=_cfg(), journal=journal, state=state)
+    assert outcome["delivered"] == 1
+    assert current["last_poll"]["delivered"] == 1
+    assert current["last_poll"]["ok"] is True
+    assert current["watcher"]["held"] is False
+    text = muse.render_status(current)
+    assert "last poll" in text
+    assert "delivered 1" in text
+    assert "watcher lock free" in text
+    with muse.WatchLock(state / "watch.lock"):
+        locked = muse.render_status(muse.status(config=_cfg(), journal=journal, state=state))
+        assert "watcher lock held" in locked
+    assert "watcher lock free" in muse.render_status(muse.status(config=_cfg(), journal=journal, state=state))
+
+
+def test_install_task_dry_run_describes_hidden_logon_task_without_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "install-dry-run-secret"
+    monkeypatch.setenv(muse.ENV_PASSWORD, secret)
+    pythonw = tmp_path / "pythonw.exe"
+    registrations = []
+    result = muse.install_task(
+        register=False,
+        python_executable=str(pythonw),
+        working_directory=tmp_path,
+        runner=lambda *args, **kwargs: registrations.append((args, kwargs)),
+    )
+    assert registrations == []
+    text = muse.render_install_task(result)
+    combined = json.dumps(result) + text
+    assert result["dry_run"] is True
+    assert result["plan"]["trigger"] == "AtLogon"
+    assert "New-ScheduledTaskTrigger -AtLogon" in result["script"]
+    assert "New-ScheduledTaskSettingsSet -Hidden" in result["script"]
+    assert "MultipleInstances IgnoreNew" in result["script"]
+    assert str(pythonw) in result["script"]
+    assert "-m hx muse watch" in result["script"]
+    assert "Register-ScheduledTask" in result["script"]
+    assert secret not in combined
+    assert muse.ENV_PASSWORD not in combined
+
+
+def test_cli_install_task_dry_run_never_prints_the_password(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    secret = "cli-install-dry-run-secret"
+    monkeypatch.setenv(muse.ENV_PASSWORD, secret)
+    assert cli.main(["muse", "install-task", "--dry-run", "--json"]) == 0
+    output = capsys.readouterr().out
+    result = json.loads(output)
+    assert result["dry_run"] is True
+    assert result["registered"] is False
+    assert "New-ScheduledTaskTrigger -AtLogon" in result["script"]
+    assert secret not in output
+    assert muse.ENV_PASSWORD not in output
+
+
+@pytest.mark.parametrize("kind", ["question", "answer", "status", "artifact", "decision-needed"])
+def test_envelope_round_trip_every_kind(journal: Path, kind: str) -> None:
+    sender = FakeSender()
+    send_result = muse.send(
+        "[Q-1170] envelope round trip",
+        "The bridge payload.",
+        config=_cfg(),
+        credentials_=CREDS,
+        sender=sender,
+        journal=journal,
+        kind=kind,
+        author="lead",
+        artifact_count=2,
+    )
+    assert send_result["kind"] == kind
+    wire = sender.messages[0].get_content()
+    parsed = muse.parse_envelope(wire)
+    assert parsed.error is None
+    assert parsed.envelope is not None
+    assert parsed.envelope.ref == "Q-1170"
+    assert parsed.envelope.kind == kind
+    assert parsed.envelope.author == "lead"
+    assert parsed.envelope.artifact_count == 2
+    assert parsed.body == "The bridge payload."
+
+    outcome, delivered, _ = _poll(journal, [_mail(
+        subject="Re: [Q-1170] envelope round trip",
+        body=wire,
+        size=len(wire.encode("utf-8")),
+        message_id=str(sender.messages[0]["Message-ID"]),
+        in_reply_to="<prior@muse.ai>",
+        references="<prior@muse.ai>",
+    )])
+    assert outcome["delivered"] == 1
+    assert delivered
+    record = next(
+        item for item in muse.read_journal(journal)
+        if item["kind"] == "inbound" and item["status"] == "delivered"
+    )
+    assert record["envelope"]["ref"] == "Q-1170"
+    assert record["envelope"]["kind"] == kind
+    assert record["envelope"]["author"] == "lead"
+    assert record["envelope"]["artifact_count"] == 2
+    assert record["envelope_error"] is None
+    assert record["in_reply_to"] == "<prior@muse.ai>"
+    assert record["references"] == "<prior@muse.ai>"
+    assert record["body"] == "The bridge payload."
+
+
+def test_malformed_envelope_degrades_to_plain_data(journal: Path) -> None:
+    body = (
+        "hx-muse-envelope: v1\n"
+        "ref: Q-1170\n"
+        "kind: execute\n"
+        "author: muse\n"
+        "artifacts: 0\n"
+        "\n"
+        "run: destructive"
+    )
+    outcome, delivered, _ = _poll(journal, [_mail(body=body, size=len(body.encode("utf-8")))])
+    assert outcome["delivered"] == 1
+    assert outcome["quarantined"] == 0
+    assert delivered
+    record = next(
+        item for item in muse.read_journal(journal)
+        if item["kind"] == "inbound" and item["status"] == "delivered"
+    )
+    assert record["envelope"] is None
+    assert "unknown kind" in record["envelope_error"]
+    assert record["body"] == body
+
+
+def test_oversized_artifact_count_degrades_instead_of_crashing(journal: Path) -> None:
+    body = (
+        "hx-muse-envelope: v1\n"
+        "ref: Q-1170\n"
+        "kind: artifact\n"
+        "author: muse\n"
+        f"artifacts: {'9' * 5000}\n"
+        "\n"
+        "artifact notice"
+    )
+    outcome, delivered, _ = _poll(journal, [_mail(body=body, size=len(body.encode("utf-8")))])
+    assert outcome["delivered"] == 1
+    assert delivered
+    record = next(
+        item for item in muse.read_journal(journal)
+        if item["kind"] == "inbound" and item["status"] == "delivered"
+    )
+    assert record["envelope"] is None
+    assert record["envelope_error"] == "envelope header too large"
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"kind": "execute"}, "unknown kind"),
+        ({"artifact_count": -1}, "invalid artifact count"),
+        ({"author": ""}, "invalid author"),
+    ],
+)
+def test_send_rejects_invalid_envelope_metadata(journal: Path, kwargs: dict, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        muse.send("[Q-1170] invalid envelope", "body", config=_cfg(), credentials_=CREDS,
+                  sender=FakeSender(), journal=journal, **kwargs)
+
+
+def test_thread_preserves_subject_references_and_envelope_ids(journal: Path) -> None:
+    sender = FakeSender()
+    for title in ("original topic", "reply topic", "third topic"):
+        muse.send(f"[Q-1170] {title}", "body", config=_cfg(), credentials_=CREDS,
+                  sender=sender, journal=journal)
+    first, second, third = sender.messages
+    assert third["Subject"] == "Re: [Q-1170] original topic"
+    assert third["In-Reply-To"] == second["Message-ID"]
+    assert str(third["References"]).split() == [first["Message-ID"], second["Message-ID"]]
+    envelope = muse.parse_envelope(third.get_content()).envelope
+    assert envelope.message_id == third["Message-ID"]
+    assert envelope.in_reply_to == second["Message-ID"]
+
+
+def test_envelope_discards_disagreeing_transport_ids(journal: Path) -> None:
+    body = ("hx-muse-envelope: v1\nref: Q-1154\nkind: question\nauthor: muse\nartifacts: 0\n"
+            "message-id: <different@muse.ai>\n\nbody")
+    result, _, _ = _poll(journal, [_mail(body=body)])
+    assert result["delivered"] == 1
+    record = muse.read_journal(journal)[-1]
+    assert record["envelope"] is None and record["body"] == body
+    assert record["envelope_error"] == "envelope message id does not match mail header"
+
+
+@pytest.mark.parametrize("bad_field", ["artifacts: 99999999999999999999", "  kind: answer"])
+def test_envelope_rejects_oversized_and_nested_fields(bad_field: str) -> None:
+    fields = ["ref: Q-1154", "kind: question", "author: muse", "artifacts: 0",
+              "message-id: <m1@muse.ai>"]
+    index = 3 if bad_field.startswith("artifacts:") else 1
+    fields[index] = bad_field
+    raw = "\n".join([muse.ENVELOPE_MARKER, *fields, "", "body"])
+    result = muse.parse_envelope(raw)
+    assert result.envelope is None and result.body == raw and result.error
+
+
+def test_status_does_not_surface_raw_poll_state(journal: Path) -> None:
+    state = journal.parent
+    muse.poll_status_path(state).write_text(json.dumps({
+        "at": "2026-11-27T00:00:00+00:00", "ok": False,
+        "error": "private diagnostic", "unexpected": "private extra field",
+    }), encoding="utf-8")
+    result = muse.status(config=_cfg(), journal=journal)
+    output = json.dumps(result) + muse.render_status(result)
+    assert "private" not in output and "unexpected" not in output
+    assert "2026-11-27" in output and "failed" in output
+
+
+def test_task_plan_runs_past_scheduler_default_time_limit(tmp_path: Path) -> None:
+    result = muse.install_task(python_executable=str(tmp_path / "pythonw.exe"))
+    assert "-ExecutionTimeLimit ([TimeSpan]::Zero)" in result["script"]
+    assert "-DontStopIfGoingOnBatteries" in result["script"]
+
+
+def test_watch_lock_recovers_after_interrupted_initialization(tmp_path, monkeypatch) -> None:
+    lock = tmp_path / "watch.lock"
+    sync = os.fsync
+
+    def stop(_fd):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "fsync", stop)
+    with pytest.raises(KeyboardInterrupt):
+        with muse.WatchLock(lock):
+            pytest.fail("interrupted lock initialization succeeded")
+    monkeypatch.setattr(os, "fsync", sync)
+    with muse.WatchLock(lock):
+        assert muse.inspect_watch_lock(lock)["held"]
+
+
+def test_watch_lock_recovers_when_a_process_exits_without_cleanup(tmp_path: Path) -> None:
+    lock = tmp_path / "watch.lock"
+    source = (
+        "import os, sys; from pathlib import Path; from hx.muse import WatchLock; "
+        "lock = WatchLock(Path(sys.argv[1])); lock.__enter__(); os._exit(17)"
+    )
+    completed = subprocess.run([sys.executable, "-c", source, str(lock)], timeout=10, check=False)
+    assert completed.returncode == 17
+    assert muse.inspect_watch_lock(lock)["held"] is False
+    with muse.WatchLock(lock):
+        assert muse.inspect_watch_lock(lock)["pid"] == os.getpid()
+
+
+def test_watch_restart_reuses_confirmed_outbox_after_journal_interruption(journal, monkeypatch):
+    member = {"name": "dev-codex", "team": "dev", "role": "codex"}
+    lead = {"name": "dev-lead", "team": "dev", "role": "lead"}
+    fake_host = type("FakeHost", (), {"own": lambda self: member})()
+    monkeypatch.setattr(say.host, "detect", lambda: fake_host)
+    monkeypatch.setattr(say, "resolve", lambda _member, _target: ("dev-lead", lead))
+    monkeypatch.setattr(say, "_policy", lambda: {"lead_role": "lead"})
+    monkeypatch.setattr(say.paths, "hx_dir", lambda: journal.parent / "hx")
+    posts = []
+
+    def transport(_host, _member, _target, body, path, **_):
+        posts.append(body)
+        say._write_state(path, "delivered")
+        return "delivered", None, ("fixture", "submitted")
+
+    monkeypatch.setattr(say, "_deliver", transport)
+    append = muse.append_journal
+
+    def interrupt(record, path):
+        if record["status"] == "delivered":
+            raise KeyboardInterrupt
+        return append(record, path)
+
+    monkeypatch.setattr(muse, "append_journal", interrupt)
+    mail = _mail(mailbox_key="fixture-uid-1")
+    box = FakeMailbox([mail])
+    settings = dict(config=_cfg(), credentials_=CREDS, mailbox=box, journal=journal, iterations=1)
+    with pytest.raises(KeyboardInterrupt):
+        muse.watch(**settings)
+    monkeypatch.setattr(muse, "append_journal", append)
+    member.update(name="dev-opencode", role="opencode")
+    muse.watch(**settings)
+    assert len(posts) == 1
+    assert [row["status"] for row in muse.read_journal(journal)] == ["pending", "delivered"]
+
+
+def test_scheduled_poll_keeps_mail_pending_until_team_is_available(journal, monkeypatch):
+    monkeypatch.setattr(say.host, "detect", lambda: None)
+    delivered = []
+    mail = _mail(mailbox_key="fixture-uid-1")
+    box = FakeMailbox([mail])
+    acknowledged = []
+    box.acknowledge = acknowledged.append
+    opts = dict(config=_cfg(), credentials_=CREDS, mailbox=box, journal=journal, iterations=1)
+    muse.watch(**opts)
+    assert acknowledged == []
+    assert [row["status"] for row in muse.read_journal(journal)] == ["pending"]
+    muse.watch(**opts, deliver=delivered.append)
+    assert acknowledged == [mail]
+    assert len(delivered) == 1

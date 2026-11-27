@@ -499,10 +499,11 @@ def _atomic_write(path: Path, text: str) -> None:
 def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: str,
                   *, task_id: str | None = None, session_id: str | None = None,
                   expires_at: str | None = None, supersedes: str | None = None,
-                  control: bool = False, unverified_sender: str | None = None) -> Path:
+                  control: bool = False, unverified_sender: str | None = None,
+                  message_id: str | None = None) -> Path:
     directory = _outbox_dir(sender_key)
     directory.mkdir(parents=True, exist_ok=True)
-    message_id = uuid.uuid4().hex
+    message_id = message_id or uuid.uuid4().hex
     record = {
         "id": message_id,
         "sender": sender,
@@ -821,6 +822,7 @@ def _deliver(
     if claimed == "stale":
         return "uncertain", "stale delivery claim", (where, "uncertain")
     release = True
+    transport_started = False
     delivery_agent: str | None = None
     delivery_holder: str | None = None
     try:
@@ -948,9 +950,11 @@ def _deliver(
             if expired is not None:
                 return "expired", expired, (name, "expired")
         sent_ms = int(time.time() * 1000)
+        transport_started = True
         try:
             result = detected.send_checked(name, text)
         except host.SendNotAttempted as exc:
+            transport_started = False
             # Provably never sent (vanished target, missing hc): pending, and
             # the claim releases so --pending can retry it immediately.
             try:
@@ -1009,6 +1013,14 @@ def _deliver(
                 return "uncertain", "outcome write failed; claim retained", (where, "uncertain")
             return "uncertain", "outcome write failed", (where, "uncertain")
         return state, reason, (where, outcome)
+    except BaseException:
+        if transport_started and release:
+            release = False
+            try:
+                _write_state(path, "uncertain", note="interrupted before durable receipt")
+            except OSError:
+                pass
+        raise
     finally:
         if delivery_agent is not None and delivery_holder is not None:
             _release_delivery(delivery_agent, delivery_holder)
@@ -1214,11 +1226,13 @@ def retry_pending_for(detected: host.Host, worker: str) -> dict[str, int]:
 
 def say(target: str | None, message: str, *, force: bool = False,
         control: bool = False, task: str | None = None, ttl: float | None = None,
-        supersedes: str | None = None) -> int:
+        supersedes: str | None = None, delivery_id: str | None = None) -> int:
     if os.environ.get("HX_OCRUN_SENDER"):
         raise ValueError("one-off workers report through their final message; hx say cannot use the caller identity")
     if not target:
         raise ValueError("hx say needs a teammate role or name, or --pending")
+    if delivery_id is not None and not re.fullmatch(r"[0-9a-f]{32}", delivery_id):
+        raise ValueError("invalid durable delivery id")
     if ttl is not None and not (math.isfinite(ttl) and ttl > 0):
         raise ValueError("--ttl must be a positive, finite number of seconds")
     detected = host.detect()
@@ -1273,10 +1287,31 @@ def say(target: str | None, message: str, *, force: bool = False,
         (datetime.datetime.now(datetime.timezone.utc)
          + datetime.timedelta(seconds=lifetime)).isoformat()
         if lifetime is not None else None)
-    path = _write_outbox(key, sender, name, message, text,
-                         task_id=task, session_id=destination.get("session_id"),
-                         expires_at=expires_at, supersedes=supersedes,
-                         control=bool(control or force), unverified_sender=marker)
+    path = None
+    if delivery_id is not None:
+        if identity_failure is not None or not _is_lead(destination, policy):
+            raise ValueError("durable mail delivery requires a verified team sender and lead")
+        # Muse serializes a journal's handoff under its poll lock.
+        directory = _outbox_dir(key)
+        team = key.partition("__")[0]
+        matches = list(directory.parent.glob(f"{team}__*/{delivery_id}.json"))
+        if len(matches) > 1:
+            raise ValueError("ambiguous durable delivery id")
+        if matches:
+            path = matches[0]
+            saved = _read_record(path)
+            if not saved or saved.get("body") != message or saved.get("id") != delivery_id:
+                raise ValueError("durable delivery does not match its outbox record")
+            if _record_state(saved) == "delivered":
+                return 0
+            if _record_state(saved) != "pending" or path.parent != directory:
+                return 1
+    if path is None:
+        path = _write_outbox(key, sender, name, message, text,
+                             task_id=task, session_id=destination.get("session_id"),
+                             expires_at=expires_at, supersedes=supersedes,
+                             control=bool(control or force), unverified_sender=marker,
+                             message_id=delivery_id)
     outcome, reason, (where, word) = _deliver(
         detected, sender_member, target, message, path, force=force, control=control)
     suffix = f" ({reason})" if reason and outcome != "delivered" else ""
