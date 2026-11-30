@@ -65,9 +65,23 @@ function Resolve-HostTool([string]$Name, [string]$Folder) {
     throw "No $Name executable found; searched PATH and $($candidates -join ', ')."
 }
 
+function Resolve-HxTool {
+    $command = Get-Command hx -ErrorAction SilentlyContinue
+    if ($command) {
+        if ($command.CommandType -in @('Function', 'Filter', 'Alias')) { return 'hx' }
+        return $command.Source
+    }
+    $candidates = @((Join-Path $env:USERPROFILE '.local\bin\hx.cmd'), (Join-Path $env:USERPROFILE '.local\bin\hx'))
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+    throw "No hx executable found; searched PATH and $($candidates -join ', ')."
+}
+
 $hostTools = @{
     hc = Resolve-HostTool 'hc' 'herdr-core'
     'herdr-app' = Resolve-HostTool 'herdr-app' 'herdr-app'
+    hx = Resolve-HxTool
 }
 
 function Invoke-Planned([string[]]$Argv) {
@@ -78,6 +92,40 @@ function Invoke-Planned([string[]]$Argv) {
     $out = & $hostTools[$Argv[0]] @rest | Out-String
     if ($LASTEXITCODE -ne 0) { throw "$(Format-Command $Argv) failed: $out" }
     return $out
+}
+
+function Get-MuseWatcherStatus {
+    $out = & $hostTools.hx 'muse' 'status' '--json' | Out-String
+    if ($LASTEXITCODE -ne 0) { throw "hx muse status --json failed: $out" }
+    $status = try { $out | ConvertFrom-Json } catch { throw 'hx muse status --json returned no JSON.' }
+    if ($status -isnot [pscustomobject] -or $status.watcher -isnot [pscustomobject]) {
+        throw 'hx muse status --json returned no watcher state.'
+    }
+    return $status
+}
+
+function Resolve-HxRuntime {
+    $pointer = Join-Path $env:USERPROFILE '.hx-runtime\current'
+    if (-not (Test-Path -LiteralPath $pointer -PathType Leaf)) {
+        throw 'No hx runtime is activated; run hx activate before launching the team.'
+    }
+    $runtime = ((Get-Content -LiteralPath $pointer -TotalCount 1) | Out-String).Trim()
+    if (-not $runtime -or -not (Test-Path -LiteralPath (Join-Path $runtime 'hx\__main__.py') -PathType Leaf)) {
+        throw "The activated hx runtime is missing at '$runtime'; run hx activate --rollback."
+    }
+    return $runtime
+}
+
+function Resolve-MusePython {
+    # The installed hx shim carries the exact Python installer chosen at activation time.
+    if (Test-Path -LiteralPath $hostTools.hx -PathType Leaf) {
+        foreach ($line in Get-Content -LiteralPath $hostTools.hx) {
+            if ($line -match '^"(?<python>.+)"\s+-I\s+-B\s+-c\s') { return $Matches.python }
+        }
+    }
+    $command = Get-Command python -ErrorAction SilentlyContinue
+    if ($command) { return $command.Source }
+    throw 'No Python executable found for the Muse watcher.'
 }
 
 # A terminal has a pane once herdr-app ls lists it under a tab; a sub-agent without one sits in
@@ -222,6 +270,24 @@ foreach ($t in @($details.Values)) {
     }
 }
 
+# The watcher is a service, not a worker: labels give it team identity for `hx say lead`,
+# while kind=service keeps it out of agent routing and quota.
+$museService = $null
+$museCandidates = @($details.Values | Where-Object {
+    $_.labels.team -eq $Team -and $_.labels.role -eq 'muse' -and $_.labels.service -eq 'muse' })
+if ($museCandidates.Count -gt 1) {
+    throw "Conflicting live Muse watchers at $(($museCandidates | ForEach-Object { $_.address }) -join ', '); correct them before retrying."
+}
+if ($museCandidates.Count -eq 1) { $museService = $museCandidates[0].address }
+$partialMuse = @($details.Values | Where-Object {
+    $_.labels.team -eq $Team -and ($_.labels.role -eq 'muse' -or $_.labels.service -eq 'muse') -and
+        $_.address -ne $museService })
+if ($partialMuse.Count -gt 0) {
+    throw "Conflicting partial Muse watcher identity at $(($partialMuse | ForEach-Object { $_.address }) -join ', '); correct it before retrying."
+}
+$museStatus = Get-MuseWatcherStatus
+$museLockHeld = $museStatus.watcher.held -eq $true
+
 $launchNames = @{}
 $takenNames = @{}
 foreach ($detail in $details.Values) {
@@ -235,6 +301,8 @@ foreach ($role in $roles.Keys) {
     $takenNames[$name] = $true
     $launchNames[$role] = $name
 }
+$museLaunchName = "$Team-muse"
+for ($n = 2; $takenNames.ContainsKey($museLaunchName); $n++) { $museLaunchName = "$Team-muse-$n" }
 
 if (-not $live.ContainsKey('devin')) {
     if ($policy.devin.enabled -ne $true) { throw 'policy.devin.enabled must be true.' }
@@ -248,6 +316,28 @@ if (-not $live.ContainsKey('devin')) {
 }
 
 Invoke-Planned @('hc', 'label', $lead, "team=$Team", "role=$leadRole") | Out-Null
+
+# Exactly one Muse watcher starts after the lead identity exists. It deliberately has no
+# --outlive-parent: hc ends this child when the lead terminal ends. A rerun reuses either
+# the labelled service terminal or the live process that already holds watch.lock.
+if ($museService) {
+    Write-Output "muse watcher already live $museService"
+} elseif ($museLockHeld) {
+    Write-Output 'muse watcher lock already held; not starting a second watcher'
+} else {
+    # Python is the terminal root process, not a shell wrapper that could orphan the watcher.
+    $musePython = Resolve-MusePython
+    $hxRuntime = Resolve-HxRuntime
+    $bootstrap = "import sys; sys.path.insert(0, sys.argv[1]); from hx.__main__ import main; raise SystemExit(main(['muse','watch']))"
+    $runArgv = @('hc', 'run', '--bg', '--parent', $lead, '--name', $museLaunchName, '--cwd', $Project,
+        '--label', "team=$Team", '--label', 'role=muse', '--label', 'service=muse', '--json', '--',
+        $musePython, '-I', '-B', '-c', $bootstrap, $hxRuntime)
+    $out = Invoke-Planned $runArgv
+    $museService = if ($DryRun) { 't-new-muse' } else { ($out | Out-String | ConvertFrom-Json).address }
+    if (-not $museService) { throw "hc run returned no address for $museLaunchName." }
+    if (-not $DryRun) { Write-Output "muse watcher $museService started with parent $lead" }
+}
+
 foreach ($role in $roles.Keys) {
     if ($live.ContainsKey($role)) {
         Write-Output "already live $($live[$role])"

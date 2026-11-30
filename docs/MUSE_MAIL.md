@@ -63,34 +63,19 @@ The poller deduplicates accepted mail by Message-ID and tracks each handled item
 
 ## Watch the mailbox
 
+The Herdr team launcher runs:
+
 ```powershell
 hx muse watch
 ```
 
-Start the watcher from a verified Herdr team terminal to deliver mail to that team's lead. The watcher polls once at startup and then starts each poll five minutes after the previous one begins. If a poll exceeds the interval, the next poll starts as soon as it finishes.
+The launcher starts exactly one watcher after the lead terminal is labelled. It runs `hx muse watch` in a service terminal owned by the lead terminal, so mail is checked only while that team is running and the watcher stops when the lead terminal ends. Rerunning the launcher reuses a live watcher instead of starting a second one.
 
-The watcher holds an operating-system lock on `watch.lock` in the Muse state directory. A second watcher exits and reports the owner's process ID when available. The operating system releases the lock when the owner exits, even after a crash. The file stays in place. `hx muse status` reports whether the lock is held.
+The watcher polls once at startup and then starts each poll five minutes after the previous one begins. If a poll exceeds the interval, the next poll starts as soon as it finishes.
+
+The watcher holds an operating-system lock on `watch.lock` in the Muse state directory. A second watcher exits and reports the owner's process ID when available. The operating system releases the lock when the owner exits, even after a crash. The file stays in place and the next watcher takes it over. `hx muse status` reports whether the lock is held.
 
 A poll failure does not stop the watcher. The failure is written to the last-poll state and the next attempt happens after the interval.
-
-## Install the Windows task
-
-Print the registration plan without registering anything:
-
-```powershell
-hx muse install-task --dry-run
-hx muse install-task --dry-run --json
-```
-
-Register the task only after reviewing the dry run:
-
-```powershell
-hx muse install-task --register
-```
-
-The planned task runs `pythonw.exe -m hx muse watch` at logon. `pythonw.exe` avoids a console window. The task stays active on battery power and has no execution time limit. The installer uses the Python and checkout paths to build the action. Registration requires `pythonw.exe` next to `python.exe`.
-
-A task started by Windows can poll and journal mail. Handoff to the lead requires a verified Herdr terminal. Mail remains pending and unread until a poll from that terminal can hand it off. To run automatic handoff from Herdr, use the watcher in a verified team terminal as the sole watcher.
 
 ## Read the status
 
@@ -100,6 +85,8 @@ hx muse status --json
 ```
 
 Status shows the config path, the two addresses, whether credentials are set, the journal path, send quota use, the last poll time and result, and whether a live watcher holds the lock. It never prints the password.
+
+Older hx versions could register a Windows logon task. hx no longer installs or removes that task. If status finds one, it prints the exact `Unregister-ScheduledTask` command; run that command yourself to remove it.
 
 ## Message envelope
 
