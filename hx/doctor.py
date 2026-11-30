@@ -572,6 +572,83 @@ def _scan_prose(policy: dict[str, Any], roots: dict[str, Path]) -> list[dict[str
     return findings
 
 
+def _first_ladder_models(policy: dict[str, Any]) -> dict[str, list[str]]:
+    ladders = policy.get("ladders")
+    found: dict[str, list[str]] = {}
+    for name, ladder in ladders.items() if isinstance(ladders, dict) else []:
+        if isinstance(ladder, list) and ladder and isinstance(ladder[0], str) and ladder[0]:
+            found.setdefault(ladder[0], []).append(str(name))
+    return found
+
+
+def _skill_eval_dirs(roots: dict[str, Path]) -> list[Path]:
+    repo = roots.get("repo") or paths.package_root()
+    dirs = [repo / "evals" / "skills"]
+    build = runtime.read_build(repo)
+    source = (build or {}).get("source_repo")
+    if source:
+        dirs.append(Path(str(source)) / "evals" / "skills")
+    unique: list[Path] = []
+    for path in dirs:
+        if path not in unique:
+            unique.append(path)
+    return unique
+
+
+def _skill_eval_models(roots: dict[str, Path]) -> tuple[set[str], int]:
+    models: set[str] = set()
+    artifacts = 0
+    for directory in _skill_eval_dirs(roots):
+        if not directory.is_dir():
+            continue
+        for path in directory.rglob("*.json"):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict) or data.get("harness") != "evals/skills/run.py":
+                continue
+            model = data.get("model")
+            if isinstance(model, str) and model:
+                artifacts += 1
+                models.add(model)
+    return models, artifacts
+
+
+def _skill_eval_model_matches(recorded: str, wanted: str) -> bool:
+    return recorded == wanted or ("/" not in wanted and recorded == f"opencode-go/{wanted}")
+
+
+def _skill_eval_command(model: str) -> str:
+    eval_model = model if "/" in model else f"opencode-go/{model}"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", model).strip("-") or "model"
+    return (
+        "python evals/skills/run.py --skill all "
+        "--before \"$HOME/.claude/skills\" --after \"$HOME/.claude/skills\" "
+        f"--model {eval_model} --out evals/skills/{safe}-skill-eval.json"
+    )
+
+
+def _skill_eval_check(policy: dict[str, Any], roots: dict[str, Path]) -> dict[str, Any]:
+    first_models = _first_ladder_models(policy)
+    recorded, artifacts = _skill_eval_models(roots)
+    missing = []
+    for model, ladders in sorted(first_models.items()):
+        if any(_skill_eval_model_matches(model_result, model) for model_result in recorded):
+            continue
+        missing.append({
+            "model": model,
+            "ladders": ladders,
+            "command": _skill_eval_command(model),
+        })
+    return {
+        "status": "warning" if missing else "ok",
+        "missing": missing,
+        "artifacts": artifacts,
+        "directories": [str(path) for path in _skill_eval_dirs(roots)],
+    }
+
+
 def _creator_names_check(roots: dict[str, Path]) -> dict[str, Any]:
     """Whether the optional local creator_names file exists and is well formed."""
     home = roots.get("home") or Path.home()
@@ -606,6 +683,7 @@ def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None =
     prose = _scan_prose(policy, roots)
     installed = _installed_files(roots)
     runtime_check = runtime.status(roots.get("repo"))
+    skill_evals = _skill_eval_check(policy, roots)
     # Runtime drift is informational: a newer main than the pinned build is
     # expected between releases and never a failed check.
     drift = any(
@@ -618,6 +696,7 @@ def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None =
     ) or any(f.get("status") == "drift" for f in prose + installed)
     return {"workers": workers, "members": members, "prose": prose,
             "installed_files": installed, "runtime": runtime_check,
+            "skill_evals": skill_evals,
             "creator_names": _creator_names_check(roots), "drift": drift}
 
 
@@ -653,6 +732,13 @@ def _summary(report: dict[str, Any]) -> str:
             lines.append(f"drift  {finding['file']}:{finding['line']} {finding['message']}")
         elif finding["status"] == "unknown":
             lines.append(f"unknown {finding['file']} (unreadable)")
+    skill_evals = report.get("skill_evals") or {}
+    for row in skill_evals.get("missing", []):
+        ladders = ", ".join(row.get("ladders") or [])
+        lines.append(
+            f"warning skill eval missing for {row['model']} "
+            f"(ladders: {ladders}); run: {row['command']}"
+        )
     names = report.get("creator_names") or {}
     if names.get("status") not in (None, "ok"):
         lines.append(

@@ -97,6 +97,49 @@ def test_ok(tmp_path: Path) -> None:
     assert report["drift"] is False
 
 
+def _eval_policy(model: str) -> dict:
+    policy = _policy()
+    policy["ladders"] = {"default": [model, "deepseek-v4.1-flash"], "strong": [model]}
+    return policy
+
+
+def _eval_roots(tmp_path: Path) -> dict:
+    roots = _roots(tmp_path)
+    repo = tmp_path / "repo"
+    (repo / "evals" / "skills").mkdir(parents=True)
+    roots["repo"] = repo
+    return roots
+
+
+def test_doctor_warns_when_a_first_ladder_model_has_no_skill_eval_result(tmp_path: Path) -> None:
+    report = doctor.doctor(_eval_policy("qwen9-test"), _eval_roots(tmp_path))
+
+    check = report["skill_evals"]
+    assert check["status"] == "warning"
+    assert [row["model"] for row in check["missing"]] == ["qwen9-test"]
+    assert "evals/skills/run.py" in check["missing"][0]["command"]
+    assert "opencode-go/qwen9-test" in check["missing"][0]["command"]
+    assert "warning skill eval missing for qwen9-test" in doctor._summary(report)
+    assert report["drift"] is False
+
+
+def test_doctor_does_not_warn_when_a_first_ladder_model_has_a_skill_eval_result(tmp_path: Path) -> None:
+    roots = _eval_roots(tmp_path)
+    result = {
+        "harness": "evals/skills/run.py",
+        "model": "opencode-go/qwen9-test",
+        "results": [],
+    }
+    (roots["repo"] / "evals" / "skills" / "qwen9-test.json").write_text(
+        json.dumps(result), encoding="utf-8"
+    )
+
+    report = doctor.doctor(_eval_policy("qwen9-test"), roots)
+
+    assert report["skill_evals"]["status"] == "ok"
+    assert report["skill_evals"]["missing"] == []
+
+
 def test_creator_names_missing_file_is_reported(tmp_path: Path) -> None:
     roots = _roots(tmp_path)
     roots["home"] = tmp_path
