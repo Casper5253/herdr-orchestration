@@ -168,3 +168,17 @@ def test_q1086_pace_rechecks_devin_cutoff_on_an_old_sample(monkeypatch, capsys):
 
     assert pace.command() == 0
     assert "devin free" not in capsys.readouterr().out
+
+
+def test_weekly_overrun_alone_does_not_hold_the_pool():
+    report = pace.build(snapshot(codex_primary=5.0, codex_secondary=95.0), POLICY, NOW)
+    codex = report["pools"]["codex"]
+    assert codex["status"] != "ahead"
+    weekly = [w for w in codex["windows"] if w["name"] == "7d"][0]
+    assert weekly["status"] == "on_pace"
+
+
+def test_policy_can_hold_on_the_weekly_window_again():
+    policy = dict(POLICY, pace=dict(POLICY.get("pace") or {}, hold_windows=["5h", "7d"]))
+    report = pace.build(snapshot(codex_primary=5.0, codex_secondary=95.0), policy, NOW)
+    assert report["pools"]["codex"]["status"] == "ahead"

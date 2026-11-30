@@ -101,6 +101,9 @@ def _minutes_seconds(value: Any, fallback: int) -> float:
     return float(fallback) * 60.0
 
 
+DEFAULT_HOLD_WINDOWS: tuple[str, ...] = ("5h",)
+
+
 def knobs(policy: dict[str, Any] | None) -> dict[str, float]:
     """The pace thresholds: under, over and reset_soon."""
     conf = (policy or {}).get("pace") or {}
@@ -259,11 +262,25 @@ def _reason(status: str, windows: list[dict[str, Any]]) -> str:
     return "usage unknown; not treated as exhausted"
 
 
+def hold_windows(policy: dict[str, Any] | None) -> tuple[str, ...]:
+    """Windows whose lead holds a pool; the creator counts only the 5h window (3 Nov)."""
+    value = ((policy or {}).get("pace") or {}).get("hold_windows", DEFAULT_HOLD_WINDOWS)
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return tuple(value)
+    return DEFAULT_HOLD_WINDOWS
+
+
 def _pool(
     name: str,
     windows: list[dict[str, Any]],
     source: Any,
+    holds: tuple[str, ...] = None,
 ) -> dict[str, Any]:
+    holds = DEFAULT_HOLD_WINDOWS if holds is None else holds
+    windows = [
+        dict(w, status="on_pace") if w["status"] == "ahead" and w["name"] not in holds else w
+        for w in windows
+    ]
     statuses = [window["status"] for window in windows]
     if "ahead" in statuses:
         status = "ahead"
@@ -372,7 +389,7 @@ def build(
     for name in ("claude", "codex", "opencode"):
         windows = _windows(snapshot, name, now, thresholds)
         source = (snapshot.get(name) or {}).get("tag")
-        pools[name] = _pool(name, windows, source)
+        pools[name] = _pool(name, windows, source, hold_windows(policy))
     pools["devin"] = _devin(snapshot, policy or {}, now)
     report = {
         "generated_at": now.isoformat(),
