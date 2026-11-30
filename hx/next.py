@@ -26,12 +26,15 @@ LADDER = (
     ("open-item", "open_items"),
     ("follow-up", "follow_ups"),
     ("idea", "ideas"),
+    ("correct-pass", "weekly_correct_pass"),
     ("audit", "audits"),
     ("housekeeping", "housekeeping"),
 )
 
 PAGE_SIZE = 50
 MAX_ITEM_PAGES = 40
+WEEKLY_CORRECT_PASS_PREFIX = "weekly-correct-pass"
+WEEKLY_CORRECT_PASS_DAYS = 7
 RESOLVE_COMMANDS = frozenset({"resolveRequest", "resolveBlocker"})
 ACCEPT_ACTIONS = frozenset({"accept", "choose", "confirm"})
 STATUS_COMMANDS = frozenset({"setStatus"})
@@ -579,7 +582,7 @@ def _rotate(
 
 
 class Sources:
-    """The six-rung ladder, with every outside reader injected for tests."""
+    """The seven-rung ladder, with every outside reader injected for tests."""
 
     def __init__(
         self,
@@ -928,6 +931,42 @@ class Sources:
                 "open idea with no linked item; research it and return a verdict",
             )
             for idea in open_ideas
+        ]
+
+    def weekly_correct_pass(self) -> list[Unit]:
+        if self.ledger is None:
+            tasks = []
+        else:
+            tasks = [
+                task
+                for task in self.ledger.list_tasks()
+                if str(task.get("id") or "").startswith(WEEKLY_CORRECT_PASS_PREFIX)
+            ]
+        if any(task.get("status") in ledger_mod.Ledger.OPEN_STATUSES for task in tasks):
+            return []
+        latest: dt.datetime | None = None
+        for task in tasks:
+            if task.get("status") != "done":
+                continue
+            stamp = None
+            for key in ("updated", "created"):
+                stamp = _instant(task.get(key))
+                if stamp is not None:
+                    break
+            if stamp is not None and (latest is None or stamp > latest):
+                latest = stamp
+        if latest is not None and self.now - latest <= dt.timedelta(days=WEEKLY_CORRECT_PASS_DAYS):
+            return []
+        return [
+            _unit(
+                "correct-pass",
+                WEEKLY_CORRECT_PASS_PREFIX,
+                "weekly correct pass",
+                "heavy",
+                "codex",
+                "last completed weekly correct pass is more than 7 days old or missing; "
+                "record the pass as an hx task whose id starts weekly-correct-pass",
+            )
         ]
 
     def audits(self) -> list[Unit]:
