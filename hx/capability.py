@@ -594,8 +594,11 @@ def _eval_candidate(
             }
         )
     tokens = _tokens(candidate)
+    # A denied tool counts only in command position. A prose run phrase such
+    # as "run one browser spec" names the noun, not a browser-tool call.
+    command = tokens[0] if tokens else ""
     for tool in profile.get("denied_tools") or []:
-        if tool in tokens:
+        if command == tool:
             findings.append(
                 {
                     "kind": "denied-tool",

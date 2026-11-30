@@ -295,6 +295,28 @@ def test_run_phrase_verbs_catch_denied_command(line: str, tmp_path: Path) -> Non
     assert "Exec(git checkout)" in rules
 
 
+REFUSED_BROWSER_LINES = (
+    "No git writes. Never delete files; scratch in `.artifacts/q1285/`. Never use port 4180 or the real Jotarium save. Browsers headless with an absolute `--user-data-dir` under `.artifacts/q1285/`. Never print tokens. Another Devin session may run one browser spec at a time on this machine; do not run more than one yourself.",
+    "No git writes. Never delete files; scratch in `.artifacts/q1285/`. Never use port 4180 or the real Jotarium save. Playwright runs headless with an absolute `--user-data-dir` under `.artifacts/q1285/`. Never print tokens. Another Devin session may run one browser spec at a time on this machine; do not run more than one yourself.",
+)
+
+
+@pytest.mark.parametrize("line", REFUSED_BROWSER_LINES)
+def test_browser_prose_is_not_a_denied_tool(line: str, tmp_path: Path) -> None:
+    """Q-1289: 'run one browser spec' is prose, not a browser-tool call."""
+    assert capability.prompt_findings("devin", line, tmp_path) == []
+
+
+def test_run_browser_instruction_is_still_a_denied_tool(tmp_path: Path) -> None:
+    findings = capability.prompt_findings("devin", "Then run browser to open the page.", tmp_path)
+    assert any(f["kind"] == "denied-tool" and f["command"] == "browser" for f in findings)
+
+
+def test_backticked_denied_command_is_still_refused(tmp_path: Path) -> None:
+    findings = capability.prompt_findings("devin", "Run `herdr agent list` now.", tmp_path)
+    assert any(f["kind"] == "denied-command" and f["rule"] == "Exec(herdr)" for f in findings)
+
+
 def test_documented_denial_cases_still_caught(tmp_path: Path) -> None:
     """The q196 clone line and a checkout instruction are real instructions."""
     q196 = "Vendor Triage for review: `git clone --depth 1 https://github.com/sgomez/herdr-triage herdr-app/vendor/herdr-triage`."
