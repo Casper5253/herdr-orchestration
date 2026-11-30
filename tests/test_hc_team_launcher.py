@@ -24,7 +24,7 @@ POLICY = {
     },
 }
 RUNNER = r"""
-param($Project, $HomePath, $PolicyPath, $Launcher, $Recording, $HcLsFile, $AppLsFile, $CounterFile, $FaultFile, $ModelsFile, [switch]$InHc, [switch]$Dry, $Team = 'dev', $Lead = '')
+param($Project, $HomePath, $PolicyPath, $Launcher, $Recording, $HcLsFile, $AppLsFile, $CounterFile, $FaultFile, $ModelsFile, $HxStatusFile, [switch]$InHc, [switch]$Dry, $Team = 'dev', $Lead = '')
 $env:USERPROFILE = $HomePath
 $env:HX_POLICY_PATH = $PolicyPath
 $global:LASTEXITCODE = 0
@@ -45,7 +45,8 @@ function hc {
         return
     }
     if ($args.Count -ge 1 -and $args[0] -eq 'run') {
-        $requestedName = $args[4]
+        $nameIndex = [array]::IndexOf($args, '--name')
+        $requestedName = $args[$nameIndex + 1]
         $roster = Get-Content -Raw $HcLsFile | ConvertFrom-Json
         if (@($roster.terminals | Where-Object { $_.state -eq 'live' -and $_.name -eq $requestedName }).Count) {
             throw "live name already in use: $requestedName"
@@ -78,6 +79,13 @@ function herdr-app {
         $app | ConvertTo-Json -Depth 20 | Set-Content $AppLsFile
     }
     '{"pane":"px","terminal":"t42"}'
+}
+function hx {
+    if ($args.Count -ge 3 -and $args[0] -eq 'muse' -and $args[1] -eq 'status' -and $args[2] -eq '--json') {
+        Get-Content -Raw $HxStatusFile
+        return
+    }
+    throw "unexpected hx invocation: $($args -join ' ')"
 }
 function devin {
     if (Test-Path $FaultFile) {
@@ -135,6 +143,10 @@ class Stage:
         (project / ".git").mkdir(parents=True)
         self.home = tmp_path / "home"
         self.home.mkdir()
+        runtime = self.home / ".hx-runtime" / "runtime-one"
+        (runtime / "hx").mkdir(parents=True)
+        (runtime / "hx" / "__main__.py").write_text("", encoding="utf-8")
+        (self.home / ".hx-runtime" / "current").write_text(str(runtime) + "\n", encoding="utf-8")
         team_dir = tmp_path / "team"
         team_dir.mkdir()
         launcher = team_dir / "Start-HerdrAppTeam.ps1"
@@ -158,12 +170,17 @@ class Stage:
         self.models = tmp_path / "models.json"
         self.models.write_text(json.dumps({"families": [{"variants": [
             {"model_uid": "swe-2-1-xhigh", "cost_tier": "Free"}]}]}))
+        self.hx_status = tmp_path / "hx-status.json"
+        self.set_watcher_lock(True)
         self._args = [
             _powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(runner),
             str(project), str(self.home), str(policy), str(launcher), str(self._recording),
             str(self._hc_ls), str(app_ls), str(tmp_path / "counter.txt"),
-            str(self.fault), str(self.models),
+            str(self.fault), str(self.models), str(self.hx_status),
         ]
+
+    def set_watcher_lock(self, held):
+        self.hx_status.write_text(json.dumps({"watcher": {"held": held}, "legacy_tasks": []}), encoding="utf-8")
 
     def run(self, hc_roster, in_hc=True, dry=True, team="dev", lead=None):
         for t in (hc_roster.get("terminals") or []) if isinstance(hc_roster, dict) else []:
@@ -227,6 +244,43 @@ def test_dry_run_no_team_starts_all_three(stage):
     assert [line.rsplit(" ", 1)[-1] for line in keeps] == ["right", "down", "tab"]
     assert "hc label t1 team=dev role=lead" in lines
     assert calls == [["ls", "--json"], ["ls"], ["get", "t1", "--json"]]
+
+
+def test_launcher_starts_one_muse_watcher_as_a_lead_child(stage):
+    stage.set_watcher_lock(False)
+    proc, calls = stage.run(_hc_ls(), dry=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    watchers = [c for c in calls if c[0] == "run" and "service=muse" in c]
+    assert len(watchers) == 1
+    watcher = watchers[0]
+    assert watcher[watcher.index("--parent") + 1] == "t1"
+    assert "--outlive-parent" not in watcher
+    assert "team=dev" in watcher and "role=muse" in watcher and "service=muse" in watcher
+    command = watcher[watcher.index("-c") + 1]
+    assert "main(['muse','watch'])" in command
+    assert watcher[-1].endswith("runtime-one")
+    label = next(c for c in calls if c[0] == "label")
+    assert calls.index(label) < calls.index(watcher)
+
+
+def test_a_held_muse_lock_reuses_the_live_watcher(stage):
+    stage.set_watcher_lock(True)
+    proc, calls = stage.run(_hc_ls(), dry=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not [c for c in calls if c[0] == "run" and "service=muse" in c]
+    assert "not starting a second watcher" in proc.stdout
+
+
+def test_a_labelled_muse_service_is_reused_even_before_it_takes_the_lock(stage):
+    roster = _hc_ls()
+    service = _unnamed("t30", "muse", "", str(stage.project))
+    service["labels"]["service"] = "muse"
+    roster["terminals"].append(service)
+    stage.set_watcher_lock(False)
+    proc, calls = stage.run(roster, dry=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not [c for c in calls if c[0] == "run" and "service=muse" in c]
+    assert "muse watcher already live t30" in proc.stdout
 
 
 def test_a_second_lead_is_refused(stage):

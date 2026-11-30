@@ -613,7 +613,7 @@ def live_members() -> list[host.Member]:
     members = host.all_members()
     if members is None:
         raise RuntimeError("hx is not running on a team host")
-    return members
+    return [member for member in members if member["kind"] != "service"]
 
 
 # A team agent is <team>-<role>, for example dev-claude or my-team-luna. Roles and models are not listed

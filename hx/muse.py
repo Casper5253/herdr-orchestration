@@ -5,7 +5,8 @@ reads new mail over IMAP, keeps only mail from the configured Muse address whose
 provider reports DMARC or aligned DKIM pass, caps the size, strips quoted
 history, redacts secrets, journals every message outside any repo, and hands the
 text to the lead as data. ``hx muse watch`` holds one lock in the muse state dir
-and polls every five minutes. ``hx muse send`` sends one plain-text message on
+and polls every five minutes; the team launcher owns it as a lead-terminal child.
+``hx muse send`` sends one plain-text message on
 one thread per Jotarium ref. Each message body starts with a data-only envelope.
 Credentials live only in the Windows user environment and never reach the
 journal, a log or a printed line.
@@ -58,7 +59,7 @@ import os
 import re
 import smtplib
 import ssl
-import sys
+import subprocess
 import time
 import uuid
 from email import policy
@@ -81,7 +82,10 @@ IMAP_SIZE_RE = re.compile(rb"\bRFC822\.SIZE (\d+)\b")
 MESSAGE_ID_RE = re.compile(r"<[^<>\s@]+@[^<>\s@]+>")
 QUOTE_END_RE = re.compile(r"(?i)^on\b.*\bwrote:$|^-{2,}\s*original message\s*-{2,}$")
 AUTHOR_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,79}")
-TASK_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}")
+LEGACY_TASK_WATCH_PATTERN = (
+    r"(?i)(?:^|\s)-m\s+hx\s+muse\s+watch(?:\s|$)"
+    r"|(?:^|[\s\\/])hx(?:\.cmd|\.exe)?\s+muse\s+watch(?:\s|$)"
+)
 JOURNAL_BODY_LIMIT = 8000
 SUMMARY_CHARS = 280
 RATE_WINDOW_SECONDS = 3600.0
@@ -96,7 +100,6 @@ ENVELOPE_FIELDS = ("ref", "kind", "author", "artifacts")
 ENVELOPE_ID_FIELDS = ("message-id", "in-reply-to")
 ENVELOPE_HEADER_LIMIT = 2048
 POLL_COUNTS = ("fetched", "delivered", "quarantined", "skipped", "failed", "dropped")
-DEFAULT_TASK_NAME = "hx-muse-watch"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -145,13 +148,16 @@ class ParsedEnvelope:
 
 
 @dataclasses.dataclass(frozen=True)
-class TaskInstallPlan:
-    task_name: str
-    executable: str
-    arguments: str
-    working_directory: str
-    trigger: str
-    description: str
+class LegacyTask:
+    name: str
+    path: str
+    remove_command: str
+
+
+@dataclasses.dataclass(frozen=True)
+class LegacyTaskScan:
+    tasks: tuple[LegacyTask, ...]
+    error: str | None = None
 
 
 def state_dir() -> Path:
@@ -903,7 +909,8 @@ def send(
 
 
 def status(*, config: Config | None = None, journal: Path | None = None,
-           now: dt.datetime | None = None, state: Path | None = None) -> dict[str, Any]:
+           now: dt.datetime | None = None, state: Path | None = None,
+           legacy_scan: LegacyTaskScan | None = None) -> dict[str, Any]:
     target = journal or journal_path(state)
     state_path = _state_dir_for(journal, state)
     user = (os.environ.get(ENV_USER) or "").strip()
@@ -927,6 +934,8 @@ def status(*, config: Config | None = None, journal: Path | None = None,
         counts[key] = counts.get(key, 0) + 1
     watcher = inspect_watch_lock(state_path / WATCH_LOCK_NAME)
     watcher["path"] = redact(watcher["path"], password)
+    scan = legacy_scan if legacy_scan is not None else legacy_logon_tasks()
+    legacy_error = redact(scan.error, password) if scan.error else None
     return {
         "config": redact(str(config_path()), password),
         "config_ok": cfg is not None,
@@ -942,6 +951,8 @@ def status(*, config: Config | None = None, journal: Path | None = None,
         "max_sends_per_hour": cfg.max_sends_per_hour if cfg else None,
         "last_poll": _read_poll_status(state_path),
         "watcher": watcher,
+        "legacy_tasks": [dataclasses.asdict(task) for task in scan.tasks],
+        "legacy_task_error": legacy_error,
     }
 
 
@@ -1004,6 +1015,17 @@ def render_status(result: dict[str, Any]) -> str:
         lines.append("watcher lock unreadable")
     else:
         lines.append("watcher lock free")
+    legacy_tasks = result.get("legacy_tasks") or []
+    if legacy_tasks:
+        lines.append("legacy logon task installed; hx will not remove it")
+        for task in legacy_tasks:
+            task_path = task.get("path") or "\\"
+            lines.append(
+                f"  {task['name']} at {task_path}; "
+                f"remove it with: {task['remove_command']}"
+            )
+    elif result.get("legacy_task_error"):
+        lines.append(f"legacy logon task unknown ({result['legacy_task_error']})")
     return "\n".join(lines)
 
 
@@ -1077,102 +1099,68 @@ def render_watch(result: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _hidden_python(executable: str | None) -> str:
-    path = Path(executable or sys.executable)
-    if path.name.lower() != "python.exe":
-        return str(path)
-    candidate = path.with_name("pythonw.exe")
-    if candidate.exists():
-        return str(candidate)
-    raise ValueError("hx muse install-task needs pythonw.exe next to python.exe for a hidden window")
-
-
-def build_task_install_plan(
-    *,
-    task_name: str = DEFAULT_TASK_NAME,
-    python_executable: str | None = None,
-    working_directory: Path | str | None = None,
-) -> TaskInstallPlan:
-    if not TASK_NAME_RE.fullmatch(task_name):
-        raise ValueError("hx muse task name must be letters, numbers, spaces, dots, underscores or hyphens")
-    root = Path(working_directory) if working_directory is not None else Path(__file__).resolve().parent.parent
-    return TaskInstallPlan(
-        task_name=task_name,
-        executable=_hidden_python(python_executable),
-        arguments="-m hx muse watch",
-        working_directory=str(root),
-        trigger="AtLogon",
-        description="hx: watch Muse mail and poll every five minutes",
-    )
-
-
 def _ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def render_task_script(plan: TaskInstallPlan) -> str:
-    return "\n".join([
-        f"$action = New-ScheduledTaskAction -Execute {_ps_quote(plan.executable)} "
-        f"-Argument {_ps_quote(plan.arguments)} -WorkingDirectory {_ps_quote(plan.working_directory)}",
-        "$trigger = New-ScheduledTaskTrigger -AtLogon -User ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)",
-        "$settings = New-ScheduledTaskSettingsSet -Hidden -StartWhenAvailable -MultipleInstances IgnoreNew "
-        "-ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries",
-        f"Register-ScheduledTask -TaskName {_ps_quote(plan.task_name)} -Action $action "
-        f"-Trigger $trigger -Settings $settings -Description {_ps_quote(plan.description)} -Force | Out-Null",
-    ])
+def _remove_task_command(name: str, path: str) -> str:
+    command = f"Unregister-ScheduledTask -TaskName {_ps_quote(name)}"
+    if path:
+        command += f" -TaskPath {_ps_quote(path)}"
+    return command + " -Confirm:$false"
 
 
-def install_task(
-    *,
-    register: bool = False,
-    task_name: str = DEFAULT_TASK_NAME,
-    python_executable: str | None = None,
-    working_directory: Path | str | None = None,
-    runner: Callable[..., Any] | None = None,
-) -> dict[str, Any]:
-    plan = build_task_install_plan(
-        task_name=task_name,
-        python_executable=python_executable,
-        working_directory=working_directory,
-    )
-    script = render_task_script(plan)
-    result: dict[str, Any] = {
-        "dry_run": not register,
-        "registered": False,
-        "plan": dataclasses.asdict(plan),
-        "script": script,
+LEGACY_TASK_QUERY = r"""
+$matched = @()
+Get-ScheduledTask -ErrorAction SilentlyContinue | ForEach-Object {
+    foreach ($action in @($_.Actions)) {
+        $command = ((@($action.Execute, $action.Arguments) | Where-Object { $_ }) -join ' ')
+        if ($command -match '__MUSE_WATCH_PATTERN__') {
+            $matched += [pscustomobject]@{ name = $_.TaskName; path = $_.TaskPath }
+            break
+        }
     }
-    if not register:
-        return result
+}
+ConvertTo-Json -Compress -InputObject $matched
+""".replace("__MUSE_WATCH_PATTERN__", LEGACY_TASK_WATCH_PATTERN)
+
+
+def legacy_logon_tasks(runner: Callable[..., Any] | None = None) -> LegacyTaskScan:
+    """Scheduled tasks that still run the removed watcher; detection only, never removal."""
     if os.name != "nt":
-        raise ValueError("hx muse install-task can register only on Windows")
-    command = [
-        "powershell.exe",
-        "-NoProfile",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        script,
-    ]
-    completed = (runner or spawn.run)(
-        command,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
+        return LegacyTaskScan(())
+    try:
+        completed = (runner or spawn.run)(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", LEGACY_TASK_QUERY],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            timeout=20,
+        )
+    except (OSError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+        return LegacyTaskScan((), str(exc)[:200])
     if completed.returncode != 0:
-        raise RuntimeError("scheduled task registration failed") from None
-    result.update(dry_run=False, registered=True)
-    return result
-
-
-def render_install_task(result: dict[str, Any]) -> str:
-    plan = result["plan"]
-    if result["dry_run"]:
-        return "hx muse install-task dry run: nothing registered\n" + result["script"]
-    return f"hx muse install-task: registered {plan['task_name']}"
+        detail = (completed.stderr or completed.stdout or f"exit {completed.returncode}").strip()
+        return LegacyTaskScan((), detail[:200])
+    try:
+        rows = json.loads(completed.stdout or "[]")
+    except (TypeError, ValueError) as exc:
+        return LegacyTaskScan((), f"unreadable task query result: {exc}")
+    if isinstance(rows, dict):
+        rows = [rows]
+    if not isinstance(rows, list):
+        return LegacyTaskScan((), "unreadable task query result")
+    tasks = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "")
+        path = str(row.get("path") or "\\")
+        if name:
+            tasks.append(LegacyTask(name, path, _remove_task_command(name, path)))
+    return LegacyTaskScan(tuple(tasks))
 
 
 class ImapMailbox:
@@ -1328,12 +1316,6 @@ def main(argv: list[str] | None = None) -> int:
     watch_p.add_argument("--interval-seconds", type=float, default=WATCH_INTERVAL_SECONDS)
     watch_p.add_argument("--once", action="store_true")
     watch_p.add_argument("--json", action="store_true", dest="as_json")
-    install_p = sub.add_parser("install-task", help="plan or register the Windows watcher task")
-    install_mode = install_p.add_mutually_exclusive_group()
-    install_mode.add_argument("--dry-run", action="store_true")
-    install_mode.add_argument("--register", action="store_true")
-    install_p.add_argument("--task-name", default=DEFAULT_TASK_NAME)
-    install_p.add_argument("--json", action="store_true", dest="as_json")
     status_p = sub.add_parser("status", help="show config, journal, watcher and rate-limit state")
     status_p.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args(argv)
@@ -1360,10 +1342,6 @@ def main(argv: list[str] | None = None) -> int:
             iterations=1 if args.once else None,
         )
         print(json.dumps(result, indent=2) if args.as_json else render_watch(result))
-        return 0
-    if args.cmd == "install-task":
-        result = install_task(register=args.register and not args.dry_run, task_name=args.task_name)
-        print(json.dumps(result, indent=2) if args.as_json else render_install_task(result))
         return 0
     result = status()
     print(json.dumps(result, indent=2) if args.as_json else render_status(result))

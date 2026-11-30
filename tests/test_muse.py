@@ -78,6 +78,11 @@ def _muse_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("HX_MUSE_MAIL_USER", raising=False)
     monkeypatch.delenv("HX_MUSE_MAIL_APP_PASSWORD", raising=False)
 
+    def no_legacy_tasks(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 0, "[]", "")
+
+    monkeypatch.setattr(muse.spawn, "run", no_legacy_tasks)
+
 
 @pytest.fixture
 def journal(tmp_path: Path) -> Path:
@@ -749,47 +754,40 @@ def test_status_shows_last_poll_result_and_watch_lock(journal: Path, tmp_path: P
     assert "watcher lock free" in muse.render_status(muse.status(config=_cfg(), journal=journal, state=state))
 
 
-def test_install_task_dry_run_describes_hidden_logon_task_without_password(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    secret = "install-dry-run-secret"
-    monkeypatch.setenv(muse.ENV_PASSWORD, secret)
-    pythonw = tmp_path / "pythonw.exe"
-    registrations = []
-    result = muse.install_task(
-        register=False,
-        python_executable=str(pythonw),
-        working_directory=tmp_path,
-        runner=lambda *args, **kwargs: registrations.append((args, kwargs)),
+def test_status_names_the_removal_command_for_a_legacy_logon_task(journal: Path) -> None:
+    class Completed:
+        returncode = 0
+        stdout = json.dumps([{"name": "hx-muse-watch", "path": "\\"}])
+        stderr = ""
+
+    calls = []
+
+    def runner(argv, **_kwargs):
+        calls.append(argv)
+        return Completed()
+
+    scan = muse.legacy_logon_tasks(runner=runner)
+    assert scan.error is None
+    assert len(scan.tasks) == 1
+    assert "Get-ScheduledTask" in calls[0][-1]
+    assert "Unregister-ScheduledTask" not in calls[0][-1]
+    assert scan.tasks[0].remove_command == (
+        "Unregister-ScheduledTask -TaskName 'hx-muse-watch' -TaskPath '\\' -Confirm:$false"
     )
-    assert registrations == []
-    text = muse.render_install_task(result)
-    combined = json.dumps(result) + text
-    assert result["dry_run"] is True
-    assert result["plan"]["trigger"] == "AtLogon"
-    assert "New-ScheduledTaskTrigger -AtLogon" in result["script"]
-    assert "New-ScheduledTaskSettingsSet -Hidden" in result["script"]
-    assert "MultipleInstances IgnoreNew" in result["script"]
-    assert str(pythonw) in result["script"]
-    assert "-m hx muse watch" in result["script"]
-    assert "Register-ScheduledTask" in result["script"]
-    assert secret not in combined
-    assert muse.ENV_PASSWORD not in combined
+
+    current = muse.status(config=_cfg(), journal=journal, legacy_scan=scan)
+    assert current["legacy_tasks"][0]["name"] == "hx-muse-watch"
+    text = muse.render_status(current)
+    assert "legacy logon task installed" in text
+    assert "hx will not remove it" in text
+    assert scan.tasks[0].remove_command in text
 
 
-def test_cli_install_task_dry_run_never_prints_the_password(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
-) -> None:
-    secret = "cli-install-dry-run-secret"
-    monkeypatch.setenv(muse.ENV_PASSWORD, secret)
-    assert cli.main(["muse", "install-task", "--dry-run", "--json"]) == 0
-    output = capsys.readouterr().out
-    result = json.loads(output)
-    assert result["dry_run"] is True
-    assert result["registered"] is False
-    assert "New-ScheduledTaskTrigger -AtLogon" in result["script"]
-    assert secret not in output
-    assert muse.ENV_PASSWORD not in output
+def test_install_task_is_no_longer_a_muse_command(capsys: pytest.CaptureFixture) -> None:
+    assert cli.main(["muse", "install-task", "--dry-run"]) == 2
+    captured = capsys.readouterr()
+    assert "invalid choice" in captured.err
+    assert captured.out == ""
 
 
 @pytest.mark.parametrize("kind", ["question", "answer", "status", "artifact", "decision-needed"])
@@ -946,10 +944,14 @@ def test_status_does_not_surface_raw_poll_state(journal: Path) -> None:
     assert "2026-11-27" in output and "failed" in output
 
 
-def test_task_plan_runs_past_scheduler_default_time_limit(tmp_path: Path) -> None:
-    result = muse.install_task(python_executable=str(tmp_path / "pythonw.exe"))
-    assert "-ExecutionTimeLimit ([TimeSpan]::Zero)" in result["script"]
-    assert "-DontStopIfGoingOnBatteries" in result["script"]
+def test_status_surfaces_a_legacy_scan_failure_without_hiding_watcher_state(journal: Path) -> None:
+    scan = muse.LegacyTaskScan((), "scheduler query failed")
+    current = muse.status(config=_cfg(), journal=journal, legacy_scan=scan)
+    assert current["legacy_tasks"] == []
+    assert current["legacy_task_error"] == "scheduler query failed"
+    text = muse.render_status(current)
+    assert "legacy logon task unknown" in text
+    assert "watcher lock" in text
 
 
 def test_watch_lock_recovers_after_interrupted_initialization(tmp_path, monkeypatch) -> None:

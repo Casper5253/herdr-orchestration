@@ -21,7 +21,7 @@ from hx import spawn
 
 TEAM_AGENT = re.compile(r"([a-z0-9][a-z0-9-]*-)[a-z0-9]+")
 
-KINDS = frozenset({"claude", "codex", "opencode", "devin"})
+KINDS = frozenset({"claude", "codex", "opencode", "devin", "service"})
 STATUSES = frozenset({"idle", "working", "done", "blocked", "error"})
 SETTLED = frozenset({"idle", "done"})
 ERROR_TYPES = frozenset({"timeout", "agent_prompt_stalled", "agent_blocked", "error"})
@@ -916,6 +916,8 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None) -> 
     status_raw = status_raw if isinstance(status_raw, dict) else {}
     app = str(status_raw.get("app") or "")
     kind = HC_APP_KINDS.get(app) or _foreground_kind(raw.get("foreground"))
+    if _label(labels.get("service")):
+        kind = "service"
     state = str(status_raw.get("state") or "")
     session, session_reason = _hc_binding(raw, parents)
     return Member(
@@ -1085,7 +1087,7 @@ class HcHost:
         if not team:
             return members
         for agent in self.all_members():
-            if agent["team"] != team:
+            if agent["team"] != team or agent["kind"] == "service":
                 continue
             name = agent["name"]
             if name in members:
