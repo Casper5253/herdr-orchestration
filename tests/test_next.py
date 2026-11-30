@@ -627,13 +627,52 @@ def test_housekeeping_never_empty_for_both_weights(tmp_path: Path) -> None:
     assert all(unit["source"] == "housekeeping" for unit in units)
 
 
-def _fallback_sources(tmp_path: Path, moment: dt.datetime) -> next_mod.Sources:
+def _weekly_pass(
+    days_old: int,
+    *,
+    status: str = "done",
+    at: dt.datetime = NOW,
+) -> dict[str, Any]:
+    stamp = (at - dt.timedelta(days=days_old)).isoformat()
+    return {
+        "id": f"weekly-correct-pass-{stamp[:10]}",
+        "title": "weekly correct pass",
+        "status": status,
+        "created": stamp,
+        "updated": stamp,
+    }
+
+
+def test_weekly_correct_pass_rung_shows_when_the_last_pass_is_8_days_old(tmp_path: Path) -> None:
+    sources = _fallback_sources(tmp_path, NOW, tasks=[_weekly_pass(8)])
+
+    unit = sources.next_unit(weight="heavy")
+
+    assert unit["source"] == "correct-pass"
+    assert unit["ref"] == "weekly-correct-pass"
+    assert unit["title"] == "weekly correct pass"
+
+
+def test_weekly_correct_pass_rung_hides_when_the_last_pass_is_2_days_old(tmp_path: Path) -> None:
+    sources = _fallback_sources(tmp_path, NOW, tasks=[_weekly_pass(2)])
+
+    assert sources.weekly_correct_pass() == []
+    unit = sources.next_unit(weight="heavy")
+    assert unit["source"] in {"audit", "housekeeping"}
+
+
+def _fallback_sources(
+    tmp_path: Path,
+    moment: dt.datetime,
+    *,
+    tasks: list[dict[str, Any]] | None = None,
+) -> next_mod.Sources:
     def failing(_name: str, _payload: dict[str, Any]) -> dict[str, Any]:
         raise jotarium.JotariumError("Jotarium is not reachable")
 
     return next_mod.Sources(
         failing,
-        FakeLedger(tmp_path, []),
+        FakeLedger(tmp_path, [_weekly_pass(1, at=moment)] if tasks is None else tasks),
         policy=POLICY,
         now=moment,
         free_gb=32.0,
@@ -672,7 +711,7 @@ def test_unreachable_jotarium_falls_through_to_an_audit(tmp_path: Path) -> None:
 
     sources = next_mod.Sources(
         failing,
-        FakeLedger(tmp_path, []),
+        FakeLedger(tmp_path, [_weekly_pass(1)]),
         policy=POLICY,
         now=NOW,
         free_gb=32.0,

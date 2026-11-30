@@ -256,7 +256,7 @@ def test_current_and_legacy_outboxes_share_the_retry_order(monkeypatch, sent, tm
 def _brief(tmp_path, name: str, line: str) -> Path:
     path = tmp_path / ".hx" / "briefs" / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(line + "\n", encoding="utf-8")
+    path.write_text(line + "\nOutside check: the focused tests pass.\n", encoding="utf-8")
     return path
 
 

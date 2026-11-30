@@ -1,6 +1,7 @@
 """Brief-file ownership rules for hx say."""
 from __future__ import annotations
 
+import datetime as dt
 import re
 from pathlib import Path
 
@@ -11,7 +12,9 @@ _BRIEF_MARKER = re.compile(
 )
 _DELIMITERS = frozenset(" \t\r\n`'\"<>()[]{}")
 _JOTARIUM_LINE = re.compile(r"(?im)Jotarium\s*:\s*(?P<line>[^\r\n]+)")
+_OUTSIDE_CHECK_LINE = re.compile(r"(?im)^\s*Outside\s+check\s*:\s*\S")
 _REF = re.compile(r"\b([PFQ]-\d+)\b", re.IGNORECASE)
+OUTSIDE_CHECK_CUTOVER = dt.datetime(2026, 11, 30, 5, 30, tzinfo=dt.timezone.utc).timestamp()
 
 
 class BriefError(ValueError):
@@ -59,17 +62,34 @@ def pointer_paths(message: str, directory: Path | None = None) -> list[Path]:
     return found
 
 
-def refs_for(path: Path) -> list[str]:
-    """Jotarium refs named by Jotarium lines in one brief."""
+def _brief_text(path: Path) -> str:
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        return path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         raise BriefError(f"cannot read brief {path}: {exc}") from exc
+
+
+def refs_for(path: Path) -> list[str]:
+    """Jotarium refs named by Jotarium lines in one brief."""
+    text = _brief_text(path)
     match = _JOTARIUM_LINE.search(text)
     if match is None:
         return []
     line = re.split(r"\.(?:\s|$)", match.group("line").strip(), maxsplit=1)[0]
     return [ref.upper() for ref in _REF.findall(line)]
+
+
+def has_outside_check(path: Path) -> bool:
+    """Whether one brief names evidence outside the agents."""
+    return _OUTSIDE_CHECK_LINE.search(_brief_text(path)) is not None
+
+
+def outside_check_required(path: Path) -> bool:
+    """Whether the brief is new enough for the Outside check rule."""
+    try:
+        return path.stat().st_mtime > OUTSIDE_CHECK_CUTOVER
+    except OSError as exc:
+        raise BriefError(f"cannot stat brief {path}: {exc}") from exc
 
 
 def _other_refs(directory: Path, current: Path) -> dict[str, list[str]]:
@@ -94,10 +114,15 @@ def _child_step(name: str, ref: str | None) -> str:
 
 
 def validate_message(message: str, directory: Path | None = None) -> None:
-    """Refuse a brief pointer without a unique, unused Jotarium item."""
+    """Refuse a brief pointer that cannot prove ownership or outside verification."""
     pointers = pointer_paths(message, directory)
     errors: list[str] = []
     for path in pointers:
+        if outside_check_required(path) and not has_outside_check(path):
+            errors.append(
+                f"Brief {path} names no Outside check. "
+                "To fix it, add `Outside check: <what outside the agents proves it>` to the Goal."
+            )
         refs = refs_for(path)
         if not refs:
             errors.append(
