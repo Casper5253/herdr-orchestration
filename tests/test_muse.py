@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -102,13 +103,71 @@ def test_poll_delivers_allowed_authenticated_mail(journal: Path) -> None:
     result, sent, _ = _poll(journal, [_mail()])
     assert result["delivered"] == 1
     assert result["quarantined"] == 0
-    assert sent and sent[0].startswith("[muse] Q-1154 [Q-1154] check the plan:")
+    assert sent and sent[0].startswith("[muse] Q-1154 (status) [Q-1154] check the plan:")
     assert str(journal) in sent[0] and "entry" in sent[0]
     records = muse.read_journal(journal)
     assert [r["status"] for r in records] == ["pending", "delivered"]
     assert records[0]["thread"] == "Q-1154"
     assert records[0]["recipient"] == "agents@example.com"
     assert records[0]["sender"] == "Muse <muse@muse.ai>"
+
+
+@pytest.mark.parametrize("header", ["In-Reply-To", "References"])
+def test_plain_reply_resolves_thread_from_mail_headers(journal, monkeypatch, header):
+    root = muse.send("[Q-1238] question", "Any updates?", config=_cfg(), credentials_=CREDS,
+                     sender=FakeSender(), journal=journal, kind="question")
+    ancestry = root["message_id"]
+    if header == "References":
+        ancestry = f"<unknown@example.com>\r\n {ancestry}"
+    wire = (
+        f"Authentication-Results: mx.google.com; dmarc=pass\r\n"
+        f"From: {MUSE_ADDR}\r\n"
+        f"Message-ID: <plain@muse.ai>\r\n"
+        f"Subject: Re: question\r\n"
+        f"{header}: {ancestry}\r\n\r\n"
+        "The update is ready.\r\n"
+    ).encode()
+
+    outcome, delivered = _imap_poll(journal, monkeypatch, FakeImap(wire))
+
+    assert outcome["delivered"] == 1
+    assert delivered[0].startswith("[muse] Q-1238 (answer) Re: question: The update is ready.")
+    record = muse.read_journal(journal)[-1]
+    assert record["thread"] == "Q-1238"
+    assert record["message_kind"] == "answer"
+    assert record["envelope"] is None
+
+
+def test_plain_reply_can_reference_inbound_mail_in_the_same_poll(journal):
+    root = _mail()
+    reply = _mail(message_id="<reply@muse.ai>", subject="Follow-up", in_reply_to=root.message_id)
+    outcome, delivered, _ = _poll(journal, [root, reply])
+
+    assert outcome["delivered"] == 2
+    assert delivered[1].startswith("[muse] Q-1154 (answer) Follow-up:")
+    assert muse.read_journal(journal)[-1]["message_kind"] == "answer"
+
+
+@pytest.mark.parametrize("subject, direct, references", [
+    ("No item", "<missing@muse.ai>", ""),
+    ("Two headers", "<first@muse.ai>", "<second@muse.ai>"),
+    ("[Q-9999] Conflicting subject", "<first@muse.ai>", ""),
+    ("[Q-1154] and [Q-9999]", "", ""),
+])
+def test_unknown_or_ambiguous_thread_is_forwarded_without_ref(journal, subject, direct, references):
+    _poll(journal, [
+        _mail(message_id="<first@muse.ai>"),
+        _mail(message_id="<second@muse.ai>", subject="[Q-9999] another item"),
+    ])
+    outcome, delivered, _ = _poll(journal, [
+        _mail(subject=subject, in_reply_to=direct, references=references),
+    ])
+
+    assert outcome["delivered"] == 1
+    assert delivered[0].startswith(f"[muse] no ref (status) {subject}:")
+    record = muse.read_journal(journal)[-1]
+    assert record["thread"] is None
+    assert record["message_kind"] == "status"
 
 
 def test_poll_quarantines_unknown_sender(journal: Path) -> None:
@@ -529,6 +588,9 @@ def test_rate_limit_survives_failure_after_smtp_acceptance(journal: Path, monkey
     muse.send("[Q-1154] later", "hello", config=cfg, credentials_=CREDS,
               sender=restarted, journal=journal, now=now + dt.timedelta(hours=1))
     assert len(restarted.messages) == 1
+    assert restarted.messages[0]["Subject"] == "Re: [Q-1154] one"
+    assert restarted.messages[0]["In-Reply-To"] == sent.messages[0]["Message-ID"]
+    assert restarted.messages[0]["References"] == sent.messages[0]["Message-ID"]
 
 
 def test_rate_reservation_survives_a_partial_previous_journal_entry(journal, monkeypatch):
@@ -574,6 +636,47 @@ def test_send_keeps_one_thread_per_ref(journal: Path) -> None:
     assert [r["thread"] for r in sent_records] == ["Q-1154", "Q-1154", "Q-9999"]
     assert sent_records[1]["in_reply_to"] == first["Message-ID"]
     assert sent_records[1]["references"] == first["Message-ID"]
+
+
+def test_overlapping_first_sends_keep_one_thread(journal: Path) -> None:
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    second_entered = threading.Event()
+
+    class FirstSender(FakeSender):
+        def send(self, message):
+            first_entered.set()
+            if not release_first.wait(timeout=10):
+                raise TimeoutError("test did not release first SMTP send")
+            super().send(message)
+
+    class SecondSender(FakeSender):
+        def send(self, message):
+            super().send(message)
+            second_entered.set()
+
+    first, second = FirstSender(), SecondSender()
+
+    def send(title, sender):
+        return muse.send(title, "body", config=_cfg(), credentials_=CREDS,
+                         sender=sender, journal=journal)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_send = pool.submit(send, "[Q-1154] first", first)
+        try:
+            assert first_entered.wait(timeout=5)
+            second_send = pool.submit(send, "[Q-1154] second", second)
+            # Let a sender that slips past the lock finish before the first send.
+            second_entered.wait(timeout=1)
+        finally:
+            release_first.set()
+        first_send.result(timeout=5)
+        second_send.result(timeout=5)
+
+    root, reply = first.messages[0], second.messages[0]
+    assert reply["Subject"] == "Re: [Q-1154] first"
+    assert reply["In-Reply-To"] == root["Message-ID"]
+    assert reply["References"] == root["Message-ID"]
 
 
 def test_send_rejects_a_multiline_subject(journal: Path) -> None:
@@ -826,11 +929,12 @@ def test_envelope_round_trip_every_kind(journal: Path, kind: str) -> None:
         references="<prior@muse.ai>",
     )])
     assert outcome["delivered"] == 1
-    assert delivered
+    assert delivered[0].startswith(f"[muse] Q-1170 ({kind}) Re: [Q-1170] envelope round trip:")
     record = next(
         item for item in muse.read_journal(journal)
         if item["kind"] == "inbound" and item["status"] == "delivered"
     )
+    assert record["message_kind"] == kind
     assert record["envelope"]["ref"] == "Q-1170"
     assert record["envelope"]["kind"] == kind
     assert record["envelope"]["author"] == "lead"
