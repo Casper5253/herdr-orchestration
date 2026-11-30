@@ -219,6 +219,26 @@ def test_clean_brief_has_no_findings(tmp_path: Path) -> None:
     assert capability.prompt_findings("opencode", brief, tmp_path) == []
 
 
+def test_q1247_brief_refuses_hx_check_for_one_off_devin(tmp_path: Path) -> None:
+    text = (Path(__file__).parent / "fixtures" / "briefs" / "q1247-devin-one-off.md").read_text(
+        encoding="utf-8"
+    )
+    findings = capability.prompt_findings("devin", text, tmp_path, one_off=True)
+    assert any(
+        f["rule"] == "Exec(hx)" and f["command"] == "hx check -- python -m pytest -q"
+        for f in findings
+    )
+
+
+def test_one_off_devin_refuses_a_bare_hx_command(tmp_path: Path) -> None:
+    findings = capability.prompt_findings("devin", "Run `hx --version`.", tmp_path, one_off=True)
+    assert any(f["rule"] == "Exec(hx)" for f in findings)
+
+
+def test_one_off_devin_admits_a_bare_hx_prohibition(tmp_path: Path) -> None:
+    assert capability.prompt_findings("devin", "do not run hx", tmp_path, one_off=True) == []
+
+
 def test_codex_refuses_write_outside_workspace(tmp_path: Path) -> None:
     brief = "write the mod into C:\\Users\\tester\\.config\\herdr-app\\mods\\x"
     findings = capability.prompt_findings("codex", brief, tmp_path)
@@ -385,6 +405,25 @@ def test_ocrun_devin_refuses_q196_before_launch(tmp_path: Path, monkeypatch: pyt
     assert entry["failure"]["kind"] == "admission"
 
 
+def test_ocrun_devin_refuses_q1247_before_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = (Path(__file__).parent / "fixtures" / "briefs" / "q1247-devin-one-off.md").read_text(
+        encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        ocrun,
+        "run_devin",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("launched")),
+    )
+    result = ocrun.run(
+        text, "swe-2-1-xhigh", cwd=tmp_path, worker="devin",
+        routing_log=tmp_path / "routing.jsonl",
+    )
+    assert result["ok"] is False
+    assert result["failure"]["kind"] == "admission"
+    assert "hx check -- python -m pytest -q" in result["failure"]["reason"]
+    assert "Exec(hx)" in result["failure"]["reason"]
+
+
 def test_ocrun_refuses_checkout_brief_before_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         ocrun,
@@ -543,6 +582,21 @@ def test_route_refuses_devin_tool_denial_retry() -> None:
     assert result["method"] == "refuse"
     assert result["worker"] is None
     assert "webfetch" in result["reason"]
+
+
+def test_route_refuses_repeating_one_off_devin_hx_denial() -> None:
+    text = (Path(__file__).parent / "fixtures" / "briefs" / "q1247-devin-one-off.md").read_text(
+        encoding="utf-8"
+    )
+    command = text.split("`")[1]
+    outcome = _denied_clone_outcome()
+    outcome["failure"] = {
+        "kind": "tool",
+        "reason": "permission denied: exec_command " + json.dumps({"command": command}),
+    }
+    result = route(_feature_task(last_outcome=outcome), _usage(), _route_policy())
+    assert result["method"] == "refuse"
+    assert command in result["reason"]
 
 
 def test_route_allows_retry_on_worker_that_may() -> None:

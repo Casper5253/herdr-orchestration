@@ -825,7 +825,8 @@ def _admission_retry_check(
     worker = decision.get("worker")
     if not worker or decision.get("method") in ("defer", "direct"):
         return decision
-    profile = capability.worker_profile(worker, policy)
+    one_off = str(decision.get("method") or "").startswith("ocrun")
+    profile = capability.worker_profile(worker, policy, one_off=one_off)
     if profile is None:
         return decision
     cause = capability.retry_denied_cause(_previous_failure_reason(task), profile)
