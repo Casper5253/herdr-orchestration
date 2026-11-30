@@ -158,6 +158,14 @@ def _receipt(root: Path, cwd: Path, base_commit: str, tree: str,
     }
 
 
+def _write_output(stream: Any, text: str) -> None:
+    try:
+        stream.write(text)
+    except UnicodeEncodeError:
+        encoding = stream.encoding
+        stream.write(text.encode(encoding, errors="replace").decode(encoding))
+
+
 def run(command: Sequence[str], *, cwd: Path | None = None,
         stream: Any = None) -> int:
     """Run one command and write its receipt. Returns the command's exit code."""
@@ -198,12 +206,12 @@ def run(command: Sequence[str], *, cwd: Path | None = None,
         path = _write_receipt(root, _receipt(
             root, start_dir, commit, tree, dirty, argv, started, ended, 127,
             [message]))
-        print(f"hx check: receipt {path}", file=output)
+        _write_output(output, f"hx check: receipt {path}\n")
         return 127
 
     assert process.stdout is not None
     for line in process.stdout:
-        output.write(line)
+        _write_output(output, line)
         output.flush()
         tail.append(line.rstrip("\n"))
         if len(tail) > TAIL_LINES:
@@ -213,7 +221,7 @@ def run(command: Sequence[str], *, cwd: Path | None = None,
     path = _write_receipt(root, _receipt(
         root, start_dir, commit, tree, dirty, argv, started, ended, exit_code,
         tail))
-    print(f"hx check: receipt {path}", file=output)
+    _write_output(output, f"hx check: receipt {path}\n")
     return exit_code
 
 
