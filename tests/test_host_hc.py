@@ -37,6 +37,7 @@ def _terminal(
     name: str | None = None,
     team: str | None = None,
     role: str | None = None,
+    service: str | None = None,
     app: str | None = None,
     state: str | None = None,
     pid: int | None = None,
@@ -52,6 +53,8 @@ def _terminal(
         labels["team"] = team
     if role is not None:
         labels["role"] = role
+    if service is not None:
+        labels["service"] = service
     return {
         "address": address,
         "name": name,
@@ -265,6 +268,23 @@ def test_team_filters_on_the_team_label(fake: FakeHc) -> None:
     team = host.HcHost().team("dev-")
     assert sorted(team) == ["dev-claude", "dev-codex", "dev-devin", "dev-opencode"]
     assert "other-claude" not in team
+
+
+def test_a_service_is_not_a_team_agent_but_keeps_its_identity(fake: FakeHc) -> None:
+    fake.add(_terminal("t30", team="dev", role="muse", service="muse", pid=30))
+    members = {member["address"]: member for member in host.HcHost().all_members()}
+    assert members["t30"]["name"] == "dev-muse"
+    assert members["t30"]["kind"] == "service"
+    assert "dev-muse" not in host.HcHost().team("dev-")
+    assert "dev-muse" not in {member["name"] for member in usage.live_members()}
+
+
+def test_a_service_can_report_to_the_lead(fake: FakeHc, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake.add(_terminal("t30", team="dev", role="muse", service="muse", pid=30))
+    fake.terminals["t1"]["labels"]["role"] = "lead"
+    monkeypatch.setenv("HC_TERMINAL_ID", "t30")
+    assert main(["say", "lead", "new Muse mail"]) == 0
+    assert fake.sent == [("t1", "[team from dev-muse] new Muse mail")]
 
 
 def test_a_wrapped_opencode_pane_resolves_kind_from_its_foreground_process(fake: FakeHc) -> None:
