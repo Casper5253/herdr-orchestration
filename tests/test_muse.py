@@ -253,6 +253,22 @@ def test_poll_limits_messages_and_reports_dropped(journal: Path) -> None:
     assert len(sent) == 2
 
 
+def test_imap_delivers_a_new_reply_behind_a_larger_backlog_on_the_first_poll(
+    journal: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    auth = "mx.google.com; dmarc=pass"
+    backlog = [
+        _raw_mail(auth, ids=(f"<backlog-{index}@muse.ai>",), sender="stranger@example.com")
+        for index in range(25)
+    ]
+    reply = _raw_mail(auth, ids=("<reply@muse.ai>",), body="reply body\r\n")
+    server = FakeImap(*backlog, reply)
+    result, sent = _imap_poll(journal, monkeypatch, server, limit=20)
+    assert result["fetched"] == 26
+    assert result["delivered"] == 1
+    assert any("reply body" in text for text in sent)
+
+
 class FakeImap:
     def __init__(self, *messages: bytes, trailing_size=False) -> None:
         self.messages = {str(i).encode(): raw for i, raw in enumerate(messages, 1)}
@@ -299,10 +315,10 @@ class FakeImap:
         pass
 
 
-def _raw_mail(*auth: str, ids=("<m1@muse.ai>",), body="hello\r\n", extra="") -> bytes:
+def _raw_mail(*auth: str, ids=("<m1@muse.ai>",), body="hello\r\n", extra="", sender: str = MUSE_ADDR) -> bytes:
     headers = "".join(f"Authentication-Results: {value}\r\n" for value in auth)
     headers += "".join(f"Message-ID: {value}\r\n" for value in ids)
-    return (f"{headers}From: {MUSE_ADDR}\r\nSubject: [Q-1154] fixture\r\n{extra}\r\n{body}").encode()
+    return (f"{headers}From: {sender}\r\nSubject: [Q-1154] fixture\r\n{extra}\r\n{body}").encode()
 
 
 def _imap_poll(journal, monkeypatch, server, *, cfg=None, limit=20):
@@ -347,11 +363,11 @@ def test_imap_acknowledges_only_after_journal_and_respects_limit(journal, monkey
         with pytest.raises(OSError, match="disk unavailable"):
             _imap_poll(journal, scoped, server, limit=1)
     assert server.seen == set()
-    assert [*server.fetches] == [b"1"]
+    assert [*server.fetches] == [b"2"]
     result, _ = _imap_poll(journal, monkeypatch, server, limit=1)
     assert result["delivered"] == 1
     assert result["dropped"] == 1
-    assert server.seen == {b"1"}
+    assert server.seen == {b"2"}
     result, _ = _imap_poll(journal, monkeypatch, server)
     assert result["delivered"] == 1
     assert server.seen == {b"1", b"2"}

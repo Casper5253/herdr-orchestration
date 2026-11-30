@@ -1278,7 +1278,10 @@ class ImapMailbox:
         numbers = (data[0] or b"").split()
         found = []
         max_bytes = self._config.max_message_bytes
-        for uid in numbers[:limit]:
+        # A reply must reach the lead within one poll however deep the unseen
+        # backlog is, so spend the limit on the newest mail, not the oldest.
+        selected = numbers[-limit:] if limit > 0 else []
+        for uid in selected:
             if not uid.isdigit():
                 raise RuntimeError("IMAP returned an invalid UID")
             mailbox_key = _digest(f"{self._namespace}/{uid.decode('ascii')}")
