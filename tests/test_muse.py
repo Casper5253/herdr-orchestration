@@ -118,7 +118,8 @@ def test_poll_delivers_allowed_authenticated_mail(journal: Path) -> None:
 
 
 @pytest.mark.parametrize("header", ["In-Reply-To", "References"])
-def test_plain_reply_resolves_thread_from_mail_headers(journal, monkeypatch, header):
+@pytest.mark.parametrize("subject", ["Re: question", "Re: [Q-1238] question, also see Q-7"])
+def test_plain_reply_resolves_thread_from_mail_headers(journal, monkeypatch, header, subject):
     root = muse.send("[Q-1238] question", "Any updates?", config=_cfg(), credentials_=CREDS,
                      sender=FakeSender(), journal=journal, kind="question")
     ancestry = root["message_id"]
@@ -128,7 +129,7 @@ def test_plain_reply_resolves_thread_from_mail_headers(journal, monkeypatch, hea
         f"Authentication-Results: mx.google.com; dmarc=pass\r\n"
         f"From: {MUSE_ADDR}\r\n"
         f"Message-ID: <plain@muse.ai>\r\n"
-        f"Subject: Re: question\r\n"
+        f"Subject: {subject}\r\n"
         f"{header}: {ancestry}\r\n\r\n"
         "The update is ready.\r\n"
     ).encode()
@@ -136,7 +137,7 @@ def test_plain_reply_resolves_thread_from_mail_headers(journal, monkeypatch, hea
     outcome, delivered = _imap_poll(journal, monkeypatch, FakeImap(wire))
 
     assert outcome["delivered"] == 1
-    assert delivered[0].startswith("[muse] Q-1238 (answer) Re: question: The update is ready.")
+    assert delivered[0].startswith(f"[muse] Q-1238 (answer) {subject}: The update is ready.")
     record = muse.read_journal(journal)[-1]
     assert record["thread"] == "Q-1238"
     assert record["message_kind"] == "answer"
@@ -155,6 +156,7 @@ def test_plain_reply_can_reference_inbound_mail_in_the_same_poll(journal):
 
 @pytest.mark.parametrize("subject, direct, references", [
     ("No item", "<missing@muse.ai>", ""),
+    ("See Q-1154", "", ""),
     ("Two headers", "<first@muse.ai>", "<second@muse.ai>"),
     ("[Q-9999] Conflicting subject", "<first@muse.ai>", ""),
     ("[Q-1154] and [Q-9999]", "", ""),
