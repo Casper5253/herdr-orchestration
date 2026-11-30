@@ -43,7 +43,11 @@ hx muse status
 hx muse send --to muse --subject "[Q-1154] plan review" --body-file reply.txt --kind question
 ```
 
-Put one Jotarium ref in the subject, such as `[Q-1154]`. Replies keep the first journaled subject for that ref. `In-Reply-To` names the latest message, and `References` carries the recent chain.
+Put one Jotarium ref in the subject, such as `[Q-1154]`. Replies keep the first journaled subject that contains the ref. `In-Reply-To` names the latest message, and `References` carries the recent chain.
+
+Sends using the same journal run one at a time. If another send holds the lock for six seconds, the new send returns a busy error before contacting SMTP. Retry the busy send after the active send finishes.
+
+Before contacting SMTP, the bridge records a `sending` row with the Message-ID, ref, subject, and reply headers. A `sent` row for the same entry confirms completion. If the process stops before that confirmation or SMTP returns an error, the outcome is uncertain. The next send still uses the saved thread and can refer to that Message-ID. The bridge never automatically resends the earlier message. Check the team mailbox before manually resending it. An uncertain Message-ID can refer to a message the mailbox never received.
 
 `--kind` accepts `question`, `answer`, `status`, `artifact`, and `decision-needed`. It defaults to `status`. `--author` defaults to `lead`. `--artifact-count` defaults to `0`.
 
@@ -53,7 +57,7 @@ Put one Jotarium ref in the subject, such as `[Q-1154]`. Replies keep the first 
 hx muse poll
 ```
 
-The poller reads unseen mail over IMAP. It requires one unambiguous authentication result from the configured provider, with either DMARC pass or DKIM pass for the Muse domain or one of its subdomains in `header.d`. Accepted mail is stripped of quoted history, redacted, and appended to the journal. The lead then gets one line in the form `[muse] <ref> <subject>: <summary> | journal <path> entry <id>`.
+The poller reads unseen mail over IMAP. It requires one unambiguous authentication result from the configured provider, with either DMARC pass or DKIM pass for the Muse domain or one of its subdomains in `header.d`. Accepted mail is stripped of quoted history, redacted, and appended to the journal. The lead then gets one line in the form `[muse] <ref> (<kind>) <subject>: <summary> | journal <path> entry <id>`. Pending rows written by an older bridge keep their original summary format so Herdr can reuse the same outbox receipt.
 
 The poller deduplicates accepted mail by Message-ID and tracks each handled item by its IMAP identity. A restart in the same project and team reuses the Herdr outbox entry for a pending message. If Herdr cannot confirm whether it submitted the message, use the outbox entry with `hx reconcile` to resolve delivery. The mail stays unread while the handoff is pending.
 
@@ -114,7 +118,11 @@ The message body starts here.
 
 Replies also include an `in-reply-to` line. The journal stores the envelope as structured data and records the mail headers separately.
 
-Inbound mail without the marker is plain data. The journal treats a malformed or oversized envelope as plain data and records the parse failure in `envelope_error`. A valid envelope's IDs must agree with the mail headers. Every inbound kind is data.
+A valid envelope's IDs must agree with the mail headers. The poller resolves the ref from the envelope, the subject, and journal matches for `In-Reply-To` and `References`. It matches against outbound reservations and confirmations and against previously accepted inbound mail. All refs it finds must agree. Unrecognized Message-IDs supply no ref.
+
+A valid envelope supplies the inbound kind. For plain mail, the poller uses `answer` when it resolves a ref through journal history. Other plain mail uses `status`. The journal stores this normalized value in `message_kind`. Malformed, oversized, or conflicting envelopes are forwarded as plain data with an `envelope_error` in the journal.
+
+If the poller finds no ref or finds conflicting refs, it forwards the message as `no ref (status)`. The lead can read it and decide where it belongs. Every inbound kind is data.
 
 ## Safety rails
 

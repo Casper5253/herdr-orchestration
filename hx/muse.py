@@ -35,10 +35,12 @@ Data shape:
     "bytes": int, "reason": str | None, "mailbox_key": str | None,
     "envelope": envelope | None, "envelope_error": str | None,
     "in_reply_to": str | None, "references": str | None,
+    "message_kind": str | None,  # normalized kind for accepted inbound mail
   }
 
 Inbound status is "pending", "delivered", "quarantined" or "delivery-failed"; outbound is
-"sending" reserves a quota slot before SMTP and "sent" confirms its completion.
+"sending" reserves a quota slot and thread position before SMTP. "sent" confirms
+completion for the same entry.
 Polling tracks accepted Message-IDs and the IMAP identity of each handled item.
 """
 
@@ -61,10 +63,11 @@ import ssl
 import sys
 import time
 import uuid
+from contextlib import contextmanager
 from email import policy
 from email.message import EmailMessage
 from pathlib import Path
-from typing import Any, BinaryIO, Callable
+from typing import Any, BinaryIO, Callable, Iterator
 
 from hx import handoff, ledger, spawn
 
@@ -586,8 +589,11 @@ def _lead_text(record: dict[str, Any], journal: Path) -> str:
     if len(summary) > SUMMARY_CHARS:
         summary = summary[: SUMMARY_CHARS - 3] + "..."
     ref = record.get("thread") or "no ref"
+    kind = record.get("message_kind")
+    # Older pending entries must reproduce their existing outbox text exactly.
+    kind_label = f" ({kind})" if kind in ENVELOPE_KINDS else ""
     return (
-        f"[muse] {ref} {record.get('subject') or '(no subject)'}: {summary} "
+        f"[muse] {ref}{kind_label} {record.get('subject') or '(no subject)'}: {summary} "
         f"| journal {journal} entry {record.get('entry')}"
     )
 
@@ -682,11 +688,28 @@ def _digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()
 
 
+def _index_reply_thread(threads: dict[str, set[str]], record: dict[str, Any]) -> None:
+    if (record.get("kind"), record.get("status")) not in (
+        ("outbound", "sending"), ("outbound", "sent"),
+        ("inbound", "pending"), ("inbound", "delivered"), ("inbound", "delivery-failed"),
+    ):
+        return
+    ref, message_id = record.get("thread"), record.get("message_id")
+    if (isinstance(ref, str) and len(ref) <= 32 and REF_VALUE_RE.fullmatch(ref)
+            and isinstance(message_id, str) and MESSAGE_ID_RE.fullmatch(message_id)
+            and "[redacted]" not in message_id):
+        threads.setdefault(message_id, set()).add(ref)
+
+
 def _process_mail(
     cfg: Config, box: ImapMailbox, messages: list[Inbound], total: int,
     send_to_lead: Callable[[str], Any] | None, target: Path, password: str,
 ) -> dict[str, Any]:
-    records = [record for record in read_journal(target) if record.get("kind") == "inbound"]
+    history = read_journal(target)
+    threads: dict[str, set[str]] = {}
+    for row in history:
+        _index_reply_thread(threads, row)
+    records = [row for row in history if row.get("kind") == "inbound"]
     seen = {record.get("message_key") or _digest(record["message_id"])
             for record in records if record.get("status") in {"delivered", "delivery-failed"}
             and record.get("message_id")}
@@ -717,35 +740,48 @@ def _process_mail(
             continue
         clean_body = redact(strip_quoted(mail.body), password) if status == "ok" else ""
         parsed = parse_envelope(clean_body) if status == "ok" else ParsedEnvelope(None, "", None)
-        subject = " ".join(redact(mail.subject, password).split())[:SUMMARY_CHARS]
-        subject_ref = thread_ref(subject)
-        if parsed.envelope and subject_ref and parsed.envelope.ref != subject_ref:
-            parsed = ParsedEnvelope(None, clean_body, "envelope ref does not match subject ref")
-        if parsed.envelope and parsed.envelope.message_id != redact(message_id, password):
+        subject = " ".join(redact(mail.subject, password).split())
+        safe_id = redact(message_id, password)
+        in_reply_to = redact(mail.in_reply_to, password)
+        references = redact(mail.references, password)
+        if parsed.envelope and parsed.envelope.message_id != safe_id:
             parsed = ParsedEnvelope(None, clean_body, "envelope message id does not match mail header")
         if (parsed.envelope and parsed.envelope.in_reply_to is not None
-                and parsed.envelope.in_reply_to != redact(mail.in_reply_to, password)):
+                and parsed.envelope.in_reply_to != in_reply_to):
             parsed = ParsedEnvelope(None, clean_body, "envelope reply id does not match mail header")
-        body_source = parsed.body if parsed.envelope else clean_body
-        body = body_source[:JOURNAL_BODY_LIMIT]
+        refs = {ref for ref in REF_RE.findall(subject) if len(ref) <= 32 and REF_VALUE_RE.fullmatch(ref)}
+        reply_refs: set[str] = set()
+        if status == "ok":
+            for parent in (in_reply_to + " " + references).split():
+                if parent != safe_id:
+                    reply_refs.update(threads.get(parent, ()))
+        refs.update(reply_refs)
+        if parsed.envelope:
+            refs.add(parsed.envelope.ref)
+            if len(refs) > 1:
+                parsed = ParsedEnvelope(None, clean_body, "envelope ref conflicts with thread refs")
+        ref = next(iter(refs)) if len(refs) == 1 else None
+        message_kind = parsed.envelope.kind if parsed.envelope else ("answer" if ref and reply_refs else "status")
+        body = parsed.body[:JOURNAL_BODY_LIMIT]
         previous = pending.get(message_key) if status == "ok" else None
         record = _record(
             kind="inbound",
-            message_id=redact(message_id, password) or None,
+            message_id=safe_id or None,
             message_key=message_key,
             mailbox_key=mail.mailbox_key or None,
             status="quarantined" if status != "ok" else "pending",
             sender=redact(mail.sender, password)[:SUMMARY_CHARS],
             recipient=redact(cfg.address, password),
-            subject=subject,
-            thread=subject_ref or (parsed.envelope.ref if parsed.envelope else None),
+            subject=subject[:SUMMARY_CHARS],
+            thread=ref,
+            message_kind=message_kind if status == "ok" else None,
             body=body,
             bytes=mail.size or len(body.encode("utf-8", "replace")),
             reason=reason,
             envelope=dataclasses.asdict(parsed.envelope) if parsed.envelope else None,
             envelope_error=parsed.error,
-            in_reply_to=redact(mail.in_reply_to, password)[:1000] or None,
-            references=redact(mail.references, password)[:2000] or None,
+            in_reply_to=in_reply_to[:1000] or None,
+            references=references[:2000] or None,
         )
         if previous is None:
             append_journal(record, target)
@@ -758,6 +794,7 @@ def _process_mail(
             box.acknowledge(mail)
             continue
         attempted.add(message_key)
+        _index_reply_thread(threads, record)
         try:
             text = _lead_text(record, target)
             receipt = (_say_lead(text, record["entry"]) if send_to_lead is None else send_to_lead(text))
@@ -781,6 +818,20 @@ def _process_mail(
         seen.add(message_key)
         box.acknowledge(mail)
     return result
+
+
+@contextmanager
+def _send_lock(journal: Path) -> Iterator[None]:
+    # Use a separate path from the old exclusive-create lock for upgrades.
+    path = journal.with_name(journal.name + ".send-os.lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + 6
+    with path.open("a+b") as handle:
+        while not _try_file_lock(handle):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("hx muse send busy; retry when the current send finishes")
+            time.sleep(0.05)
+        yield
 
 
 def send(
@@ -811,7 +862,6 @@ def send(
     cfg = config or load_config()
     user, password = credentials_ or credentials()
     target = journal or journal_path()
-    moment = now or dt.datetime.now(dt.timezone.utc)
     clean = redact(body, password).strip()
     subject = redact(subject, password)
     if thread_ref(subject) != ref or redact(author, password) != author:
@@ -824,9 +874,10 @@ def send(
     message = EmailMessage()
     message["From"] = cfg.address
     message["To"] = cfg.muse_address
-    message["Date"] = email.utils.format_datetime(moment)
     message["Message-ID"] = f"<hx-{uuid.uuid4().hex}@{domain}>"
-    with ledger.LeaseLock(target.with_name(target.name + ".send.lock")):
+    with _send_lock(target):
+        moment = now or dt.datetime.now(dt.timezone.utc)
+        message["Date"] = email.utils.format_datetime(moment)
         records = read_journal(target)
         recent = _sends_in_window(records, moment)
         if recent >= cfg.max_sends_per_hour:
@@ -834,20 +885,27 @@ def send(
                 f"hx muse rate limit: {cfg.max_sends_per_hour} sends per hour; "
                 f"{recent} slots used in the last hour"
             )
-        thread = [
-            record for record in records
-            if record.get("thread") == ref and record.get("status") in {"delivered", "sent"}
-             and MESSAGE_ID_RE.fullmatch(record.get("message_id") or "")
-             and len(record["message_id"]) <= 768
-             and redact(record["message_id"], password) == record["message_id"]
-             and "[redacted]" not in record["message_id"]
-        ]
-        previous_id = thread[-1]["message_id"] if thread else None
+        # A confirmation updates the reserved position without moving it later
+        # in the chain if a reply arrived while SMTP was finishing.
+        thread = {
+            row["message_id"]: row for row in records
+            if row.get("thread") == ref
+            and (row.get("kind"), row.get("status")) in {
+                ("inbound", "delivered"), ("outbound", "sending"), ("outbound", "sent"),
+            }
+            and isinstance(row.get("message_id"), str)
+            and MESSAGE_ID_RE.fullmatch(row["message_id"])
+            and len(row["message_id"]) <= 768
+            and redact(row["message_id"], password) == row["message_id"]
+            and "[redacted]" not in row["message_id"]
+        }
+        previous_id = next(reversed(thread), None)
         if previous_id is not None:
-            original = next((row["subject"] for row in thread if thread_ref(row.get("subject")) == ref), subject)
+            original = next((row["subject"] for row in thread.values()
+                             if thread_ref(row.get("subject")) == ref), subject)
             subject = "Re: " + re.sub(r"^(?:re:\s*)+", "", " ".join(redact(original, password).split()),
                                        flags=re.IGNORECASE)
-            parent = thread[-1]
+            parent = thread[previous_id]
             history = redact(str(parent.get("references") or parent.get("in_reply_to") or ""), password)
             chain = list(dict.fromkeys(
                 value for value in history.split()
@@ -864,30 +922,32 @@ def send(
         if size > cfg.max_message_bytes:
             raise ValueError(f"hx muse send body is {size} bytes over {cfg.max_message_bytes}")
         message.set_content(wire_body)
-        append_journal(_record(at=moment, kind="outbound", status="sending",
-                               message_id=message["Message-ID"]), target)
-    try:
-        (sender or SmtpSender(cfg, user, password)).send(message)
-    except Exception:
-        raise RuntimeError("SMTP send failed") from None
-    record = _record(
-        at=moment,
-        kind="outbound",
-        message_id=message["Message-ID"],
-        status="sent",
-        sender=cfg.address,
-        recipient=cfg.muse_address,
-        subject=subject,
-        thread=ref,
-        body=clean[:JOURNAL_BODY_LIMIT],
-        bytes=size,
-        reason=None,
-        envelope=dataclasses.asdict(envelope),
-        envelope_error=None,
-        in_reply_to=message["In-Reply-To"],
-        references=message["References"],
-    )
-    append_journal(record, target)
+        reservation = _record(
+            at=moment,
+            kind="outbound",
+            message_id=message["Message-ID"],
+            status="sending",
+            subject=subject,
+            thread=ref,
+            in_reply_to=message["In-Reply-To"],
+            references=message["References"],
+        )
+        append_journal(reservation, target)
+        try:
+            (sender or SmtpSender(cfg, user, password)).send(message)
+        except Exception:
+            raise RuntimeError("SMTP send failed") from None
+        record = dict(
+            reservation,
+            status="sent",
+            sender=cfg.address,
+            recipient=cfg.muse_address,
+            body=clean[:JOURNAL_BODY_LIMIT],
+            bytes=size,
+            envelope=dataclasses.asdict(envelope),
+            envelope_error=None,
+        )
+        append_journal(record, target)
     return {
         "message_id": message["Message-ID"],
         "thread": ref,
