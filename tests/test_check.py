@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 from hx import check
 
@@ -196,6 +197,27 @@ def test_receipt_fields_and_exit_code_passthrough(tmp_path):
         if json.loads(path.read_text(encoding="utf-8"))["command"] == failing)
     assert failed["exit_code"] == 7
     assert failed["passed"] is False
+
+
+def test_check_cli_writes_unicode_receipt_with_cp1252_stdout(tmp_path):
+    root = repo(tmp_path)
+    line = "\u276f \u96ea caf\u00e9"
+    payload = (line + "\n").encode("utf-8")
+    child = f"import sys; sys.stdout.buffer.write({payload!r})"
+    result = subprocess.run(
+        [sys.executable, "-m", "hx", "check", "--", sys.executable, "-c", child],
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(Path(check.__file__).resolve().parents[1]),
+             "PYTHONUTF8": "1", "PYTHONIOENCODING": "cp1252:strict"},
+        capture_output=True, encoding="cp1252",
+    )
+
+    assert result.returncode == 0, result.stderr
+    path, = receipts(root)
+    assert result.stdout.splitlines() == ["? ? caf\u00e9", f"hx check: receipt {path}"]
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    assert receipt["exit_code"] == 0
+    assert receipt["output_tail"] == [line]
 
 
 def test_receipt_keeps_the_last_forty_output_lines(tmp_path):
