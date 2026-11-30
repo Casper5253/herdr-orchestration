@@ -54,6 +54,27 @@ def test_role_and_full_name_reach_the_own_team(monkeypatch: pytest.MonkeyPatch, 
     ]
 
 
+def test_durable_delivery_preserves_uncertainty_after_interrupt(monkeypatch, sent, tmp_path):
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "claude"})
+    original = say._write_state
+
+    def interrupted(path, state, **fields):
+        if state == "delivered":
+            raise KeyboardInterrupt
+        return original(path, state, **fields)
+
+    monkeypatch.setattr(say, "_write_state", interrupted)
+    delivery_id = "a" * 32
+    message = "[muse] fixture payload"
+    with pytest.raises(KeyboardInterrupt):
+        say.say("claude", message, delivery_id=delivery_id)
+    record = next((tmp_path / ".hx" / "outbox").glob("*/*" + delivery_id + ".json"))
+    assert say._record_state(say._read_record(record)) == "uncertain"
+    assert say.say("claude", message, delivery_id=delivery_id) == 1
+    assert len(sent) == 1
+
+
 @pytest.mark.parametrize("target", ["hx-claude", "my-team-opencode", "dev-reviewer", "claude2", "devx-claude"])
 def test_other_teams_and_unknown_names_are_refused(monkeypatch: pytest.MonkeyPatch, sent: list[list[str]], target: str) -> None:
     monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
