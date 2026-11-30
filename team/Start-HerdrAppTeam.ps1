@@ -318,12 +318,21 @@ if (-not $live.ContainsKey('devin')) {
 Invoke-Planned @('hc', 'label', $lead, "team=$Team", "role=$leadRole") | Out-Null
 
 # Exactly one Muse watcher starts after the lead identity exists. It deliberately has no
-# --outlive-parent: hc ends this child when the lead terminal ends. A rerun reuses either
-# the labelled service terminal or the live process that already holds watch.lock.
+# --outlive-parent: hc ends this child when the lead terminal ends.
 if ($museService) {
     Write-Output "muse watcher already live $museService"
 } elseif ($museLockHeld) {
-    Write-Output 'muse watcher lock already held; not starting a second watcher'
+    $lockPid = if ($museStatus.watcher.pid) { $museStatus.watcher.pid } else { 'unknown' }
+    Write-Output "muse watcher lock held outside this team (pid $lockPid). Muse mail handoff is off until that watcher stops."
+    foreach ($task in $museStatus.legacy_tasks) {
+        Write-Output "muse legacy logon task $($task.name) at $($task.path). Remove it with: $($task.remove_command)"
+    }
+} elseif ($museStatus.config_ok -ne $true -or $museStatus.credentials -ne 'set') {
+    $reasons = @(
+        if ($museStatus.config_ok -ne $true) { 'config missing or invalid' }
+        if ($museStatus.credentials -ne 'set') { 'credentials missing' }
+    )
+    Write-Output "muse watcher skipped: $($reasons -join ', ')"
 } else {
     # Python is the terminal root process, not a shell wrapper that could orphan the watcher.
     $musePython = Resolve-MusePython

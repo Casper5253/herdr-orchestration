@@ -179,8 +179,13 @@ class Stage:
             str(self.fault), str(self.models), str(self.hx_status),
         ]
 
-    def set_watcher_lock(self, held):
-        self.hx_status.write_text(json.dumps({"watcher": {"held": held}, "legacy_tasks": []}), encoding="utf-8")
+    def set_watcher_lock(self, held, *, pid=None, legacy_tasks=(), config_ok=True, credentials="set"):
+        self.hx_status.write_text(json.dumps({
+            "watcher": {"held": held, "pid": pid},
+            "legacy_tasks": legacy_tasks,
+            "config_ok": config_ok,
+            "credentials": credentials,
+        }), encoding="utf-8")
 
     def run(self, hc_roster, in_hc=True, dry=True, team="dev", lead=None):
         for t in (hc_roster.get("terminals") or []) if isinstance(hc_roster, dict) else []:
@@ -263,12 +268,34 @@ def test_launcher_starts_one_muse_watcher_as_a_lead_child(stage):
     assert calls.index(label) < calls.index(watcher)
 
 
-def test_a_held_muse_lock_reuses_the_live_watcher(stage):
-    stage.set_watcher_lock(True)
+def test_a_held_muse_lock_reports_external_watcher_and_legacy_task(stage):
+    remove_command = "Unregister-ScheduledTask -TaskName 'Muse Mail' -TaskPath '\\Old\\' -Confirm:$false"
+    stage.set_watcher_lock(True, pid=12345, legacy_tasks=[{
+        "name": "Muse Mail", "path": "\\Old\\", "remove_command": remove_command,
+    }])
     proc, calls = stage.run(_hc_ls(), dry=False)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert not [c for c in calls if c[0] == "run" and "service=muse" in c]
-    assert "not starting a second watcher" in proc.stdout
+    assert "pid 12345" in proc.stdout
+    assert "mail handoff is off until" in proc.stdout
+    assert "Muse Mail at \\Old\\" in proc.stdout
+    assert remove_command in proc.stdout
+
+
+@pytest.mark.parametrize("config_ok, credentials, reasons", [
+    (False, "set", ("config missing or invalid",)),
+    (True, "missing", ("credentials missing",)),
+    (False, "missing", ("config missing or invalid", "credentials missing")),
+])
+def test_launcher_explains_why_an_unconfigured_muse_watcher_was_skipped(
+    stage, config_ok, credentials, reasons,
+):
+    stage.set_watcher_lock(False, config_ok=config_ok, credentials=credentials)
+    proc, calls = stage.run(_hc_ls(), dry=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not [c for c in calls if c[0] == "run" and "service=muse" in c]
+    message = next(line for line in proc.stdout.splitlines() if "muse watcher skipped" in line)
+    assert all(reason in message for reason in reasons)
 
 
 def test_a_labelled_muse_service_is_reused_even_before_it_takes_the_lock(stage):

@@ -79,6 +79,7 @@ ENV_USER = "HX_MUSE_MAIL_USER"
 ENV_PASSWORD = "HX_MUSE_MAIL_APP_PASSWORD"
 
 REF_RE = re.compile(r"\b([PFQ]-\d+)\b")
+BRACKETED_REF_RE = re.compile(r"\[([PFQ]-\d+)\]")
 REF_VALUE_RE = re.compile(r"[PFQ]-[1-9]\d*")
 AUTH_TOKEN_RE = re.compile(r'\s+|\\.|[();=]|"(?:\\.|[^"\\])*"|[^\s();="\\]+')
 IMAP_SIZE_RE = re.compile(rb"\bRFC822\.SIZE (\d+)\b")
@@ -755,7 +756,10 @@ def _process_mail(
         if (parsed.envelope and parsed.envelope.in_reply_to is not None
                 and parsed.envelope.in_reply_to != in_reply_to):
             parsed = ParsedEnvelope(None, clean_body, "envelope reply id does not match mail header")
-        refs = {ref for ref in REF_RE.findall(subject) if len(ref) <= 32 and REF_VALUE_RE.fullmatch(ref)}
+        refs = {
+            ref for ref in BRACKETED_REF_RE.findall(subject)
+            if len(ref) <= 32 and REF_VALUE_RE.fullmatch(ref)
+        }
         reply_refs: set[str] = set()
         if status == "ok":
             for parent in (in_reply_to + " " + references).split():
