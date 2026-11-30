@@ -3,13 +3,12 @@
 One profile per worker kind ``hx ocrun`` can launch, built from the live
 config where hx can read it, with the shipped template as fallback:
 
-- ``devin``: ``Exec(...)``/``Write(...)``/``Read(...)`` deny rules and the tool
-  allow-list from ``team/devin-worker.config.json`` (the file every run gets
-  via ``--config``), unioned with the live pane config
+- ``devin``: two distinct surfaces. A one-off run uses the exact config
+  ``hx.devin.one_off_config`` renders and ``prepare_run`` writes. The team
+  pane profile unions the worker template with the live pane config
   ``<state>/<team>-devin/config.json`` when it is readable (its fallback is
-  ``team/devin-pane.config.json``). Unioning is conservative: a run copies
-  the worker template, so every deny it adds is real, and any extra deny the
-  pane gained is honoured too.
+  ``team/devin-pane.config.json``), because the pane's narrower ``hx`` deny
+  list is the boundary a teammate actually gets.
 - ``opencode``: ``permission.bash`` rules from
   ``team/opencode-trusted-dev.jsonc``, applied last-match-wins like OpenCode.
   ``ask`` counts as denied: headless and print-mode runs cannot answer.
@@ -78,10 +77,21 @@ def _load_jsonc(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def _exec_commands(config: dict[str, Any], section: str) -> list[str]:
+    """Exec command prefixes in one permission section, in config order."""
+    commands: list[str] = []
+    for rule in ((config.get("permissions") or {}).get(section) or []):
+        if not isinstance(rule, str):
+            continue
+        match = re.fullmatch(r"Exec\((.*)\)", rule.strip())
+        if match:
+            commands.append(match.group(1))
+    return commands
+
+
 def _seq_rules(config: dict[str, Any]) -> list[list[str]]:
     """Exec deny rules as word lists, in config order."""
-    commands, _ = devin_mod.denied_prefixes(config)
-    return [cmd.split() for cmd in commands]
+    return [cmd.split() for cmd in _exec_commands(config, "deny")]
 
 
 def _path_rules(config: dict[str, Any]) -> list[tuple[str, str]]:
@@ -148,6 +158,38 @@ def _narrow_by_pane(worker_seq: list[list[str]], pane_seq: list[list[str]]) -> l
         if words not in out:
             out.append(words)
     return out
+
+
+def _devin_config_profile(config: dict[str, Any], source: Path) -> dict[str, Any]:
+    """The capability view of one exact Devin permission config."""
+    seq = _seq_rules(config)
+    for command in _exec_commands(config, "ask"):
+        words = command.split()
+        if words and words not in seq:
+            seq.append(words)
+    allow = ((config.get("permissions") or {}).get("allow") or [])
+    return {
+        "worker": "devin",
+        "seq_rules": seq,
+        "allow_seq_rules": [command.split() for command in _exec_commands(config, "allow")],
+        "path_rules": _path_rules(config),
+        "allowed_tools": list(allow),
+        "denied_tools": devin_mod.denied_tools(config),
+        "writes_outside_cwd": True,
+        "writable_roots": [],
+        "sources": [str(source)],
+    }
+
+
+def _devin_one_off_profile(policy: dict[str, Any] | None) -> dict[str, Any]:
+    """The unprofiled one-off boundary, from the config the run itself receives."""
+    effective = policy if policy is not None else {"devin": {}}
+    source = devin_mod.worker_config_template(effective)
+    try:
+        config = devin_mod.one_off_config(effective)
+    except Exception:
+        config = {}
+    return _devin_config_profile(config, source)
 
 
 def _devin_profile(policy: dict[str, Any] | None) -> dict[str, Any]:
@@ -231,15 +273,18 @@ def worker_profile(
     worker: str | None,
     policy: dict[str, Any] | None = None,
     profile_name: str | None = None,
+    one_off: bool = False,
 ) -> dict[str, Any] | None:
     """The capability profile for one worker kind, or None for workers without one.
 
     With ``profile_name`` the named execution profile (policy.json ``profiles``)
     supplies the exec rules and write scope instead of the worker's static
-    config; the base deny-path rules (secrets) and denied tools stay.
+    config; the base deny-path rules (secrets) and denied tools stay. For a
+    one-off Devin run the base and the named exec boundary come from the same
+    rendered config the launcher writes.
     """
     if worker == "devin":
-        profile = _devin_profile(policy)
+        profile = _devin_one_off_profile(policy) if one_off else _devin_profile(policy)
     elif worker == "opencode":
         profile = _opencode_profile()
     elif worker == "codex":
@@ -261,8 +306,19 @@ def worker_profile(
         profile["lead_only"] = bool(named.get("lead_only"))
         if not named.get("lead_only"):
             roots = list(named["write_roots"])
-            profile["seq_rules"] = profile_mod.seq_rules(named)
-            profile["allow_seq_rules"] = profile_mod.allow_seq_rules(named)
+            rendered = None
+            if worker == "devin" and one_off:
+                try:
+                    rendered = devin_mod.one_off_config(policy, profile_name)
+                except Exception:
+                    rendered = None
+            if rendered is not None:
+                exact = _devin_config_profile(rendered, devin_mod.worker_config_template(policy))
+                for key in ("seq_rules", "allow_seq_rules", "allowed_tools", "denied_tools"):
+                    profile[key] = exact[key]
+            else:
+                profile["seq_rules"] = profile_mod.seq_rules(named)
+                profile["allow_seq_rules"] = profile_mod.allow_seq_rules(named)
             profile["bash_rules"] = list(profile_mod.render_opencode_permission(named)["bash"].items())
             profile["writable_roots"] = [r for r in roots if r != "cwd"]
             # 'cwd' is a real root: writes are allowed inside it, nowhere else.
@@ -599,11 +655,11 @@ def prompt_findings(
     ``profile_name`` the named execution profile governs, not the static
     worker list.
     """
-    profile = worker_profile(worker, policy, profile_name)
+    profile = worker_profile(worker, policy, profile_name, one_off=one_off)
     if profile is None:
         return []
     if one_off:
-        profile = dict(profile, one_off=True, seq_rules=[*(profile.get("seq_rules") or []), ["hx", "say"]])
+        profile = dict(profile, one_off=True, seq_rules=[["hx", "say"], *(profile.get("seq_rules") or [])])
     if profile.get("profile_error"):
         return [{"kind": "profile", "command": profile_name, "rule": profile["profile_error"], "line": 0}]
     if profile.get("lead_only"):

@@ -312,6 +312,19 @@ def _worker_config(policy: dict[str, Any]) -> dict[str, Any]:
     return json.loads(_strip_json_comments(worker_config_template(policy).read_text(encoding="utf-8")))
 
 
+def one_off_config(policy: dict[str, Any], profile: str | None = None) -> dict[str, Any]:
+    """The permission config a one-off run receives, before it is written."""
+    base = _worker_config(policy)
+    if profile is None:
+        return base
+    from hx import profile as profile_mod
+
+    named = profile_mod.get(profile, policy)
+    if named is None:
+        raise ValueError(f"unknown profile {profile}")
+    return profile_mod.render_devin_config(named, base)
+
+
 def denied_prefixes(config: dict[str, Any]) -> tuple[list[str], list[str]]:
     """(Exec command prefixes, other deny rules) from a worker config."""
     deny = (config.get("permissions") or {}).get("deny") or []
@@ -351,7 +364,7 @@ def denied_section(policy: dict[str, Any]) -> str:
     never copied by hand.
     """
     try:
-        config = _worker_config(policy)
+        config = one_off_config(policy)
     except Exception:
         return ""
     return _denied_section_for_config(config)
@@ -430,18 +443,12 @@ def prepare_run(
     run_dir.mkdir(parents=True, exist_ok=True)
     prompt_path = run_dir / "prompt.md"
     config_path = run_dir / CONFIG_FILE
-    if profile is not None:
-        from hx import profile as profile_mod
-
-        named = profile_mod.get(profile, policy)
-        if named is None:
-            raise ValueError(f"unknown profile {profile}")
-        rendered = profile_mod.render_devin_config(named, _worker_config(policy))
-        prompt_path.write_text(_denied_section_for_config(rendered) + prompt, encoding="utf-8")
-        config_path.write_text(json.dumps(rendered, indent=2) + "\n", encoding="utf-8")
-    else:
-        prompt_path.write_text(denied_section(policy) + prompt, encoding="utf-8")
+    rendered = one_off_config(policy, profile)
+    prompt_path.write_text(_denied_section_for_config(rendered) + prompt, encoding="utf-8")
+    if profile is None:
         shutil.copyfile(worker_config_template(policy), config_path)
+    else:
+        config_path.write_text(json.dumps(rendered, indent=2) + "\n", encoding="utf-8")
     return {
         "prompt": prompt_path,
         "config": config_path,
