@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "tasks": {
+    "c:\\users\\caspe\\documents\\projects\\herdr-orchestration\\research\\protocol-model\\scratch\\repro-pmfhb200\\a::build": {
+      "repo_root": "c:\\users\\caspe\\documents\\projects\\herdr-orchestration\\research\\protocol-model\\scratch\\repro-pmfhb200\\a",
+      "ledger_path": "C:\\Users\\caspe\\Documents\\Projects\\herdr-orchestration\\research\\protocol-model\\scratch\\repro-pmfhb200\\a\\.hx\\ledger.json",
+      "id": "build",
+      "title": "Synthetic fixture",
+      "owner": "fixture-worker",
+      "status": "open",
+      "weight": "",
+      "jotarium": null,
+      "updated": "2026-12-01T13:33:37.306496+00:00"
+    }
+  }
+}
