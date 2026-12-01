@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "tasks": {
+    "c:\\users\\caspe\\documents\\projects\\herdr-orchestration\\research\\protocol-model\\scratch\\repro-tefhhgwo\\a::first": {
+      "repo_root": "c:\\users\\caspe\\documents\\projects\\herdr-orchestration\\research\\protocol-model\\scratch\\repro-tefhhgwo\\a",
+      "ledger_path": "C:\\Users\\caspe\\Documents\\Projects\\herdr-orchestration\\research\\protocol-model\\scratch\\repro-tefhhgwo\\a\\.hx\\ledger.json",
+      "id": "first",
+      "title": "Synthetic fixture",
+      "owner": "fixture-worker",
+      "status": "open",
+      "weight": "",
+      "jotarium": null,
+      "updated": "2026-12-01T13:33:35.999908+00:00"
+    },
+    "c:\\users\\caspe\\documents\\projects\\herdr-orchestration\\research\\protocol-model\\scratch\\repro-tefhhgwo\\a::second": {
+      "repo_root": "c:\\users\\caspe\\documents\\projects\\herdr-orchestration\\research\\protocol-model\\scratch\\repro-tefhhgwo\\a",
+      "ledger_path": "C:\\Users\\caspe\\Documents\\Projects\\herdr-orchestration\\research\\protocol-model\\scratch\\repro-tefhhgwo\\a\\.hx\\ledger.json",
+      "id": "second",
+      "title": "Synthetic fixture",
+      "owner": "fixture-worker",
+      "status": "open",
+      "weight": "",
+      "jotarium": null,
+      "updated": "2026-12-01T13:33:36.062221+00:00"
+    }
+  }
+}
