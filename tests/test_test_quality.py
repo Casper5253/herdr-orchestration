@@ -91,6 +91,114 @@ def test_a_class_method_and_self_assert_are_checked(tmp_path: Path) -> None:
     assert records[0]["rules"] == ["truthiness-only"]
 
 
+def test_unittest_testcase_methods_are_read(tmp_path: Path) -> None:
+    write_test(
+        tmp_path,
+        "test_sample.py",
+        "import unittest\n\n"
+        "class Suite(unittest.TestCase):\n"
+        "    def test_x(self):\n"
+        "        self.assertTrue(value)\n",
+    )
+    records = failures(tmp_path)
+    assert [record["name"] for record in records] == ["Suite::test_x"]
+    assert records[0]["rules"] == ["truthiness-only"]
+
+
+def test_a_transitive_testcase_subclass_is_read(tmp_path: Path) -> None:
+    write_test(
+        tmp_path,
+        "test_sample.py",
+        "import unittest\n\n"
+        "class Base(unittest.TestCase):\n"
+        "    pass\n\n"
+        "class Suite(Base):\n"
+        "    def test_x(self):\n"
+        "        self.assertTrue(value)\n",
+    )
+    assert [record["name"] for record in failures(tmp_path)] == ["Suite::test_x"]
+
+
+def test_a_testcase_base_imported_from_another_file_is_resolved(tmp_path: Path) -> None:
+    write_test(
+        tmp_path,
+        "test_base.py",
+        "import unittest\n\nclass Base(unittest.TestCase):\n    pass\n",
+    )
+    write_test(
+        tmp_path,
+        "test_sample.py",
+        "from test_base import Base\n\n"
+        "class Suite(Base):\n"
+        "    def test_x(self):\n"
+        "        self.assertTrue(value)\n",
+    )
+    result = test_quality.check(tmp_path, files=["test_base.py", "test_sample.py"])
+    assert result["problems"] == []
+    assert [(failure["name"], failure["rules"]) for failure in result["failures"]] == [
+        ("Suite::test_x", ["truthiness-only"])
+    ]
+
+
+def test_unittest_assert_equal_passes(tmp_path: Path) -> None:
+    write_test(
+        tmp_path,
+        "test_sample.py",
+        "import unittest\n\n"
+        "class Suite(unittest.TestCase):\n"
+        "    def test_x(self):\n"
+        "        self.assertEqual(value, 1)\n",
+    )
+    assert failures(tmp_path) == []
+
+
+def test_unittest_assert_raises_passes(tmp_path: Path) -> None:
+    write_test(
+        tmp_path,
+        "test_sample.py",
+        "import unittest\n\n"
+        "class Suite(unittest.TestCase):\n"
+        "    def test_x(self):\n"
+        "        with self.assertRaises(ValueError):\n"
+        "            call()\n",
+    )
+    assert failures(tmp_path) == []
+
+
+def test_unittest_assert_is_none_is_truthiness_only(tmp_path: Path) -> None:
+    write_test(
+        tmp_path,
+        "test_sample.py",
+        "import unittest\n\n"
+        "class Suite(unittest.TestCase):\n"
+        "    def test_x(self):\n"
+        "        self.assertIsNone(value)\n",
+    )
+    assert [failure["rules"] for failure in failures(tmp_path)] == [["truthiness-only"]]
+
+
+def test_bare_assert_underscore_is_truthiness_only(tmp_path: Path) -> None:
+    write_test(
+        tmp_path,
+        "test_sample.py",
+        "def test_x():\n    assert_(value)\n",
+    )
+    assert [failure["rules"] for failure in failures(tmp_path)] == [["truthiness-only"]]
+
+
+def test_a_test_file_the_gate_cannot_read_is_a_problem(tmp_path: Path) -> None:
+    write_test(
+        tmp_path,
+        "test_sample.py",
+        "if ENABLED:\n    def test_x():\n        assert value == 1\n",
+    )
+    result = test_quality.check(tmp_path, files=["test_sample.py"])
+    assert result["failures"] == []
+    assert len(result["problems"]) == 1
+    assert "test_sample.py" in result["problems"][0]
+    assert "defines 1 test function(s)" in result["problems"][0]
+
+
 def test_self_assert_equal_passes(tmp_path: Path) -> None:
     write_test(
         tmp_path,
