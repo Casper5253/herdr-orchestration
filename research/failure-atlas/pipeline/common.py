@@ -19,8 +19,8 @@ BAD_NAME = re.compile(r"(?i)(?:^\.env|auth|credential|token|password|cookie|priv
 # Apply to physical source lines before parsing. Handle JSON escapes too.
 SECRET = re.compile(rb"""(?ix)
     authorization|set-cookie|(?:\bcookie\b.{0,8}[:=])|bearer\s+[a-z0-9._+/=-]{5,}
-    |(?:password|passwd|api[_-]?key|access[_-]?key|client[_-]?secret|(?:access|refresh|id)[_-]?token|[a-z0-9]+_token|secret[_-]?key|session[_-]?token|private[_ -]?key|credential)\b
-    |\b(?:gh[pousr]_[a-z0-9]{12,}|github_pat_|sk-[a-z0-9_-]{10,}|xox[baprs]-|akia[a-z0-9]{12,}|as ia[a-z0-9]{12,}|eyj[a-z0-9_-]{8,}\.)
+    |(?:password|passwd|api[_-]?key|access[_-]?key|client[_-]?secret|(?:access|refresh|id)[_-]?token|[a-z0-9]_token|secret[_-]?key|session[_-]?token|private[_ -]?key|credential)\b
+    |\b(?:gh[pousr]_[a-z0-9]{12,}|github_pat_|sk-[a-z0-9_-]{10,}|xox[baprs]-|akia[a-z0-9]{12,}|asia[a-z0-9]{12,}|eyj[a-z0-9_-]{8,}\.)
     |https?://[^\s/"@]{1,100}:[^\s/"@]+@|-----begin.{0,32}key-----
     |(?:\btoken\b|\bsecret\b)[\s"'\\]{0,8}[:=][\s"'\\]{0,8}[a-z0-9_+./=-]{4,}
 """)
