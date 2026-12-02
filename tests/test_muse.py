@@ -56,7 +56,7 @@ class FakeMailbox:
     def __exit__(self, *_exc):
         pass
 
-    def fetch(self, limit: int) -> tuple[list[muse.Inbound], int]:
+    def fetch(self, limit: int, skip_keys=None) -> tuple[list[muse.Inbound], int]:
         self.fetches += 1
         return self.messages[:limit], len(self.messages)
 
@@ -315,10 +315,13 @@ class FakeImap:
         pass
 
 
-def _raw_mail(*auth: str, ids=("<m1@muse.ai>",), body="hello\r\n", extra="", sender: str = MUSE_ADDR) -> bytes:
+def _raw_mail(
+    *auth: str, ids=("<m1@muse.ai>",), body="hello\r\n", extra="",
+    sender: str = MUSE_ADDR, subject: str = "[Q-1154] fixture",
+) -> bytes:
     headers = "".join(f"Authentication-Results: {value}\r\n" for value in auth)
     headers += "".join(f"Message-ID: {value}\r\n" for value in ids)
-    return (f"{headers}From: {sender}\r\nSubject: [Q-1154] fixture\r\n{extra}\r\n{body}").encode()
+    return (f"{headers}From: {sender}\r\nSubject: {subject}\r\n{extra}\r\n{body}").encode()
 
 
 def _imap_poll(journal, monkeypatch, server, *, cfg=None, limit=20):
@@ -498,6 +501,88 @@ def test_imap_login_error_keeps_credentials_out_of_cli(journal, monkeypatch, cap
     monkeypatch.setattr(muse.imaplib, "IMAP4_SSL", lambda *_args, **_kwargs: BadLogin())
     assert cli.main(["muse", "poll", "--json"]) == 1
     assert "IMAP login or mailbox selection failed" in capsys.readouterr().err
+
+
+def test_sustained_new_mail_does_not_starve_the_oldest(journal: Path, monkeypatch) -> None:
+    auth = "mx.google.com; dmarc=pass"
+    server = FakeImap(_raw_mail(auth, ids=("<oldest@muse.ai>",), body="oldest waiting\r\n"))
+    delivered: list[str] = []
+    for batch in range(3):
+        for offset in range(20):
+            uid = 2 + batch * 20 + offset
+            server.messages[str(uid).encode()] = _raw_mail(
+                auth, ids=(f"<new-{uid}@muse.ai>",), body=f"new {uid}\r\n"
+            )
+        _, sent = _imap_poll(journal, monkeypatch, server, limit=20)
+        delivered.extend(sent)
+    assert any("oldest waiting" in text for text in delivered)
+    server.messages[b"62"] = _raw_mail(auth, ids=("<fresh@muse.ai>",), body="fresh reply\r\n")
+    _, sent = _imap_poll(journal, monkeypatch, server, limit=20)
+    assert any("fresh reply" in text for text in sent)
+
+
+def test_failed_handoff_backoff_moves_to_the_next_oldest(journal: Path, monkeypatch) -> None:
+    auth = "mx.google.com; dmarc=pass"
+    server = FakeImap(*[
+        _raw_mail(auth, ids=(f"<old-{uid}@muse.ai>",), body=f"old {uid}\r\n")
+        for uid in range(1, 22)
+    ])
+    monkeypatch.setattr(muse.imaplib, "IMAP4_SSL", lambda *_args, **_kwargs: server)
+    monkeypatch.setattr(muse, "_say_lead", lambda *_args: 1)
+    batches: list[list[int]] = []
+    for _ in range(3):
+        start = len(server.fetches)
+        muse.poll(config=_cfg(), credentials_=CREDS, journal=journal, limit=20)
+        batches.append([int(uid) for uid in server.fetches[start:]])
+    assert 1 in batches[0]
+    assert 1 not in batches[1]
+    assert 6 in batches[1]
+    assert server.seen == set()
+
+
+def test_failed_handoff_backoff_skips_the_next_default_watch_poll(journal: Path, monkeypatch) -> None:
+    now = dt.datetime(2026, 11, 30, tzinfo=dt.timezone.utc)
+
+    class Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz)
+
+    def sleep(seconds):
+        nonlocal now
+        now += dt.timedelta(seconds=seconds)
+
+    monkeypatch.setattr(muse.dt, "datetime", Clock)
+    monkeypatch.setattr(muse.time, "monotonic", lambda: now.timestamp())
+    auth = "mx.google.com; dmarc=pass"
+    server = FakeImap(*[
+        _raw_mail(auth, ids=(f"<mail-{uid}@muse.ai>",)) for uid in range(1, 22)
+    ])
+    monkeypatch.setattr(muse.imaplib, "IMAP4_SSL", lambda *_args, **_kwargs: server)
+    monkeypatch.setattr(muse, "_say_lead", lambda *_args: 1)
+
+    watched = muse.watch(config=_cfg(), credentials_=CREDS, journal=journal, iterations=3, sleep=sleep)
+
+    assert [run["result"]["failed"] for run in watched["runs"]] == [20, 1, 20]
+    assert server.fetches[20] == b"6"
+    assert server.seen == set()
+
+
+def test_reply_waits_for_parent_omitted_from_the_split_imap_batch(journal: Path, monkeypatch) -> None:
+    auth = "mx.google.com; dmarc=pass"
+    messages = [_raw_mail(auth, ids=(f"<mail-{uid}@muse.ai>",)) for uid in range(1, 22)]
+    messages[6] = _raw_mail(
+        auth, ids=("<reply@muse.ai>",), subject="Thread follow-up",
+        extra="In-Reply-To: <mail-6@muse.ai>\r\n",
+    )
+    server = FakeImap(*messages)
+
+    _, first = _imap_poll(journal, monkeypatch, server)
+    _, second = _imap_poll(journal, monkeypatch, server)
+
+    assert all("Thread follow-up" not in text for text in first)
+    assert any(text.startswith("[muse] Q-1154 (answer) Thread follow-up:") for text in second)
+    assert len(server.seen) == 21
 
 
 def test_poll_records_delivery_failure_without_duplicating_on_retry(journal: Path) -> None:

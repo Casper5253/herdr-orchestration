@@ -94,6 +94,8 @@ JOURNAL_BODY_LIMIT = 8000
 SUMMARY_CHARS = 280
 RATE_WINDOW_SECONDS = 3600.0
 WATCH_INTERVAL_SECONDS = 300.0
+# Skip the next default poll even when it starts a little late.
+PENDING_RETRY_SECONDS = 2 * WATCH_INTERVAL_SECONDS
 WATCH_LOCK_NAME = "watch.lock"
 POLL_STATUS_NAME = "last-poll.json"
 LOCK_BYTE = 65536
@@ -132,6 +134,7 @@ class Inbound:
     content_error: str = ""
     in_reply_to: str = ""
     references: str = ""
+    has_older_unfetched_mail: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -641,6 +644,45 @@ def _read_poll_status(state: Path) -> dict[str, Any] | None:
     return result
 
 
+def _retry_path(target: Path) -> Path:
+    return target.with_name(target.name + ".retry.json")
+
+
+def _record_retry(target: Path, mailbox_key: str | None) -> None:
+    """Remember a failed handoff so the next poll does not retry it at once."""
+    if not mailbox_key:
+        return
+    path = _retry_path(target)
+    data = _read_json_object(path) or {}
+    retries = dict(data.get("retries") or {}) if isinstance(data.get("retries"), dict) else {}
+    retries[mailbox_key] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    try:
+        _write_json_atomic(path, {"retries": retries})
+    except OSError:
+        pass
+
+
+def _retry_skips(target: Path) -> set[str]:
+    """Mailbox keys of pending mail failed too recently to retry this poll."""
+    now = dt.datetime.now(dt.timezone.utc)
+    path = _retry_path(target)
+    data = _read_json_object(path) or {}
+    retries = data.get("retries") if isinstance(data.get("retries"), dict) else {}
+    skips: set[str] = set()
+    keep: dict[str, str] = {}
+    for key, value in retries.items():
+        stamp = _at({"at": value}) if isinstance(value, str) else None
+        if isinstance(key, str) and stamp and (now - stamp).total_seconds() < PENDING_RETRY_SECONDS:
+            skips.add(key)
+            keep[key] = value
+    if keep != retries:
+        try:
+            _write_json_atomic(path, {"retries": keep})
+        except OSError:
+            pass
+    return skips
+
+
 def poll(
     *,
     config: Config | None = None,
@@ -687,7 +729,7 @@ def _poll(
     box = mailbox or ImapMailbox(cfg, user, password)
     target = journal or journal_path()
     with box:
-        messages, total = box.fetch(max(0, limit))
+        messages, total = box.fetch(max(0, limit), _retry_skips(target))
         return _process_mail(cfg, box, messages, total, deliver, target, password)
 
 
@@ -762,9 +804,16 @@ def _process_mail(
         }
         reply_refs: set[str] = set()
         if status == "ok":
-            for parent in (in_reply_to + " " + references).split():
-                if parent != safe_id:
-                    reply_refs.update(threads.get(parent, ()))
+            parents = {
+                parent for parent in (in_reply_to + " " + references).split()
+                if parent != safe_id and MESSAGE_ID_RE.fullmatch(parent)
+            }
+            if mail.has_older_unfetched_mail and parents.difference(threads):
+                # The oldest lane can supply a missing parent on a later poll.
+                # Leave the reply unseen so its first delivery has that context.
+                continue
+            for parent in parents:
+                reply_refs.update(threads.get(parent, ()))
         refs.update(reply_refs)
         if parsed.envelope:
             refs.add(parsed.envelope.ref)
@@ -812,6 +861,7 @@ def _process_mail(
                 raise RuntimeError("lead delivery did not confirm")
         except Exception as exc:
             if send_to_lead is None:
+                _record_retry(target, mail.mailbox_key)
                 result["failed"] += 1
                 result["records"][-1]["reason"] = "lead handoff pending"
                 continue
@@ -1273,17 +1323,35 @@ class ImapMailbox:
         except Exception:
             raise RuntimeError(f"IMAP {command} failed") from None
 
-    def fetch(self, limit: int) -> tuple[list[Inbound], int]:
+    def fetch(self, limit: int, skip_keys: set[str] | None = None) -> tuple[list[Inbound], int]:
         data = self._uid("SEARCH", None, "UNSEEN")
         numbers = (data[0] or b"").split()
-        found = []
-        max_bytes = self._config.max_message_bytes
-        # A reply must reach the lead within one poll however deep the unseen
-        # backlog is, so spend the limit on the newest mail, not the oldest.
-        selected = numbers[-limit:] if limit > 0 else []
-        for uid in selected:
+        for uid in numbers:
             if not uid.isdigit():
                 raise RuntimeError("IMAP returned an invalid UID")
+        skip = skip_keys or set()
+        eligible = [
+            uid for uid in numbers
+            if _digest(f"{self._namespace}/{uid.decode('ascii')}") not in skip
+        ]
+        # Within a batch, process UIDs ascending so reply threading sees its
+        # parent. Across polls, reserve part of the limit for the oldest
+        # unseen and spend the rest on the newest: a fresh reply is never
+        # behind the backlog, and an old message still progresses. Recently
+        # failed pending mail is skipped for a backoff window, so it cannot
+        # hold a slot forever.
+        reserve = limit // 4 if limit > 4 else (1 if limit > 1 else 0)
+        newest_count = max(0, limit - reserve)
+        selected = set(eligible[:reserve])
+        if newest_count:
+            selected.update(eligible[-newest_count:])
+        oldest_unfetched = min(
+            (int(uid) for uid in eligible if uid not in selected),
+            default=None,
+        ) if reserve else None
+        found = []
+        max_bytes = self._config.max_message_bytes
+        for uid in sorted(selected, key=lambda value: int(value)):
             mailbox_key = _digest(f"{self._namespace}/{uid.decode('ascii')}")
             raw = self._uid("FETCH", uid, f"(RFC822.SIZE BODY.PEEK[]<0.{max_bytes + 1}>)")
             literal = next((part for part in raw if isinstance(part, tuple)), None)
@@ -1300,7 +1368,10 @@ class ImapMailbox:
                 continue
             if len(literal[1]) != size:
                 raise RuntimeError("IMAP returned an incomplete message")
-            found.append(_parse_mail(literal[1], uid, mailbox_key))
+            mail = _parse_mail(literal[1], uid, mailbox_key)
+            if oldest_unfetched is not None and oldest_unfetched < int(uid):
+                mail = dataclasses.replace(mail, has_older_unfetched_mail=True)
+            found.append(mail)
         return found, len(numbers)
 
     def acknowledge(self, mail: Inbound) -> None:
