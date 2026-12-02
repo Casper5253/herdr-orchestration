@@ -27,7 +27,7 @@ RULE_TEXT = {
     "truthiness-only": "Only truthiness or not-None assertions. Assert the real value, effect or boundary or add an allowlist entry in test-quality-allowlist.json with a one-line reason.",
     "patches-subject": "The test patches the module the file is named after. Test the real module with its dependencies patched or add an allowlist entry in test-quality-allowlist.json with a one-line reason.",
 }
-WEAK_SELF_ASSERTS = {"assertTrue", "assertFalse", "assertIsNotNone", "assertIsNone"}
+WEAK_SELF_ASSERTS = {"assertTrue", "assertFalse", "assertIsNotNone"}
 WEAK_PLAIN_CALLS = {"assert_"}
 STRONG_CALLS = {"isinstance", "issubclass"}
 PYTEST_RAISES = {

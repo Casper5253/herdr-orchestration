@@ -165,7 +165,7 @@ def test_unittest_assert_raises_passes(tmp_path: Path) -> None:
     assert failures(tmp_path) == []
 
 
-def test_unittest_assert_is_none_is_truthiness_only(tmp_path: Path) -> None:
+def test_unittest_assert_is_none_is_a_value_check_like_pytest_is_none(tmp_path: Path) -> None:
     write_test(
         tmp_path,
         "test_sample.py",
@@ -174,7 +174,7 @@ def test_unittest_assert_is_none_is_truthiness_only(tmp_path: Path) -> None:
         "    def test_x(self):\n"
         "        self.assertIsNone(value)\n",
     )
-    assert [failure["rules"] for failure in failures(tmp_path)] == [["truthiness-only"]]
+    assert [failure["rules"] for failure in failures(tmp_path)] == []
 
 
 def test_bare_assert_underscore_is_truthiness_only(tmp_path: Path) -> None:
