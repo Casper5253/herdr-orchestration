@@ -28,6 +28,7 @@ RULE_TEXT = {
     "patches-subject": "The test patches the module the file is named after. Test the real module with its dependencies patched or add an allowlist entry in test-quality-allowlist.json with a one-line reason.",
 }
 WEAK_SELF_ASSERTS = {"assertTrue", "assertFalse", "assertIsNotNone"}
+WEAK_PLAIN_CALLS = {"assert_"}
 STRONG_CALLS = {"isinstance", "issubclass"}
 PYTEST_RAISES = {
     "pytest.raises",
@@ -211,6 +212,8 @@ def _assertion_weakness(fn: ast.AST) -> list[bool]:
                 weaknesses.append(_weak_self_assert(node))
             elif _is_pytest_raises(node):
                 weaknesses.append(False)
+            elif _called_last_name(node) in WEAK_PLAIN_CALLS:
+                weaknesses.append(True)
     return weaknesses
 
 
@@ -237,12 +240,53 @@ def _asserting_helpers(tree: ast.Module) -> set[str]:
     return asserting
 
 
-def _test_functions(tree: ast.Module) -> list[tuple[str, ast.AST]]:
+def _class_base_names(node: ast.ClassDef) -> list[str]:
+    return [_call_name(base).rsplit(".", 1)[-1] for base in node.bases]
+
+
+def _test_case_names(classes: list[ast.ClassDef]) -> set[str]:
+    names: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for cls in classes:
+            if cls.name in names:
+                continue
+            if any(
+                base.endswith("TestCase") or base in names
+                for base in _class_base_names(cls)
+            ):
+                names.add(cls.name)
+                changed = True
+    return names
+
+
+def _module_test_case_names(tree: ast.Module) -> set[str]:
+    return _test_case_names(
+        [node for node in tree.body if isinstance(node, ast.ClassDef)]
+    )
+
+
+def _declared_test_names(tree: ast.Module) -> list[str]:
+    return [
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+    ]
+
+
+def _test_functions(
+    tree: ast.Module, test_case_names: set[str] | None = None
+) -> list[tuple[str, ast.AST]]:
+    if test_case_names is None:
+        test_case_names = _module_test_case_names(tree)
     found: list[tuple[str, ast.AST]] = []
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
             found.append((node.name, node))
-        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+        elif isinstance(node, ast.ClassDef) and (
+            node.name.startswith("Test") or node.name in test_case_names
+        ):
             for child in node.body:
                 if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name.startswith("test_"):
                     found.append((f"{node.name}::{child.name}", child))
@@ -277,12 +321,13 @@ def _patch_targets(fn: ast.AST) -> list[str]:
     return targets
 
 
-def analyze_source(file: str, text: str) -> list[dict[str, Any]]:
-    tree = ast.parse(text, filename=file)
+def _analyze_tree(
+    file: str, tree: ast.Module, test_case_names: set[str] | None = None
+) -> list[dict[str, Any]]:
     helpers = _asserting_helpers(tree)
     stem = _subject_stem(file)
     tests: list[dict[str, Any]] = []
-    for name, fn in _test_functions(tree):
+    for name, fn in _test_functions(tree, test_case_names):
         weaknesses = _assertion_weakness(fn)
         helper_call = any(
             _called_last_name(call) in helpers and _called_last_name(call) != fn.name
@@ -298,6 +343,24 @@ def analyze_source(file: str, text: str) -> list[dict[str, Any]]:
             rules.append("patches-subject")
         tests.append({"file": file, "line": fn.lineno, "name": name, "rules": rules})
     return tests
+
+
+def analyze_source(file: str, text: str) -> list[dict[str, Any]]:
+    return _analyze_tree(file, ast.parse(text, filename=file))
+
+
+def scan_source(
+    file: str, text: str, test_case_names: set[str] | None = None
+) -> tuple[list[dict[str, Any]], list[str]]:
+    tree = ast.parse(text, filename=file)
+    tests = _analyze_tree(file, tree, test_case_names)
+    declared = len(_declared_test_names(tree))
+    if declared > len(tests):
+        return tests, [
+            f"{file}: defines {declared} test function(s) but the gate read {len(tests)}; "
+            "make them module-level functions or methods of a TestCase or Test-prefixed class"
+        ]
+    return tests, []
 
 
 def load_allowlist(
@@ -350,12 +413,28 @@ def check(
     allowlist = allowlist or []
     tests: list[dict[str, Any]] = []
     scan_problems: list[str] = []
+    texts: dict[str, str] = {}
+    parsed: set[str] = set()
+    classes: list[ast.ClassDef] = []
     for file in selected:
         try:
             text = (root / file).read_text(encoding="utf-8-sig")
-            tests.extend(analyze_source(file, text))
-        except (OSError, SyntaxError) as exc:
+        except OSError as exc:
             scan_problems.append(f"{file}: {exc}")
+            continue
+        texts[file] = text
+        try:
+            tree = ast.parse(text, filename=file)
+        except SyntaxError as exc:
+            scan_problems.append(f"{file}: {exc}")
+            continue
+        parsed.add(file)
+        classes.extend(node for node in tree.body if isinstance(node, ast.ClassDef))
+    test_case_names = _test_case_names(classes)
+    for file in parsed:
+        found, unreadable = scan_source(file, texts[file], test_case_names)
+        tests.extend(found)
+        scan_problems.extend(unreadable)
     js_files = 0
     if include_js is None:
         include_js = files is None
