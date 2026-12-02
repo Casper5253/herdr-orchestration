@@ -337,13 +337,18 @@ def _submission_evidence(
         if staged is None:
             return "uncertain", "no composer identified"
         if not host._composer_empty(staged, kind):
-            if same_turn:
+            # OpenCode shows a `[Pasted ~N lines]` chip instead of a long pasted
+            # send. The chip holds our text, so it is not a foreign draft: fall
+            # through to the turn, ack and transcript checks below.
+            paste_summary = kind == "opencode" and host._opencode_paste_summary(staged)
+            if same_turn and not paste_summary:
                 wrapped = re.fullmatch(r'<hc from="[^"]+">(.*)</hc>', staged)
                 body = wrapped[1] if wrapped else staged
                 if "".join(body.split()) != "".join(text.split()):
                     provider = {"devin": "Devin", "opencode": "OpenCode"}[kind]
                     return "uncertain", f"staged {provider} text differs from send"
-            break
+            if not paste_summary:
+                break
         if observed is None or observed["address"] != member["address"]:
             return "uncertain", "receiver changed during submission check"
         if _turn_advanced(observed, result["turn"]):
