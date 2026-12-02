@@ -45,6 +45,20 @@ def _timestamp(value: Any) -> dt.datetime | None:
 RESET_COMMANDS = {"opencode": "/new", "devin": "/clear", "claude": "/clear"}
 
 
+def _recovery_identity(pending: dict[str, Any]) -> str:
+    """Stable identity for one pending lead compaction recovery.
+
+    New records carry an explicit id. Pending files written before that field
+    existed are identified by their content, so a retry after a lost reply
+    still matches the same recovery.
+    """
+    identity = pending.get("id")
+    if identity:
+        return str(identity)
+    seed = "\x1f".join(str(pending.get(key, "")) for key in ("session_id", "work_item", "at"))
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()
+
+
 def default_resets_path(leases_path: Path | None = None) -> Path:
     """Where recorded worker resets live; the pane-side `hx say` reads the same file."""
     env = os.environ.get("HX_CONTEXT_RESETS_PATH")
@@ -870,8 +884,17 @@ class Controller:
             if verdict is not None:
                 raise _DeferredContext(verdict[1])
             pending = ledger._load_json(self.recovery_path) or {}
-            pending[name] = {"session_id": sid, "utilisation": sample["utilisation"],
-                             "work_item": item, "at": _now().isoformat()}
+            existing = pending.get(name)
+            keep_id = (
+                existing.get("id")
+                if isinstance(existing, dict)
+                and existing.get("session_id") == sid
+                and existing.get("work_item") == item
+                else None
+            )
+            pending[name] = {"id": keep_id or uuid.uuid4().hex, "session_id": sid,
+                             "utilisation": sample["utilisation"], "work_item": item,
+                             "at": _now().isoformat()}
             ledger._atomic_write_json(self.recovery_path, pending)
         quoted_name = "'" + name.replace("'", "''") + "'"
         quoted_sid = "'" + sid.replace("'", "''") + "'"
@@ -911,14 +934,20 @@ class Controller:
                 or not _fresh(sample, held_sid, _now(), after=_timestamp(pending.get("at")))
                 or not sample["utilisation"] < before):
             raise ValueError("same-session compaction unproven: no fresh lower utilisation")
+        identity = _recovery_identity(pending)
         with self.ledger._leases_lock():
+            remaining = ledger._load_json(self.recovery_path) or {}
+            current = remaining.get(name)
+            if not isinstance(current, dict) or _recovery_identity(current) != identity:
+                raise ValueError("the pending compaction changed during confirmation")
             guards = ledger._load_json(self.guard_path) or {}
             guard = guards.setdefault(name, {"tasks": {}})
             task_guard = guard.setdefault("tasks", {}).setdefault(item, {"count": 0})
-            task_guard["count"] += 1
-            guard["last_at"] = _now().isoformat()
-            ledger._atomic_write_json(self.guard_path, guards)
-            remaining = ledger._load_json(self.recovery_path) or {}
+            if guard.get("recovery_id") != identity:
+                task_guard["count"] += 1
+                guard["recovery_id"] = identity
+                guard["last_at"] = _now().isoformat()
+                ledger._atomic_write_json(self.guard_path, guards)
             remaining.pop(name, None)
             ledger._atomic_write_json(self.recovery_path, remaining)
         return {"action": "self-compacted", "agent": name, "session_id": session_id, "task_id": "lead", "work_item": item}
