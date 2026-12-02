@@ -43,3 +43,16 @@ def eventual_pin(broken=False):
         winning.update(more)
         ranks.append(len(winning))
     return dict(property="L2", mutant=broken, states=len(seen), ranks=ranks, trapped=sorted(seen-winning))
+
+
+def rollback_retry(fixed_target=False):
+    def moves(state):
+        phase, pair = state
+        if phase in ("start", "retry"):
+            result = ("B","A") if fixed_target else tuple(reversed(pair))
+            yield "publish requested rollback", ("published" if phase == "start" else "returned", result)
+        if phase == "published":
+            yield "reply arrives", ("returned", pair)
+            yield "reply lost, repeat request", ("retry", pair)
+    return Case(f"rollback retry/fixed target={fixed_target}", ("start",("A","B")), moves,
+                {"R2": lambda s: s[0] != "returned" or s[1][0] == "B"})

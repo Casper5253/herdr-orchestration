@@ -11,7 +11,8 @@ def model(mutant=""):
             yield "claim exclusively", ("held",record,effects)
             yield "expire or cancel", ("end","terminal",effects)
         if pc == "held":
-            yield "refusal, pace or pressure hold", ("ready",record,effects)
+            yield "unsent refusal or pressure hold", ("ready",record,effects)
+            yield "over-pace refusal recorded failed", ("end","failed",effects)
             if effects < 2:
                 yield "host accepts", ("after",record,effects+1)
         if pc in ("after","held"):

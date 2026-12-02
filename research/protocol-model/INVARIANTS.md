@@ -21,3 +21,16 @@
 | R1 | Readers see a complete runtime pointer pair. | observed pair is old or fully published new pair, whose install exists |
 | L1 | Recovery remains possible from any reachable state. | AG EF disposition, under the named operator/environment actions |
 | L2 | Activation of a fixed target eventually finishes after the last interruption. | From every reachable state, AF target with available artifacts, successful checks and fair retry |
+
+## Continuation properties declared before the new runs
+
+| ID | Observable guarantee under test | State predicate or progress condition |
+|---|---|---|
+| P1 | An ordinary first checkpoint reference can be opened immediately after the recording process stops. | reference published implies checkpoint bytes exist |
+| P2 | After the last interruption, retrying an ordinary first checkpoint can repair a missing publication. | From each reachable state a retry path leads to reference and bytes together |
+| H2 | A successful step append survives a concurrently successful completion of the same task. | acknowledged step implies its identity is in the persisted Steps section |
+| I1 | A stale open-task index entry cannot return an already closed task from its source ledger in a quiescent lookup. | returned implies indexed and committed open |
+| I2 | With a stable ledger and an explicit total sync, every project index partition can converge again. | From every state a path reaches index = committed open set |
+| R2 | A retry after a lost rollback reply leaves the first rollback target active. | after the second reply for one logical request, current = original previous |
+
+The proposed R2 contract distinguishes recovery of one request from two intentional rollbacks. P1 applies to ordinary checkpoint publication. Completion publishes in a different order. H2 concerns a step that was acknowledged to its caller, including when both writers return normally.
