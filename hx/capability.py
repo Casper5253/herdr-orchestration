@@ -41,6 +41,7 @@ same line or elsewhere in the brief.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import fnmatch
 import json
 import os
@@ -362,7 +363,17 @@ def _is_subsequence(words: list[str], tokens: list[str]) -> bool:
     return False
 
 
-_SEGMENT_SPLIT_RE = re.compile(r"&&|\|\||[;|]")
+_SHELL_PART_RE = re.compile(r"""\\[^\n]|'[^']*'|"(?:[^"\\]|\\.)*"|(&&|\|\||[;|\n])""")
+
+
+def _command_segments(command: str) -> Iterator[str]:
+    """Yield command spans, skipping separators consumed by quotes or escapes."""
+    start = 0
+    for match in _SHELL_PART_RE.finditer(command):
+        if match.group(1) is not None:
+            yield command[start:match.start()]
+            start = match.end()
+    yield command[start:]
 
 
 def _opencode_denied(profile: dict[str, Any], command: str) -> str | None:
@@ -384,7 +395,7 @@ def denied_exec(profile: dict[str, Any], command: str) -> str | None:
     are a subsequence of the segment's tokens. Arguments of another command
     never match (``hx say claude`` is not ``claude``).
     """
-    for segment in _SEGMENT_SPLIT_RE.split(command):
+    for segment in _command_segments(command):
         segment = segment.strip()
         if not segment:
             continue
@@ -593,20 +604,22 @@ def _eval_candidate(
                 "line": lineno,
             }
         )
-    tokens = _tokens(candidate)
-    # A denied tool counts only in command position. A prose run phrase such
-    # as "run one browser spec" names the noun, not a browser-tool call.
-    command = tokens[0] if tokens else ""
-    for tool in profile.get("denied_tools") or []:
-        if command == tool:
-            findings.append(
-                {
-                    "kind": "denied-tool",
-                    "command": tool,
-                    "rule": "not in permissions.allow",
-                    "line": lineno,
-                }
-            )
+    # Check every command position, not only the first. A line such as
+    # "cd x; browser open" is two commands; a prose run phrase such as
+    # "run one browser spec" is one segment whose first word is "one".
+    for segment in _command_segments(candidate):
+        tokens = _tokens(segment)
+        command = tokens[0] if tokens else ""
+        for tool in profile.get("denied_tools") or []:
+            if command == tool:
+                findings.append(
+                    {
+                        "kind": "denied-tool",
+                        "command": tool,
+                        "rule": "not in permissions.allow",
+                        "line": lineno,
+                    }
+                )
 
 
 def _scan_paths(
