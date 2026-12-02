@@ -31,3 +31,18 @@ def closure(checked_only=False, mutant=False):
             yield "retry after lost reply", ("failed", checkpoint, 2)
     return Case(f"closure/checked={checked_only}/mutant={mutant}", ("open",False,0), moves,
                 {"T2": lambda s: s[0] != "done" or s[1], "T3": lambda s: s[2] <= 1})
+
+
+def current_closure(double_charge=False):
+    def moves(s):
+        status, checkpoint, attempts = s
+        if status == "open":
+            yield "publish validated checkpoint", ("staged", True, attempts)
+            yield "enter failed", ("failed", checkpoint, 1)
+        if status == "staged":
+            yield "commit done", ("done", checkpoint, attempts)
+            yield "exit before done commit", ("open", checkpoint, attempts)
+        if status == "failed":
+            yield "retry same failure", ("failed", checkpoint, 2 if double_charge else attempts)
+    return Case(f"current status paths/double charge={double_charge}", ("open",False,0), moves,
+                {"T2": lambda s: s[0] != "done" or s[1], "T3": lambda s: s[2] <= 1})

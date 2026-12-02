@@ -23,7 +23,7 @@ def worker(limit=2, mutant=""):
             yield "release delivery", (phase,False,idle,count,sent,bad)
         elif phase == "free" or mutant == "overlap":
             yield "admit ordinary delivery", (phase,True,idle,count,sent,bad)
-        if phase == "free" and not delivery and idle and count < limit:
+        if phase == "free" and not delivery and idle and count < limit + int(mutant == "extra charge"):
             yield "eligible after cooldown; charge guard", ("guard",False,idle,count+1,sent,bad)
         if phase == "guard":
             yield "publish session reservation", ("reserved",delivery,idle,count,sent,bad)

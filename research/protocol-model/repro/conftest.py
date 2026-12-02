@@ -19,6 +19,8 @@ def lab(monkeypatch):
     scratch = MODEL / "scratch"
     scratch.mkdir(exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="repro-", dir=scratch))
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(folder))
+    monkeypatch.setenv("GIT_OPTIONAL_LOCKS", "0")
     for key, suffix in {
         "HX_STATE_DIR": "machine", "HX_LEASES_LOCK_PATH": "machine/leases.lock",
         "HX_TASK_INDEX_PATH": "machine/task-index.json", "HX_TASK_INDEX_LOCK_PATH": "machine/task-index.lock",
