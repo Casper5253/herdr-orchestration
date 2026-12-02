@@ -159,6 +159,17 @@ def _composer_empty(staged: str, kind: str) -> bool:
     return bool(pattern and pattern.fullmatch(staged))
 
 
+# OpenCode replaces a paste over 150 characters or three lines with this chip
+# in the composer while it keeps the real text behind it (opencode 1.19.5 paste
+# handler). The chip is the pasted send, never a foreign draft.
+_OPENCODE_PASTE_SUMMARY = re.compile(r"\[Pasted ~\d+ lines\]")
+
+
+def _opencode_paste_summary(staged: str) -> bool:
+    """Whether the composer holds exactly one OpenCode paste-summary chip."""
+    return _OPENCODE_PASTE_SUMMARY.fullmatch(staged.strip()) is not None
+
+
 def _composer_working(screen: str, kind: str) -> bool:
     """Read the provider's busy indicator beside the composer, outside scrollback."""
     rows = screen.splitlines()
