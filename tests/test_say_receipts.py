@@ -170,6 +170,31 @@ _CODEX_FOREIGN_DRAFT = f"› remind me to buy milk\n\n{_CODEX_STATUS}\n"
 _DEVIN_EMPTY = "❭ Guide Devin while it works\n" + "─" * 20 + "\nSWE-2 High · accept edits"
 _OPENCODE_EMPTY = "┃  \nBuild · opencode"
 
+# The 1 Dec Q-1311 brief that receipted uncertain. OpenCode 1.19.5 replaces a
+# paste over 150 chars (or 3+ lines) with this chip in the composer while it
+# holds the real text behind it, so the composer never shows the sent words.
+_Q1321_BODY = ("New brief: read C:/Users/caspe/Documents/Projects/"
+               "herdr-orchestration-q1306/.hx/briefs/Q-1311.md and do "
+               "exactly that. Work in that worktree.")
+_Q1321_TEXT = f"[team from dev-codex] {_Q1321_BODY}"
+_OPENCODE_PASTE_CHIP = ("┃\n"
+                        "┃  [Pasted ~1 lines]\n"
+                        "┃\n"
+                        "┃  Build · DeepSeek V4.1 Flash 1017 OpenCode Go\n"
+                        "╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀")
+_OPENCODE_CHIP_TRANSCRIPT = (
+    "  █▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█\n"
+    "\n"
+    "  ▌ Running the next check\n"
+    "\n"
+    "  [team from dev-codex] New brief: read C:/Users/caspe/Documents/\n"
+    "  Projects/herdr-orchestration-q1306/.hx/briefs/Q-1311.md and do\n"
+    "  exactly that. Work in that worktree.\n"
+    "\n")
+_OPENCODE_CHIP_IDLE = "  ▌ Running the next check\n\n"
+_OPENCODE_CHIP_WORKING = (_OPENCODE_CHIP_IDLE + _OPENCODE_PASTE_CHIP
+                          + "\n  •⬝⬝⬝⬝⬝⬝  esc interrupt")
+
 
 class FakeHc:
     """An hc-shaped host: roster lookup, a send queue, a screen, recorded keys."""
@@ -666,6 +691,50 @@ def test_busy_opencode_unchanged_transcript_stays_uncertain(fake, capsys):
     fake.views["dev-lead"] = _Q904_OPENCODE_BUSY_BEFORE.read_text(encoding="utf-8")
     assert say.say("lead", "brief ends here") == 1
     assert "uncertain (empty composer without submission evidence)" in capsys.readouterr().out
+    assert fake.keys == []
+
+
+def test_opencode_paste_summary_chip_going_busy_is_submitted(fake, capsys):
+    """Q-1321, 1 Dec: a >150-char brief is pasted, so OpenCode shows a
+    `[Pasted ~N lines]` chip instead of the words. The send still starts a turn
+    (idle to working, no turn counter bump); the chip is never a foreign draft."""
+    fake.members["dev-lead"].update(kind="opencode", status="idle")
+    fake.views["dev-lead"] = _OPENCODE_EMPTY
+    fake.advance = False
+
+    def send(name):
+        fake.members[name]["status"] = "working"
+        fake.views[name] = _OPENCODE_CHIP_WORKING
+    fake.on_send = send
+    assert say.say("lead", _Q1321_BODY) == 0
+    assert capsys.readouterr().out.endswith("submitted\n")
+    assert fake.keys == []
+    assert fake.sent == [("dev-lead", _Q1321_TEXT)]
+
+
+def test_opencode_paste_summary_chip_with_new_transcript_row_is_submitted(fake, capsys):
+    """The submitted brief renders in the transcript above the chip; that new
+    row is the proof, even with the chip still staged in the captured frame."""
+    fake.members["dev-lead"].update(kind="opencode", status="idle")
+    fake.views["dev-lead"] = _OPENCODE_EMPTY
+    fake.advance = False
+    fake.on_send = lambda name: fake.views.update(
+        {name: _OPENCODE_CHIP_TRANSCRIPT + _OPENCODE_PASTE_CHIP})
+    assert say.say("lead", _Q1321_BODY) == 0
+    assert capsys.readouterr().out.endswith("submitted\n")
+    assert fake.keys == []
+
+
+def test_unsubmitted_opencode_paste_summary_chip_is_not_submitted(fake, capsys):
+    """The same chip with no turn advance, no ack and no transcript row is a
+    brief that really sits unsubmitted: uncertain, and no key is pressed."""
+    fake.members["dev-lead"].update(kind="opencode", status="idle")
+    fake.views["dev-lead"] = _OPENCODE_EMPTY
+    fake.advance = False
+    fake.on_send = lambda name: fake.views.update(
+        {name: _OPENCODE_CHIP_IDLE + _OPENCODE_PASTE_CHIP})
+    assert say.say("lead", _Q1321_BODY) == 1
+    assert " -> t24: uncertain" in capsys.readouterr().out
     assert fake.keys == []
 
 
