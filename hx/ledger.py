@@ -851,22 +851,29 @@ class Ledger:
     def set_status(self, task_id: str, status: str) -> dict[str, Any]:
         if status not in {*self.OPEN_STATUSES, *self.CLOSED_STATUSES}:
             raise ValueError(f"Invalid status: {status}")
+        if status == "done":
+            from hx import checkpoint as checkpoint_mod
+
+            checkpoint_mod.write_completion_checkpoint(
+                task_id,
+                ledger=self,
+                status="done",
+                decisions="Closed through the generic status path (hx task status done).",
+                errors="none recorded",
+                next_action="none",
+            )
+            return self.get_task(task_id)
         with self._dual_lock():
             ledger = self._load_ledger()
             leases = self._load_leases()
             task = ledger.get("tasks", {}).get(task_id)
             if task is None:
                 raise TaskNotFound(task_id)
-            if status == "done" and task.get("review_required"):
-                from hx import review as review_mod
-
-                guard = review_mod.close_guard(task)
-                if not guard["ok"]:
-                    raise ValueError(guard["reason"])
+            previous_status = task.get("status")
             task["status"] = status
             task["updated"] = _utcnow().isoformat()
             if status in self.CLOSED_STATUSES:
-                if status == "failed":
+                if status == "failed" and previous_status != "failed":
                     task["attempts"] = task.get("attempts", 0) + 1
                 self._release_task_reservations(leases, task_id)
             task["rev"] = task.get("rev", 0) + 1
@@ -1087,8 +1094,9 @@ class Ledger:
                 guard = review_mod.close_guard(task)
                 if not guard["ok"]:
                     raise ValueError(guard["reason"])
+            previous_status = task.get("status")
             task["status"] = status
-            if status == "failed":
+            if status == "failed" and previous_status != "failed":
                 task["attempts"] = task.get("attempts", 0) + 1
             task["updated"] = _utcnow().isoformat()
             task["rev"] = task.get("rev", 0) + 1
