@@ -317,6 +317,28 @@ def test_backticked_denied_command_is_still_refused(tmp_path: Path) -> None:
     assert any(f["kind"] == "denied-command" and f["rule"] == "Exec(herdr)" for f in findings)
 
 
+@pytest.mark.parametrize("separator", [";", "&&", "||", "|"])
+def test_denied_tool_after_a_command_separator_is_refused(separator: str, tmp_path: Path) -> None:
+    """Q-1297: every command position is checked, not only the first token."""
+    findings = capability.prompt_findings(
+        "devin", f"```\ncd x {separator} browser open\n```", tmp_path
+    )
+    assert any(f["kind"] == "denied-tool" and f["command"] == "browser" for f in findings)
+
+
+def test_multi_command_refusal_keeps_the_browser_prose_lines_allowed(tmp_path: Path) -> None:
+    findings = capability.prompt_findings("devin", "```\ncd x; browser open\n```", tmp_path)
+    assert any(f["kind"] == "denied-tool" for f in findings)
+    for line in REFUSED_BROWSER_LINES:
+        assert capability.prompt_findings("devin", line, tmp_path) == []
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_quoted_command_separator_is_argument_data(quote: str, tmp_path: Path) -> None:
+    brief = f'```sh\nprintf %s {quote}ready; browser coverage complete{quote}\n```'
+    assert capability.prompt_findings("devin", brief, tmp_path) == []
+
+
 def test_documented_denial_cases_still_caught(tmp_path: Path) -> None:
     """The q196 clone line and a checkout instruction are real instructions."""
     q196 = "Vendor Triage for review: `git clone --depth 1 https://github.com/sgomez/herdr-triage herdr-app/vendor/herdr-triage`."
