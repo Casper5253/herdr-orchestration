@@ -25,6 +25,10 @@ POLICY = {
 }
 RUNNER = r"""
 param($Project, $HomePath, $PolicyPath, $Launcher, $Recording, $HcLsFile, $AppLsFile, $CounterFile, $FaultFile, $ModelsFile, $HxStatusFile, [switch]$InHc, [switch]$Dry, $Team = 'dev', $Lead = '')
+# The stub launcher uses only built-in cmdlets. Skipping module discovery and
+# progress rendering cuts roughly a third off each per-test PowerShell start.
+$ProgressPreference = 'SilentlyContinue'
+$env:PSModulePath = ''
 $env:USERPROFILE = $HomePath
 $env:HX_POLICY_PATH = $PolicyPath
 $global:LASTEXITCODE = 0

@@ -24,11 +24,13 @@ def controller(tmp_path, monkeypatch):
     led = ledger.Ledger(repo_root=tmp_path, ledger_path=tmp_path / "ledger.json",
                         leases_path=tmp_path / "leases.json", lock_path=tmp_path / "lock")
     led.add_task("t", "Completed work", "hx-codex", ["owned.py"], base_commit="base")
-    led.set_status("t", "done")
     cp = tmp_path / "checkpoint.md"
     cp.write_text("## Decisions\nKeep the design.\n\n## Exact errors\nNone.\n\n## Next action\nRun acceptance.\n\n## References\nDocs.\n", encoding="utf-8")
+    # Patch the checkpoint git work before closing the task: set_status('done')
+    # writes a completion checkpoint, and the real git scan is pure setup cost.
     monkeypatch.setattr(checkpoint, "validate_checkpoint", lambda *a, **kw: {"ok": True, "checkpoint": str(cp)})
     monkeypatch.setattr(checkpoint, "_run_git", lambda *a: (0, "", ""))
+    led.set_status("t", "done")
     c = context.Controller(led, {"context": {"verification_timeout_seconds": 0, "compact_wait_seconds": 0}})
     c.agent = host.member({"name": "hx-codex", "agent": "codex", "agent_status": "idle",
                            "agent_session": {"value": "sid"}, "cwd": str(tmp_path)})

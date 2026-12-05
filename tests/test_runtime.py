@@ -43,11 +43,15 @@ def _git(repo: Path, *args: str) -> str:
 
 def _scratch_repo(base: Path) -> Path:
     repo = base / "src"
+    # The runtime exports only hx/, hooks/, policy.json and team/. Copying the
+    # other trees (tests, docs, research, .artifacts) costs seconds per test and
+    # changes nothing the runtime reads.
     shutil.copytree(
         REPO, repo,
         ignore=shutil.ignore_patterns(
             ".git", ".hx", ".pytest_cache", "__pycache__", "*.pyc",
-            "node_modules", "vendor", "runs"))
+            "node_modules", "vendor", "runs", ".artifacts", "tests", "docs",
+            "bench", "evals", "research", "herdr-app", "skills", "scripts"))
     _git(repo, "init")
     # A copied worktree .git file would make git operate on the real checkout.
     assert Path(_git(repo, "rev-parse", "--show-toplevel")).resolve() == repo.resolve()
