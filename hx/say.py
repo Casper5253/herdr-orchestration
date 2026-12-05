@@ -25,6 +25,7 @@ typed, unless the message is forced or a control order. The next `hx say
 once the worker settles. While that hold is active, `uncertain` is reserved for
 a target state that cannot be read at all.
 
+A sender can withdraw a held worker message with `hx say --cancel <id>`; cancellation is terminal and never touches a delivered record or a lead report.
 Both `cancelled` and `expired` are terminal. An `uncertain` record was already attempted:
 it is never resent by --pending (a record with no valid age counts as uncertain), so it stays
 unconfirmed until its age expires it.
@@ -1163,6 +1164,75 @@ def notify(target: str, text: str) -> tuple[str, str | None]:
     else:
         result = detected.send_checked(name, text)
     return _delivery_state(result)
+
+
+def cancel(message_id: str) -> int:
+    """Withdraw one held worker record from this sender's outbox.
+
+    The record is claimed before the state transition so a concurrent delivery
+    either finishes first (and is refused as no longer held) or observes the
+    terminal cancelled state before transport.
+    """
+    if not re.fullmatch(r"[0-9a-f]{32}", message_id):
+        print(f"Invalid outbox id {message_id}", file=sys.stderr)
+        return 1
+    detected = host.detect()
+    if detected is None:
+        raise ValueError("hx say runs only in a team host (an agent named <team>-<role>)")
+    sender_member = detected.own()
+    if not sender_member:
+        raise ValueError("hx say has no live sender identity; records were kept")
+    key = _sender_key(sender_member)
+    paths_to_check = [_outbox_dir(key) / f"{message_id}.json",
+                      _outbox_dir(key, legacy=True) / f"{message_id}.json"]
+    path = next((candidate for candidate in paths_to_check if candidate.exists()), None)
+    if path is None:
+        print(f"No outbox record {message_id} for {sender_member['name']}", file=sys.stderr)
+        return 1
+    record = _read_record(path)
+    if record is None:
+        print(f"{message_id}: record is unreadable", file=sys.stderr)
+        return 1
+    target = str(record.get("target") or "")
+    if record.get("sender") != sender_member["name"]:
+        print(f"{message_id} -> {target}: record sender does not match {sender_member['name']}", file=sys.stderr)
+        return 1
+    record_key = record.get("sender_key")
+    if ((record_key is not None and record_key != key)
+            or (record_key is None and "-" in sender_member["role"])):
+        print(f"{message_id} -> {target}: ambiguous legacy sender identity", file=sys.stderr)
+        return 1
+    policy = _policy()
+    try:
+        _, destination = resolve(sender_member, target)
+        lead_report = _is_lead(destination, policy)
+    except ValueError:
+        lead_role = str(policy.get("lead_role", "lead"))
+        lead_report = target in (lead_role, f"{sender_member['team']}-{lead_role}")
+    if lead_report:
+        print(f"{message_id} -> {target}: lead reports cannot be cancelled", file=sys.stderr)
+        return 1
+    claimed = _claim(path)
+    if claimed == "busy":
+        print(f"{message_id} -> {target}: delivery in flight", file=sys.stderr)
+        return 1
+    if claimed == "stale":
+        print(f"{message_id} -> {target}: stale delivery claim", file=sys.stderr)
+        return 1
+    try:
+        current = _read_record(path)
+        if current is None:
+            print(f"{message_id}: record is unreadable", file=sys.stderr)
+            return 1
+        state = _record_state(current)
+        if state not in RETRYABLE_STATES:
+            print(f"{message_id} -> {target}: {state} records cannot be cancelled", file=sys.stderr)
+            return 1
+        _write_state(path, "cancelled", note="cancelled by sender")
+    finally:
+        _release_claim(path)
+    print(f"{message_id} -> {target}: cancelled")
+    return 0
 
 
 def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> int:
