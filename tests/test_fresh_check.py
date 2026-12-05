@@ -68,19 +68,22 @@ def test_fresh_check_removes_junctions_before_worktree_and_keeps_exit_code(
         "assert Path('tracked.txt').is_file(); "
         "assert Path('node_modules/kept.txt').read_text() == 'node_modules'; "
         "assert Path('.venv/kept.txt').read_text() == '.venv'; "
-        "Path('generated.txt').touch(); print('child output'); "
-        f"sys.exit({exit_code})"
+        "generated = Path('.hx/pytest-temp/origin.git/objects/ab/object'); "
+        "generated.parent.mkdir(parents=True); generated.touch(); "
     )
+    if os.name == "nt" and exit_code == 0:
+        child += "import stat; generated.chmod(stat.S_IREAD); "
+    child += f"print('child output'); sys.exit({exit_code})"
     assert cli.main([
         "fresh-check", "--link", "node_modules", "--link", ".venv",
         "--", sys.executable, "-c", child,
     ]) == exit_code
 
+    captured = capfd.readouterr()
+    assert captured.err == ""
     expected_events = ["add", "lock", "remove"] if os.name == "nt" and exit_code else ["add", "remove"]
     assert events == expected_events
     assert not worktree.exists()
     assert sum(path.is_file() for path in source.rglob("*")) == before
-    captured = capfd.readouterr()
-    assert captured.err == ""
     assert captured.out.splitlines()[0] == "child output"
     assert captured.out.splitlines()[1].startswith(f"fresh-check {commit} exit {exit_code} in ")

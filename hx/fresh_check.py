@@ -98,6 +98,22 @@ def _retry_windows_removal(remove: Callable[[], None]) -> None:
             time.sleep(0.2 * (attempt + 1))
 
 
+def _remove_readonly_file(func, path: str, exc_info) -> None:
+    error = exc_info[1]
+    if func is not os.unlink or getattr(error, "winerror", None) != 5:
+        raise error
+    info = os.lstat(path)
+    attributes = info.st_file_attributes
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        or not attributes & stat.FILE_ATTRIBUTE_READONLY
+    ):
+        raise error
+    os.chmod(path, stat.S_IWRITE)
+    os.unlink(path)
+
+
 def _remove_directory(worktree: Path, links: list[Path]) -> None:
     try:
         info = worktree.lstat()
@@ -110,7 +126,7 @@ def _remove_directory(worktree: Path, links: list[Path]) -> None:
     for link in reversed(links):
         _unlink_directory(link)
     # Python 3.11 rmtree removes nested junctions without traversing them.
-    shutil.rmtree(worktree)
+    shutil.rmtree(worktree, onerror=_remove_readonly_file)
 
 
 def _cleanup(source: Path, worktree: Path, links: list[Path], registered: bool) -> None:
