@@ -13,8 +13,13 @@ _BRIEF_MARKER = re.compile(
 _DELIMITERS = frozenset(" \t\r\n`'\"<>()[]{}")
 _JOTARIUM_LINE = re.compile(r"(?im)Jotarium\s*:\s*(?P<line>[^\r\n]+)")
 _OUTSIDE_CHECK_LINE = re.compile(r"(?im)^\s*Outside\s+check\s*:\s*\S")
+_INVARIANTS_LINE = re.compile(r"(?im)^\s*Invariants\s*:\s*\S")
+_BLAST_RADIUS_LINE = re.compile(r"(?im)^\s*Blast\s+radius\s*:\s*\S")
+_GOLDEN_FIRST_LINE = re.compile(r"(?im)^\s*Golden\s+first\s*:\s*\S")
+_REFACTORING_PLAYBOOK = re.compile(r"(?i)\bRefactoring\s+playbook\b")
 _REF = re.compile(r"\b([PFQ]-\d+)\b", re.IGNORECASE)
 OUTSIDE_CHECK_CUTOVER = dt.datetime(2026, 11, 30, 5, 30, tzinfo=dt.timezone.utc).timestamp()
+BRIEF_LINES_CUTOVER = dt.datetime(2026, 12, 5, 10, 6, tzinfo=dt.timezone.utc).timestamp()
 
 
 class BriefError(ValueError):
@@ -69,14 +74,17 @@ def _brief_text(path: Path) -> str:
         raise BriefError(f"cannot read brief {path}: {exc}") from exc
 
 
-def refs_for(path: Path) -> list[str]:
-    """Jotarium refs named by Jotarium lines in one brief."""
-    text = _brief_text(path)
+def _refs_from_text(text: str) -> list[str]:
     match = _JOTARIUM_LINE.search(text)
     if match is None:
         return []
     line = re.split(r"\.(?:\s|$)", match.group("line").strip(), maxsplit=1)[0]
     return [ref.upper() for ref in _REF.findall(line)]
+
+
+def refs_for(path: Path) -> list[str]:
+    """Jotarium refs named by Jotarium lines in one brief."""
+    return _refs_from_text(_brief_text(path))
 
 
 def has_outside_check(path: Path) -> bool:
@@ -88,6 +96,14 @@ def outside_check_required(path: Path) -> bool:
     """Whether the brief is new enough for the Outside check rule."""
     try:
         return path.stat().st_mtime > OUTSIDE_CHECK_CUTOVER
+    except OSError as exc:
+        raise BriefError(f"cannot stat brief {path}: {exc}") from exc
+
+
+def brief_lines_required(path: Path) -> bool:
+    """Whether the brief is new enough for Invariants and Blast radius lines."""
+    try:
+        return path.stat().st_mtime > BRIEF_LINES_CUTOVER
     except OSError as exc:
         raise BriefError(f"cannot stat brief {path}: {exc}") from exc
 
@@ -118,12 +134,30 @@ def validate_message(message: str, directory: Path | None = None) -> None:
     pointers = pointer_paths(message, directory)
     errors: list[str] = []
     for path in pointers:
-        if outside_check_required(path) and not has_outside_check(path):
+        text = _brief_text(path)
+        if outside_check_required(path) and _OUTSIDE_CHECK_LINE.search(text) is None:
             errors.append(
                 f"Brief {path} names no Outside check. "
                 "To fix it, add `Outside check: <what outside the agents proves it>` to the Goal."
             )
-        refs = refs_for(path)
+        if brief_lines_required(path):
+            if _INVARIANTS_LINE.search(text) is None:
+                errors.append(
+                    f"Brief {path} names no Invariants line. "
+                    "To fix it, add `Invariants: <what must not change>` to the brief."
+                )
+            if _BLAST_RADIUS_LINE.search(text) is None:
+                errors.append(
+                    f"Brief {path} names no Blast radius line. "
+                    "To fix it, add `Blast radius: <files or areas this may touch>` to the brief."
+                )
+            if _REFACTORING_PLAYBOOK.search(text) and _GOLDEN_FIRST_LINE.search(text) is None:
+                errors.append(
+                    f"Brief {path} names the Refactoring playbook but no Golden first line. "
+                    "To fix it, add `Golden first: <commands that prove the current behaviour before the cut>` "
+                    "to the brief."
+                )
+        refs = _refs_from_text(text)
         if not refs:
             errors.append(
                 f"Brief {path} names no Jotarium item. "

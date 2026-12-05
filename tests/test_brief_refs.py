@@ -12,11 +12,25 @@ from hx import briefs
 REAL_PAST_BRIEF = Path(__file__).parent / "fixtures" / "briefs" / "q1258-real-past.md"
 
 
-def _brief(directory: Path, name: str, line: str | None) -> Path:
+def _brief(
+    directory: Path,
+    name: str,
+    line: str | None,
+    *,
+    invariants: str | None = "Invariants: existing tests pass.",
+    blast_radius: str | None = "Blast radius: hx/briefs.py.",
+    extra: str = "",
+) -> Path:
     path = directory / ".hx" / "briefs" / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    text = (line + "\n") if line else "# Brief\n"
-    path.write_text(text + "Outside check: the focused tests pass.\n", encoding="utf-8")
+    body = (line + "\n") if line else "# Brief\n"
+    body += "Outside check: the focused tests pass.\n"
+    if invariants is not None:
+        body += invariants + "\n"
+    if blast_radius is not None:
+        body += blast_radius + "\n"
+    body += extra
+    path.write_text(body, encoding="utf-8")
     return path
 
 
@@ -90,6 +104,79 @@ def test_a_missing_item_names_the_same_child_step(tmp_path: Path) -> None:
     assert "Create a child item for this round" in message
     assert "subtask cannot hold children" in message
     assert "invalidParent" in message
+
+
+def test_a_missing_invariants_line_is_refused(tmp_path: Path) -> None:
+    path = _brief(tmp_path, "no-invariants.md", "Jotarium: Q-500", invariants=None)
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"Read {path}", path.parent)
+
+    message = str(exc.value)
+    assert "names no Invariants line" in message
+    assert "add `Invariants: <what must not change>` to the brief" in message
+
+
+def test_a_missing_blast_radius_line_is_refused(tmp_path: Path) -> None:
+    path = _brief(tmp_path, "no-blast.md", "Jotarium: Q-501", blast_radius=None)
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"Read {path}", path.parent)
+
+    message = str(exc.value)
+    assert "names no Blast radius line" in message
+    assert "add `Blast radius: <files or areas this may touch>` to the brief" in message
+
+
+def test_refactoring_without_golden_first_is_refused(tmp_path: Path) -> None:
+    path = _brief(
+        tmp_path,
+        "refactor.md",
+        "Jotarium: Q-502",
+        extra="Use poteto-mode, Refactoring playbook.\n",
+    )
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"Read {path}", path.parent)
+
+    message = str(exc.value)
+    assert "names the Refactoring playbook but no Golden first line" in message
+    assert "add `Golden first:" in message
+
+
+def test_refactoring_with_golden_first_passes(tmp_path: Path) -> None:
+    path = _brief(
+        tmp_path,
+        "refactor-golden.md",
+        "Jotarium: Q-503",
+        extra="Use poteto-mode, Refactoring playbook.\nGolden first: python -m pytest tests/test_brief_refs.py\n",
+    )
+
+    briefs.validate_message(f"Read {path}", path.parent)
+
+
+def test_a_feature_brief_needs_no_golden_first(tmp_path: Path) -> None:
+    path = _brief(
+        tmp_path,
+        "feature.md",
+        "Jotarium: Q-504",
+        extra="Use poteto-mode, Feature playbook.\n",
+    )
+
+    briefs.validate_message(f"Read {path}", path.parent)
+
+
+def test_an_old_brief_without_the_new_lines_passes(tmp_path: Path) -> None:
+    path = _brief(
+        tmp_path,
+        "old.md",
+        "Jotarium: Q-505",
+        invariants=None,
+        blast_radius=None,
+    )
+    _mtime(path, briefs.BRIEF_LINES_CUTOVER - 1)
+
+    briefs.validate_message(f"Read {path}", path.parent)
 
 
 def _real_past_brief(tmp_path: Path) -> Path:
