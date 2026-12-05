@@ -37,6 +37,8 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument("--control", action="store_true", help="Control message: never held by compaction admission.")
     parser.add_argument("--pending", nargs="?", const=True, metavar="ID",
                         help="Retry eligible pending messages, optionally only the specified outbox ID.")
+    parser.add_argument("--cancel", metavar="ID",
+                        help="Cancel one held pending or queued-busy outbox record.")
     parser.add_argument("--list", action="store_true", dest="list_only",
                         help="List pending and uncertain records without sending or changing them.")
     parser.add_argument("--task", help="Ledger task this worker brief belongs to; a closed task cancels delivery. Reports to the lead are never cancelled.")
@@ -44,6 +46,10 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument("--supersedes", help="Id of the outbox record this message replaces.")
 
     def run(args: argparse.Namespace) -> int:
+        if args.cancel is not None:
+            if args.target is not None or args.message or args.pending is not None or args.list_only:
+                parser.error("--cancel accepts only the outbox ID")
+            return say.cancel(args.cancel)
         if args.pending is not None or args.list_only:
             if args.target is not None:
                 parser.error("pending retries accept at most one ID after --pending")

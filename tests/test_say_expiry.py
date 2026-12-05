@@ -486,3 +486,61 @@ def test_ttl_must_be_finite_and_policy_default_never_disables_expiry():
             say_mod.say("devin", "x", ttl=bad)
     assert say_mod._work_ttl_seconds({}) == say_mod.DEFAULT_WORK_TTL_SECONDS
     assert say_mod._work_ttl_seconds({"say": {"work_ttl_seconds": 60}}) == 60.0
+
+
+def test_cancel_queued_busy_is_terminal_and_never_drained(fake, tmp_path, capsys):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "working"
+    assert say.say("opencode", "held correction") == 0
+    path = next((tmp_path / ".hx" / "outbox").rglob("*.json"))
+    assert _state(path) == "queued-busy"
+    capsys.readouterr()
+
+    assert main(["say", "--cancel", path.stem]) == 0
+    assert capsys.readouterr().out.strip() == f"{path.stem} -> dev-opencode: cancelled"
+    assert _state(path) == "cancelled"
+
+    worker["status"] = "idle"
+    assert main(["say", "--pending"]) == 0
+    assert fake.sent == []
+
+    assert say.say("opencode", "replacement correction") == 0
+    assert [text for _, text in fake.sent] == ["[team from dev-codex] replacement correction"]
+    assert _state(path) == "cancelled"
+
+
+def test_cancel_pending_record_is_terminal(fake, tmp_path, capsys):
+    path = _record(tmp_path, body="held pending", target="dev-opencode")
+
+    assert main(["say", "--cancel", path.stem]) == 0
+
+    assert capsys.readouterr().out.strip() == f"{path.stem} -> dev-opencode: cancelled"
+    assert _state(path) == "cancelled"
+    assert main(["say", "--pending"]) == 0
+    assert fake.sent == []
+    assert _state(path) == "cancelled"
+
+
+def test_cancel_refuses_a_delivered_record(fake, tmp_path, capsys):
+    assert say.say("opencode", "already there") == 0
+    path = next((tmp_path / ".hx" / "outbox").rglob("*.json"))
+    assert _state(path) == "delivered"
+    sent_before = list(fake.sent)
+    capsys.readouterr()
+
+    assert main(["say", "--cancel", path.stem]) == 1
+
+    assert "delivered" in capsys.readouterr().err
+    assert _state(path) == "delivered"
+    assert fake.sent == sent_before
+
+
+def test_cancel_refuses_a_report_to_the_lead(fake, tmp_path, capsys):
+    body = "[team report from dev-codex] STATUS: done"
+    path = _record(tmp_path, body=body, target="dev-lead", state="queued-busy")
+
+    assert main(["say", "--cancel", path.stem]) == 1
+
+    assert "lead report" in capsys.readouterr().err
+    assert _state(path) == "queued-busy"
+    assert fake.sent == []
