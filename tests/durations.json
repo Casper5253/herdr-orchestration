@@ -1,0 +1,399 @@
+{
+  "generated_at": "2026-12-05T08:46:03.170110+00:00",
+  "source_command": "python -m pytest tests -q -p no:cacheprovider --durations=0",
+  "suite_seconds": 955.18,
+  "suite_tests": 1960,
+  "note": "Per-file seconds are the sum of pytest setup+call+teardown durations from one full-suite run (durations under 0.005s are hidden by pytest and add negligibly). Refresh by rerunning the source command and aggregating its slowest-durations section.",
+  "files": {
+    "tests/test_admission.py": {
+      "seconds": 1.22,
+      "call_seconds": 0.92,
+      "tests": 53
+    },
+    "tests/test_balance.py": {
+      "seconds": 2.66,
+      "call_seconds": 2.47,
+      "tests": 20
+    },
+    "tests/test_binding_codex.py": {
+      "seconds": 0.25,
+      "call_seconds": 0.22,
+      "tests": 3
+    },
+    "tests/test_binding_writer.py": {
+      "seconds": 0.42,
+      "call_seconds": 0.16,
+      "tests": 26
+    },
+    "tests/test_boundary.py": {
+      "seconds": 8.48,
+      "call_seconds": 2.33,
+      "tests": 16
+    },
+    "tests/test_brief_refs.py": {
+      "seconds": 0.25,
+      "call_seconds": 0.12,
+      "tests": 13
+    },
+    "tests/test_check.py": {
+      "seconds": 36.0,
+      "call_seconds": 35.8,
+      "tests": 19
+    },
+    "tests/test_checkpoint.py": {
+      "seconds": 17.69,
+      "call_seconds": 11.47,
+      "tests": 14
+    },
+    "tests/test_cli.py": {
+      "seconds": 10.77,
+      "call_seconds": 5.91,
+      "tests": 17
+    },
+    "tests/test_codex_team_rules.py": {
+      "seconds": 0.02,
+      "call_seconds": 0.0,
+      "tests": 2
+    },
+    "tests/test_compaction_admission.py": {
+      "seconds": 3.8,
+      "call_seconds": 3.62,
+      "tests": 22
+    },
+    "tests/test_compaction_recheck.py": {
+      "seconds": 2.03,
+      "call_seconds": 1.3,
+      "tests": 14
+    },
+    "tests/test_context.py": {
+      "seconds": 38.83,
+      "call_seconds": 8.47,
+      "tests": 65
+    },
+    "tests/test_context_default_model.py": {
+      "seconds": 0.06,
+      "call_seconds": 0.05,
+      "tests": 1
+    },
+    "tests/test_context_devin.py": {
+      "seconds": 12.02,
+      "call_seconds": 1.31,
+      "tests": 39
+    },
+    "tests/test_context_session_reset.py": {
+      "seconds": 21.77,
+      "call_seconds": 21.5,
+      "tests": 13
+    },
+    "tests/test_devin.py": {
+      "seconds": 1.17,
+      "call_seconds": 0.44,
+      "tests": 73
+    },
+    "tests/test_devin_panes.py": {
+      "seconds": 0.53,
+      "call_seconds": 0.14,
+      "tests": 39
+    },
+    "tests/test_doctor.py": {
+      "seconds": 6.21,
+      "call_seconds": 5.77,
+      "tests": 47
+    },
+    "tests/test_durable_baseline.py": {
+      "seconds": 0.82,
+      "call_seconds": 0.74,
+      "tests": 8
+    },
+    "tests/test_git_isolation.py": {
+      "seconds": 0.07,
+      "call_seconds": 0.05,
+      "tests": 2
+    },
+    "tests/test_greats_measure.py": {
+      "seconds": 0.59,
+      "call_seconds": 0.5,
+      "tests": 9
+    },
+    "tests/test_handoff.py": {
+      "seconds": 1.23,
+      "call_seconds": 1.18,
+      "tests": 5
+    },
+    "tests/test_hc_lead_handover.py": {
+      "seconds": 6.26,
+      "call_seconds": 6.19,
+      "tests": 7
+    },
+    "tests/test_hc_team_launcher.py": {
+      "seconds": 68.14,
+      "call_seconds": 66.62,
+      "tests": 52
+    },
+    "tests/test_hooks.py": {
+      "seconds": 20.51,
+      "call_seconds": 20.31,
+      "tests": 20
+    },
+    "tests/test_host_boundary.py": {
+      "seconds": 0.67,
+      "call_seconds": 0.62,
+      "tests": 5
+    },
+    "tests/test_host_contract.py": {
+      "seconds": 0.33,
+      "call_seconds": 0.12,
+      "tests": 21
+    },
+    "tests/test_host_hc.py": {
+      "seconds": 16.05,
+      "call_seconds": 15.29,
+      "tests": 81
+    },
+    "tests/test_host_identity.py": {
+      "seconds": 0.59,
+      "call_seconds": 0.25,
+      "tests": 35
+    },
+    "tests/test_host_tools.py": {
+      "seconds": 1.09,
+      "call_seconds": 0.57,
+      "tests": 53
+    },
+    "tests/test_install.py": {
+      "seconds": 10.11,
+      "call_seconds": 10.06,
+      "tests": 5
+    },
+    "tests/test_isolation.py": {
+      "seconds": 0.24,
+      "call_seconds": 0.17,
+      "tests": 7
+    },
+    "tests/test_jotarium_audit.py": {
+      "seconds": 1.78,
+      "call_seconds": 1.3,
+      "tests": 48
+    },
+    "tests/test_key_stream_exclusion.py": {
+      "seconds": 0.6,
+      "call_seconds": 0.54,
+      "tests": 6
+    },
+    "tests/test_lead_context.py": {
+      "seconds": 2.29,
+      "call_seconds": 1.81,
+      "tests": 47
+    },
+    "tests/test_ledger.py": {
+      "seconds": 12.46,
+      "call_seconds": 12.09,
+      "tests": 41
+    },
+    "tests/test_muse.py": {
+      "seconds": 17.35,
+      "call_seconds": 16.51,
+      "tests": 90
+    },
+    "tests/test_next.py": {
+      "seconds": 0.72,
+      "call_seconds": 0.11,
+      "tests": 61
+    },
+    "tests/test_ocrun.py": {
+      "seconds": 1.05,
+      "call_seconds": 0.67,
+      "tests": 38
+    },
+    "tests/test_ocrun_codex.py": {
+      "seconds": 0.32,
+      "call_seconds": 0.23,
+      "tests": 9
+    },
+    "tests/test_ocrun_devin.py": {
+      "seconds": 2.28,
+      "call_seconds": 2.14,
+      "tests": 14
+    },
+    "tests/test_ocrun_permissions.py": {
+      "seconds": 1.28,
+      "call_seconds": 1.21,
+      "tests": 7
+    },
+    "tests/test_ocrun_reporting.py": {
+      "seconds": 0.29,
+      "call_seconds": 0.12,
+      "tests": 17
+    },
+    "tests/test_ocrun_visible.py": {
+      "seconds": 0.36,
+      "call_seconds": 0.26,
+      "tests": 10
+    },
+    "tests/test_ocrun_windows_quoting.py": {
+      "seconds": 5.52,
+      "call_seconds": 5.46,
+      "tests": 6
+    },
+    "tests/test_opencode_go.py": {
+      "seconds": 0.35,
+      "call_seconds": 0.08,
+      "tests": 27
+    },
+    "tests/test_opencode_hc_status.py": {
+      "seconds": 3.05,
+      "call_seconds": 2.82,
+      "tests": 23
+    },
+    "tests/test_opencode_overlay.py": {
+      "seconds": 0.31,
+      "call_seconds": 0.18,
+      "tests": 13
+    },
+    "tests/test_pace.py": {
+      "seconds": 0.17,
+      "call_seconds": 0.0,
+      "tests": 17
+    },
+    "tests/test_paths.py": {
+      "seconds": 0.19,
+      "call_seconds": 0.14,
+      "tests": 5
+    },
+    "tests/test_profile.py": {
+      "seconds": 0.9,
+      "call_seconds": 0.42,
+      "tests": 48
+    },
+    "tests/test_q346_recheck2.py": {
+      "seconds": 35.34,
+      "call_seconds": 33.65,
+      "tests": 28
+    },
+    "tests/test_reconcile.py": {
+      "seconds": 0.79,
+      "call_seconds": 0.61,
+      "tests": 12
+    },
+    "tests/test_review.py": {
+      "seconds": 17.54,
+      "call_seconds": 17.41,
+      "tests": 13
+    },
+    "tests/test_review_rounds.py": {
+      "seconds": 15.52,
+      "call_seconds": 13.94,
+      "tests": 33
+    },
+    "tests/test_route.py": {
+      "seconds": 0.66,
+      "call_seconds": 0.14,
+      "tests": 49
+    },
+    "tests/test_route_devin.py": {
+      "seconds": 0.46,
+      "call_seconds": 0.07,
+      "tests": 39
+    },
+    "tests/test_runtime.py": {
+      "seconds": 105.55,
+      "call_seconds": 105.21,
+      "tests": 31
+    },
+    "tests/test_say.py": {
+      "seconds": 3.54,
+      "call_seconds": 3.08,
+      "tests": 45
+    },
+    "tests/test_say_devin.py": {
+      "seconds": 0.84,
+      "call_seconds": 0.78,
+      "tests": 6
+    },
+    "tests/test_say_expiry.py": {
+      "seconds": 2.35,
+      "call_seconds": 2.06,
+      "tests": 28
+    },
+    "tests/test_say_pace_hold.py": {
+      "seconds": 0.06,
+      "call_seconds": 0.0,
+      "tests": 6
+    },
+    "tests/test_say_pending_for.py": {
+      "seconds": 0.12,
+      "call_seconds": 0.11,
+      "tests": 1
+    },
+    "tests/test_say_receipts.py": {
+      "seconds": 368.36,
+      "call_seconds": 366.61,
+      "tests": 90
+    },
+    "tests/test_spawn.py": {
+      "seconds": 0.06,
+      "call_seconds": 0.0,
+      "tests": 6
+    },
+    "tests/test_step.py": {
+      "seconds": 6.37,
+      "call_seconds": 4.77,
+      "tests": 53
+    },
+    "tests/test_task_files.py": {
+      "seconds": 2.63,
+      "call_seconds": 2.48,
+      "tests": 11
+    },
+    "tests/test_task_index.py": {
+      "seconds": 2.39,
+      "call_seconds": 2.32,
+      "tests": 6
+    },
+    "tests/test_team_launcher.py": {
+      "seconds": 4.55,
+      "call_seconds": 4.46,
+      "tests": 8
+    },
+    "tests/test_team_prefix.py": {
+      "seconds": 0.97,
+      "call_seconds": 0.83,
+      "tests": 12
+    },
+    "tests/test_team_stalls.py": {
+      "seconds": 0.42,
+      "call_seconds": 0.23,
+      "tests": 17
+    },
+    "tests/test_team_watch.py": {
+      "seconds": 0.24,
+      "call_seconds": 0.02,
+      "tests": 19
+    },
+    "tests/test_team_watch_compaction.py": {
+      "seconds": 0.07,
+      "call_seconds": 0.0,
+      "tests": 6
+    },
+    "tests/test_test_quality.py": {
+      "seconds": 1.79,
+      "call_seconds": 1.36,
+      "tests": 30
+    },
+    "tests/test_usage.py": {
+      "seconds": 22.74,
+      "call_seconds": 21.73,
+      "tests": 39
+    },
+    "tests/test_watch_compaction.py": {
+      "seconds": 1.05,
+      "call_seconds": 0.97,
+      "tests": 6
+    },
+    "tests/test_watch_compaction_fix1.py": {
+      "seconds": 1.32,
+      "call_seconds": 1.21,
+      "tests": 4
+    }
+  }
+}
