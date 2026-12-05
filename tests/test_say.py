@@ -342,6 +342,46 @@ def test_say_sends_a_brief_pointer_with_its_own_item(
     assert len(sent) == 1
 
 
+@pytest.mark.parametrize(("brief_goal", "mentions", "advisory"), [
+    pytest.param(
+        "## Goal\n1. First\n2. Second\n3. Third\n4. Fourth\n5. Fifth",
+        "1: done, F2 done, finding 3 done, #4 done, (5) done", "",
+        id="all-items-mentioned",
+    ),
+    pytest.param(
+        "## Goal\n1. First\n2. Second",
+        "F1 done, F20 and 12: unrelated",
+        "\nhx: report does not mention brief items 2",
+        id="one-item-missing",
+    ),
+    pytest.param(
+        "## Goal\n1. First\n## Report\n2. Report format\n## Addendum\n5. Fifth",
+        "finding 1 done",
+        "\nhx: report does not mention brief items 5",
+        id="addendum-item-missing",
+    ),
+    pytest.param(None, "Summary", "", id="brief-not-found"),
+    pytest.param("## Goal\nFreeform\n## Report\n1. Report format", "Summary", "",
+                 id="no-numbered-goal-items"),
+])
+def test_say_report_brief_coverage(monkeypatch, sent, tmp_path, brief_goal, mentions, advisory):
+    monkeypatch.setattr(usage, "load_policy", lambda: {
+        "team_prefix": "dev-", "lead_role": "claude",
+    })
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
+    path = tmp_path / ".hx" / "briefs" / "round.md"
+    if brief_goal is None:
+        assert main(["say", "--force", "codex", f"Read {path}"]) == 0
+    else:
+        _brief(tmp_path, path.name, f"Jotarium: Q-1420\n{brief_goal}")
+        assert main(["say", "codex", f"Read {path}"]) == 0
+
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    report = f"[team report from dev-codex] {mentions}"
+    assert main(["say", "claude", report]) == 0
+    assert sent[-1] == ["herdr", "agent", "prompt", "dev-claude", report + advisory]
+
+
 # ---------- Q-558: stale uncertain records stay out of --pending output ----------
 
 

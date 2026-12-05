@@ -39,7 +39,7 @@ import time
 import uuid
 from pathlib import Path
 
-from hx import briefs, context, devin, host, ledger, pace, paths, usage
+from hx import briefs, context, devin, host, ledger, pace, paths, report_coverage, usage
 
 # A process that dies between claiming and marking a record leaves the claim;
 # after this long the delivery is unknown, not unsent.
@@ -593,6 +593,37 @@ def _all_records(sender_key: str) -> list[dict]:
     return records
 
 
+def _report_advisory(sender: host.Member, lead: host.Member, body: str) -> str:
+    header = f"[team report from {sender['name']}]"
+    if not body.startswith(header):
+        return ""
+    try:
+        lead_key = _sender_key(lead)
+        received_briefs = []
+        for record in _all_records(lead_key):
+            brief_body = record.get("body")
+            if (record.get("sender") != lead["name"]
+                    or record.get("sender_key") not in (None, lead_key)
+                    or record.get("target") not in (sender["name"], sender["role"])
+                    or _record_state(record) != "delivered"
+                    or not isinstance(brief_body, str)
+                    or not _BRIEF_POINTER.search(brief_body)):
+                continue
+            stamp = context._timestamp(record.get("delivered_at") or record.get("updated_at"))
+            if stamp is not None:
+                received_briefs.append((stamp, brief_body))
+        if not received_briefs:
+            return ""
+        _, latest = max(received_briefs)
+        pointers = briefs.pointer_paths(latest)
+        if len(pointers) != 1:
+            return ""
+        brief_text = pointers[0].read_text(encoding="utf-8-sig")
+        return report_coverage.advisory(brief_text, body[len(header):])
+    except (OSError, ValueError, RuntimeError):
+        return ""
+
+
 def _task_closed(task_id: object) -> bool:
     """The record's task is closed; an unknown or unreadable task proves nothing."""
     if not isinstance(task_id, str) or not task_id:
@@ -912,6 +943,8 @@ def _deliver(
                 _write_state(path, "pending", note="pointer too long")
                 return "pending", "pointer too long", (where, "pending")
             text = short
+        if not work and (advisory := _report_advisory(sender_member, destination, body)):
+            text += f"\n{advisory}"
         _write_state(path, "pending", body=body, target=name, text=text,
                      pointer=pointer, session_id=destination.get("session_id"))
         if destination["status"] == "blocked":
