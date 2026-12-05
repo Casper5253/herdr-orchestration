@@ -6,3 +6,6 @@ bench/runs/
 e2e/
 .pytest-tmp/
 herdr-app/vendor/
+.artifacts/
+research/failure-atlas/frame.json
+research/protocol-model/scratch/
