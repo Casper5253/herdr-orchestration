@@ -24,8 +24,10 @@ def pane(tmp_path, monkeypatch):
         {'name': 'dev-codex', 'pane_id': 'sender-pane'},
         {'name': 'dev-opencode', 'pane_id': 'worker-pane'},
     ]])
-    policy = {'team_prefix': 'dev-', 'context_limits': {'model': 200000}}
+    policy = {'team_prefix': 'dev-', 'context_limits': {'model': 200000},
+              'context': {'verification_timeout_seconds': 0.03, 'compact_wait_seconds': 0}}
     monkeypatch.setattr(usage, 'load_policy', lambda: policy)
+    monkeypatch.setattr(context, 'POLL_INTERVAL_SECONDS', 0.002)
     agent = host.member({'name': 'dev-opencode', 'agent': 'opencode', 'agent_status': 'idle',
                          'agent_session': {'value': 'old'}, 'cwd': str(tmp_path)})
     monkeypatch.setattr(context, 'agent_info', lambda name: dict(agent))

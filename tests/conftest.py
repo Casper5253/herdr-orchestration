@@ -38,7 +38,7 @@ def _clean_stale_runs(current: Path) -> None:
 def pytest_configure(config):
     # One basetemp per run: pytest wipes basetemp at start, and a shared one let a
     # concurrent run delete another run's temp git repos mid-test (9 Nov).
-    if not config.option.basetemp:
+    if hasattr(config, "workerinput") or not config.option.basetemp:
         base = PYTEST_TEMP_ROOT / f"run-{os.getpid()}"
         _clean_stale_runs(base)
         base.mkdir(parents=True, exist_ok=True)
@@ -66,6 +66,10 @@ def _hermetic_env(monkeypatch: pytest.MonkeyPatch, tmp_path, request):
     # The live terminal scope is identity evidence for own(); tests set their own.
     monkeypatch.delenv("HC_SCOPE", raising=False)
     monkeypatch.delenv("HC_TERMINAL_SOCKET", raising=False)
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("HX_OPENCODE_DB", str(tmp_path / "missing-opencode.db"))
+    monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(tmp_path / "missing-codex-sessions"))
+    monkeypatch.setenv("HX_CLAUDE_STATUS", str(tmp_path / "missing-claude-status.json"))
     # Pace reads live usage; tests that cover the pace hold patch it back in.
     from hx import say as _say
     if not request.node.get_closest_marker("pace_hold"):
