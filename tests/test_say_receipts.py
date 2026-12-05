@@ -259,6 +259,10 @@ def fake(monkeypatch: pytest.MonkeyPatch, tmp_path):
     monkeypatch.setattr(say, "SUBMIT_POLL_SECONDS", 0.3)
     monkeypatch.setattr(say, "KEY_SETTLE_SECONDS", 0.01)
     monkeypatch.setattr(say, "RESUBMIT_WAIT_SECONDS", 0.3)
+    # The resubmit wait is read from policy.json, whose 15s value overrides the
+    # module constant above. The tests assert the outcome, not the wait, so keep
+    # the same wait path at 0.3s instead of paying 15s per uncertain send.
+    monkeypatch.setattr(say, "_resubmit_wait_seconds", lambda policy: 0.3)
     hc = FakeHc()
     monkeypatch.setenv("HC_TERMINAL_ID", "t9")
     monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
