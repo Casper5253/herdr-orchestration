@@ -9,11 +9,10 @@
 - `skills/`: `herdr-team` (collaboration contract) and `hx-router` (lead playbook), shared by all three agents.
 - `team/`: Herdr team launcher and per-agent trust config (`-Devin` adds a Devin SWE-2.1 pane). `install.ps1` installs it.
 - `policy.json`: model ladders, pool caps and context limits.
-- `bench/`: five-task model benchmark with validated graders. Results in `bench/RESULTS.md`.
-- `docs/`: `REPORT.md`, `ARCHITECTURE.md`, `FINDINGS.md`, provider audits, and the article `paper/hx-paper.html`.
+- `docs/`: `ARCHITECTURE.md`, `FINDINGS.md`, `MUSE_MAIL.md`, and provider audits.
 
 ## Related
-- [agent-memory](https://github.com/Casper5253/agent-memory): the shared Obsidian memory (session capture, project notes, `mem search`) described in the article.
+- [agent-memory](https://github.com/Casper5253/agent-memory): the shared Obsidian memory (session capture, project notes, `mem search`).
 - Skills reach all three agents through [pstack](https://github.com/cursor/plugins/tree/main/pstack) by Lauren Tan, which is not part of this repo. `install.ps1` copies the two skills above into a local pstack install and runs its sync.
 
 ## Use
