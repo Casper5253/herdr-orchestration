@@ -14,17 +14,26 @@ from pathlib import Path
 from hx import check
 
 
+_GIT_ENV = {
+    **os.environ,
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.com",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.com",
+}
+
+
 def git(root, *args):
     return subprocess.run(
-        ["git", *args], cwd=root, check=True, text=True, capture_output=True)
+        ["git", *args], cwd=root, check=True, text=True, capture_output=True, env=_GIT_ENV)
 
 
 def repo(tmp_path, *, ignore_hx=True):
     root = tmp_path / "repo"
     root.mkdir()
-    git(root, "init", "-q")
-    git(root, "config", "user.email", "test@example.com")
-    git(root, "config", "user.name", "Test")
+    # An empty template skips copying Git's sample hooks, and the commit identity
+    # comes from the environment so each repo needs no `git config` calls.
+    git(root, "init", "-q", "--template=")
     (root / ".gitignore").write_text(".hx/\n" if ignore_hx else "", encoding="utf-8")
     (root / "a.txt").write_text("one\n", encoding="utf-8")
     git(root, "add", ".gitignore", "a.txt")

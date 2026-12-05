@@ -2,12 +2,35 @@
 permission issues with the system temp root."""
 
 import os
+import shutil
+import time
 from pathlib import Path
 
 import pytest
 
 
 PYTEST_TEMP_ROOT = Path(__file__).resolve().parent.parent / ".hx" / "pytest-temp"
+TEMP_RETENTION_SECONDS = 24 * 60 * 60
+
+
+def _clean_stale_runs(current: Path) -> None:
+    """Remove run-* temp roots older than a day, never the current run's root."""
+    cutoff = time.time() - TEMP_RETENTION_SECONDS
+    try:
+        entries = list(PYTEST_TEMP_ROOT.iterdir())
+    except OSError:
+        return
+    current = current.resolve()
+    for entry in entries:
+        if not entry.is_dir() or not entry.name.startswith("run-"):
+            continue
+        try:
+            if entry.resolve() == current:
+                continue
+            if entry.stat().st_mtime < cutoff:
+                shutil.rmtree(entry, ignore_errors=True)
+        except OSError:
+            continue
 
 
 def pytest_configure(config):
@@ -15,8 +38,11 @@ def pytest_configure(config):
     # concurrent run delete another run's temp git repos mid-test (9 Nov).
     if not config.option.basetemp:
         base = PYTEST_TEMP_ROOT / f"run-{os.getpid()}"
+        _clean_stale_runs(base)
         base.mkdir(parents=True, exist_ok=True)
         config.option.basetemp = base
+    else:
+        _clean_stale_runs(Path(config.option.basetemp))
     # git may never walk up from a temp dir into this repo. Without this, a test
     # whose temp repo vanished ran `git config` and `git commit` on the real repo.
     os.environ["GIT_CEILING_DIRECTORIES"] = str(PYTEST_TEMP_ROOT)
