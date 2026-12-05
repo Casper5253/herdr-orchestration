@@ -59,7 +59,7 @@ hx muse poll
 
 The poller reads unseen mail over IMAP. It requires one unambiguous authentication result from the configured provider, with either DMARC pass or DKIM pass for the Muse domain or one of its subdomains in `header.d`. Accepted mail is stripped of quoted history, redacted, and appended to the journal. The lead then gets one line in the form `[muse] <ref> (<kind>) <subject>: <summary> | journal <path> entry <id>`. Pending rows written by an older bridge keep their original summary format so Herdr can reuse the same outbox receipt.
 
-The poller deduplicates accepted mail by Message-ID and tracks each handled item by its IMAP identity. A restart in the same project and team reuses the Herdr outbox entry for a pending message. If Herdr cannot confirm whether it submitted the message, use the outbox entry with `hx reconcile` to resolve delivery. The mail stays unread while the handoff is pending.
+The poller deduplicates accepted mail by Message-ID and tracks each handled item by its IMAP identity. A restart in the same project and team reuses the Herdr outbox entry for a pending message. If Herdr cannot confirm whether it submitted the message, the outbox entry stays unconfirmed until its age expires it. The mail stays unread while the handoff is pending.
 
 ## Watch the mailbox
 

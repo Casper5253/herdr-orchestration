@@ -672,7 +672,6 @@ class Ledger:
                 "files": canonical_files,
                 "depends": list(depends) if depends else [],
                 "status": "open",
-                "review": None,
                 "review_required": bool(review_required),
                 "attempts": 0,
                 "created": now,
@@ -960,26 +959,9 @@ class Ledger:
             return task
 
     def update_task(self, task_id: str, **fields: Any) -> dict[str, Any]:
-        """Field update for callers that hold no task-specific API.
-
-        Review fields stay owned by the hx review transitions, and closing a
-        review-required task stays behind the close guard: use
-        :meth:`set_status` or :meth:`complete_task` for those.
-        """
-        review_fields = sorted({"review", "review_required"} & fields.keys())
-        if review_fields:
-            raise ValueError(
-                f"update_task cannot change review fields {review_fields}; "
-                "use the hx review transitions"
-            )
-        status = fields.get("status")
+        """Field update for callers that hold no task-specific API."""
 
         def update(task: dict[str, Any]) -> None:
-            if status in self.CLOSED_STATUSES and task.get("review_required"):
-                raise ValueError(
-                    f"update_task cannot set status {status} on a review-required "
-                    "task; use the review close path (hx task status or hx task done)"
-                )
             for key, value in fields.items():
                 if key in {"id", "created", "rev"}:
                     continue
@@ -1088,12 +1070,6 @@ class Ledger:
             task = ledger.get("tasks", {}).get(task_id)
             if task is None:
                 raise TaskNotFound(task_id)
-            if status == "done" and task.get("review_required"):
-                from hx import review as review_mod
-
-                guard = review_mod.close_guard(task)
-                if not guard["ok"]:
-                    raise ValueError(guard["reason"])
             previous_status = task.get("status")
             task["status"] = status
             if status == "failed" and previous_status != "failed":
