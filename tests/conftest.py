@@ -10,6 +10,8 @@ import pytest
 
 
 PYTEST_TEMP_ROOT = Path(__file__).resolve().parent.parent / ".hx" / "pytest-temp"
+
+collect_ignore_glob = ["fixtures/concept_audit/**/*.py"]
 TEMP_RETENTION_SECONDS = 24 * 60 * 60
 
 

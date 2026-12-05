@@ -18,6 +18,23 @@ import concept_audit as ca  # noqa: E402
 FIXTURES = ROOT / "tests" / "fixtures" / "concept_audit"
 CHECK_IDS = [check.id for check in ca.REGISTRY]
 
+_NESTED_MARKERS = {
+    "discovery/nested/checkout/.git": "gitdir: ../.git/worktrees/checkout\n",
+    "discovery/nested-repo/.git/HEAD": "ref: refs/heads/main\n",
+    "container/first/.git/HEAD": "ref: refs/heads/main\n",
+    "container/second/nested/.git/HEAD": "ref: refs/heads/main\n",
+    "container/deep/one/three/.git/HEAD": "ref: refs/heads/main\n",
+    "container/node_modules/pkg/.git/HEAD": "ref: refs/heads/main\n",
+    "container/too/deep/one/two/.git/HEAD": "ref: refs/heads/main\n",
+    "container_with_files/nested/.git/HEAD": "ref: refs/heads/main\n",
+}
+
+for _rel, _text in _NESTED_MARKERS.items():
+    _path = FIXTURES / _rel
+    _path.parent.mkdir(parents=True, exist_ok=True)
+    if not _path.exists():
+        _path.write_text(_text, encoding="utf-8")
+
 
 def scan_check(check_id: str, variant: str) -> dict:
     result = ca.scan_repo(FIXTURES / check_id / variant, checks=[ca._CHECK_BY_ID[check_id]])

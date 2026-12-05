@@ -649,9 +649,87 @@ def test_doctor_never_reports_drift_from_the_lead_seat(tmp_path, monkeypatch):
     monkeypatch.setattr(doctor, "_check_workers", lambda policy, roots: {})
     monkeypatch.setattr(doctor, "_scan_prose", lambda policy, roots: [])
     monkeypatch.setattr(doctor, "_installed_files", lambda roots: [])
+    monkeypatch.setattr(doctor, "_skill_shadow_check", lambda roots: {"status": "ok", "skills": []})
+    monkeypatch.setattr(doctor, "_policy_references_check", lambda policy, roots: {
+        "status": "ok", "findings": [], "missing": []})
     report = doctor.doctor(_policy())
     assert report["drift"] is False
     assert report["members"]["members"]["dev-lead"]["model"]["status"] != "drift"
+
+
+def _shadow_roots(tmp_path: Path, skill: str = "# skill\n", team: str = "# team\n") -> dict:
+    roots = _roots(tmp_path)
+    repo = tmp_path / "repo"
+    home = tmp_path / "home"
+    (repo / "skills" / "hx-router").mkdir(parents=True)
+    (home / ".agents" / "skills" / "hx-router").mkdir(parents=True)
+    (home / ".agents" / "pstack").mkdir(parents=True)
+    (repo / "skills" / "hx-router" / "SKILL.md").write_text(skill, encoding="utf-8")
+    (home / ".agents" / "skills" / "hx-router" / "SKILL.md").write_text(skill, encoding="utf-8")
+    (home / ".agents" / "pstack" / "TEAM.md").write_text(team, encoding="utf-8")
+    roots["repo"] = repo
+    roots["home"] = home
+    return roots
+
+
+def _reference_policy() -> dict:
+    policy = _policy()
+    policy["devin"]["promo"] = {"ends_at": "2026-12-10T10:00:00Z", "verified_at": "2026-11-26"}
+    return policy
+
+
+def test_doctor_accepts_matching_skill_copies(tmp_path: Path) -> None:
+    report = doctor.doctor(_policy(), _shadow_roots(tmp_path))
+    assert report["skill_shadow"]["status"] == "ok"
+    assert report["drift"] is False
+
+
+def test_doctor_flags_a_skill_shadow_with_different_content(tmp_path: Path) -> None:
+    roots = _shadow_roots(tmp_path)
+    (roots["home"] / ".agents" / "skills" / "hx-router" / "SKILL.md").write_text(
+        "# different\n", encoding="utf-8")
+    report = doctor.doctor(_policy(), roots)
+    assert report["skill_shadow"]["status"] == "drift"
+    assert "hx-router" in [row["name"] for row in report["skill_shadow"]["skills"] if row["status"] == "drift"]
+    assert report["drift"] is True
+
+
+def test_doctor_accepts_policy_dates_and_models_in_the_router_and_team(tmp_path: Path) -> None:
+    roots = _shadow_roots(
+        tmp_path,
+        skill="Today deepseek-v4.1-flash. Guard until 2026-12-10. Verified 26 Nov 2026.\n",
+        team="Free SWE-2 until 2026-12-10.\n",
+    )
+    report = doctor.doctor(_reference_policy(), roots)
+    assert report["policy_references"]["status"] == "ok"
+    assert report["drift"] is False
+
+
+def test_doctor_flags_a_team_date_policy_does_not_hold(tmp_path: Path) -> None:
+    roots = _shadow_roots(tmp_path, team="Free SWE-2 until 2026-11-30.\n")
+    report = doctor.doctor(_reference_policy(), roots)
+    assert report["policy_references"]["status"] == "drift"
+    assert any(row["value"] == "2026-11-30" and row["kind"] == "date"
+               for row in report["policy_references"]["findings"])
+    assert report["drift"] is True
+
+
+def test_doctor_flags_a_model_policy_does_not_hold(tmp_path: Path) -> None:
+    roots = _shadow_roots(tmp_path, skill="model gpt-9.9-ghost\n")
+    report = doctor.doctor(_reference_policy(), roots)
+    assert any(row["value"] == "gpt-9.9-ghost" and row["kind"] == "model"
+               for row in report["policy_references"]["findings"])
+    assert report["drift"] is True
+
+
+def test_doctor_policy_references_use_the_supplied_home(tmp_path: Path) -> None:
+    roots = _shadow_roots(tmp_path, team="Free SWE-2 until 2026-12-10.\n")
+    roots["home"] = tmp_path / "empty-home"
+    (roots["home"] / ".agents" / "pstack").mkdir(parents=True)
+    (roots["home"] / ".agents" / "pstack" / "TEAM.md").write_text(
+        "Free SWE-2 until 2026-12-10.\n", encoding="utf-8")
+    report = doctor.doctor(_reference_policy(), roots)
+    assert report["policy_references"]["status"] == "ok"
 
 
 def test_ready_reproduces_the_lead_terminal_output(tmp_path, monkeypatch):
