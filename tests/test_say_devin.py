@@ -10,10 +10,10 @@ from hx import boundary, devin, host, say, usage
 from hx.__main__ import main
 
 AGENTS = {"result": {"agents": [
-    {"name": "dev-claude", "pane_id": "w8:p1", "agent": "claude"},
-    {"name": "dev-codex", "pane_id": "w8:p2", "agent": "codex"},
-    {"name": "dev-opencode", "pane_id": "w8:p3", "agent": "opencode"},
-    {"name": "dev-devin", "pane_id": "w8:p5", "agent": "devin"},
+    {"name": "dev-claude", "pane_id": "w8:p1", "agent": "claude", "agent_status": "idle"},
+    {"name": "dev-codex", "pane_id": "w8:p2", "agent": "codex", "agent_status": "idle"},
+    {"name": "dev-opencode", "pane_id": "w8:p3", "agent": "opencode", "agent_status": "idle"},
+    {"name": "dev-devin", "pane_id": "w8:p5", "agent": "devin", "agent_status": "idle"},
 ]}}
 
 
