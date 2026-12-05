@@ -58,6 +58,20 @@ PROSE_RULES: tuple[dict[str, Any], ...] = (
     },
 )
 
+_DATE_ISO_RE = re.compile(r"(?<!\d)(20\d{2}-\d{2}-\d{2})(?!\d)")
+_DATE_TEXT_RE = re.compile(
+    r"\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+(20\d{2})\b",
+    re.IGNORECASE,
+)
+_MODEL_ID_RE = re.compile(
+    r"\b(?:deepseek|qwen|glm|mimo|kimi|minimax|gpt|swe)(?:-[a-z0-9]|\d)[a-z0-9.-]*\b",
+    re.IGNORECASE,
+)
+_MONTHS = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
 
 def _roots() -> dict[str, Path]:
     home = Path(os.path.expanduser("~"))
@@ -668,6 +682,101 @@ def _creator_names_check(roots: dict[str, Path]) -> dict[str, Any]:
     return {"status": "ok", "path": str(path), "names": len(value)}
 
 
+def _skill_shadow_check(roots: dict[str, Path]) -> dict[str, Any]:
+    repo = roots.get("repo")
+    home = roots.get("home")
+    if repo is None or home is None:
+        return {"status": "unknown", "reason": "repo or home root unavailable", "skills": []}
+    repo_skills = roots.get("repo_skills") or (repo / "skills")
+    agents_skills = roots.get("agents_skills") or (home / ".agents" / "skills")
+    if not repo_skills.is_dir() or not agents_skills.is_dir():
+        return {"status": "unknown", "reason": "skills folder unavailable", "skills": []}
+    rows: list[dict[str, Any]] = []
+    for skill in sorted(path for path in repo_skills.iterdir() if path.is_dir()):
+        other = agents_skills / skill.name
+        if not other.is_dir():
+            continue
+        source = skill / "SKILL.md"
+        target = other / "SKILL.md"
+        if not source.is_file() or not target.is_file():
+            rows.append({"name": skill.name, "status": "unknown",
+                         "repo": str(source), "home": str(target)})
+            continue
+        try:
+            same = source.read_bytes() == target.read_bytes()
+        except OSError:
+            rows.append({"name": skill.name, "status": "unknown",
+                         "repo": str(source), "home": str(target)})
+            continue
+        rows.append({"name": skill.name, "status": "ok" if same else "drift",
+                     "repo": str(source), "home": str(target)})
+    if any(row["status"] == "drift" for row in rows):
+        status = "drift"
+    elif rows and all(row["status"] == "unknown" for row in rows):
+        status = "unknown"
+    else:
+        status = "ok"
+    return {"status": status, "skills": rows}
+
+
+def _policy_reference_findings(path: Path, policy_text: str, policy_dates: set[str]) -> list[dict[str, Any]] | None:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    findings: list[dict[str, Any]] = []
+    for lineno, line in enumerate(lines, 1):
+        for match in _DATE_ISO_RE.finditer(line):
+            value = match.group(1)
+            if value not in policy_dates:
+                findings.append({"file": str(path), "line": lineno, "kind": "date", "value": value})
+        for match in _DATE_TEXT_RE.finditer(line):
+            month = _MONTHS.get(match.group(2).lower()[:3])
+            if month is None:
+                continue
+            value = f"{match.group(3)}-{month:02d}-{int(match.group(1)):02d}"
+            if value not in policy_dates:
+                findings.append({"file": str(path), "line": lineno, "kind": "date", "value": value})
+        for match in _MODEL_ID_RE.finditer(line):
+            value = match.group(0)
+            if value.lower() not in policy_text:
+                findings.append({"file": str(path), "line": lineno, "kind": "model", "value": value})
+    return findings
+
+
+def _policy_references_check(policy: dict[str, Any], roots: dict[str, Path]) -> dict[str, Any]:
+    repo = roots.get("repo")
+    home = roots.get("home")
+    if repo is None or home is None:
+        return {"status": "unknown", "reason": "repo or home root unavailable",
+                "findings": [], "missing": []}
+    repo_skills = roots.get("repo_skills") or (repo / "skills")
+    team_md = roots.get("team_md") or (home / ".agents" / "pstack" / "TEAM.md")
+    paths = [repo_skills / "hx-router" / "SKILL.md", team_md]
+    policy_text = json.dumps(policy, sort_keys=True).lower()
+    policy_dates = {match.group(1) for match in _DATE_ISO_RE.finditer(policy_text)}
+    findings: list[dict[str, Any]] = []
+    missing: list[str] = []
+    scanned = 0
+    for path in paths:
+        if not path.is_file():
+            missing.append(str(path))
+            continue
+        found = _policy_reference_findings(path, policy_text, policy_dates)
+        if found is None:
+            missing.append(str(path))
+            continue
+        scanned += 1
+        findings.extend(found)
+    if findings:
+        status = "drift"
+    elif scanned == 0:
+        status = "unknown"
+    else:
+        status = "ok"
+    return {"status": status, "findings": findings, "missing": missing}
+
+
 def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = None) -> dict[str, Any]:
     """The full read-only drift report; never raises on unreadable inputs."""
     if policy is None:
@@ -684,6 +793,8 @@ def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None =
     installed = _installed_files(roots)
     runtime_check = runtime.status(roots.get("repo"))
     skill_evals = _skill_eval_check(policy, roots)
+    skill_shadow = _skill_shadow_check(roots)
+    policy_references = _policy_references_check(policy, roots)
     # Runtime drift is informational: a newer main than the pinned build is
     # expected between releases and never a failed check.
     drift = any(
@@ -693,10 +804,14 @@ def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None =
     ) or any(
         member["model"].get("status") == "drift"
         for member in members.get("members", {}).values()
-    ) or any(f.get("status") == "drift" for f in prose + installed)
+    ) or any(f.get("status") == "drift" for f in prose + installed) or (
+        skill_shadow.get("status") == "drift" or policy_references.get("status") == "drift"
+    )
     return {"workers": workers, "members": members, "prose": prose,
             "installed_files": installed, "runtime": runtime_check,
             "skill_evals": skill_evals,
+            "skill_shadow": skill_shadow,
+            "policy_references": policy_references,
             "creator_names": _creator_names_check(roots), "drift": drift}
 
 
@@ -756,6 +871,18 @@ def _summary(report: dict[str, Any]) -> str:
             lines.append(
                 f"info   loaded commit {loaded} differs from "
                 f"{rt.get('release_ref')} HEAD {head} (informational, not a failure)")
+    shadow = report.get("skill_shadow") or {}
+    for row in shadow.get("skills", []):
+        if row.get("status") == "drift":
+            lines.append(
+                f"drift  skill {row['name']} differs between {row['repo']} and {row['home']}"
+            )
+    references = report.get("policy_references") or {}
+    for finding in references.get("findings", []):
+        lines.append(
+            f"drift  {finding['file']}:{finding['line']} {finding['kind']} "
+            f"{finding['value']} is not in policy.json"
+        )
     lines.append("drift found" if report["drift"] else "no drift")
     return "\n".join(lines)
 
