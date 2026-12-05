@@ -19,6 +19,12 @@ session changed, or a newer record to the same target supersedes it. Messages
 resolved to the lead role are durable reports and are never cancelled by this
 guard. A pending retry also has a shorter age limit. Records past that limit
 become `expired`, and manual retries print expired lead reports for review.
+A worker message whose target is working is recorded as `queued-busy` and never
+typed, unless the message is forced or a control order. The next `hx say
+--pending`, an idle event hook, or a later `hx say` to the same worker drains it
+once the worker settles. While that hold is active, `uncertain` is reserved for
+a target state that cannot be read at all.
+
 Both `cancelled` and `expired` are terminal. An `uncertain` record was already attempted:
 it is never resent by --pending (a record with no valid age counts as uncertain), so it stays
 unconfirmed until its age expires it.
@@ -71,6 +77,10 @@ UNSENT_REASONS = frozenset({
     "machine_unknown", "invalid_params", "config", "stalled",
     "agent_blocked", "agent_prompt_stalled",
 })
+
+# A record in either state may be handed to the one guarded delivery path.
+# queued-busy is a deliberate wait for a working worker, not a failed send.
+RETRYABLE_STATES = frozenset({"pending", "queued-busy"})
 
 def resolve(sender: host.Member, target: str) -> tuple[str, host.Member]:
     """Teammate name and Member for a role or full name, unless it is not on the sender's team.
@@ -452,6 +462,7 @@ def _resume_uncertain(
 
 _OUTCOME_WORDS = {
     "delivered": "submitted",
+    "queued-busy": "queued-busy",
     "pending": "pending",
     "uncertain": "uncertain",
     "failed": "failed",
@@ -545,7 +556,7 @@ def _read_record(path: Path) -> dict | None:
 
 def _record_state(record: dict) -> str:
     state = record.get("state")
-    if state in ("pending", "delivered", "uncertain", "failed", "cancelled", "expired"):
+    if state in ("pending", "queued-busy", "delivered", "uncertain", "failed", "cancelled", "expired"):
         return state
     return "delivered" if record.get("delivered") else "pending"
 
@@ -870,7 +881,7 @@ def _deliver(
         current_state = _record_state(current)
         if current_state == "expired":
             return "expired", None, (where, "expired")
-        if current_state != "pending":
+        if current_state not in RETRYABLE_STATES:
             return current_state, current.get("note"), (where, _OUTCOME_WORDS.get(current_state, "uncertain"))
         try:
             text = with_header(sender, body)
@@ -892,7 +903,7 @@ def _deliver(
         created = context._timestamp(current.get("created_at")) if retry else None
         max_age_s = _pending_max_age_s(policy)
         lead_report = None if work else (f"{marker} {text}" if marker else text)
-        if retry:
+        if retry and current_state != "queued-busy":
             if created is not None:
                 expired = _expire_pending(path, created, max_age_s, lead_report)
                 if expired is not None:
@@ -928,6 +939,18 @@ def _deliver(
         if work and not force and not current.get("control") and _over_pace(name, body):
             _write_state(path, "failed", note="refused: pool ahead of pace")
             return "failed", "refused: pool ahead of pace", (where, "failed")
+        if work and not force and not current.get("control"):
+            worker_status = str(destination["status"])
+            if worker_status == "working":
+                hold = "worker working; queued until idle"
+                _write_state(path, "queued-busy", note=hold, body=body, target=name,
+                             text=text, session_id=destination.get("session_id"),
+                             queued_at=_now())
+                return "queued-busy", hold, (where, "queued-busy")
+            if worker_status == "unknown":
+                hold = "worker state unreadable"
+                _write_state(path, "uncertain", note=hold)
+                return "uncertain", hold, (where, "uncertain")
         line = _denied_line_for(destination)
         if line:
             text += " " + line
@@ -979,13 +1002,14 @@ def _deliver(
                 _write_state(path, "uncertain", note="no composer identified")
                 return "uncertain", "no composer identified", (where, "uncertain")
             if not host._composer_empty(staged, kind):
-                _write_state(path, "pending", note="composer not empty")
-                return "pending", "composer not empty", (where, "pending")
+                held = "queued-busy" if current_state == "queued-busy" else "pending"
+                _write_state(path, held, note="composer not empty")
+                return held, "composer not empty", (where, _OUTCOME_WORDS.get(held, "pending"))
             if kind in _SAME_TURN_COMPOSERS or kind == "codex":
                 status_before = _host_status(detected, name)
                 if kind in _SAME_TURN_COMPOSERS and host._composer_working(screen, kind):
                     status_before = "working"
-        if created is not None:
+        if created is not None and current_state != "queued-busy":
             expired = _expire_pending(path, created, max_age_s, lead_report)
             if expired is not None:
                 return "expired", expired, (name, "expired")
@@ -1201,7 +1225,8 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> i
             if reason is not None:
                 print(f"Expired {message_id} -> {where}: {reason}")
             continue
-        print(pending_line)
+        if state != "queued-busy":
+            print(pending_line)
         suffix = f" ({reason})" if reason and outcome != "delivered" else ""
         print(f"{message_id} -> {where}: {word}{suffix}")
         if outcome not in ("delivered", "cancelled"):
@@ -1232,7 +1257,8 @@ def retry_pending_for(detected: host.Host, worker: str) -> dict[str, int]:
     sender = sender_member["name"]
     key = _sender_key(sender_member)
     counts = {"considered": 0, "delivered": 0, "cancelled": 0,
-              "expired": 0, "pending": 0, "uncertain": 0, "failed": 0, "unresolved": 0}
+              "expired": 0, "pending": 0, "queued-busy": 0, "uncertain": 0,
+              "failed": 0, "unresolved": 0}
     for path, record, state in records_for(key):
         if record is None or state == "corrupt":
             counts["unresolved"] += 1
@@ -1262,6 +1288,30 @@ def retry_pending_for(detected: host.Host, worker: str) -> dict[str, int]:
         else:
             counts["unresolved"] += 1
     return counts
+
+
+def _flush_queued_busy_for(detected: host.Host, sender_member: host.Member,
+                           worker: str) -> None:
+    """Drain older queued-busy records for one worker before a new say.
+
+    The new message must still be persisted and handled when an older delivery
+    fails, so this is best-effort and never raises.
+    """
+    try:
+        sender = sender_member["name"]
+        for path, record, state in records_for(_sender_key(sender_member)):
+            if state != "queued-busy" or record is None:
+                continue
+            if record.get("sender") != sender:
+                continue
+            if not _worker_targets(sender_member, str(record.get("target") or ""), worker):
+                continue
+            body = record.get("body", record.get("text"))
+            if not isinstance(body, str) or not body:
+                continue
+            _deliver(detected, sender_member, worker, body, path, retry=True)
+    except Exception:
+        return
 
 
 def say(target: str | None, message: str, *, force: bool = False,
@@ -1352,8 +1402,10 @@ def say(target: str | None, message: str, *, force: bool = False,
                              expires_at=expires_at, supersedes=supersedes,
                              control=bool(control or force), unverified_sender=marker,
                              message_id=delivery_id)
+    if not _is_lead(destination, policy):
+        _flush_queued_busy_for(detected, sender_member, name)
     outcome, reason, (where, word) = _deliver(
         detected, sender_member, target, message, path, force=force, control=control)
     suffix = f" ({reason})" if reason and outcome != "delivered" else ""
     print(f"{path.stem} -> {where}: {word}{suffix}")
-    return 0 if outcome == "delivered" else 1
+    return 0 if outcome in ("delivered", "queued-busy") else 1

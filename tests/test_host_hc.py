@@ -63,7 +63,7 @@ def _terminal(
         "state": "finished" if finished else "live",
         "created_ms": created_ms,
         "labels": labels,
-        "status": {"app": app, "state": state} if app and state else None,
+        "status": {"app": app, "state": state} if state is not None else None,
         "foreground": (
             {"argv": [], "cwd": cwd, "name": foreground_name,
              "pid": foreground_pid if foreground_pid is not None else pid}
@@ -81,7 +81,7 @@ class FakeHc:
             "t7": _terminal("t7", name="dev-codex", team="dev", role="codex",
                             app="codex", state="idle", pid=11),
             "t8": _terminal("t8", name="dev-opencode", team="dev", role="opencode",
-                            pid=12),
+                            state="idle", pid=12),
             "t9": _terminal("t9", name="dev-devin", team="dev", role="devin",
                             app="devin", state="idle", pid=13),
             "t20": _terminal("t20", team="other", role="claude", app="codex",

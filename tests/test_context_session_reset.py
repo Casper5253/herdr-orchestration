@@ -21,8 +21,8 @@ def pane(tmp_path, monkeypatch):
     monkeypatch.setenv('HERDR_ENV', '1')
     monkeypatch.setenv('HERDR_PANE_ID', 'sender-pane')
     monkeypatch.setattr(host.HerdrHost, 'all_members', lambda self: [host.member(a) for a in [
-        {'name': 'dev-codex', 'pane_id': 'sender-pane'},
-        {'name': 'dev-opencode', 'pane_id': 'worker-pane'},
+        {'name': 'dev-codex', 'pane_id': 'sender-pane', 'agent_status': 'idle'},
+        {'name': 'dev-opencode', 'pane_id': 'worker-pane', 'agent_status': 'idle'},
     ]])
     policy = {'team_prefix': 'dev-', 'context_limits': {'model': 200000},
               'context': {'verification_timeout_seconds': 0.03, 'compact_wait_seconds': 0}}

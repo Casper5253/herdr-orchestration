@@ -12,13 +12,13 @@ from hx import host, say, usage
 from hx.__main__ import main
 
 AGENTS = {"result": {"agents": [
-    {"name": "dev-claude", "pane_id": "w8:p1"},
-    {"name": "dev-codex", "pane_id": "w8:p2"},
-    {"name": "hx-claude", "pane_id": "w9:p1"},
-    {"name": "dev-opencode", "pane_id": "w8:p3"},
-    {"name": "dev-gemini", "pane_id": "w8:p4"},
-    {"name": "my-team-opencode", "pane_id": "w11:p3"},
-    {"name": "my-team-codex", "pane_id": "w11:p4"},
+    {"name": "dev-claude", "pane_id": "w8:p1", "agent_status": "idle"},
+    {"name": "dev-codex", "pane_id": "w8:p2", "agent_status": "idle"},
+    {"name": "hx-claude", "pane_id": "w9:p1", "agent_status": "idle"},
+    {"name": "dev-opencode", "pane_id": "w8:p3", "agent_status": "idle"},
+    {"name": "dev-gemini", "pane_id": "w8:p4", "agent_status": "idle"},
+    {"name": "my-team-opencode", "pane_id": "w11:p3", "agent_status": "idle"},
+    {"name": "my-team-codex", "pane_id": "w11:p4", "agent_status": "idle"},
 ]}}
 
 

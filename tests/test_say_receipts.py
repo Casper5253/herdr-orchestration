@@ -931,3 +931,156 @@ def test_resubmit_wait_seconds_come_from_policy():
     assert say._resubmit_wait_seconds(
         {"say": {"resubmit_wait_seconds": -1}}) == say.RESUBMIT_WAIT_SECONDS
     assert say._resubmit_wait_seconds({}) == say.RESUBMIT_WAIT_SECONDS
+def test_resubmit_wait_seconds_come_from_policy():
+    assert say._resubmit_wait_seconds({"say": {"resubmit_wait_seconds": 2.5}}) == 2.5
+    assert say._resubmit_wait_seconds(
+        {"say": {"resubmit_wait_seconds": -1}}) == say.RESUBMIT_WAIT_SECONDS
+    assert say._resubmit_wait_seconds({}) == say.RESUBMIT_WAIT_SECONDS
+
+
+def test_busy_worker_is_queued_then_delivered_on_idle(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "working"
+
+    assert say.say("opencode", "brief ends here") == 0
+    assert fake.sent == []
+    assert fake.keys == []
+    record = _record_for(tmp_path)
+    assert record["state"] == "queued-busy"
+    assert record["queued_at"]
+    capsys.readouterr()
+
+    worker["status"] = "idle"
+    assert say.retry_pending_for(fake, "dev-opencode")["delivered"] == 1
+    assert len(fake.sent) == 1
+    record = _record_for(tmp_path)
+    assert record["state"] == "delivered"
+    assert record["delivered_at"]
+
+    assert say.retry_pending_for(fake, "dev-opencode")["considered"] == 0
+    assert len(fake.sent) == 1
+
+
+def test_idle_worker_is_delivered_at_once(fake, capsys, tmp_path):
+    assert say.say("opencode", "idle message") == 0
+    assert len(fake.sent) == 1
+    assert fake.keys == []
+    assert _record_for(tmp_path, "idle message")["state"] == "delivered"
+
+
+def test_unreadable_worker_state_is_uncertain(fake, capsys, tmp_path):
+    fake.members["dev-opencode"]["status"] = "unknown"
+
+    assert say.say("opencode", "brief ends here") == 1
+    assert fake.sent == []
+    assert fake.keys == []
+    record = _record_for(tmp_path)
+    assert record["state"] == "uncertain"
+    assert "unreadable" in (record["note"] or "")
+
+
+def test_next_say_drains_the_older_queued_busy_message(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "working"
+    assert say.say("opencode", "first") == 0
+
+    worker["status"] = "idle"
+    assert say.say("opencode", "second") == 0
+
+    assert [text for _, text in fake.sent] == [
+        "[team from dev-codex] first",
+        "[team from dev-codex] second",
+    ]
+    assert _record_for(tmp_path, "first")["state"] == "delivered"
+    assert _record_for(tmp_path, "second")["state"] == "delivered"
+    assert say.retry_pending_for(fake, "dev-opencode")["considered"] == 0
+
+
+def test_queued_message_is_never_typed_twice(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "working"
+    assert say.say("opencode", "brief ends here") == 0
+
+    counts = say.retry_pending_for(fake, "dev-opencode")
+    assert counts["queued-busy"] == 1
+    assert fake.sent == []
+
+    worker["status"] = "idle"
+    assert say.retry_pending_for(fake, "dev-opencode")["delivered"] == 1
+    assert len(fake.sent) == 1
+    assert say.retry_pending_for(fake, "dev-opencode")["considered"] == 0
+    assert len(fake.sent) == 1
+
+
+def test_cli_pending_delivers_a_queued_busy_message(fake, capsys, tmp_path):
+    from hx.__main__ import main
+
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "working"
+    assert say.say("opencode", "brief ends here") == 0
+
+    worker["status"] = "idle"
+    assert main(["say", "--pending"]) == 0
+    assert len(fake.sent) == 1
+    assert _record_for(tmp_path)["state"] == "delivered"
+
+
+def test_queued_busy_delivery_never_types_into_a_draft(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "working"
+    assert say.say("opencode", "brief ends here") == 0
+
+    worker["status"] = "idle"
+    fake.views["dev-opencode"] = _OPENCODE_EMPTY.replace("  ", "my existing draft", 1)
+    counts = say.retry_pending_for(fake, "dev-opencode")
+
+    assert counts["queued-busy"] == 1
+    assert fake.sent == []
+    assert fake.keys == []
+    assert _record_for(tmp_path)["state"] == "queued-busy"
+
+
+def test_forced_message_to_a_working_worker_is_typed(fake, capsys, tmp_path):
+    fake.members["dev-opencode"]["status"] = "working"
+
+    assert say.say("opencode", "stop now", force=True) == 0
+    assert len(fake.sent) == 1
+    assert _record_for(tmp_path, "stop now")["state"] == "delivered"
+
+
+def test_queued_busy_survives_the_short_pending_age(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "working"
+    assert say.say("opencode", "wait for me") == 0
+
+    path = next((tmp_path / ".hx" / "outbox").rglob("*.json"))
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["created_at"] = "2026-11-13T00:00:00+00:00"
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    worker["status"] = "idle"
+    assert say.retry_pending_for(fake, "dev-opencode")["delivered"] == 1
+    assert len(fake.sent) == 1
+    assert json.loads(path.read_text(encoding="utf-8"))["state"] == "delivered"
+
+
+def test_cli_pending_drains_every_idle_queued_busy_worker(fake, capsys, tmp_path):
+    from hx.__main__ import main
+
+    for name in ("dev-opencode", "dev-devin"):
+        fake.members[name]["status"] = "working"
+    assert say.say("opencode", "first queue") == 0
+    assert say.say("devin", "second queue") == 0
+    assert fake.sent == []
+
+    for name in ("dev-opencode", "dev-devin"):
+        fake.members[name]["status"] = "idle"
+    capsys.readouterr()
+    assert main(["say", "--pending"]) == 0
+
+    assert len(fake.sent) == 2
+    assert _record_for(tmp_path, "first queue")["state"] == "delivered"
+    assert _record_for(tmp_path, "second queue")["state"] == "delivered"
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 2
+    assert all("submitted" in line for line in lines)
