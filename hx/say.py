@@ -20,7 +20,8 @@ resolved to the lead role are durable reports and are never cancelled by this
 guard. A pending retry also has a shorter age limit. Records past that limit
 become `expired`, and manual retries print expired lead reports for review.
 Both `cancelled` and `expired` are terminal. An `uncertain` record was already attempted:
-it is never resent by --pending (a record with no valid age counts as uncertain); it waits for `hx reconcile`.
+it is never resent by --pending (a record with no valid age counts as uncertain), so it stays
+unconfirmed until its age expires it.
 An uncertain send gets one bounded resume first: if the pane's turn did not start
 and its composer is clear, `hx say` presses the submit key once, never retyping;
 a second failed start is recorded as `lost-unstarted` and named in one stderr line.

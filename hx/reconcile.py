@@ -1,14 +1,12 @@
-﻿"""hx reconcile: settle send records against the receiver's own transcript.
+﻿"""Transcript readers for checkpoint validation and step harvest.
 
-Read-only. A record is delivered when the receiver's log holds the message
-text near the send time, lost when the receiver's log covers the send time and
-does not, and unconfirmed when no log covers that time. Nothing here sends,
-writes a receipt, or touches the outbox.
+The readers collect the worker's own steps (commands with exit codes, files
+edited, tests run), which ``hx step harvest`` appends to the task checkpoint so
+a dead worker's progress survives. They also resolve which sent brief a
+worker's session received, so a checkpoint can be tied to it.
 
-The same readers also collect the worker's own steps (commands with exit codes,
-files edited, tests run), which ``hx step harvest`` appends to the task
-checkpoint so a dead worker's progress survives. Only command lines, file
-paths, exit codes and timestamps leave a transcript; message text never does.
+Only command lines, file paths, exit codes and timestamps leave a transcript;
+message text never does.
 """
 from __future__ import annotations
 
@@ -22,13 +20,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from hx import paths, usage
+from hx import usage
 
-DATE_FORMAT = "%Y-%m-%d"
-STATUSES = ("delivered", "lost", "unconfirmed")
 ROLE_FAMILY = {"claude": "claude", "codex": "codex", "opencode": "opencode", "devin": "devin"}
-# The stated figure this unit is measured against (Q-1118): briefs with no matching reply.
-STATED_UPPER_BOUND = "128 of 316"
 # A message lands in the transcript when it is submitted, so a match much later
 # is the receiver quoting it, not delivery. The slack absorbs queueing.
 MATCH_BEFORE = dt.timedelta(minutes=5)
@@ -115,13 +109,6 @@ class SessionLog:
     last: dt.datetime | None
     entries: tuple[Entry, ...]
     steps: tuple[StepEvent, ...] = ()
-
-
-@dataclass(frozen=True)
-class Finding:
-    status: str
-    evidence: str | None
-    evidence_at: dt.datetime | None = None
 
 
 def _squash(text: Any) -> str:
@@ -722,13 +709,6 @@ def brief_receipt(record: dict[str, Any], family: str,
     return matches[0] if matches else None
 
 
-def session_for_brief(record: dict[str, Any], family: str,
-                      logs: list[SessionLog]) -> SessionLog | None:
-    """Return the unique session that received the brief, if it can be identified."""
-    match = brief_receipt(record, family, logs)
-    return match[0] if match else None
-
-
 def steps_in_window(log: SessionLog, receipt: Entry,
                     until: dt.datetime) -> tuple[list[StepEvent], dt.datetime]:
     start = (receipt.at, receipt.sequence)
@@ -782,156 +762,11 @@ def _receipt(log: SessionLog, needles: list[str], sent: dt.datetime) -> Entry | 
                  and _entry_matches(entry.text, needles)), None)
 
 
-def _find(log: SessionLog, needles: list[str], sent: dt.datetime) -> dt.datetime | None:
-    receipt = _receipt(log, needles, sent)
-    return receipt.at if receipt else None
-
-
 def _near(log: SessionLog, sent: dt.datetime) -> bool:
     """A log whose span could hold an event sent at this time."""
     return (log.first is not None and log.last is not None
             and log.first <= sent + SEARCH_AFTER and log.last >= sent - SEARCH_BEFORE)
 
 
-def _covers(log: SessionLog, sent: dt.datetime) -> bool:
-    """The log spans the send time and holds user text, so absence is evidence.
-
-    A transcript with no user turns at all (an auto-started Devin session, a
-    pruned log) cannot prove that a message was absent.
-    """
-    return (bool(log.entries) and log.first is not None and log.last is not None
-            and log.first <= sent + COVER_SLACK and log.last >= sent - COVER_SLACK)
-
-
 def role_family(target: str) -> str | None:
     return ROLE_FAMILY.get(target.rsplit("-", 1)[-1])
-
-
-def infer_families(records: list[dict[str, Any]], logs: list[SessionLog]) -> dict[str, str]:
-    """Resolve roles whose name is not a family (the lead seat) from what they received.
-
-    A message addressed to an agent lands in that agent's transcript, so the
-    family holding most of a role's inbound send text is that role's family.
-    This is the only local evidence of the lead seat's family, and it catches
-    a seat that moved between families.
-    """
-    hits: dict[str, dict[str, int]] = {}
-    for record in records:
-        target = str(record.get("target") or "")
-        if not target or role_family(target) is not None:
-            continue
-        sent = record["_sent"]
-        needles = _needles(record)
-        for log in logs:
-            if _near(log, sent) and _find(log, needles, sent) is not None:
-                counts = hits.setdefault(target, {})
-                counts[log.family] = counts.get(log.family, 0) + 1
-    return {target: max(counts.items(), key=lambda item: item[1])[0]
-            for target, counts in hits.items()}
-
-
-def classify(record: dict[str, Any], family: str | None,
-             logs: list[SessionLog]) -> Finding:
-    sent = record["_sent"]
-    needles = _needles(record)
-    # Another family holding the text proves the text exists, not that this
-    # receiver got it; only the receiver's family can settle the record.
-    pool = [log for log in logs if family is None or log.family == family]
-    near = [log for log in pool if _near(log, sent)]
-    for log in near:
-        stamp = _find(log, needles, sent)
-        if stamp is not None:
-            return Finding("delivered", log.path, stamp)
-    if family is None:
-        return Finding("unconfirmed", None)
-    # A delivered receipt is positive transport evidence, so a missing text is
-    # a disagreement between sources, never confirmed loss. Pending and failed
-    # records were never submitted either, so only an uncertain attempt is lost.
-    if record.get("state") == "uncertain" and any(_covers(log, sent) for log in near):
-        return Finding("lost", None)
-    return Finding("unconfirmed", None)
-
-
-def reconcile(records: list[dict[str, Any]], logs: list[SessionLog]) -> dict[str, Any]:
-    inferred = infer_families(records, logs)
-    families: dict[str, str | None] = {}
-    counts = {status: 0 for status in STATUSES}
-    by_receiver: dict[str, dict[str, int]] = {}
-    findings = []
-    excluded = 0
-    receipt_only = 0
-    for record in records:
-        if record.get("state") in ("cancelled", "expired"):
-            excluded += 1
-            continue
-        target = str(record.get("target") or "")
-        family = role_family(target) or inferred.get(target)
-        families[target] = family
-        finding = classify(record, family, logs)
-        counts[finding.status] += 1
-        if finding.status == "unconfirmed" and record.get("state") == "delivered":
-            receipt_only += 1
-        bucket = by_receiver.setdefault(target, {status: 0 for status in STATUSES})
-        bucket[finding.status] += 1
-        findings.append({
-            "id": record.get("id") or Path(str(record.get("_path") or "")).stem,
-            "sender": record.get("sender"),
-            "target": target,
-            "created_at": record.get("created_at"),
-            "state": record.get("state"),
-            "family": family,
-            "status": finding.status,
-            "evidence": finding.evidence,
-            "evidence_at": finding.evidence_at.isoformat() if finding.evidence_at else None,
-        })
-    briefs = [item for item in findings if str(item.get("sender") or "").rsplit("-", 1)[-1] == "lead"]
-    lost_briefs = sum(1 for item in briefs if item["status"] == "lost")
-    return {
-        "records": len(findings),
-        "excluded": excluded,
-        "receipt_only": receipt_only,
-        "counts": counts,
-        "by_receiver": by_receiver,
-        "families": families,
-        "inferred": inferred,
-        "briefs": len(briefs),
-        "lost_briefs": lost_briefs,
-        "upper_bound": STATED_UPPER_BOUND,
-        "findings": findings,
-    }
-
-
-def render_text(summary: dict[str, Any], since: str | None, until: str | None) -> str:
-    window = f" {since or 'start'}..{until or 'now'}"
-    lines = [f"hx reconcile{window}: {summary['records']} send records",
-             "  delivered {delivered}  lost {lost}  unconfirmed {unconfirmed}".format(**summary["counts"])]
-    for target in sorted(summary["by_receiver"]):
-        row = summary["by_receiver"][target]
-        lines.append(f"  {target:14} delivered {row['delivered']:4}  lost {row['lost']:4}  "
-                     f"unconfirmed {row['unconfirmed']:4}  family {summary['families'].get(target) or '-'}")
-    lines.append(f"  {summary['excluded']} cancelled or expired records excluded (never sent); "
-                 f"{summary['receipt_only']} delivered receipts missing from the transcript")
-    lines.append(f"  upper bound {summary['upper_bound']} briefs with no matching reply; "
-                 f"confirmed lost {summary['lost_briefs']} of {summary['briefs']} briefs "
-                 f"({summary['counts']['lost']} of {summary['records']} send records)")
-    return "\n".join(lines)
-
-
-def command(since: str | None = None, until: str | None = None, as_json: bool = False) -> int:
-    try:
-        since_at = (dt.datetime.strptime(since, DATE_FORMAT).replace(tzinfo=dt.timezone.utc)
-                    if since else None)
-        until_at = (dt.datetime.strptime(until, DATE_FORMAT).replace(tzinfo=dt.timezone.utc)
-                    + dt.timedelta(days=1) - dt.timedelta(microseconds=1) if until else None)
-    except ValueError as exc:
-        raise ValueError(f"dates must be YYYY-MM-DD: {exc}") from exc
-    if since_at and until_at and since_at > until_at:
-        raise ValueError("--since must not be after --until")
-    records = load_records(paths.hx_dir(), since_at, until_at)
-    logs = load_logs(default_roots(), since_at, until_at)
-    summary = reconcile(records, logs)
-    if as_json:
-        print(json.dumps(summary, indent=2))
-    else:
-        print(render_text(summary, since, until))
-    return 0

@@ -70,7 +70,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterator
 
-from hx import handoff, ledger, spawn
+from hx import ledger, spawn
 
 JOURNAL_NAME = "journal.jsonl"
 CONFIG_NAME = "config.json"
@@ -84,6 +84,11 @@ REF_VALUE_RE = re.compile(r"[PFQ]-[1-9]\d*")
 AUTH_TOKEN_RE = re.compile(r'\s+|\\.|[();=]|"(?:\\.|[^"\\])*"|[^\s();="\\]+')
 IMAP_SIZE_RE = re.compile(rb"\bRFC822\.SIZE (\d+)\b")
 MESSAGE_ID_RE = re.compile(r"<[^<>\s@]+@[^<>\s@]+>")
+_SECRET_ASSIGN_RE = re.compile(
+    r"(?i)(?<!\w)(?P<name>[*\w-]*(?:token|secret|api[_-]?key|passw(?:or)?d|credential)[*\w-]*)"
+    r"\s*[:=]\s*\S+"
+)
+_AUTH_RE = re.compile(r"(?i)(?<!\w)(?P<name>authorization)\s*[:=]\s*[^\n]*")
 QUOTE_END_RE = re.compile(r"(?i)^on\b.*\bwrote:$|^-{2,}\s*original message\s*-{2,}$")
 AUTHOR_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,79}")
 LEGACY_TASK_WATCH_PATTERN = (
@@ -374,7 +379,8 @@ def redact(text: str, *secrets: str) -> str:
     for secret in secrets:
         if secret:
             out = out.replace(secret, "[redacted]")
-    return handoff.redact(out)
+    out = _AUTH_RE.sub(lambda m: f"{m.group('name')}: [redacted]", out)
+    return _SECRET_ASSIGN_RE.sub(lambda m: f"{m.group('name')}: [redacted]", out)
 
 
 def strip_quoted(body: str) -> str:

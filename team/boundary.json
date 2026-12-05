@@ -740,8 +740,6 @@
         "Exec(hx say)",
         "Exec(hx checkpoint)",
         "Exec(hx doctor)",
-        "Exec(hx handoff)",
-        "Exec(hx review)",
         "Exec(hx boundary)",
         "Exec(python -m pytest)",
         "Exec(python -m unittest)",
@@ -786,8 +784,6 @@
         "Exec(hx say)",
         "Exec(hx checkpoint)",
         "Exec(hx doctor)",
-        "Exec(hx handoff)",
-        "Exec(hx review)",
         "Exec(python -m pytest)",
         "Exec(python -m unittest)",
         "Exec(npm test)"
@@ -828,8 +824,6 @@
         "Exec(hx say)",
         "Exec(hx checkpoint)",
         "Exec(hx doctor)",
-        "Exec(hx handoff)",
-        "Exec(hx review)",
         "Exec(python -m pytest)",
         "Exec(python -m unittest)",
         "Exec(npm test)"

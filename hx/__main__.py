@@ -8,7 +8,7 @@ import json
 import sys
 
 from hx import __version__
-from hx import balance, boundary, check, checkpoint, context, doctor, handoff, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, reconcile, review, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage
+from hx import balance, boundary, check, checkpoint, context, doctor, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -52,18 +52,6 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
                        task=args.task, ttl=args.ttl, supersedes=args.supersedes)
 
     parser.set_defaults(func=run)
-
-
-def _add_reconcile_parser(subparsers: argparse._SubParsersAction) -> None:
-    parser = subparsers.add_parser(
-        "reconcile",
-        help="Settle send records against the receiver transcript (read-only).",
-    )
-    parser.add_argument("--since", metavar="DATE", help="first send date, YYYY-MM-DD")
-    parser.add_argument("--until", metavar="DATE", help="last send date, YYYY-MM-DD")
-    parser.add_argument("--json", action="store_true", dest="as_json")
-    parser.set_defaults(func=lambda args: reconcile.command(
-        since=args.since, until=args.until, as_json=args.as_json))
 
 
 def _add_jotarium_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -231,7 +219,6 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_pace_parser(subparsers)
     _add_task_parser(subparsers)
     _add_say_parser(subparsers)
-    _add_reconcile_parser(subparsers)
     _add_jotarium_parser(subparsers)
     _add_checkpoint_parser(subparsers)
     _add_step_parser(subparsers)
@@ -267,8 +254,6 @@ def _build_parser() -> argparse.ArgumentParser:
     balance_parser.add_argument("--json", action="store_true", dest="as_json")
     balance_parser.set_defaults(func=lambda args: balance.command(as_json=args.as_json))
     subparsers.add_parser("doctor", help="Read-only drift report: policy vs live adapters.")
-    subparsers.add_parser("handoff", help="Write a portable handoff file and print its re-brief line.")
-    subparsers.add_parser("review", help="One review record per change on the ledger task.")
     subparsers.add_parser("profile", help="Show a rendered worker config for a named execution profile.")
     context_parser = subparsers.add_parser("context", help="Session context decisions and recovery.")
     context_sub = context_parser.add_subparsers(dest="context_command", required=True)
@@ -521,13 +506,11 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"hx: {exc}", file=sys.stderr)
             return 1
-    if args_list and args_list[0] in {"route", "ocrun", "doctor", "handoff", "review", "profile", "check", "next", "muse", "test-quality"}:
+    if args_list and args_list[0] in {"route", "ocrun", "doctor", "profile", "check", "next", "muse", "test-quality"}:
         handler = {
             "route": route.main,
             "ocrun": ocrun.main,
             "doctor": doctor.main,
-            "handoff": handoff.main,
-            "review": review.main,
             "profile": profile.main,
             "check": check.main,
             "next": next_mod.main,
