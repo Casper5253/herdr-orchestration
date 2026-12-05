@@ -60,6 +60,7 @@ _SAME_TURN_COMPOSERS = frozenset({"opencode", "devin"})
 # to settle before the one recheck.
 SUBMIT_POLL_SECONDS = 10.0  # a busy receiver's turn advances at its next provider turn
 KEY_SETTLE_SECONDS = 0.75
+POLL_INTERVAL_SECONDS = 0.25
 # An uncertain send gets one bounded chance to start late, then at most one
 # submit-key press. The live 27 Nov compaction loss left the text in the pane
 # with no turn; the press never retypes the message.
@@ -210,7 +211,7 @@ def _await_advance(detected: host.Host, name: str, sent_turn: int | None, second
             return False
         if time.monotonic() >= deadline:
             return False
-        time.sleep(0.25)
+        time.sleep(POLL_INTERVAL_SECONDS)
 
 
 def _wait_started(detected: host.Host, name: str, sent_turn: int | None, seconds: float) -> str:
@@ -232,7 +233,7 @@ def _wait_started(detected: host.Host, name: str, sent_turn: int | None, seconds
             return ""
         if time.monotonic() >= deadline:
             return ""
-        time.sleep(0.25)
+        time.sleep(POLL_INTERVAL_SECONDS)
 
 
 def _queue_visible(screen: str, kind: str) -> bool:
@@ -369,7 +370,7 @@ def _submission_evidence(
             return "submitted", None
         if time.monotonic() >= deadline:
             return "uncertain", "empty composer without submission evidence"
-        time.sleep(0.25)
+        time.sleep(POLL_INTERVAL_SECONDS)
     key, word = host._submit_key(screen, kind)
     if member["status"] not in ("idle", "done", "working"):
         return "pending", f"paste staged; receiver {member['status']}"

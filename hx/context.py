@@ -43,6 +43,7 @@ def _timestamp(value: Any) -> dt.datetime | None:
 
 
 RESET_COMMANDS = {"opencode": "/new", "devin": "/clear", "claude": "/clear"}
+POLL_INTERVAL_SECONDS = 0.25
 
 
 def _recovery_identity(pending: dict[str, Any]) -> str:
@@ -701,7 +702,7 @@ class Controller:
             if observed and observed != sid:
                 new_sid = observed
                 break
-            time.sleep(0.25)
+            time.sleep(POLL_INTERVAL_SECONDS)
 
         def finish(leases: dict[str, Any]) -> None:
             sessions = leases.setdefault("sessions", {})
@@ -1210,7 +1211,7 @@ class Controller:
                         raise ValueError("compaction completion not verified in same session with lower fresh telemetry")
                     deferred = True
                     break
-                time.sleep(.25)
+                time.sleep(POLL_INTERVAL_SECONDS)
             next_action = checkpoint._extract_section(text, "Next action")
             lead = usage.lead_name(self.policy, usage.team_prefix(self.policy))
             message = f"[team from {lead}] Context compacted. Read {path}; reply with {token} followed by the checkpoint Next action only."
@@ -1233,7 +1234,7 @@ class Controller:
                         break
                     if _session(current) != sid or time.monotonic() >= verify_deadline:
                         raise ValueError("post-acknowledgement telemetry never proved the compaction")
-                    time.sleep(.25)
+                    time.sleep(POLL_INTERVAL_SECONDS)
             self._finish(sid, token, None, False,
                          proof_sampled_at=after.get("sampled_at"))
             return {**decision, "action": "compacted", "telemetry": after}
@@ -1403,7 +1404,7 @@ class Controller:
                     raise ValueError("session changed during quick compaction")
                 if time.monotonic() >= deadline:
                     raise RuntimeError("compaction completion not verified in same session with lower fresh telemetry")
-                time.sleep(.25)
+                time.sleep(POLL_INTERVAL_SECONDS)
             self._finish_quick(sid, token, None, watch_guard=watch_guard, compacted=True,
                                proof_sampled_at=after.get("sampled_at"))
             return {**result, "action": "compacted", "telemetry": after}

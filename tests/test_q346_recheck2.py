@@ -302,6 +302,7 @@ def test_control_releases_delivery_reservation_on_send_failure(
     monkeypatch.setattr(fake, "send_checked", send)
     if outcome == "uncertain":
         monkeypatch.setattr(say, "_submission_evidence", lambda *a, **k: ("uncertain", None))
+        monkeypatch.setattr(say, "_resume_uncertain", lambda *a, **k: None)
     if outcome == "raised":
         with pytest.raises(RuntimeError, match="unknown send outcome"):
             say.say("lead", "report")
