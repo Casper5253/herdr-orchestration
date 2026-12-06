@@ -8,7 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from hx import host as _host
 
+
+_REAL_MSYS_PROCESS_PARENTS = _host._msys_process_parents
 PYTEST_TEMP_ROOT = Path(__file__).resolve().parent.parent / ".hx" / "pytest-temp"
 
 collect_ignore_glob = ["fixtures/concept_audit/**/*.py"]
@@ -66,6 +69,8 @@ def _hermetic_env(monkeypatch: pytest.MonkeyPatch, tmp_path, request):
     # The live terminal scope is identity evidence for own(); tests set their own.
     monkeypatch.delenv("HC_SCOPE", raising=False)
     monkeypatch.delenv("HC_TERMINAL_SOCKET", raising=False)
+    # Other tests must never spawn Git ps.exe and mix real pids into fake tables.
+    monkeypatch.setattr(_host, "_msys_process_parents", lambda: {})
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HX_OPENCODE_DB", str(tmp_path / "missing-opencode.db"))
     monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(tmp_path / "missing-codex-sessions"))
@@ -82,3 +87,10 @@ def _hermetic_env(monkeypatch: pytest.MonkeyPatch, tmp_path, request):
     monkeypatch.setenv("HX_LEASES_LOCK_PATH", str(tmp_path / "leases.lock"))
     monkeypatch.setenv("HX_TASK_INDEX_PATH", str(tmp_path / "task-index.json"))
     monkeypatch.setenv("HX_TASK_INDEX_LOCK_PATH", str(tmp_path / "task-index.lock"))
+
+
+@pytest.fixture
+def real_msys_process_parents(monkeypatch: pytest.MonkeyPatch):
+    """Restore the real Git ps.exe reader for tests that cover its failure paths."""
+    monkeypatch.setattr(_host, "_msys_process_parents", _REAL_MSYS_PROCESS_PARENTS)
+    return _REAL_MSYS_PROCESS_PARENTS
