@@ -935,6 +935,13 @@ def _deliver(
             state, note = transition
             _write_state(path, state, note=note)
             return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
+        if (work and not force and not current.get("control")
+                and destination.get("kind") == devin.PROVIDER):
+            usability = devin.devin_usable(policy)
+            if not usability["usable"]:
+                note = f"refused: {usability['reason']}"
+                _write_state(path, "failed", note=note)
+                return "failed", note, (where, "failed")
         if not force and _under_pressure(name):
             return "pending", "pressure", (where, "pending")
         if work and not force and not current.get("control") and _over_pace(name, body):

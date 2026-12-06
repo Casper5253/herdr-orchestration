@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 
 import pytest
@@ -102,4 +103,70 @@ def test_pace_usage_and_ready_after_promo_do_not_require_devin(
     assert "no free promotion" in report["pools"]["devin"]["reason"]
 
     verdict = doctor.ready(policy, {}, FakeHost(), now=FUTURE)
+    assert not any("devin" in item for item in verdict["missing"]), verdict
+
+
+BEFORE = dt.datetime(2026, 12, 10, 9, 59, 59, tzinfo=dt.timezone.utc)
+
+
+def _refused_policy(policy: dict, case: str) -> dict:
+    changed = copy.deepcopy(policy)
+    if case == "disabled":
+        changed["devin"]["enabled"] = False
+    elif case == "missing":
+        del changed["devin"]["promo"]["ends_at"]
+    elif case == "invalid":
+        changed["devin"]["promo"]["ends_at"] = "invalid"
+    elif case == "timezone_missing":
+        changed["devin"]["promo"]["ends_at"] = "2099-11-30T10:00:00"
+    elif case != "expired":
+        raise AssertionError(case)
+    return changed
+
+
+@pytest.mark.parametrize("balance", ["shipped", "custom-order"])
+@pytest.mark.parametrize(
+    "case,moment",
+    [
+        ("disabled", BEFORE),
+        ("missing", BEFORE),
+        ("invalid", BEFORE),
+        ("timezone_missing", BEFORE),
+        ("expired", FUTURE),
+    ],
+)
+def test_stale_available_snapshot_never_routes_to_a_refused_devin(
+    policy: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    moment: dt.datetime,
+    balance: str,
+) -> None:
+    changed = _refused_policy(policy, case)
+    if balance == "custom-order":
+        changed.pop("routing_balance", None)
+        changed["routing_order"] = ["devin", "opencode"]
+    monkeypatch.setattr(route_pkg, "_now", lambda: moment)
+
+    result = route(_task(kind="feature"), _make_usage(), changed)
+
+    assert result["worker"] == "opencode"
+    assert result["method"] != "ocrun-devin"
+
+
+def test_pace_does_not_call_an_explicitly_disabled_devin_free(policy: dict) -> None:
+    changed = _refused_policy(policy, "disabled")
+    block = devin.usage(changed, now=BEFORE, agents=[])
+
+    report = pace.build({"devin": block}, changed, BEFORE)
+
+    assert report["pools"]["devin"]["status"] == "on_pace"
+    assert "no free promotion" in report["pools"]["devin"]["reason"]
+
+
+def test_ready_does_not_require_an_explicitly_disabled_devin(policy: dict) -> None:
+    changed = _refused_policy(policy, "disabled")
+
+    verdict = doctor.ready(changed, {}, FakeHost(), now=BEFORE)
+
     assert not any("devin" in item for item in verdict["missing"]), verdict

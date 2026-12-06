@@ -29,14 +29,29 @@ $dir = Split-Path $PSCommandPath
 $policyPath = Resolve-HxPolicyPath -ScriptDir $dir
 $policy = Get-Content -Raw $policyPath | ConvertFrom-Json
 $leadRole = if ($policy.lead_role) { [string]$policy.lead_role } else { 'lead' }
+. (Join-Path $dir 'DevinModelGate.ps1')
+$devinUsability = Get-DevinUsability -Policy $policy
+$devinInPlan = $devinUsability.Usable
+if (-not $devinInPlan) {
+    if ($devinUsability.Kind -eq 'expired') {
+        Write-Output 'skipping devin pane: SWE-2.1 promotion ended'
+    } elseif ($devinUsability.Kind -eq 'disabled') {
+        throw 'policy.devin.enabled must be true.'
+    } else {
+        throw 'policy.devin.promo.ends_at must be a valid timestamp with an explicit time zone; re-verify pricing and get approval before starting a Devin pane.'
+    }
+}
 
 $model = $policy.persistent_opencode_model
 if ($model -isnot [string] -or $model -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$') {
     throw 'policy.persistent_opencode_model must be a model ID without a provider prefix.'
 }
 $opencodeModel = "opencode-go/$model"
-$devinModel = $policy.devin.models.medium
-if (-not $devinModel) { throw 'policy.devin.models.medium is not set.' }
+$devinModel = $null
+if ($devinInPlan) {
+    $devinModel = $policy.devin.models.medium
+    if (-not $devinModel) { throw 'policy.devin.models.medium is not set.' }
+}
 $codexBin = $policy.codex_bin_dir
 if ($codexBin -isnot [string] -or -not $codexBin) { throw 'policy.codex_bin_dir is not set.' }
 if ($codexBin.StartsWith('~/') -or $codexBin.StartsWith('~\')) {
@@ -184,6 +199,7 @@ $roles = [ordered]@{
             "`$env:OPENCODE_CONFIG='$opencodeConfig'; opencode -m $opencodeModel")
     }
 }
+if (-not $devinInPlan) { $roles.Remove('devin') | Out-Null }
 
 # Details for every live terminal once: labels are the canonical identity (a raw
 # name is set at launch, cannot be renamed, and may be stale after a handover).
@@ -304,19 +320,8 @@ foreach ($role in $roles.Keys) {
 $museLaunchName = "$Team-muse"
 for ($n = 2; $takenNames.ContainsKey($museLaunchName); $n++) { $museLaunchName = "$Team-muse-$n" }
 
-if (-not $live.ContainsKey('devin')) {
-    $promoEnd = $null
-    try { $promoEnd = [DateTimeOffset]::Parse($policy.devin.promo.ends_at) } catch {}
-    if (-not $promoEnd) {
-        throw 'SWE-2.1 promotion ended or policy.devin.promo.ends_at is missing; re-verify pricing and get approval before starting a Devin pane.'
-    } elseif ([DateTimeOffset]::UtcNow -ge $promoEnd) {
-        Write-Output 'skipping devin pane: SWE-2.1 promotion ended'
-        $roles.Remove('devin') | Out-Null
-    } else {
-        if ($policy.devin.enabled -ne $true) { throw 'policy.devin.enabled must be true.' }
-        . (Join-Path $dir 'DevinModelGate.ps1')
-        Assert-DevinModelFree -Policy $policy -Model $devinModel
-    }
+if ($devinInPlan -and -not $live.ContainsKey('devin')) {
+    Assert-DevinModelFree -Policy $policy -Model $devinModel
 }
 
 Invoke-Planned @('hc', 'label', $lead, "team=$Team", "role=$leadRole") | Out-Null
