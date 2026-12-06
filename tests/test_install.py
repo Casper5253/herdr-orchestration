@@ -1,7 +1,3 @@
-"""install.ps1 against scratch homes: the Codex SessionStart hook merge must be
-idempotent, keep existing hooks.json entries, refuse unparseable JSON, and a
--DryRun must print but change nothing. Nothing here touches the real profile.
-"""
 
 from __future__ import annotations
 
@@ -49,7 +45,6 @@ def test_fresh_home_installs_the_binding_entry(home: Path) -> None:
     command = block["hooks"][0]["command"]
     assert "codex_session_binding.py" in command and command.startswith("python")
     assert block["hooks"][0]["timeout"] == 10
-    # The rest of the install still ran into the scratch home.
     assert (home / ".herdr-team" / "Start-HerdrAppTeam.ps1").exists()
     assert (home / ".local" / "bin" / "hx.cmd").exists()
 
@@ -68,7 +63,6 @@ def test_existing_entries_are_kept_and_ours_appended_once(home: Path) -> None:
     assert [b["hooks"][0]["command"] for b in session_start[:2]] == [
         "agentmem record", "herdr bind"]
     assert len(_binding_blocks(data)) == 1
-    # The change was backed up next to the file.
     assert list(hooks.parent.glob("hooks.json.bak-*"))
 
 

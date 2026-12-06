@@ -141,8 +141,6 @@ def _repo_root(cwd: Path | None = None) -> Path:
     if cwd is None:
         return paths.project_root()
     # paths.project_root() resolves against os.getcwd() and the HX_PROJECT_ROOT
-    # env var. Pin the env var to the effective cwd so routing state is written
-    # to the target project, not the caller's project.
     old = os.environ.get("HX_PROJECT_ROOT")
     try:
         os.environ["HX_PROJECT_ROOT"] = str(cwd)
@@ -166,7 +164,6 @@ def _utcnow() -> datetime.datetime:
 
 
 def _strings(value: Any) -> list[str]:
-    """Recursively collect every string inside an arbitrary JSON blob."""
     found: list[str] = []
     if isinstance(value, str):
         found.append(value)
@@ -198,10 +195,6 @@ def _looks_like_permission_rejection(status: Any, error_text: str) -> bool:
 
 
 def parse_events(stream: str) -> dict[str, Any]:
-    """Aggregate a raw ``--format json`` stdout event stream.
-
-    Tolerates malformed lines and missing fields.
-    """
     aggregated: dict[str, Any] = {
         "session_id": None,
         "cost": 0.0,
@@ -304,7 +297,6 @@ def parse_events(stream: str) -> dict[str, Any]:
                 aggregated["tool_errors"] += 1
                 last_tool_error_idx = line_idx
             # Only failed tool calls can be permission rejections, and only their error text counts:
-            # successful reads carry file contents that may mention "rejected" (docs/FINDINGS.md 10).
             error_only = "\n".join(
                 _strings(state.get("error")) + _strings(part.get("error"))
             ).lower()
@@ -382,7 +374,6 @@ def build_command(
 
 
 def _kill_process_tree(proc: subprocess.Popen) -> bool:
-    """Kill ``proc`` and its descendants; return True when confirmed dead."""
     if sys.platform == "win32":
         try:
             result = spawn.run(
@@ -403,7 +394,6 @@ def _kill_process_tree(proc: subprocess.Popen) -> bool:
             return True
         except Exception:
             return False
-        # Brief grace period, then SIGKILL.
         try:
             proc.wait(timeout=2.0)
             return True
@@ -424,7 +414,6 @@ def _kill_process_tree(proc: subprocess.Popen) -> bool:
 
 
 def _sanitize_title(title: str) -> str | None:
-    """Keep only a Windows-safe run-directory slug, or None when unusable."""
     if not title:
         return None
     slug = re.sub(r"[^A-Za-z0-9._-]+", "-", title.strip())
@@ -460,14 +449,12 @@ def write_run_script(
     cwd: Path,
     env_vars: dict[str, str] | None = None,
 ) -> dict[str, Path]:
-    """Write prompt.md and run.ps1 under ``<repo>/.hx/runs/<title>/``."""
     run_dir.mkdir(parents=True, exist_ok=True)
     prompt_path = run_dir / VISIBLE_PROMPT_FILE
     prompt_path.write_text(prompt, encoding="utf-8")
 
     model_id = model if "/" in model else f"{PROVIDER}/{model}"
     # Single-quoted PowerShell literals double embedded single quotes,
-    # so every field stays one literal token.
     variant = _resolved_variant(model, variant)
 
     def _ps(text: str) -> str:
@@ -506,7 +493,6 @@ def launch_visible(script_path: Path) -> bool:
     cannot be found").
     """
     # Start-Process joins -ArgumentList with spaces and adds no quotes, so a
-    # script path with spaces must carry its own double quotes.
     parts = ["-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", '"%s"' % script_path]
     arg_list = ",".join(
         "'" + part.replace("'", "''") + "'" for part in parts
@@ -539,11 +525,6 @@ def write_codex_run_script(
     cwd: Path,
     sandbox: str = "workspace-write",
 ) -> dict[str, Path]:
-    """Write prompt.md and run.ps1 for a codex exec visible window.
-
-    The window -o writes the agent's last message to run_dir/last.txt so the
-    aggregation can require a non-empty final answer.
-    """
     run_dir.mkdir(parents=True, exist_ok=True)
     prompt_path = run_dir / VISIBLE_PROMPT_FILE
     prompt_path.write_text(prompt, encoding="utf-8")
@@ -616,7 +597,6 @@ def find_session_by_title(
 
 
 def export_session_text(session_id: str | None) -> tuple[str | None, str | None]:
-    """Export a session as JSON text; stdout has the payload, stderr a banner."""
     if not session_id:
         return None, None
     try:
@@ -631,13 +611,6 @@ def export_session_text(session_id: str | None) -> tuple[str | None, str | None]
 
 
 def parse_export(payload: str) -> dict[str, Any]:
-    """Aggregate an ``opencode export`` document with parse_events.
-
-    Export is {"info", "messages": [{"info", "parts": [...]}]}; parts carry the
-    same shapes as the JSON stream events (tool parts nest under "state"), so
-    the shared aggregator just needs the flattened part list with ``step-
-    finish`` renamed to ``step_finish``.
-    """
     return parse_events(_export_stream(payload))
 
 
@@ -670,7 +643,6 @@ def _export_stream(payload: str) -> str:
 
 
 def wait_for_done(done_path: Path, timeout: float) -> bool:
-    """Poll for done.json until the timeout expires."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if done_path.exists():
@@ -859,12 +831,6 @@ def execute(
     timeout: float,
     env: dict[str, str] | None = None,
 ) -> tuple[int | None, str, str, bool, bool]:
-    """Run the opencode process.
-
-    Returns (exit_code, stdout, stderr, timed_out, terminated).
-    ``terminated`` is True when the process tree was confirmed dead after a
-    timeout; it is always True for a normal exit.
-    """
     try:
         popen_kwargs: dict[str, Any] = {
             "cwd": str(cwd),
@@ -880,7 +846,6 @@ def execute(
             popen_kwargs["start_new_session"] = True
         else:
             # A hidden console of its own, inherited by every helper the worker
-            # starts (MCP cmd shims), so nothing flashes a window.
             popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
             popen_kwargs["stdin"] = subprocess.DEVNULL
         proc = spawn.Popen(cmd, **popen_kwargs)
@@ -939,7 +904,6 @@ def _detect_failure(
 
 
 def append_outcome(routing_log: Path, entry: dict[str, Any]) -> None:
-    """Append one outcome line to .hx/routing.jsonl; never raise."""
     try:
         routing_log.parent.mkdir(parents=True, exist_ok=True)
         with open(routing_log, "a", encoding="utf-8") as fh:
@@ -1365,7 +1329,6 @@ def _fingerprints(cwd: Path, rel_paths: set[str]) -> dict[str, tuple[int, int] |
 
 
 def _claim_run_dir(cwd: Path, title: str | None) -> Path:
-    """Create the run directory atomically so parallel runs never share one."""
     for _ in range(100):
         candidate = _unique_run_dir(cwd, title)
         try:
@@ -1390,7 +1353,6 @@ def run_devin(
     models_lister=None,
     profile: str | None = None,
 ) -> dict[str, Any]:
-    """One Devin SWE-2.1 run; fails closed on any policy, price or model doubt."""
     from hx.usage import load_policy
 
     policy = policy if policy is not None else load_policy()
@@ -1486,7 +1448,6 @@ def run_devin(
         return _finish({"kind": "tool", "reason": f"devin run failed: {exc}"})
     finally:
         # A run whose kill was not confirmed may still be working: keep its
-        # slot until it expires instead of letting another run start.
         if terminated:
             devin_mod.release_slot(slot, slot_info["id"])
 
@@ -1512,7 +1473,6 @@ def run_devin(
     extra = {
         "final_message": final_message[:4000],
         "final_message_file": str(final_path),
-        # New dirty paths, plus already-dirty files the run touched.
         "changed_files": sorted(
             (dirty_after - dirty_before)
             | {rel for rel, fp in _fingerprints(cwd, dirty_before & dirty_after).items() if fp != prints_before.get(rel)}
@@ -1578,7 +1538,6 @@ def _permission_config(
 def _permission_env(
     worker: str, profile: str | None, cwd: Path, policy: dict[str, Any] | None
 ) -> tuple[dict[str, str] | None, dict[str, Any] | None]:
-    """OPENCODE_CONFIG env plus provenance, or (None, None) for other workers."""
     rendered = _permission_config(worker, profile, cwd, policy)
     if rendered is None:
         return None, None
@@ -1605,7 +1564,6 @@ def run(
     policy: dict[str, Any] | None = None,
     profile: str | None = None,
 ) -> dict[str, Any]:
-    """Run one OpenCode, Codex or Devin worker and return the run outcome."""
     if cwd is None:
         cwd = _repo_root()
     if policy is None:

@@ -57,7 +57,6 @@ _EMPTY_COMPOSER = {
 
 
 class MinimalHost:
-    """Exactly the declared Host methods, no private ones."""
 
     def __init__(self, members: list[host.Member], roster: list[host.Member] | None = None) -> None:
         self.members = members
@@ -89,7 +88,7 @@ class MinimalHost:
         until: tuple[str, ...] = (), timeout_ms: int | None = None,
     ) -> host.SendResult:
         self.checked.append((name, text, wait, until, timeout_ms))
-        self.info(name)["turn"] = 2  # the receiver takes its next turn
+        self.info(name)["turn"] = 2
         return host.SendResult(
             started=True, status="working", turn=1, ended=wait, reason=None)
 
@@ -129,7 +128,6 @@ def test_all_members_parses_a_subprocess_roster(monkeypatch):
         return json.dumps(payload).encode("utf-8")
 
     # The call contract is asserted without the no-console adjustments spawn
-    # adds when the test host has no console (covered by tests/test_spawn.py).
     monkeypatch.setattr("hx.spawn._no_console", lambda: False)
     monkeypatch.setattr(host.subprocess, "check_output", check_output)
     members = host.HerdrHost().all_members()

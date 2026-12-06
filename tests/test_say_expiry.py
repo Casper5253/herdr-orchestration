@@ -34,7 +34,6 @@ _EMPTY_COMPOSER = {
 
 
 class FakeHc:
-    """An hc-shaped host: roster lookup, a send queue, turn-advance proof."""
 
     def __init__(self):
         self.members = {
@@ -61,7 +60,7 @@ class FakeHc:
 
     def send_checked(self, name, text, **_):
         self.sent.append((name, text))
-        self.members[name]["turn"] += 1  # a real submission advances the turn
+        self.members[name]["turn"] += 1
         return host.SendResult(started=True, status=self.members[name]["status"],
                                turn=4, ended=False, reason=None)
 
@@ -89,7 +88,6 @@ def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHc:
 
 
 def _ledger(tmp_path: Path, **task_status: str) -> None:
-    """A ledger with each task at the given status."""
     tasks = {
         task_id: {"id": task_id, "status": status, "owner": "dev-codex",
                   "files": [], "updated": "2026-11-12T00:00:00+00:00"}
@@ -111,7 +109,6 @@ def _ahead(**kwargs) -> str:
 
 
 def _record(tmp_path: Path, body: str = "stale brief", **fields) -> Path:
-    """One pending record in dev-codex's outbox, in the real record shape."""
     message_id = fields.pop("id", uuid.uuid4().hex)
     created_at = fields.pop("created_at", _ago(minutes=5))
     record = {
@@ -334,7 +331,6 @@ def test_an_open_task_brief_still_delivers(fake, tmp_path):
 
 
 def test_a_first_send_to_a_closed_task_is_refused(fake, tmp_path, capsys):
-    """The same guard covers a first send, not only retries."""
     _ledger(tmp_path, **{"q-289": "done"})
     assert say.say("opencode", "stale brief", task="q-289") == 1
     assert fake.sent == []

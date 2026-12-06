@@ -1,7 +1,3 @@
-"""Q-436: close must flag in-progress Jotarium work nobody holds.
-
-Q-686: it must also flag creator send-backs that no follow-up answers.
-"""
 from __future__ import annotations
 
 import json

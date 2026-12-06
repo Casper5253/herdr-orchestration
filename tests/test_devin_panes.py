@@ -1,8 +1,3 @@
-"""Tests for live Devin panes: usage.live_sessions, the shared concurrency cap,
-persistent-devin routing and the generated denied-prefix prompt section.
-
-All agent lists are synthetic; nothing touches real herdr or the network.
-"""
 
 from __future__ import annotations
 
@@ -25,7 +20,6 @@ REAL_LIVE_MEMBERS = hx_usage.live_members
 @pytest.fixture(autouse=True)
 def synthetic_herdr_agents(monkeypatch):
     monkeypatch.setattr(hx_usage, "live_members", lambda: [])
-    # No test here reads a real pane; the observed model is supplied per case.
     monkeypatch.setattr(devin, "pane_model", lambda name, reader=None: None)
     # Reuse gates on the live launch preflight, which shells out in production.
     monkeypatch.setattr(devin, "preflight", lambda policy, model, **kwargs: None)
@@ -55,17 +49,15 @@ def _pane(name: str | None, status: str = "idle", agent: str = "devin") -> dict:
     return host.member({"agent": agent, "agent_status": status, "cwd": "C:\\work", "name": name or ""})
 
 
-# ---------- devin.usage live_sessions ----------
 
 
 def test_live_sessions_lists_devin_agents_any_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every agent whose kind is devin counts, named or not; other kinds don't."""
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
     agents = [
         _pane("dev-devin", status="working"),
-        _pane(None),  # the user's own pane has no team name
+        _pane(None),
         _pane("dev-claude", agent="claude"),
         _pane("dev-codex", agent="codex"),
     ]
@@ -112,8 +104,6 @@ def test_live_sessions_and_run_slots_share_the_cap(
 def test_acquire_slot_refuses_when_live_sessions_fill_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``hx ocrun --worker devin`` refuses busy through the same slot path:
-    the recorded live sessions hold capacity inside acquire_slot."""
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(hx_usage, "live_members", lambda: [_pane("dev-devin", "working"), _pane(None)])
     devin.mark_live_sessions(
@@ -123,7 +113,6 @@ def test_acquire_slot_refuses_when_live_sessions_fill_cap(
     )
     info = devin.new_slot_info(tmp_path, "run-a", MODEL)
     assert devin.acquire_slot(2, 60.0, info, now=NOW) is None
-    # One free seat remains when the cap is higher than the live count.
     assert devin.acquire_slot(3, 60.0, info, now=NOW) is not None
 
 
@@ -144,7 +133,6 @@ def test_recorded_live_sessions_expire(
     assert status["status"] == "busy"
 
 
-# ---------- one herdr call feeds both usage blocks ----------
 
 
 def test_usage_snapshot_shares_one_agent_list_and_marks_sessions(
@@ -176,12 +164,10 @@ def test_usage_snapshot_shares_one_agent_list_and_marks_sessions(
         {"name": None, "status": "idle", "cwd": "C:\\work", "model": None},
     ]
     assert [a["name"] for a in snapshot["agents"]["agents"]] == ["dev-devin", "dev-claude"]
-    # Admission refreshes the same synthetic agent list.
     assert devin.usage(policy, now=NOW)["status"] == "busy"
     assert devin.acquire_slot(2, 60.0, {"id": "a"}, now=NOW) is None
 
 
-# ---------- route: persistent-devin ----------
 
 
 @pytest.fixture
@@ -285,7 +271,6 @@ def test_r1_done_pane_is_reusable(route_policy):
 
 @pytest.mark.parametrize("model", ["swe-2-high", "swe-2-1-xhigh-lightning"])
 def test_idle_pane_on_a_non_allowed_model_is_not_reused(route_policy, model):
-    """A pane running a retired or paid model is never handed new work."""
     sessions = [{"name": "dev-devin", "status": "idle", "model": model}]
     decision = route(_task(iterative=True), _route_usage(sessions), route_policy)
     assert decision["worker"] == "devin"
@@ -459,7 +444,6 @@ def test_busy_pane_keeps_ocrun_devin(route_policy: dict) -> None:
 
 
 def test_unnamed_user_pane_does_not_route_persistent(route_policy: dict) -> None:
-    """The user's own Devin pane counts for the cap but is not the team pane."""
     sessions = [{"name": None, "status": "idle", "cwd": None},
                 {"name": "devin", "status": "idle", "cwd": None}]
     result = route(_task(iterative=True), _route_usage(sessions), route_policy)
@@ -474,8 +458,6 @@ def test_no_live_sessions_keeps_ocrun_devin(route_policy: dict) -> None:
 def test_live_sessions_filling_the_cap_routes_opencode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route_policy: dict
 ) -> None:
-    """End to end: two live panes reach max_concurrent -> status busy -> route
-    falls through to the OpenCode ladder exactly like a full slot set."""
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
     devin_block = devin.usage(
         _policy(tmp_path), now=NOW, agents=[_pane("dev-devin"), _pane(None)]
@@ -489,7 +471,6 @@ def test_live_sessions_filling_the_cap_routes_opencode(
     assert "devin:busy" in result["stages"]
 
 
-# ---------- denied-prefix prompt section ----------
 
 
 def _config(tmp_path: Path, deny: list[str]) -> Path:
@@ -506,7 +487,6 @@ def _config(tmp_path: Path, deny: list[str]) -> Path:
 def test_prepare_run_prepends_generated_denied_section(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """prompt.md starts with the deny list generated from the worker config."""
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
     config = _config(tmp_path, ["Exec(git push)", "Exec(herdr)", "Exec(hx)", "Write(.env*)"])
     policy = _policy(tmp_path, worker_config=str(config))
@@ -523,7 +503,6 @@ def test_prepare_run_prepends_generated_denied_section(
 def test_denied_section_comes_from_config_not_a_handcopy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The list tracks the config: a custom rule appears and a removed rule is gone."""
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
     config = _config(tmp_path, ["Exec(custom-tool --x)"])
     policy = _policy(tmp_path, worker_config=str(config))

@@ -1,4 +1,3 @@
-"""Compaction admission and durable control retry regressions."""
 
 from __future__ import annotations
 

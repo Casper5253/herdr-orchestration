@@ -1,4 +1,3 @@
-"""The changed-test selector maps modules to the tests that must run."""
 
 from __future__ import annotations
 

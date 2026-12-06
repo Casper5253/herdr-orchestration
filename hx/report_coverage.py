@@ -1,4 +1,3 @@
-"""Compare brief item numbers with the numbers mentioned in a worker report."""
 from __future__ import annotations
 
 import re
@@ -14,7 +13,6 @@ _MENTION = re.compile(
 
 
 def advisory(brief_text: str, report: str) -> str:
-    """Return a one-line advisory for missing items, or an empty string."""
     items: dict[str, None] = {}
     in_scope = False
     for line in brief_text.splitlines():

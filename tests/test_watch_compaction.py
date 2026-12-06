@@ -1,4 +1,3 @@
-"""Watcher-owned compaction through the context controller."""
 from __future__ import annotations
 
 import copy

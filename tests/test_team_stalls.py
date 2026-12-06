@@ -1,4 +1,3 @@
-"""Q-839: hx team stalls detects a frozen working screen and alerts once."""
 
 from __future__ import annotations
 

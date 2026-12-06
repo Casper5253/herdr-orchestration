@@ -1,13 +1,3 @@
-"""hx.next: the next unit of work that does not need the creator.
-
-``hx next`` walks a fixed ladder of sources and returns the first unit the team
-can take on its own. The last two rungs rotate a fixed list, so the command
-never comes back empty.
-
-A unit is ``{source, ref, title, weight, worker_hint, why}``. ``weight`` is
-heavy (builds, test suites, implementation) or light (research, reviews,
-writing, small fixes). ``worker_hint`` names the worker family best suited.
-"""
 
 from __future__ import annotations
 
@@ -133,7 +123,6 @@ _UNSET = object()
 
 
 class Unit(TypedDict):
-    """One piece of work the ladder can hand out."""
 
     source: str
     ref: str
@@ -154,7 +143,6 @@ def _utcnow() -> dt.datetime:
 
 
 def _instant(value: Any) -> dt.datetime | None:
-    """An ISO timestamp as an aware UTC instant, or None when unreadable."""
     if not isinstance(value, str) or not value:
         return None
     try:
@@ -208,7 +196,6 @@ def _notes_name_next_step(item: dict[str, Any]) -> bool:
 
 
 def _child_counts(value: Any) -> tuple[int, int]:
-    """Open and total child counts for Jotarium list-items dicts and get-item child lists."""
     if isinstance(value, dict):
         open_count = _count(value.get("open"))
         total = sum(_count(value.get(key)) for key in ("open", "done", "cancelled"))
@@ -289,7 +276,6 @@ def _worker_for(source: str, weight: str) -> str:
 
 
 def _item_weight(item: dict[str, Any]) -> str:
-    """Heavy is the default; only explicit light signals flip it."""
     if str(item.get("questType") or "").lower() in LIGHT_QUEST_TYPES:
         return "light"
     if str(item.get("duration") or "").lower() == "quick":
@@ -310,7 +296,6 @@ def _phase_number(title: Any) -> int | None:
 
 
 def _after_date(text: Any, year: int) -> dt.date | None:
-    """The date a title gates on, from "after 27 Nov" or "after 2026-11-27"."""
     value = str(text or "")
     match = _AFTER_ISO_RE.search(value)
     if match:
@@ -345,7 +330,6 @@ def _idea_title(idea: dict[str, Any]) -> str:
 
 
 def _answer_verdict(activity: dict[str, Any], item: dict[str, Any]) -> str | None:
-    """How the creator answered this card, or None while it still waits."""
     blockers = item.get("blockers")
     if isinstance(blockers, dict) and blockers.get("open") is not None:
         return None
@@ -372,7 +356,6 @@ def _answer_verdict(activity: dict[str, Any], item: dict[str, Any]) -> str | Non
 
 
 def _chosen_card(activity: dict[str, Any], item: dict[str, Any]) -> dict[str, Any] | None:
-    """The blocker card the creator chose on, or None for a request answer."""
     if activity.get("command") != "resolveBlocker":
         return None
     blockers = item.get("blockers")
@@ -390,7 +373,6 @@ def _has_word(text: str, word: str) -> bool:
 
 
 def _says_do_now(label: str) -> bool:
-    """True when a label asks to build or do it now rather than postpone."""
     lowered = label.lower()
     if _has_word(lowered, "build") or _has_word(lowered, "do"):
         return True
@@ -420,7 +402,6 @@ def _local_creator_names() -> list[str]:
 def _chosen_option(
     activity: dict[str, Any], item: dict[str, Any]
 ) -> dict[str, Any] | None:
-    """The option dict the creator chose, when the answer names one."""
     card = _chosen_card(activity, item)
     if card is None and activity.get("command") == "resolveRequest":
         acceptance = item.get("acceptance")
@@ -440,7 +421,6 @@ def _chosen_option(
 def _postpones(
     activity: dict[str, Any], item: dict[str, Any], words: list[Any]
 ) -> bool:
-    """Recognize explicit declines before interpreting positive action words."""
     acceptance = item.get("acceptance")
     key = str(acceptance.get("choice") or "") if isinstance(acceptance, dict) else ""
     card = _chosen_card(activity, item)
@@ -459,7 +439,6 @@ def _postpones(
 
 
 def _acted_after(activity: dict[str, Any], item: dict[str, Any]) -> bool:
-    """True when an agent comment or status change followed the creator's answer."""
     answered = _instant(activity.get("createdAt"))
     if answered is None:
         return False
@@ -540,7 +519,6 @@ def _checkpoint_next_action(task: dict[str, Any], repo_root: Path) -> str:
 
 
 def _needs_creator(text: str) -> bool:
-    """True when a checkpoint next action asks the creator to decide."""
     return _CREATOR_NEED_RE.search(text) is not None
 
 
@@ -565,7 +543,6 @@ def _rotate(
     entries: tuple[dict[str, str], ...],
     now: dt.datetime,
 ) -> list[Unit]:
-    # The fallback sources take turns, so each source advances every two days.
     start = (now.toordinal() // 2) % len(entries) if entries else 0
     ordered = list(entries[start:]) + list(entries[:start])
     return [
@@ -582,7 +559,6 @@ def _rotate(
 
 
 class Sources:
-    """The seven-rung ladder, with every outside reader injected for tests."""
 
     def __init__(
         self,
@@ -623,7 +599,6 @@ class Sources:
             return []
 
     def _ladder(self) -> tuple[tuple[str, str], ...]:
-        """The ladder for today, with audits and housekeeping alternating first."""
         if self.now.toordinal() % 2 == 0:
             return LADDER
         rungs = list(LADDER)
@@ -775,7 +750,6 @@ class Sources:
     def _blocked_by_phase_or_date(
         self, summary: dict[str, Any], title: str
     ) -> bool:
-        """A later phase waits for earlier ones, and a dated item waits for its day."""
         path = summary.get("path")
         parent = (
             path[-1]
@@ -980,7 +954,6 @@ def _recent_activity(
     query: Callable[[str, dict[str, Any]], dict[str, Any]],
     since: str,
 ) -> list[dict[str, Any]]:
-    """Activity since ``since``, walking older pages by timestamp."""
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
     before: str | None = None

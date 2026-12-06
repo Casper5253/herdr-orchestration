@@ -21,7 +21,6 @@ from test_host_hc import FakeHc, _terminal
 
 
 def _chain(*pids: int) -> dict[int, int]:
-    """A parent map placing `pids` in order above this process."""
     parents: dict[int, int] = {}
     previous = os.getpid()
     for pid in pids:
@@ -58,7 +57,6 @@ def _binding(tmp_path: Path, address: str, data: dict) -> None:
     (directory / f"{address}.json").write_text(json.dumps(data), encoding="utf-8")
 
 
-# ---------- F02: own() validates the real terminal shape ----------
 
 
 def test_own_accepts_the_real_t24_shape(fake: FakeHc) -> None:
@@ -121,17 +119,9 @@ def test_no_terminal_id_is_none_not_an_error() -> None:
 
 
 # ---------- Devin identity: a detached tool chain stays refused ----------
-#
-# Devin's tool processes hang off a spawned `devin acp` child through MSYS
-# shells that can exec and die, leaving dead pids the ancestry walk cannot
-# pass. Nothing less than ancestry proves identity: HC_TERMINAL_ID and the
-# per-terminal HC_SCOPE are process-readable bearer values any same-user
-# process can copy, so env comparison would let one process speak as another
-# terminal — the exact adoption class own() exists to refuse.
 
 
 def _detached_chain() -> dict[int, int]:
-    """A parent map where this process's chain dies before the terminal pid."""
     return {os.getpid(): 4242, 4242: 26064}
 
 
@@ -147,14 +137,9 @@ def test_own_refuses_a_process_carrying_copied_terminal_env(
 
 
 # ---------- Q-558/Q-1428: Git Bash detaches the MSYS child tree ----------
-#
-# A shared console does not establish ancestry. MSYS's own live process table
-# does: its exec emulation keeps the shim's logical parent after the Windows
-# creator pid dies.
 
 
 def _msys_exec_detached_chain() -> dict[int, int]:
-    """Native parentage for python -> live shim -> dead shim, beside a real shell."""
     return {
         os.getpid(): 4242,
         4242: 26064,
@@ -222,7 +207,6 @@ not-a-process-row
 def test_hc_binding_counts_a_provider_reached_only_through_the_overlay(
     fake: FakeHc, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A v2 provider pid reaches the terminal through Git logical parentage."""
     fake.terminals["t24"]["foreground"]["pid"] = 1944
     monkeypatch.setattr(
         host, "_process_parents",
@@ -339,7 +323,6 @@ def test_a_detached_msys_error_says_to_use_powershell(
     assert "terminal t24" in str(exc.value)
 
 
-# ---------- F16: hc-binding v2 reader ----------
 
 
 def _v2(**fields) -> dict:
@@ -378,7 +361,6 @@ def test_a_v2_binding_for_the_foreground_pid_counts(
 def test_a_powershell_wrapped_provider_pid_counts(
     fake: FakeHc, tmp_path: Path, monkeypatch
 ) -> None:
-    """The F16 case: terminal pid is the shell, the provider is its descendant."""
     fake.terminals["t24"]["pid"] = 111
     fake.terminals["t24"]["foreground"]["pid"] = 111
     _binding(tmp_path, "t24", _v2(provider_pid=222))

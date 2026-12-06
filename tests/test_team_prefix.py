@@ -1,4 +1,3 @@
-"""team_prefix: any <team>- name is recognised, per the herdr-team skill."""
 from __future__ import annotations
 
 import pytest

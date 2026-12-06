@@ -1,4 +1,3 @@
-"""hx team watch: the lead's background wait for non-child workers."""
 from __future__ import annotations
 
 import json
@@ -41,7 +40,6 @@ class FakeController:
 
 
 def _watch(host, controller, steps):
-    """Drive watch() with an instant clock; each sleep applies the next roster step."""
     out = []
     t = [0.0]
     steps = iter(steps)
@@ -189,7 +187,6 @@ def test_main_wires_the_team_watch_command(monkeypatch, capsys):
     assert seen["team"] == "dev"
 
 
-# ---------- Q-558: a Devin turn that ended on a blocked command ----------
 
 
 def test_blocked_command_is_read_from_the_last_screen_lines():

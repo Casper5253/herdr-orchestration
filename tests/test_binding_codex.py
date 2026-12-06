@@ -1,8 +1,3 @@
-"""The Codex SessionStart hook: payload parsing and the refusal path.
-
-The publish call is injected in-process; the subprocess test covers the refusal
-without an hc terminal, so no live terminal is touched.
-"""
 
 from __future__ import annotations
 

@@ -1,34 +1,3 @@
-"""hx.pace: proactive pool pacing from the usage snapshot.
-
-The usage snapshot is the measurement (hx.usage). This module only derives the
-used share, the elapsed share of each window and the pace (used minus elapsed),
-then a pool status the dispatcher reads. Data shape:
-
-  report = {
-    "generated_at": iso8601,
-    "policy": {"under": float, "over": float, "reset_soon": float},
-    "line": "pace: ...",
-    "pools": {
-      "claude": {
-        "pool": "claude", "label": "Claude", "source": tag,
-        "status": "underused" | "ahead" | "on_pace" | "free" | "unknown",
-        "reason": str,
-        "windows": [
-          {"name": "5h", "used": float | None, "elapsed": float | None,
-           "pace": float | None, "reset_at": iso8601 | None,
-           "remaining_seconds": int | None, "reset_soon": bool,
-           "status": "underused" | "ahead" | "on_pace" | "unknown"},
-        ],
-      },
-      ...
-    },
-  }
-
-used and elapsed are shares in [0, 1]. A window is underused when it is far
-below pace and its reset is near, ahead when it is far above pace, and unknown
-when the snapshot cannot support the comparison. Unknown is never treated as
-exhausted. A free pool (an active Devin promotion) is reported as free.
-"""
 
 from __future__ import annotations
 
@@ -105,7 +74,6 @@ DEFAULT_HOLD_WINDOWS: tuple[str, ...] = ("5h",)
 
 
 def knobs(policy: dict[str, Any] | None) -> dict[str, float]:
-    """The pace thresholds: under, over and reset_soon."""
     conf = (policy or {}).get("pace") or {}
     result: dict[str, float] = {}
     for name, default in (
@@ -381,7 +349,6 @@ def build(
     policy: dict[str, Any] | None = None,
     now: dt.datetime | None = None,
 ) -> dict[str, Any]:
-    """The pace report from one usage snapshot; no measurement here."""
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     now = now or _utcnow()
     thresholds = knobs(policy)

@@ -1,4 +1,3 @@
-"""Every one-off OpenCode run renders a permission config and records its provenance."""
 
 from __future__ import annotations
 
@@ -42,7 +41,7 @@ def repo(tmp_path: Path) -> Path:
 def _capture(monkeypatch: pytest.MonkeyPatch) -> dict:
     captured: dict = {}
 
-    def fake_execute(cmd, cwd, timeout, env=None):  # noqa: ARG001
+    def fake_execute(cmd, cwd, timeout, env=None):
         captured["env"] = env
         return 0, STREAM, "", False, True
 
@@ -61,7 +60,6 @@ def test_unprofiled_run_renders_the_baseline_config(repo: Path, monkeypatch: pyt
     config = json.loads(config_path.read_text(encoding="utf-8"))
     for root in profile_mod.OPENCODE_SKILL_ROOTS:
         assert config["permission"]["external_directory"][root] == "allow", root
-    # Finding 4: an unprofiled run keeps the team bash boundary.
     assert config["permission"]["bash"]["herdr *"] == "deny"
     assert config["permission"]["bash"]["hc *"] == "ask"
     provenance = result["permission_config"]
@@ -76,7 +74,7 @@ def test_relative_cwd_keeps_launch_and_profile_paths_valid_from_child(
 ) -> None:
     monkeypatch.chdir(repo.parent)
 
-    def fake_execute(cmd, cwd, timeout, env):  # noqa: ARG001
+    def fake_execute(cmd, cwd, timeout, env):
         child_cwd = Path(cwd).resolve()
         opencode_dir = child_cwd / cmd[cmd.index("--dir") + 1]
         config_path = child_cwd / env["OPENCODE_CONFIG"]

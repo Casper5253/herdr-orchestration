@@ -1,13 +1,3 @@
-"""hx.route: deterministic task router.
-
-Staged routing: attempt cap -> failure cause -> pool -> model ladder.
-While ``policy.routing_balance`` is active the pool stage balances Devin and
-OpenCode (idle first, then fewer recent decision lines). ``route(task, usage,
-policy)`` is deterministic apart from the live Devin price read its pane reuse
-needs, which fails closed. ``decide(task)`` loads ``policy.json``, snapshots
-``hx.usage`` and appends one JSON line to ``.hx/routing.jsonl``. ``main(argv)``
-parses CLI flags and prints the result.
-"""
 
 from __future__ import annotations
 
@@ -86,12 +76,6 @@ def _tier_for_effort(effort: str) -> str:
 
 
 def _variant_for_opencode(model: str | None, effort: str | None, policy: dict[str, Any]) -> str | None:
-    """Per-model --variant: the effort, but only when this model declares it.
-
-    ``policy.opencode_variants`` (measured with ``opencode models --verbose``)
-    maps model -> declared variants. Efforts the model does not declare are
-    expressed through the tier/ladder choice only, so the variant is null.
-    """
     if not model or not effort:
         return None
     declared = policy.get("opencode_variants", {}).get(model) or []
@@ -99,7 +83,6 @@ def _variant_for_opencode(model: str | None, effort: str | None, policy: dict[st
 
 
 def _task_variant(vehicle: dict[str, Any], policy: dict[str, Any]) -> tuple[str | None, str]:
-    """(variant, reason suffix) for an opencode decision from effort."""
     model = vehicle.get("model")
     effort = vehicle.get("effort")
     variant = _variant_for_opencode(model, effort, policy)
@@ -180,7 +163,6 @@ def _pick_opencode(
 
 
 def _pool_status(pool: dict[str, Any], policy: dict[str, Any]) -> tuple[str, float]:
-    """Return ('available'|'exhausted'|'unknown', max utilisation 0..1)."""
     thresholds = policy.get("thresholds", {})
     soft_limit = thresholds.get("pool_soft_limit", 0.85)
     stale_seconds = thresholds.get("stale_seconds", 3600)
@@ -392,7 +374,6 @@ def _idle_devin_pane(
 
 
 def _devin_persistent_eligible(task: dict[str, Any], pane: str) -> bool:
-    """Persistent dispatch is for iterative work, or a --persistent block naming the pane."""
     if task.get("parallel"):
         return False
     if task.get("kind") == "review":
@@ -407,11 +388,6 @@ def _devin_persistent_eligible(task: dict[str, Any], pane: str) -> bool:
 
 
 def _routing_order(policy: dict[str, Any]) -> list[str]:
-    """Pool order for implementation work, data-driven from ``policy.routing_order``.
-
-    ``opencode`` is the default first choice, with free ``devin`` as the
-    fallback. A caller asks for Devin explicitly by putting ``devin`` first.
-    """
     raw = policy.get("routing_order")
     if isinstance(raw, list):
         order: list[str] = []
@@ -442,12 +418,6 @@ def _parse_ts(text: Any) -> datetime | None:
 
 
 def _balance_plan(policy: dict[str, Any], now: datetime | None = None) -> dict[str, Any] | None:
-    """The active routing plan from ``policy.routing_balance``, or None.
-
-    While the window is open the plan is ``balanced`` between its workers.
-    At/after ``until`` it collapses to ``then`` (OpenCode), so Devin is not
-    routed once the promotion ends.
-    """
     raw = policy.get("routing_balance")
     if not isinstance(raw, dict) or str(raw.get("mode", "")).lower() != "balanced":
         return None
@@ -487,7 +457,6 @@ def _balance_plan(policy: dict[str, Any], now: datetime | None = None) -> dict[s
 def recent_route_counts(
     path: Path, window_seconds: int, now: datetime | None = None
 ) -> dict[str, int]:
-    """Count decision lines per balanced worker in the recent window."""
     now = now or _now()
     cutoff = now - timedelta(seconds=window_seconds)
     counts = {worker: 0 for worker in BALANCED_WORKERS}
@@ -543,7 +512,6 @@ def _provided_route_counts(usage: dict[str, Any]) -> dict[str, int]:
 def _opencode_idle(
     task: dict[str, Any], usage: dict[str, Any], policy: dict[str, Any], effort: str
 ) -> bool:
-    """A ladder model is available now; the persistent pane only changes method."""
     model_id, _, _, _ = _pick_opencode(
         _tier_for_effort(effort), usage.get("opencode", {}), policy
     )
@@ -553,7 +521,6 @@ def _opencode_idle(
 def _devin_idle(
     task: dict[str, Any], usage: dict[str, Any], policy: dict[str, Any]
 ) -> bool:
-    """A free one-off slot or an idle team pane can take Devin work now."""
     if not hx_devin.devin_usable(policy, _now())["usable"]:
         return False
     block = usage.get("devin") or {}
@@ -615,7 +582,6 @@ def _balanced_decision(
     capability_failure: bool,
     plan: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Balance the workers, preferring idle, then fewer recent routes."""
     escalation = _devin_capability_escalation(task, policy, stages)
     if escalation is not None:
         return escalation
@@ -623,7 +589,6 @@ def _balanced_decision(
     workers = list(plan["workers"])
     previous_worker = (task.get("prev") or {}).get("worker")
     # Creator, 19 Nov: "we use deepseek. If u want kimi, use devin max". A capability
-    # failure on OpenCode climbs to SWE-2.1 at max effort, not to a stronger OpenCode model.
     if capability_failure and previous_worker == "opencode" and "devin" in workers:
         climb = _dispatch_worker("devin", task, usage, policy, "max", stages, capability_failure)
         if climb is not None:
@@ -697,7 +662,6 @@ def _opencode_decision(
     effort: str,
     stages: list[str],
 ) -> dict[str, Any] | None:
-    """Pick the first capable model on the ladder; None when the ladder is spent."""
     stages.append("pool:opencode")
     start_tier = _tier_for_effort(effort)
     stages.append(f"tier:{start_tier}")
@@ -735,14 +699,6 @@ def _devin_decision(
     stages: list[str],
     capability_failure: bool,
 ) -> dict[str, Any] | None:
-    """Free SWE-2.1 first for implementation work; None hands over to OpenCode.
-
-    A ready pane can be reused when new sessions are capped. Unknown pane
-    data, quota errors, disabled policy and ended promotions fall through
-    to the unchanged OpenCode ladder. A capability
-    failure on the strongest SWE-2.1 model escalates to Codex instead of
-    retrying Devin.
-    """
     conf = hx_devin.settings(policy)
     if task.get("kind") not in (conf.get("kinds") or hx_devin.DEFAULT_KINDS):
         return None
@@ -763,7 +719,6 @@ def _devin_decision(
     if prev.get("worker") == "devin" and prev.get("model") == strongest:
         effort = "max"
     # A capability failure below the strongest model is only worth retrying Devin
-    # on a stronger model; retrying the same id cannot fix a capability gap.
     if capability_failure and prev.get("worker") == "devin" and prev.get("model") != strongest:
         stages.append("devin:capability-climb-max")
         effort = "max"
@@ -796,13 +751,11 @@ def _devin_decision(
 
 
 def route(task: dict[str, Any], usage: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
-    """Pure routing decision, then the retry-by-cause admission check."""
     decision = _route(task, usage, policy)
     return _admission_retry_check(task, decision, policy)
 
 
 def _previous_failure_reason(task: dict[str, Any]) -> str | None:
-    """The failure text of the previous attempt, from its outcome or prev block."""
     outcome = task.get("last_outcome") or {}
     reason = (outcome.get("failure") or {}).get("reason")
     if reason:
@@ -855,7 +808,6 @@ def _admission_retry_check(
 def _route(task: dict[str, Any], usage: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
     stages: list[str] = []
 
-    # Stage 1: attempt cap.
     max_attempts = int(policy.get("max_attempts", DEFAULT_MAX_ATTEMPTS))
     attempt = int(task.get("attempt", 0))
     if attempt > max_attempts:
@@ -874,7 +826,6 @@ def _route(task: dict[str, Any], usage: dict[str, Any], policy: dict[str, Any]) 
         }
     stages.append("attempt_cap_ok")
 
-    # Stage 2: failure cause.
     prev = task.get("prev")
     last_failure = task.get("last_failure", "none")
     fix_input = last_failure in ("missing-context", "unclear", "tool")
@@ -882,7 +833,6 @@ def _route(task: dict[str, Any], usage: dict[str, Any], policy: dict[str, Any]) 
     stages.append("failure_cause")
 
     # Input repair reuses the prior worker/model/effort unless the model is
-    # exhausted, but re-runs dispatch eligibility (persistent vs ocrun).
     if fix_input and prev:
         if prev.get("worker") == "devin":
             retry = _devin_decision(task, usage, policy, prev.get("effort"), stages, False)
@@ -928,7 +878,6 @@ def _route(task: dict[str, Any], usage: dict[str, Any], policy: dict[str, Any]) 
             }
             return decision
 
-    # Compute effort starting from prev or kind baseline.
     if prev:
         base_effort = prev.get("effort", "medium")
         capability_failures = prev.get("capability_failures", 0)
@@ -939,7 +888,6 @@ def _route(task: dict[str, Any], usage: dict[str, Any], policy: dict[str, Any]) 
         capability_failures += 1
     effort = _apply_capability_escalation(base_effort, capability_failures)
 
-    # Stage 3: pool selection.
     kind = task.get("kind")
     decision: dict[str, Any]
 
@@ -1010,7 +958,6 @@ def _route(task: dict[str, Any], usage: dict[str, Any], policy: dict[str, Any]) 
                     f"balance:then:{chosen}"
                 ]
         else:
-            # No balance policy: fall back to the declared pool order.
             decision = None
             for pool in _routing_order(policy):
                 if pool == "opencode":
@@ -1039,7 +986,6 @@ def _route(task: dict[str, Any], usage: dict[str, Any], policy: dict[str, Any]) 
 
 
 def _last_outcome(task_id: str | None) -> dict[str, Any] | None:
-    """The newest recorded outcome for a task in .hx/routing.jsonl, or None."""
     if not task_id:
         return None
     try:

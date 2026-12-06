@@ -1,4 +1,3 @@
-"""Q-1051: cross-repo ownership for hx next and hx balance."""
 import json
 from pathlib import Path
 
@@ -151,7 +150,6 @@ def test_stale_open_index_entry_does_not_block_when_repo_ledger_is_done(tmp_path
     assert task_index.open_entries()
 
     # Simulate a crash after the ledger close but before the index sync. The
-    # index still says in_progress; verification against the repo ledger wins.
     data = json.loads((repo_a / ".hx" / "ledger.json").read_text(encoding="utf-8"))
     data["tasks"]["work"]["status"] = "done"
     (repo_a / ".hx" / "ledger.json").write_text(json.dumps(data), encoding="utf-8")

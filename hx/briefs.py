@@ -1,4 +1,3 @@
-"""Brief-file ownership rules for hx say."""
 from __future__ import annotations
 
 import datetime as dt
@@ -56,7 +55,6 @@ def _pointer_token(message: str, start: int, end: int) -> str:
 
 
 def pointer_paths(message: str, directory: Path | None = None) -> list[Path]:
-    """Every .hx/briefs/*.md pointer in a message, in first-seen order."""
     base = (directory or briefs_dir()).resolve()
     found: list[Path] = []
     for match in _BRIEF_MARKER.finditer(message):
@@ -83,17 +81,14 @@ def _refs_from_text(text: str) -> list[str]:
 
 
 def refs_for(path: Path) -> list[str]:
-    """Jotarium refs named by Jotarium lines in one brief."""
     return _refs_from_text(_brief_text(path))
 
 
 def has_outside_check(path: Path) -> bool:
-    """Whether one brief names evidence outside the agents."""
     return _OUTSIDE_CHECK_LINE.search(_brief_text(path)) is not None
 
 
 def outside_check_required(path: Path) -> bool:
-    """Whether the brief is new enough for the Outside check rule."""
     try:
         return path.stat().st_mtime > OUTSIDE_CHECK_CUTOVER
     except OSError as exc:
@@ -101,7 +96,6 @@ def outside_check_required(path: Path) -> bool:
 
 
 def brief_lines_required(path: Path) -> bool:
-    """Whether the brief is new enough for Invariants and Blast radius lines."""
     try:
         return path.stat().st_mtime > BRIEF_LINES_CUTOVER
     except OSError as exc:
@@ -119,7 +113,6 @@ def _other_refs(directory: Path, current: Path) -> dict[str, list[str]]:
 
 
 def _child_step(name: str, ref: str | None) -> str:
-    """The exact next step after a brief fails the one-item rule."""
     subject = ref if ref else "the intended parent item"
     return (
         f"Create a child item for this round: if {subject} is a top-level item, create the child under {subject}. "
@@ -130,7 +123,6 @@ def _child_step(name: str, ref: str | None) -> str:
 
 
 def validate_message(message: str, directory: Path | None = None) -> None:
-    """Refuse a brief pointer that cannot prove ownership or outside verification."""
     pointers = pointer_paths(message, directory)
     errors: list[str] = []
     for path in pointers:

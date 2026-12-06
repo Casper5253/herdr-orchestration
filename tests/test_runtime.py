@@ -1,7 +1,3 @@
-"""The pinned runtime: activation gates, pointer switch, rollback, doctor status,
-and the proof that the new shim ignores a dirty source checkout and an inherited
-PYTHONPATH. Every repo here is a scratch copy; the real checkout is never touched.
-"""
 
 from __future__ import annotations
 
@@ -44,8 +40,6 @@ def _git(repo: Path, *args: str) -> str:
 def _scratch_repo(base: Path) -> Path:
     repo = base / "src"
     # The runtime exports only hx/, hooks/, policy.json and team/. Copying the
-    # other trees (tests, docs, research, .artifacts) costs seconds per test and
-    # changes nothing the runtime reads.
     shutil.copytree(
         REPO, repo,
         ignore=shutil.ignore_patterns(
@@ -78,7 +72,6 @@ def _commit(repo: Path, message: str) -> str:
 
 @pytest.fixture
 def reviewed_export(tmp_path, monkeypatch):
-    """Stub Git's answers and exports without touching the worktree's Git state."""
     source = tmp_path / "source"
     source.mkdir()
     commits = {

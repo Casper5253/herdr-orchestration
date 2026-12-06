@@ -51,15 +51,12 @@ def _hidden_console(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 def run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess:
-    """subprocess.run through the no-console adjustments."""
     return subprocess.run(*args, **_hidden_console(kwargs))
 
 
 def check_output(*args: Any, **kwargs: Any) -> bytes:
-    """subprocess.check_output through the no-console adjustments."""
     return subprocess.check_output(*args, **_hidden_console(kwargs))
 
 
 def Popen(*args: Any, **kwargs: Any) -> subprocess.Popen:
-    """subprocess.Popen through the no-console adjustments."""
     return subprocess.Popen(*args, **_hidden_console(kwargs))

@@ -1,7 +1,3 @@
-"""Q-843: hx check leaves and verifies receipts tied to exact code.
-
-Q-1206: a dirty run names the working tree, and verification matches the tree.
-"""
 
 from __future__ import annotations
 
@@ -32,7 +28,6 @@ def repo(tmp_path, *, ignore_hx=True):
     root = tmp_path / "repo"
     root.mkdir()
     # An empty template skips copying Git's sample hooks, and the commit identity
-    # comes from the environment so each repo needs no `git config` calls.
     git(root, "init", "-q", "--template=")
     (root / ".gitignore").write_text(".hx/\n" if ignore_hx else "", encoding="utf-8")
     (root / "a.txt").write_text("one\n", encoding="utf-8")

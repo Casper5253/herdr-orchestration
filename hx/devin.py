@@ -55,18 +55,14 @@ _AGENTS_UNSET = object()
 ERROR_STATE_FILE = "devin-last-error.json"
 QUOTA_ERROR_WINDOW_S = 30 * 60
 # Devin's own rejection notices, matched at the start of an observation only:
-# file views and command output carry arbitrary text (hx's own source says
-# "denied"), and they always start with "<file-view" or "Output from command".
 REJECTION_PREFIXES = (
     "tool execution was rejected",
     "permission denied for this tool",
     "permission to run the command",
 )
 # Environment overrides that would change what a run uses; the flags win, but
-# an inherited value must never be the thing that decides.
 SCRUBBED_ENV = ("DEVIN_MODEL", "DEVIN_PERMISSION_MODE", "DEVIN_SANDBOX", "DEVIN_VERBOSITY")
 # Secrets in hx's environment would reach every shell command the worker runs.
-# QUESTLOG_TOKEN_OPENCODE stays: the Questlog MCP launcher reads it.
 SECRET_ENV_RE = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|PRIVATE_KEY", re.IGNORECASE)
 KEPT_SECRET_ENV = frozenset({"QUESTLOG_TOKEN_OPENCODE"})
 
@@ -109,7 +105,6 @@ def model_for_effort(effort: str | None, policy: dict[str, Any]) -> str:
 
 
 def model_id(label: Any) -> str | None:
-    """A Devin model label ("SWE-2.1 XHigh") normalized to the policy id ("swe-2-1-xhigh")."""
     if not isinstance(label, str) or not label.strip():
         return None
     return re.sub(r"[^a-z0-9]+", "-", label.strip().lower()).strip("-") or None
@@ -174,7 +169,6 @@ def promo_status(policy: dict[str, Any], now: datetime.datetime | None = None) -
 
 
 def devin_usable(policy: dict[str, Any], now: datetime.datetime | None = None) -> dict[str, Any]:
-    """The one policy decision for whether Devin may receive work now."""
     promo = promo_status(policy, now)
     if not settings(policy).get("enabled"):
         return {"usable": False, "reason": "policy.devin.enabled is false", "promo": promo}
@@ -230,7 +224,6 @@ def preflight(
     now: datetime.datetime | None = None,
     models_lister=list_models,
 ) -> dict[str, Any] | None:
-    """None when a run may start, else a failure dict. Fails closed."""
     usable = devin_usable(policy, now)
     if not usable["usable"]:
         return {"kind": "policy", "reason": usable["reason"]}
@@ -264,7 +257,6 @@ def build_command(
     permission_mode: str,
 ) -> list[str]:
     # Trust is skipped because print mode cannot answer the trust prompt;
-    # the worker config's permission rules are the guard instead.
     return [
         str(bin_path),
         "-p",
@@ -284,7 +276,6 @@ def build_command(
 
 
 def _strip_json_comments(text: str) -> str:
-    """Remove ``//`` and ``/* */`` comments outside strings (the worker config is JSONC)."""
     out: list[str] = []
     i = 0
     in_string = False
@@ -321,7 +312,6 @@ def _worker_config(policy: dict[str, Any]) -> dict[str, Any]:
 
 
 def one_off_config(policy: dict[str, Any], profile: str | None = None) -> dict[str, Any]:
-    """The permission config a one-off run receives, before it is written."""
     base = _worker_config(policy)
     if profile is None:
         return base
@@ -334,7 +324,6 @@ def one_off_config(policy: dict[str, Any], profile: str | None = None) -> dict[s
 
 
 def denied_prefixes(config: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """(Exec command prefixes, other deny rules) from a worker config."""
     deny = (config.get("permissions") or {}).get("deny") or []
     commands: list[str] = []
     other: list[str] = []
@@ -350,7 +339,6 @@ def denied_prefixes(config: dict[str, Any]) -> tuple[list[str], list[str]]:
 
 
 def denied_tools(config: dict[str, Any]) -> list[str]:
-    """Known Devin tools omitted from the config allow list."""
     allow = ((config.get("permissions") or {}).get("allow") or [])
     return [
         tool for tool in KNOWN_TOOLS
@@ -359,7 +347,6 @@ def denied_tools(config: dict[str, Any]) -> list[str]:
 
 
 def _denied_lists(config: dict[str, Any]) -> tuple[str, str]:
-    """Backticked, comma-joined (Exec command prefixes, other deny rules) for prompt text."""
     commands, other = denied_prefixes(config)
     return ", ".join(f"`{cmd}`" for cmd in commands), ", ".join(f"`{rule}`" for rule in other)
 
@@ -398,7 +385,6 @@ def _denied_section_for_config(config: dict[str, Any]) -> str:
 
 
 def pane_config_template() -> Path:
-    """The shipped pane config template the launcher copies to each pane's state dir."""
     return paths.package_root() / "team" / "devin-pane.config.json"
 
 
@@ -479,7 +465,6 @@ def run_env() -> dict[str, str]:
     return env
 
 
-# --- concurrency slots -------------------------------------------------------
 
 
 def slots_dir() -> Path:
@@ -510,7 +495,6 @@ def _live_sessions_path() -> Path:
 
 
 def _recorded_live_sessions(now: datetime.datetime) -> list[dict[str, Any]] | None:
-    """Live Devin panes as of the last usage snapshot, until the record expires."""
     path = _live_sessions_path()
     try:
         if _slot_expired(path, now):
@@ -552,7 +536,6 @@ def mark_live_sessions(sessions: list[dict[str, Any]], now: datetime.datetime | 
 
 @contextmanager
 def _slots_lock():
-    """Mutex for the slot table: O_EXCL lock file, stale after SLOT_LOCK_STALE_S."""
     lock = slots_dir() / ".lock"
     deadline = time.monotonic() + SLOT_LOCK_WAIT_S
     while True:
@@ -584,14 +567,6 @@ def acquire_slot(
     info: dict[str, Any],
     now: datetime.datetime | None = None,
 ) -> Path | None:
-    """Claim one of ``max_concurrent`` machine-wide run slots.
-
-    The whole check-and-claim runs under one lock, so two runs can never take
-    the same slot. Live Devin panes share the cap: run slots plus
-    live sessions together must stay under ``max_concurrent``. A slot expires
-    ``timeout + SLOT_GRACE_S`` after it was taken, so a crashed hx process
-    cannot hold it forever.
-    """
     now = now or _utcnow()
     if max_concurrent < 1:
         return None
@@ -630,7 +605,6 @@ def _slot_expired(slot: Path, now: datetime.datetime) -> bool:
 
 
 def release_slot(slot: Path | None, slot_id: str | None = None) -> None:
-    """Free a slot, but only while it still belongs to this run (``slot_id``)."""
     if slot is None:
         return
     try:
@@ -663,11 +637,9 @@ def active_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
     return active
 
 
-# --- quota errors -----------------------------------------------------------
 
 
 def record_error(failure: dict[str, Any], model: str, now: datetime.datetime | None = None) -> None:
-    """Remember a quota failure so the router skips Devin for a while."""
     if failure.get("kind") != "quota":
         return
     now = now or _utcnow()
@@ -695,7 +667,6 @@ def last_error(now: datetime.datetime | None = None) -> dict[str, Any] | None:
     return data
 
 
-# --- status for hx usage / hx route ------------------------------------------
 
 
 def usage(
@@ -778,11 +749,9 @@ def _usage(
     }
 
 
-# --- export parsing and failure classification -------------------------------
 
 
 def parse_export(path: Path) -> dict[str, Any] | None:
-    """Summary of an ATIF export, or None when it is missing or malformed."""
     try:
         return _parse_export(json.loads(path.read_text(encoding="utf-8")))
     except Exception:
@@ -821,7 +790,6 @@ def _parse_export(document: Any) -> dict[str, Any]:
         "tool_calls": tool_calls,
         "rejected": rejected,
         # A finished run ends on a message-only step. Most working steps carry
-        # text and tool calls, so tool calls on the last step mean it stopped.
         "ended_on_tool_call": bool(last.get("tool_calls")),
         "final_message": final_message,
         "tokens": {
@@ -894,11 +862,11 @@ def pid_alive(pid: int) -> bool:
         import ctypes
 
         kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        handle = kernel32.OpenProcess(0x00100000, False, pid)
         if not handle:
             return False
         try:
-            return kernel32.WaitForSingleObject(handle, 0) == 0x00000102  # WAIT_TIMEOUT
+            return kernel32.WaitForSingleObject(handle, 0) == 0x00000102
         finally:
             kernel32.CloseHandle(handle)
     try:

@@ -1,4 +1,3 @@
-"""Tests for hx.devin: promo gate, preflight, export parsing, slots, usage."""
 
 from __future__ import annotations
 
@@ -25,7 +24,6 @@ def synthetic_herdr_agents(monkeypatch):
 
 
 def _policy(tmp_path: Path, **overrides) -> dict:
-    """A policy that passes preflight for a Free SWE-2 model."""
     bin_path = tmp_path / "devin.exe"
     bin_path.write_text("dummy", encoding="utf-8")
     config = tmp_path / "worker.config.json"
@@ -45,7 +43,7 @@ def _policy(tmp_path: Path, **overrides) -> dict:
     return {"devin": conf}
 
 
-def _free_lister(bin_path):  # noqa: ARG001
+def _free_lister(bin_path):
     return (
         {
             "swe-2-1-xhigh": {"model_uid": "swe-2-1-xhigh", "cost_tier": "Free"},
@@ -56,7 +54,6 @@ def _free_lister(bin_path):  # noqa: ARG001
     )
 
 
-# ---------- promo_status ----------
 
 
 def test_promo_active(tmp_path: Path) -> None:
@@ -111,7 +108,6 @@ def test_devin_usable_requires_enabled_and_an_active_promo(tmp_path: Path) -> No
     assert "promotion ended" in expired["reason"]
 
 
-# ---------- preflight ----------
 
 
 def test_preflight_ok_for_free_swe2(tmp_path: Path) -> None:
@@ -138,14 +134,13 @@ def test_preflight_refuses_lightning_swe21_id(tmp_path: Path) -> None:
 
 
 def test_preflight_refuses_old_swe2_id(tmp_path: Path) -> None:
-    """The old SWE-2 ids left the allowlist when Devin moved to SWE-2.1."""
     failure = devin.preflight(_policy(tmp_path), "swe-2-high", now=NOW, models_lister=_free_lister)
     assert failure["kind"] == "policy"
     assert "not in policy.devin.allowed_models" in failure["reason"]
 
 
 def test_preflight_refuses_non_free_cost_tier(tmp_path: Path) -> None:
-    def lister(bin_path):  # noqa: ARG001
+    def lister(bin_path):
         return ({MODEL: {"model_uid": MODEL, "cost_tier": "High cost"}}, None)
 
     failure = devin.preflight(_policy(tmp_path), MODEL, now=NOW, models_lister=lister)
@@ -154,7 +149,7 @@ def test_preflight_refuses_non_free_cost_tier(tmp_path: Path) -> None:
 
 
 def test_preflight_refuses_model_not_offered(tmp_path: Path) -> None:
-    def lister(bin_path):  # noqa: ARG001
+    def lister(bin_path):
         return ({"swe-2-1-max": {"model_uid": "swe-2-1-max", "cost_tier": "Free"}}, None)
 
     failure = devin.preflight(_policy(tmp_path), MODEL, now=NOW, models_lister=lister)
@@ -162,7 +157,7 @@ def test_preflight_refuses_model_not_offered(tmp_path: Path) -> None:
 
 
 def test_preflight_lister_error_is_tool_failure(tmp_path: Path) -> None:
-    def lister(bin_path):  # noqa: ARG001
+    def lister(bin_path):
         return (None, "devin models list failed: boom")
 
     failure = devin.preflight(_policy(tmp_path), MODEL, now=NOW, models_lister=lister)
@@ -181,7 +176,6 @@ def test_preflight_ended_promo(tmp_path: Path) -> None:
     assert "promotion ended" in failure["reason"]
 
 
-# ---------- list_models: incomplete reads refuse, never allow ----------
 
 
 def _models_run(stdout: str, returncode: int = 0) -> subprocess.CompletedProcess:
@@ -254,7 +248,6 @@ def test_list_models_refuses_a_timed_out_read(
     assert "timed out" in error.lower()
 
 
-# ---------- pane_model: an unproven screen read is unknown ----------
 
 
 def test_pane_model_refuses_an_incomplete_screen_read() -> None:
@@ -296,7 +289,6 @@ def test_pane_model_refuses_a_malformed_footer(footer):
     assert devin.pane_model("dev-devin", reader=lambda name, lines=8: screen) is None
 
 
-# ---------- parse_export + detect_failure ----------
 
 
 def _agent_step(
@@ -596,7 +588,6 @@ def test_detect_failure_wrong_permission_mode_is_policy(tmp_path: Path, export_m
     assert export_mode in failure["reason"]
 
 
-# ---------- concurrency slots ----------
 
 
 def test_slots_acquire_up_to_max_then_refuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -658,7 +649,6 @@ def test_acquire_slot_max_concurrent_zero_returns_none(
 
 
 def test_acquire_slot_breaks_stale_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A .lock older than SLOT_LOCK_STALE_S belongs to a dead holder."""
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
     directory = devin.slots_dir()
     directory.mkdir(parents=True)
@@ -685,7 +675,6 @@ def test_acquire_slot_reclaims_unreadable_slot_file(
     assert json.loads(reclaimed.read_text(encoding="utf-8"))["id"] == "a"
 
 
-# ---------- environment scrubbing ----------
 
 
 def test_scrubbed_env_names_drops_secrets_keeps_questlog() -> None:
@@ -704,7 +693,6 @@ def test_scrubbed_env_names_drops_secrets_keeps_questlog() -> None:
     assert "PATH" not in names
 
 
-# ---------- usage status ----------
 
 
 def test_usage_available(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -764,7 +752,6 @@ def test_usage_zero_max_concurrent_disabled(tmp_path: Path, monkeypatch: pytest.
 def test_usage_models_map_outside_allowed_models_disabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An effort mapping pointing at a non-allowed id fails closed."""
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
     models = dict(devin.DEFAULT_MODELS)
     models["medium"] = "swe-2-1-xhigh-lightning"

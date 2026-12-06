@@ -1,4 +1,3 @@
-"""Exercise the real launcher with a recording Herdr stub and a temporary home."""
 
 import json
 import os
@@ -95,7 +94,6 @@ try { & $Launcher -Project $Project } catch { Write-Output $_.Exception.Message;
 
 
 def test_devin_launch_refuses_a_model_outside_allowed_models(tmp_path):
-    """A policy model id that is not in allowed_models is never launched."""
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
         pytest.skip("PowerShell is required for the team launcher")
@@ -146,7 +144,6 @@ try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.M
 
 
 def test_devin_launch_skips_the_pane_after_the_promo(tmp_path):
-    """After the promo ends the team starts without a Devin pane, and does not fail."""
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
         pytest.skip("PowerShell is required for the team launcher")

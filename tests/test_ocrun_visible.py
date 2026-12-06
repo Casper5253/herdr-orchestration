@@ -1,4 +1,3 @@
-"""Tests for hx.ocrun visible mode (faked window launch, session list, export)."""
 
 from __future__ import annotations
 
@@ -46,7 +45,6 @@ ERROR_EXPORT = _export_doc(
 
 @pytest.fixture
 def ack(monkeypatch: pytest.MonkeyPatch) -> dict:
-    """Fake the opencode subprocess seam and record every argv used."""
     state: dict = {"argv": [], "export": SUCCESS_EXPORT, "title": TITLE, "session": "ses_visible_ok"}
 
     def fake_run(argv: list[str], **kwargs: object) -> object:
@@ -200,7 +198,6 @@ def test_visible_run_launch_failure(
 
 
 def test_visible_run_applies_profile(tmp_path: Path, ack: dict, monkeypatch: pytest.MonkeyPatch) -> None:
-    """C5: a visible launch must carry the profile config, not the default."""
     launched: list[Path] = []
     monkeypatch.setattr(ocrun, "launch_visible", lambda script: launched.append(script) or True)
 
@@ -279,7 +276,7 @@ def test_run_library_default_is_headless(tmp_path: Path, monkeypatch: pytest.Mon
 
     captured: dict = {}
 
-    def fake_execute(cmd: list[str], cwd: Path, timeout: float, env=None):  # noqa: ARG001
+    def fake_execute(cmd: list[str], cwd: Path, timeout: float, env=None):
         captured["cmd"] = cmd
         return 0, json.dumps({"sessionID": "ses_h", "type": "turn_started"}) + "\n" + json.dumps(
             {

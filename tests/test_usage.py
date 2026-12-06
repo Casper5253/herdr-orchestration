@@ -1,4 +1,3 @@
-"""Tests for hx.usage using only local fixtures."""
 
 from __future__ import annotations
 
@@ -64,12 +63,10 @@ def _make_opencode_db(db_path: Path, now: datetime.datetime) -> None:
         )
 
     insert("glm-5.3-flash", 1.0, 30)
-    insert("glm-5.3-flash", 2.0, 360)  # 6h ago
-    insert("glm-5.3-flash", 4.0, 8 * 24 * 60)  # 8d ago
+    insert("glm-5.3-flash", 2.0, 360)
+    insert("glm-5.3-flash", 4.0, 8 * 24 * 60)
     insert("mimo-v2.6-flash", 0.5, 10)
-    # Error within last 24h.
     insert("glm-5.3-flash", 0.0, 60, finish="error")
-    # User message should be ignored.
     insert("glm-5.3-flash", 99.0, 5, role="user")
     # Spend outside current ladders still consumes the shared subscription.
     insert("some-other-model", 50.0, 5)
@@ -241,7 +238,6 @@ def test_claude_usage_measured(tmp_path: Path, policy: dict, now: datetime.datet
         "context_window": {"used_percentage": 40.0, "context_window_size": 200000},
         "rate_limits": {"five_hour": {"used_percentage": 10.0}, "seven_day": {"used_percentage": 20.0}},
     }), encoding="utf-8")
-    # Set mtime to 10 minutes ago.
     mtime = (now - datetime.timedelta(minutes=10)).timestamp()
     os.utime(status, (mtime, mtime))
 
@@ -375,7 +371,6 @@ def test_cli_usage_prints_json(
     assert parsed["codex"]["tag"] == "measured"
 
 
-# ---------- claude status preference (per-session files) ----------------------
 
 
 def _write_claude_status(path: Path, used: float, mtime_ts: float) -> None:
@@ -486,7 +481,6 @@ def test_opencode_usage_dashboard_reading(tmp_path: Path, policy: dict, now: dat
 
     pool = opencode_usage(policy, db_path=db, now=now)["pool"]["windows"]
 
-    # Only the 10- and 5-minute-old assistant messages (0.5 + 50.0) follow the reading.
     assert pool["5h"]["spend"] == pytest.approx(50.5)
     assert pool["7d"]["spend"] == pytest.approx(50.5)
     assert pool["30d"]["spend"] == pytest.approx(60 * 0.51 + 50.5)
@@ -525,7 +519,6 @@ def test_opencode_usage_ignores_stale_dashboard_reading(tmp_path: Path, policy: 
     pool = opencode_usage(policy, db_path=db, now=now)["pool"]["windows"]
 
     # The monthly window must be local spend alone; an 18-day-old 51%
-    # snapshot from the previous month would otherwise add 60 * 0.51.
     assert pool["30d"]["spend"] == pytest.approx(57.5)
     assert "calibrated_at" not in pool["30d"]
 

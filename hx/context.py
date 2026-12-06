@@ -1,4 +1,3 @@
-"""Session-bound telemetry and protected native compaction."""
 
 from __future__ import annotations
 
@@ -47,12 +46,6 @@ POLL_INTERVAL_SECONDS = 0.25
 
 
 def _recovery_identity(pending: dict[str, Any]) -> str:
-    """Stable identity for one pending lead compaction recovery.
-
-    New records carry an explicit id. Pending files written before that field
-    existed are identified by their content, so a retry after a lost reply
-    still matches the same recovery.
-    """
     identity = pending.get("id")
     if identity:
         return str(identity)
@@ -61,7 +54,6 @@ def _recovery_identity(pending: dict[str, Any]) -> str:
 
 
 def default_resets_path(leases_path: Path | None = None) -> Path:
-    """Where recorded worker resets live; the pane-side `hx say` reads the same file."""
     env = os.environ.get("HX_CONTEXT_RESETS_PATH")
     if env:
         return Path(env)
@@ -128,7 +120,6 @@ def _send_checked(name: str, text: str, *, wait: bool = False,
 
 
 def _send_slash(member: host.Member, command: str) -> bool:
-    """Type a slash command as keys through the host; the one native-reset transport."""
     return _detect().send_slash(member, command)
 
 
@@ -153,7 +144,6 @@ def _session(agent: host.Member) -> str:
 
 
 def _claude_session_for_pane(pane_id: str) -> str:
-    """Session id of the newest Claude status file the status line wrote from this Herdr pane."""
     state_dir = Path(os.environ.get("HX_STATE_DIR", Path.home() / ".herdr-team" / "state"))
     best: tuple[str, str] | None = None
     for path in state_dir.glob("claude-status-*.json"):
@@ -169,7 +159,6 @@ def _claude_session_for_pane(pane_id: str) -> str:
 
 
 def _herdr_read(name: str, lines: int = 200) -> str:
-    """The pane as plain text."""
     return _detect().read(name, lines)
 
 
@@ -210,7 +199,6 @@ def _devin_footer_member(line: str) -> bool:
 
 
 def _devin_footer_lines(pane_text: str) -> list[str]:
-    """The contiguous footer status block at the bottom, bottom-most line first."""
     block: list[str] = []
     for raw in reversed((pane_text or "").rstrip().splitlines()):
         line = raw.strip()
@@ -221,11 +209,6 @@ def _devin_footer_lines(pane_text: str) -> list[str]:
 
 
 def _devin_footer_label(pane_text: str) -> str | None:
-    """The footer block's model label, or None when missing or malformed.
-
-    Wide footers put the label on the Context line itself; the narrow two-line
-    footer carries it on the model/mode line beside a bare usage line.
-    """
     label = None
     for line in _devin_footer_lines(pane_text):
         prefix, marker, usage = line.partition("Context:")
@@ -327,12 +310,6 @@ def _codex_rollout_paths(sessions_dir: Path, session_id: str) -> list[Path]:
 
 
 class _ObservedSample(dict):
-    """A telemetry sample plus the rollout observation it was computed from.
-
-    It serializes and compares exactly like a plain dict; ``rollout`` lets
-    ``decide`` reuse the same disk pass for the applied-model check instead
-    of scanning the session file a second time.
-    """
     rollout: dict[str, Any] | None = None
 
 
@@ -417,11 +394,6 @@ def _codex_rollout_observation(session_id: str,
 
 def _codex_sample(agent: host.Member, session_id: str,
                   observation: dict[str, Any]) -> dict[str, Any]:
-    """The newest token_count sample in the bound rollout at the agent's cwd.
-
-    The observation it was computed from rides on the returned sample so a
-    caller checking the applied model never scans the same rollout twice.
-    """
     sample = _ObservedSample(
         session_id=session_id, utilisation=None, sampled_at=None)
     agent_cwd = ledger._canonical_path(str(agent.get("cwd") or ""))
@@ -471,7 +443,6 @@ def _codex_applied_model(session_id: str,
 
 def _codex_model_status(session_id: str, policy: dict[str, Any],
                         observation: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The bound session's applied model against the policy-selected Codex model."""
     selected = (policy.get("codex") or {}).get("strong_model")
     if observation is not None and observation.get("session_id") != session_id:
         observation = None
@@ -532,7 +503,6 @@ def telemetry(agent: host.Member, policy: dict[str, Any]) -> dict[str, Any]:
 
 
 def session_telemetry(agent: host.Member, policy: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """Pin the provider session once before reading its counters."""
     sid = _session(agent)
     if not sid:
         return sid, {"session_id": sid, "utilisation": None, "sampled_at": None}
@@ -552,7 +522,6 @@ def _fresh(sample: dict[str, Any], sid: str, now: dt.datetime, after: dt.datetim
 
 
 def _positive(value: Any) -> float | None:
-    """A finite positive number, or None when the value is missing or unusable."""
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
@@ -605,7 +574,6 @@ def _compact_steps(name: str, task_id: str) -> list[str]:
 
 
 def write_lead_checkpoint(led: ledger.Ledger, **sections: str) -> Path:
-    """A lead checkpoint has no worker task or ownership to update."""
     path = led.repo_root / ".hx" / "checkpoints" / "lead.md"
     saved = checkpoint._read_authored_sections(path)
     for field, heading in (("objective", "Objective"), ("decisions", "Decisions"),
@@ -629,12 +597,10 @@ class Controller:
         self.boundary_path = self.ledger.repo_root / ".hx" / "context-boundaries.jsonl"
 
     def record_reset(self, name: str, session_id: str | None = None) -> dict[str, Any]:
-        """Record a reset the caller already sent to an idle worker."""
         agent = self._agent(name)
         return write_reset(self.resets_path, name, session_id or _session(agent))
 
     def reset(self, name: str, session_id: str | None = None) -> dict[str, Any]:
-        """Send the provider's reset command from Python, then record it for pressure holds."""
         agent = self._agent(name)
         if self._is_lead(name):
             raise ValueError("hx reset targets a worker; the Claude lead self-compacts")
@@ -692,7 +658,6 @@ class Controller:
             self.ledger.mutate_leases(fail)
             raise RuntimeError(refused or "host did not accept the reset keys")
         # Proof of reset is a new provider session id through the binding, not the
-        # key call's exit code; without it the outcome is unknown, not "sent".
         deadline = time.monotonic() + float(
             self.policy.get("context", {}).get("verification_timeout_seconds", 10))
         new_sid = ""
@@ -878,8 +843,6 @@ class Controller:
         if sample["utilisation"] < threshold:
             raise _RetainContext("below lead recovery threshold")
         # The pending record carries the session and utilisation the
-        # confirmation must beat: same provider session, fresh lower telemetry.
-        # Written only once the decision survives every refusal check.
         with self.ledger._leases_lock():
             verdict = ledger.key_stream_reason(self.ledger._load_leases(), name, sid)
             if verdict is not None:
@@ -1147,13 +1110,9 @@ class Controller:
                 raise ValueError("session changed or agent became busy immediately before send")
             submitted = True
             # Slash commands run only as typed keys; `hc send` wraps them so the
-            # provider never sees a real /compact.
             sent_turn = current.get("turn")
             if not _send_slash(current, "/compact"):
                 # A pane that went working inside the composer check proves the
-                # Enter started compaction even though send_slash could not
-                # verify it; the telemetry verification below — including
-                # Devin's deferred footer proof — must still run.
                 current = self._agent(name)
                 turn = current.get("turn")
                 turn_started = _session(current) == sid and (
@@ -1166,8 +1125,6 @@ class Controller:
             settle_deadline = time.monotonic() + float(
                 self.policy.get("context", {}).get("compact_wait_seconds", 300))
             # The turn must actually start: status leaves READY or the turn
-            # advances. Members with no turn counter cannot prove a start, so
-            # the telemetry verification below stays the arbiter for them.
             if isinstance(sent_turn, int) and not isinstance(sent_turn, bool):
                 while True:
                     current = self._agent(name)
@@ -1184,7 +1141,7 @@ class Controller:
                 after = telemetry(current, self.policy)
                 if (_session(current) == sid and _fresh(after, sid, _now())
                         and after["utilisation"] < before["utilisation"]):
-                    break  # finished between polls without a visible turn bump
+                    break
                 if time.monotonic() >= settle_deadline:
                     raise RuntimeError("compaction turn did not end before timeout")
                 time.sleep(0.5)
@@ -1202,9 +1159,6 @@ class Controller:
                     raise ValueError("compaction completion not verified in same session with lower fresh telemetry")
                 if time.monotonic() >= deadline:
                     # A compacted Devin pane can drop its Context field until the
-                    # next turn restores it (docs/audit/devin.md): the
-                    # acknowledgement turn brings it back, so the drop is proven
-                    # there instead of failing compact-unknown.
                     if not (current.get("kind") == "devin"
                             and current.get("status") in READY
                             and after.get("utilisation") is None):
@@ -1279,7 +1233,6 @@ class Controller:
 
     def compact_quick(self, name: str, *, checkpoint_path: Path | None = None,
                       source: str = "quick", watch_guard: bool = False) -> dict[str, Any]:
-        """Record a manual or watcher compaction before keys, then verify the same session."""
         result: dict[str, Any] = {"action": "keep", "agent": name, "source": source}
         try:
             agent = self._agent(name)
@@ -1487,7 +1440,6 @@ class Controller:
                 raise ValueError(f"watcher checkpoint section empty: {section}")
 
     def compact_watch(self, name: str) -> dict[str, Any]:
-        """Compact an idle worker that has no registered hx task."""
         if self._is_lead(name):
             return {"action": "keep", "agent": name,
                     "reason": "watcher never compacts the lead"}
@@ -1513,15 +1465,11 @@ class Controller:
         return {**decision, **result, "watch_checkpoint": str(path)}
 
     def recover(self, name: str, session_id: str | None = None, token: str | None = None) -> dict[str, Any]:
-        """Release only a matching operation after fresh proof or session replacement."""
         agent = self._agent(name)
         live_sid = _session(agent)
         sample = telemetry(agent, self.policy)
         now = _now()
         # Stale telemetry can belong to a live idle session. With no live
-        # session id, only an idle pane with no held-session telemetry releases.
-        # Held-session telemetry is read before the leases lock, never under
-        # it; a candidate absent from this map is kept, never released.
         held_samples: dict[str, dict[str, Any]] = {}
         if not live_sid:
             peek = self.ledger._load_leases().get("sessions", {})

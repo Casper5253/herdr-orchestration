@@ -1,4 +1,3 @@
-"""Run a local command in a disposable checkout of an exact Git commit."""
 
 from __future__ import annotations
 
@@ -50,7 +49,6 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _reserve_worktree(source: Path) -> Path:
-    # Prefer the shortest parent on the source drive and reserve the name atomically.
     last_error = None
     for ancestor in reversed(source.parents):
         parent = ancestor / "hxfc"

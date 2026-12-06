@@ -1,4 +1,3 @@
-"""hx.balance: heavy/light dispatch advice plus a read-only stuck-worker watchdog."""
 
 from __future__ import annotations
 
@@ -61,7 +60,6 @@ def _float(value: Any, fallback: float) -> float:
 
 
 def count_oneoff_processes(*, runner: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> int:
-    """Live one-off `hx ocrun` processes, using the hook's self-excluding pattern."""
     if os.name == "nt":
         pinned = r"python(\.exe)?\"?.*-I\s+-B\s+-c\s+.*\socrun(\s|$)"
         script = ("Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
@@ -82,7 +80,6 @@ def count_oneoff_processes(*, runner: Callable[..., subprocess.CompletedProcess]
 
 
 def latest_report_time(worker: str, lead: str) -> dt.datetime | None:
-    """Newest delivered outbox report from worker to lead, or None."""
     worker_role = worker.rsplit("-", 1)[-1]
     lead_role = lead.rsplit("-", 1)[-1]
     base = paths.hx_dir() / "outbox"
@@ -185,7 +182,6 @@ def _search_next_unit(next_unit, *, eligible, weight, running_heavy, worker, exc
 
 
 def _assignment_allowed(worker_role: str, unit: dict[str, Any], policy: dict[str, Any], pool: str | None) -> bool:
-    """The policy-driven worker restriction check; no rule means unrestricted."""
     rules = ((policy.get("next") or {}).get("worker_assignment_rules") or {})
     rule = rules.get(worker_role, rules.get(pool))
     if not isinstance(rule, dict):
@@ -220,7 +216,6 @@ def _assignment_allowed(worker_role: str, unit: dict[str, Any], policy: dict[str
 
 
 def _combined_tasks(local_tasks: list[dict[str, Any]], external_tasks: list[dict[str, Any]], repo_root: Any) -> list[dict[str, Any]]:
-    """Local ledger tasks plus indexed cross-repo tasks, local truth winning collisions."""
     combined: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     local_root = ledger_mod._canonical_path(Path(str(repo_root or ".")))
@@ -248,7 +243,6 @@ def snapshot(*, ledger: Any, members: list[host.Member], policy: dict[str, Any],
              state_path: Path | None = None,
              external_tasks: list[dict[str, Any]] | None = None,
              pace_report: dict[str, Any] | None = None) -> dict[str, Any]:
-    """One balanced dispatch snapshot. It never sends, types, kills or restarts."""
     now = now or _utcnow()
     prefix = usage.team_prefix(policy)
     lead = usage.lead_name(policy, prefix)

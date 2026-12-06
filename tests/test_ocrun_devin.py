@@ -1,4 +1,3 @@
-"""Tests for the devin worker of hx.ocrun (faked headless execute)."""
 
 from __future__ import annotations
 
@@ -21,7 +20,6 @@ def synthetic_herdr_agents(monkeypatch):
 
 
 def _export_doc(model: str) -> dict:
-    """A small synthetic ATIF export: one exec step plus a final answer."""
     return {
         "session_id": "ses_devin_1",
         "agent": {"model_name": "SWE-2.1 XHigh", "extra": {"permission_mode": "accept-edits"}},
@@ -64,7 +62,7 @@ def _export_doc(model: str) -> dict:
     }
 
 
-def _free_lister(bin_path):  # noqa: ARG001
+def _free_lister(bin_path):
     return (
         {m: {"model_uid": m, "cost_tier": "Free"} for m in ("swe-2-1-xhigh", "swe-2-1-max")},
         None,
@@ -73,7 +71,6 @@ def _free_lister(bin_path):  # noqa: ARG001
 
 @pytest.fixture
 def devin_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, list]:
-    """Policy, captured execute calls and an isolated state dir for faked runs."""
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
     bin_path = tmp_path / "devin.exe"
     bin_path.write_text("dummy", encoding="utf-8")
@@ -94,7 +91,7 @@ def devin_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, li
     }
     calls: list[dict] = []
 
-    def fake_execute(cmd, cwd, timeout, env=None):  # noqa: ARG001
+    def fake_execute(cmd, cwd, timeout, env=None):
         calls.append({"cmd": list(cmd), "cwd": cwd, "env": env})
         model = cmd[cmd.index("--model") + 1]
         export = Path(cmd[cmd.index("--export") + 1])
@@ -319,7 +316,7 @@ def test_devin_unconfirmed_kill_keeps_slot_and_is_not_retry_safe(
     its slot stays held until expiry and the result is marked retry_safe False."""
     policy, calls = devin_run
 
-    def fake_execute(cmd, cwd, timeout, env=None):  # noqa: ARG001
+    def fake_execute(cmd, cwd, timeout, env=None):
         calls.append({"cmd": list(cmd), "cwd": cwd, "env": env})
         return None, "", "", True, False
 
@@ -370,7 +367,7 @@ def test_devin_changed_files_excludes_preexisting_dirt(
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True, capture_output=True)
     (repo / "pre-existing.txt").write_text("dirty before the run", encoding="utf-8")
 
-    def fake_execute(cmd, cwd, timeout, env=None):  # noqa: ARG001
+    def fake_execute(cmd, cwd, timeout, env=None):
         calls.append({"cmd": list(cmd), "cwd": cwd, "env": env})
         model = cmd[cmd.index("--model") + 1]
         export = Path(cmd[cmd.index("--export") + 1])
@@ -406,7 +403,7 @@ def test_devin_changed_files_includes_touched_preexisting_dirt(
     (repo / "untouched.txt").write_text("dirty before", encoding="utf-8")
     (repo / "edited.txt").write_text("dirty before", encoding="utf-8")
 
-    def fake_execute(cmd, cwd, timeout, env=None):  # noqa: ARG001
+    def fake_execute(cmd, cwd, timeout, env=None):
         calls.append({"cmd": list(cmd), "cwd": cwd, "env": env})
         export = Path(cmd[cmd.index("--export") + 1])
         export.write_text(json.dumps(_export_doc(cmd[cmd.index("--model") + 1])), encoding="utf-8")
@@ -429,7 +426,7 @@ def test_devin_final_message_file_holds_full_text(
     policy, calls = devin_run
     message = "full answer " * 500
 
-    def fake_execute(cmd, cwd, timeout, env=None):  # noqa: ARG001
+    def fake_execute(cmd, cwd, timeout, env=None):
         calls.append({"cmd": list(cmd), "cwd": cwd, "env": env})
         model = cmd[cmd.index("--model") + 1]
         doc = _export_doc(model)
@@ -456,7 +453,6 @@ def test_devin_final_message_file_holds_full_text(
 
 
 def test_devin_same_title_gets_distinct_run_dirs(devin_run: tuple[dict, list], tmp_path: Path) -> None:
-    """Two runs with one title must never share a run directory."""
     policy, _ = devin_run
     run_kw = dict(
         cwd=tmp_path,

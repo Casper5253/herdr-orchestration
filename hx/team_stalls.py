@@ -31,8 +31,6 @@ SCREEN_LINES = 240
 STATE_VERSION = 1
 LAST_LINE_CHARS = 160
 
-# Spinner/frame glyphs providers rotate while busy. Braille covers the
-# common spinner, the rest are the frame sets seen in Herdr panes.
 SPINNER_GLYPHS = frozenset(
     "⠁⠂⠄⡀⢀⠠⠐⠈⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
     "⣾⣽⣻⢿⡿⣟⣯⣷"
@@ -45,7 +43,6 @@ _ANSI = re.compile(
 )
 _DIGITS = re.compile(r"[0-9]+")
 # Devin animates two-cell Braille frames from the whole block (21 Nov freeze:
-# "⢰⠀" then "⠤⠄"), and OpenCode animates a bar of ⬝ and ■.
 _BAR_GLYPHS = frozenset("⬝■□▪▫")
 
 
@@ -55,7 +52,6 @@ _SPACES = re.compile(r"[ \t]+")
 
 
 def normalise(screen: str) -> str:
-    """The screen without ANSI, spinner glyphs, digit runs or trailing space."""
     text = _ANSI.sub("", screen or "")
     text = "".join(char for char in text if not _is_spinner(char))
     text = _DIGITS.sub("#", text)
@@ -92,7 +88,6 @@ def _prefix(team: str | None, policy: dict[str, Any]) -> str:
 
 def _live_prefix(detected: host.Host, team: str | None,
                  policy: dict[str, Any]) -> str:
-    """The team to watch: the flag, this pane's team, else the one live lead team."""
     if team:
         return _prefix(team, policy)
     prefix = _prefix(None, policy)
@@ -204,7 +199,6 @@ def check(
     log_path: Path | None = None,
     dry_run: bool = False,
 ) -> list[dict[str, Any]]:
-    """One stall pass over the live team. Returns one row per non-lead worker."""
     policy = usage.load_policy() if policy is None else policy
     prefix = _live_prefix(detected, team, policy)
     lead = usage.lead_name(policy, prefix)

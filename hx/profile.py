@@ -34,32 +34,21 @@ def _windows_path(value: str) -> str:
     return value.replace("/", "\\")
 
 
-# The OpenCode boundary pieces come from team/boundary.json, the single source
-# `hx boundary gen` writes every worker config from; the comments that used to
-# document each list here live in the manifest now. Loading happens at import,
-# like the constants this replaced.
 _MANIFEST = boundary_mod.load_manifest()
 
-# Directories a team worker always needs (skills, hx/app state, the agentmem
-# vault); directories that hold a token file and so must ask.
 OPENCODE_READ_ROOTS: tuple[str, ...] = tuple(boundary_mod.opencode_read_roots(_MANIFEST))
 OPENCODE_ASK_DIRS: tuple[str, ...] = tuple(boundary_mod.opencode_ask_dirs(_MANIFEST))
 
-# The shared skill roots from the acceptance, in the order they are named.
 OPENCODE_SKILL_ROOTS: tuple[str, ...] = tuple(boundary_mod.opencode_skill_roots(_MANIFEST))
 
-# Secret files, denied on read and edit.
 OPENCODE_SECRET_GLOBS: tuple[str, ...] = tuple(boundary_mod.opencode_secret_globs(_MANIFEST))
 
-# The team bash boundary, shared by the overlay and an unprofiled one-off run.
 OPENCODE_TEAM_BASH: dict[str, str] = boundary_mod.opencode_team_bash(_MANIFEST)
 
-# Skill edits go through ~/.agents and sync.py; a worker never rewrites them.
 OPENCODE_SKILL_EDIT_DENIES: tuple[str, ...] = tuple(boundary_mod.opencode_skill_edit_denies(_MANIFEST))
 
 
 def get(name: str, policy: dict[str, Any] | None) -> dict[str, Any] | None:
-    """The named profile from policy.json, or None."""
     profiles = (policy or {}).get("profiles") or {}
     profile = profiles.get(name)
     if profile is None:
@@ -97,11 +86,8 @@ def allow_seq_rules(profile: dict[str, Any]) -> list[list[str]]:
 
 
 # Write() deny globs approximating "nowhere outside the run cwd" for a
-# write-capable profile. Devin's deny always wins over allow, so the scope
-# cannot be expressed as allow-minus-deny; these cover the usual escapes.
 _OUTSIDE_CWD_WRITES = ("Write(~/**)", "Write(*:/**)", "Write(//**)", "Write(../**)", "Write(**/../**)")
 
-# Secret paths the rendered configs always exclude, from the manifest.
 _SECRET_WRITE_GLOBS = tuple(boundary_mod.opencode_secret_write_globs(_MANIFEST))
 _SECRET_READ_GLOBS = tuple(boundary_mod.opencode_secret_read_globs(_MANIFEST))
 
@@ -179,13 +165,11 @@ def render_opencode_permission(profile: dict[str, Any]) -> dict[str, Any]:
     edit: dict[str, str] = {"*": "deny"}
     for root in roots:
         if root == "cwd":
-            # opencode runs with --dir <cwd>: the project dir is the worktree.
             edit["**"] = "allow"
         else:
             edit[_opencode_write_rule(root)] = "allow"
     if all(root == "cwd" for root in roots):
         # No write root lives outside the project: every outside target is a
-        # project-relative ``..\`` path or a drive-relative ``Users\`` path.
         edit["..\\*"] = "deny"
         edit["Users\\*"] = "deny"
     edit.update(_opencode_edit_denies())
@@ -262,7 +246,6 @@ def render(
     base: dict[str, Any] | None = None,
     policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The rendered worker config for one profiled run."""
     _require_valid(profile)
     if worker == "devin":
         return render_devin_config(profile, base or devin_mod._worker_config(policy))

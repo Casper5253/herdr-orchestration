@@ -24,7 +24,6 @@ from hx import usage
 
 ROLE_FAMILY = {"claude": "claude", "codex": "codex", "opencode": "opencode", "devin": "devin"}
 # A message lands in the transcript when it is submitted, so a match much later
-# is the receiver quoting it, not delivery. The slack absorbs queueing.
 MATCH_BEFORE = dt.timedelta(minutes=5)
 MATCH_AFTER = dt.timedelta(hours=2)
 # A session created by a just-arrived message puts its first event shortly after the send.
@@ -34,7 +33,6 @@ SEARCH_BEFORE = dt.timedelta(minutes=1)
 # A prefix this long identifies a message whose tail the TUI shortened or rewrapped.
 FRAGMENT_CHARS = 160
 
-# A test command is a command line whose program names a test runner.
 TEST_COMMAND = re.compile(
     r"\b(pytest|py\.test|unittest|npm\s+(?:run\s+)?test|npx\s+\S*(?:jest|vitest|playwright)"
     r"|node\s+\S*test|go\s+test|cargo\s+test|dotnet\s+test|ctest|tox|nox|make\s+test|rspec)"
@@ -161,7 +159,6 @@ def _log(family: str, session_id: str, path: str, stamps: list[dt.datetime],
 
 
 def _one_line(value: Any, limit: int = DETAIL_LIMIT) -> str:
-    """One line, keeping both ends of a long command so its last action survives."""
     text = " ".join(str(value).split())
     if len(text) <= limit:
         return text
@@ -683,10 +680,6 @@ def names_task(text: str, task_id: str) -> bool:
 
 def brief_for_task(records: list[dict[str, Any]], task_id: str,
                    target: str) -> dict[str, Any] | None:
-    """The newest send to this agent whose text names the task.
-
-    A lead's brief wins over any peer send that names the same task.
-    """
     candidates = [record for record in records
                   if same_agent(str(record.get("target") or ""), target)
                   and names_task(str(record.get("text") or ""), task_id)]
@@ -763,7 +756,6 @@ def _receipt(log: SessionLog, needles: list[str], sent: dt.datetime) -> Entry | 
 
 
 def _near(log: SessionLog, sent: dt.datetime) -> bool:
-    """A log whose span could hold an event sent at this time."""
     return (log.first is not None and log.last is not None
             and log.first <= sent + SEARCH_AFTER and log.last >= sent - SEARCH_BEFORE)
 

@@ -1,4 +1,3 @@
-"""Q-1080: pool pacing from fake usage samples; underused, ahead, unknown, free."""
 import datetime as dt
 
 import pytest

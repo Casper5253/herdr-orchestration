@@ -1,4 +1,3 @@
-"""Tests for the claude hooks; hooks are exercised as real subprocesses."""
 
 from __future__ import annotations
 
@@ -36,8 +35,6 @@ def _install_test_hx(cwd: Path, env: dict[str, str]) -> None:
 
 def _run_hook(name: str, payload: dict | None, cwd: Path, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     env = os.environ.copy()
-    # pytest tmp_path can live inside the real repo; pin the project root so the
-    # hook resolves the ledger the test created instead of the enclosing repo.
     cwd_source = payload.get("cwd") if payload else None
     project_root = str(Path(cwd_source if cwd_source else cwd).resolve())
     env["HX_PROJECT_ROOT"] = project_root
@@ -94,13 +91,11 @@ def _write_checkpoint(
         next_action=next_action,
         references="",
     )
-    # Ensure checkpoint mtime is strictly after the task's updated timestamp.
     future = time.time() + 1.0
     os.utime(path, (future, future))
     return path
 
 
-# ---------- claude_statusline.py ---------------------------------------------
 
 
 def test_statusline_writes_session_and_aggregate_state(tmp_path: Path) -> None:
@@ -179,7 +174,6 @@ def test_compact_hooks_never_import_hx_from_the_source_checkout() -> None:
         assert "PYTHONPATH" not in text
 
 
-# ---------- claude_precompact.py ---------------------------------------------
 
 
 def test_precompact_prints_instructions_and_active_task_next_actions(tmp_path: Path) -> None:
@@ -220,7 +214,6 @@ def test_precompact_never_fails(tmp_path: Path) -> None:
     assert proc.returncode == 0
 
 
-# ---------- claude_session_compact.py ----------------------------------------
 
 
 def test_session_compact_prints_valid_checkpoints_for_active_tasks(tmp_path: Path) -> None:
@@ -301,7 +294,6 @@ def test_session_compact_reports_stale_checkpoints(tmp_path: Path) -> None:
     led = _make_led(tmp_path)
     _add_assigned_task(led, "t1")
     _write_checkpoint(tmp_path, led, "t1", "do t1 next")
-    # Bump the task revision so the existing checkpoint becomes stale.
     led.update_task("t1", notes="bump")
 
     proc = _run_hook("claude_session_compact.py", {"cwd": str(tmp_path)}, tmp_path)

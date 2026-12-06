@@ -1,4 +1,3 @@
-"""Codex in the Herdr app reports to the lead the same way as every other worker."""
 from pathlib import Path
 
 RULES = (Path(__file__).resolve().parents[1] / "team" / "herdr-team.rules").read_text(encoding="utf-8")

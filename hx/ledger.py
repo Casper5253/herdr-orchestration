@@ -94,7 +94,6 @@ def _timestamp(value: Any) -> datetime.datetime | None:
 def compaction_operations(
     sessions: dict[str, Any], agent: str, session_id: str | None = None
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Live compaction operations for an agent, optionally only one session."""
     found: list[tuple[str, dict[str, Any]]] = []
     for key, entry in sessions.items():
         if not isinstance(entry, dict):
@@ -176,13 +175,6 @@ def _canonical_path(path: str | Path) -> str:
 
 
 def _partition_files(files: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Group flat file leases (legacy format) under partition keys.
-
-    File leases are now stored per project root: ``{"files": {<project root>:
-    {<absolute file path>: <lease>}}}``. Legacy flat leases (path -> lease)
-    migrate under the canonical parent directory of every leased file so an
-    upgrade preserves ownership.
-    """
     partitioned: dict[str, dict[str, Any]] = {}
     for path, lease in dict(files or {}).items():
         if isinstance(lease, dict) and "task_id" in lease:
@@ -269,7 +261,6 @@ def _acquire_lock(lock_path: Path, stale_seconds: float = 60.0, retries: int = 1
 
 
 def _stealable(lock_path: Path, stale_seconds: float) -> bool:
-    """Decide whether an existing lock file may be stolen."""
     try:
         info = json.loads(lock_path.read_text(encoding="utf-8"))
     except Exception:
@@ -285,7 +276,6 @@ def _stealable(lock_path: Path, stale_seconds: float) -> bool:
 
 
 def _pid_alive(pid: int) -> bool:
-    """True when a process with this pid exists on this machine."""
     if pid <= 0:
         return False
     try:
@@ -301,7 +291,7 @@ def _pid_alive(pid: int) -> bool:
             exit_code = ctypes.c_ulong()
             if not k32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
                 return True
-            return exit_code.value == 259  # STILL_ACTIVE
+            return exit_code.value == 259
         finally:
             k32.CloseHandle(handle)
     except AttributeError:
@@ -316,7 +306,6 @@ def _pid_alive(pid: int) -> bool:
 
 def _release_lock(lock_path: Path, attempts: int = 50, delay: float = 0.02) -> None:
     # On Windows a waiter reading the lock's pid briefly holds the file open, and
-    # os.remove then fails with WinError 32 (sharing violation); retry for up to ~1s.
     for attempt in range(attempts):
         try:
             os.remove(lock_path)
@@ -330,7 +319,6 @@ def _release_lock(lock_path: Path, attempts: int = 50, delay: float = 0.02) -> N
 
 
 class LeaseLock:
-    """Context manager that holds one O_EXCL lock."""
 
     def __init__(self, lock_path: Path | None = None, stale_seconds: float = 60.0):
         self.lock_path = lock_path if lock_path is not None else default_lock_path()
@@ -379,7 +367,6 @@ class DualLock:
 
 
 class Ledger:
-    """Atomic task ledger with per-file lease tracking."""
 
     OPEN_STATUSES = {"open", "assigned", "in_progress", "review"}
     CLOSED_STATUSES = {"done", "failed", "blocked"}
@@ -408,7 +395,6 @@ class Ledger:
         self.repo_root = Path(repo_root) if repo_root is not None else _repo_root()
 
     def _dual_lock(self) -> DualLock:
-        """Repo lock plus the shared leases lock, in stable order."""
         return DualLock([self.lock_path, self.leases_lock_path])
 
     def _leases_lock(self) -> LeaseLock:
@@ -474,7 +460,6 @@ class Ledger:
         return "admitted", ""
 
     def release_delivery(self, agent: str, holder: str) -> bool:
-        """Release the target reservation only when this holder still owns it."""
         def release(leases: dict[str, Any]) -> bool:
             entry = leases.get("deliveries", {}).get(agent)
             if not isinstance(entry, dict) or entry.get("holder") != holder:
@@ -552,11 +537,6 @@ class Ledger:
         ledger: dict[str, Any],
         existing: dict[str, Any],
     ) -> dict[str, Any]:
-        """Rebuild only this project's file-lease partition.
-
-        leases.json is machine-wide: partitions of other projects and the
-        ``sessions`` map are preserved untouched.
-        """
         key = self._project_partition_key()
         partitions = dict(existing.get("files", {}))
         mine: dict[str, Any] = {}
@@ -591,7 +571,6 @@ class Ledger:
     ) -> None:
         partition = leases.get("files", {}).get(self._project_partition_key(), {})
         # ``worktree`` None means the primary tree, so tasks may claim the
-        # primary root (or omit worktree) and stay in the same tree.
         primary = _canonical_path(self.repo_root)
         new_wt = _canonical_path(new_worktree) if new_worktree else primary
         for f in files:
@@ -609,18 +588,14 @@ class Ledger:
             )
 
     def _verify_worktree(self, worktree: str | None) -> None:
-        """Refuse worktree claims that are not a git worktree of this repo."""
         if not worktree:
             return
         if not (self.repo_root / ".git").exists():
-            # Not a git repo: verification is not applicable here; the
-            # normalised intra-worktree conflict checks still apply.
             return
         claimed = _canonical_path(worktree)
         rc, out, err = _run_git(["worktree", "list", "--porcelain"], self.repo_root)
         if rc != 0:
             # Fail closed: if git cannot enumerate worktrees we cannot verify
-            # the claim and must refuse it.
             raise ValueError(
                 f"cannot verify git worktrees for {self.repo_root}: {err.strip() or 'git failed'}"
             )
@@ -704,14 +679,6 @@ class Ledger:
         add: list[str] | None = None,
         remove: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Extend or shrink a task's owned files in place.
-
-        Added paths are canonicalised exactly as :meth:`add_task` does it,
-        relative to the task's worktree (the repo root when it has none), and
-        checked against other open tasks' leases. Removing a path the task does
-        not own is a no-op. The task's checkpoint is left untouched and the
-        derived file leases are rebuilt from the resulting list.
-        """
         added_raw = list(add or [])
         removed_raw = list(remove or [])
         if not added_raw and not removed_raw:
@@ -745,12 +712,6 @@ class Ledger:
 
     @staticmethod
     def _resolve_session(sessions: dict[str, Any], agent: str) -> tuple[str | None, dict[str, Any] | None]:
-        """Find a session lease by agent key or by its ``agent`` field.
-
-        Entries are keyed by agent name (dispatch leases) or by provider
-        session id (hx.context compaction leases carrying ``agent`` and
-        ``token`` fields); both shapes resolve here.
-        """
         if agent in sessions:
             return agent, sessions[agent]
         for key, entry in sessions.items():
@@ -778,7 +739,6 @@ class Ledger:
                 if not agent:
                     raise ValueError(f"{method} assignment requires --agent")
                 # There may be no session yet: reserve it atomically here so a
-                # concurrent dispatch cannot also claim the agent's session.
                 key, entry = self._resolve_session(sessions, agent)
                 if entry is not None:
                     if entry.get("state") in ("compacting", "compact-unknown"):
@@ -804,7 +764,6 @@ class Ledger:
                         )
                     if "token" in entry:
                         # hx.context owns this compaction lease and verifies its
-                        # token later; leave the key untouched.
                         sessions[key] = {**entry, "state": "held"}
                     else:
                         if key != agent:
@@ -839,7 +798,7 @@ class Ledger:
             )
             task["owner"] = owner
             task["status"] = "assigned"
-            task.pop("released", None)  # re-dispatch re-claims the task's files
+            task.pop("released", None)
             task["updated"] = _utcnow().isoformat()
             task["rev"] = task.get("rev", 0) + 1
             self._next_rev(ledger)
@@ -882,11 +841,6 @@ class Ledger:
             return task
 
     def _release_task_reservations(self, leases: dict[str, Any], task_id: str) -> int:
-        """Drop held dispatch reservations linked to ``task_id``.
-
-        Compaction leases (``token`` entries) belong to hx.context and are
-        never touched here.
-        """
         sessions = leases.get("sessions", {})
         doomed = [
             key
@@ -959,7 +913,6 @@ class Ledger:
             return task
 
     def update_task(self, task_id: str, **fields: Any) -> dict[str, Any]:
-        """Field update for callers that hold no task-specific API."""
 
         def update(task: dict[str, Any]) -> None:
             for key, value in fields.items():
@@ -977,15 +930,6 @@ class Ledger:
         holder: str,
         task_id: str | None = None,
     ) -> bool:
-        """Acquire a session lease for ``agent`` under the shared leases lock.
-
-        Returns False without changes when a compaction lease (``token``
-        entry) owns the session, when the agent's lease is in state
-        ``compact-unknown``, or when its session is held by a different
-        holder. An existing lease held by the same holder is refreshed in
-        place (e.g. a fresh session id after compaction); sibling legacy
-        entries for the same agent are re-keyed under the agent name.
-        """
         with self._leases_lock():
             leases = self._load_leases()
             sessions = leases["sessions"]
@@ -1012,7 +956,6 @@ class Ledger:
         return True
 
     def release_session(self, agent: str, holder: str) -> bool:
-        """Release the session lease for ``agent``; False when absent or held by another holder."""
         with self._leases_lock():
             leases = self._load_leases()
             sessions = leases["sessions"]
@@ -1027,7 +970,6 @@ class Ledger:
         return True
 
     def set_session_state(self, agent: str, state: str) -> bool:
-        """Set the state (``held`` or ``compact-unknown``) of an existing session lease."""
         if state not in self.SESSION_LEASE_STATES:
             raise ValueError(f"Invalid session lease state: {state}")
         with self._leases_lock():

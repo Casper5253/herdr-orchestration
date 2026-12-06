@@ -23,7 +23,6 @@ def _completed(stdout: str, returncode: int = 0) -> subprocess.CompletedProcess:
 
 
 # A live provider pane always renders its composer; the default read answers
-# each app kind's empty form so `hx say` can prove a send left the composer.
 _EMPTY_COMPOSER = {
     "codex": "› \n\n  gpt-5.2-codex high · 91% context left",
     "devin": "❭ \n" + "─" * 20 + "\nSWE-2 High · accept edits",
@@ -47,7 +46,6 @@ def _terminal(
     foreground_name: str = "powershell.exe",
     finished: bool = False,
 ) -> dict:
-    """An `hc get` detail in the real wire shape (see `hc get t24 --json`)."""
     labels = {}
     if team is not None:
         labels["team"] = team
@@ -133,7 +131,6 @@ class FakeHc:
                 self.sent.append((address, argv[3]))
                 if self.advance and isinstance(reply, dict):
                     # The receiver takes its next turn: hc get turn outranks the
-                    # send-turn, which is the only submission proof.
                     self.terminals[address]["turn"] = (reply.get("turn") or 0) + 1
             return _completed(json.dumps(reply))
         if command == "read":
@@ -182,7 +179,6 @@ def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHc:
 
 
 def _parents_chain(fake: FakeHc) -> dict[int, int]:
-    """A parent map where every fixture terminal pid is an ancestor of this process."""
     parents: dict[int, int] = {}
     previous = os.getpid()
     seen = {previous}
@@ -207,7 +203,6 @@ def _pending_record(fake: FakeHc, tmp_path: Path, target: str = "claude") -> Pat
     return _outbox(tmp_path)[0]
 
 
-# ---------- identity from labels ----------
 
 
 def test_own_uses_the_terminal_labels_for_the_unnamed_lead(
@@ -437,7 +432,6 @@ def test_info_and_read_use_the_label_selected_address(fake: FakeHc) -> None:
     assert fake.runs[-1] == ["hc", "read", "t7", "--json", "--lines", "40"]
 
 
-# ---------- send outcome mapping ----------
 
 
 def test_send_checked_keeps_the_waited_status_and_turn(fake: FakeHc) -> None:
@@ -534,7 +528,6 @@ def test_send_never_passes_force(fake: FakeHc) -> None:
     assert "--force" not in fake.runs[-1]
 
 
-# ---------- say on hc ----------
 
 
 @pytest.mark.parametrize("target", ["lead", "dev-lead"])
@@ -564,7 +557,6 @@ def test_unverified_report_reaches_lead_and_logs_chain(fake, monkeypatch, tmp_pa
 def test_msys_ps_failure_still_tags_the_report(
     fake, monkeypatch, tmp_path, capsys, real_msys_process_parents, failure
 ):
-    """Each ps.exe failure fails closed and still delivers a tagged report."""
     fake.terminals["t1"]["labels"]["role"] = "lead"
     monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "lead"})
     monkeypatch.setattr(
@@ -690,7 +682,6 @@ def test_say_reaches_the_unnamed_lead_by_its_address(fake: FakeHc, tmp_path: Pat
 
 
 def test_a_colliding_raw_name_cannot_steal_the_report(fake: FakeHc) -> None:
-    """t22 has the raw hc name dev-claude but belongs to another team; t1 is the lead."""
     fake.add(_terminal("t22", name="dev-claude", team="other", role="claude",
                        app="claude-code", state="idle"))
     assert main(["say", "claude", "ping"]) == 0
@@ -716,7 +707,6 @@ def test_pending_retry_after_recovery_delivers(fake: FakeHc, tmp_path: Path) -> 
 
 
 def test_pending_retry_refuses_a_target_that_left_the_team(fake: FakeHc, tmp_path: Path) -> None:
-    """A record whose target is no longer on the team resolves once, undeliverable."""
     path = _pending_record(fake, tmp_path)
     fake.terminals["t1"]["labels"] = {"team": "other", "role": "claude"}
     fake.terminals["t1"]["status"] = {"app": "claude-code", "state": "idle"}
@@ -776,13 +766,11 @@ def test_pending_retry_sends_to_the_address_not_the_stored_name(fake: FakeHc, tm
     assert fake.sent[0][0] == "t1"
 
 
-# ---------- transport acceptance and outbox safety ----------
 
 
 def test_a_long_report_to_an_hc_codex_lead_sends_a_short_pointer(
     fake: FakeHc, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Probe B: the long body stays in the record; the transport text is a short pointer."""
     monkeypatch.setenv("HC_TERMINAL_ID", "t8")
     body = "x" * 1312
     assert main(["say", "codex", body]) == 0

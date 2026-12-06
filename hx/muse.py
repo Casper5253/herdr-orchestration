@@ -99,7 +99,6 @@ JOURNAL_BODY_LIMIT = 8000
 SUMMARY_CHARS = 280
 RATE_WINDOW_SECONDS = 3600.0
 WATCH_INTERVAL_SECONDS = 300.0
-# Skip the next default poll even when it starts a little late.
 PENDING_RETRY_SECONDS = 2 * WATCH_INTERVAL_SECONDS
 WATCH_LOCK_NAME = "watch.lock"
 POLL_STATUS_NAME = "last-poll.json"
@@ -302,7 +301,6 @@ def _try_file_lock(handle: BinaryIO) -> bool:
     try:
         if os.name == "nt":
             import msvcrt
-            # Keep the lock byte beyond the PID metadata so status can read it.
             handle.seek(LOCK_BYTE)
             msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
         else:
@@ -606,7 +604,6 @@ def _lead_text(record: dict[str, Any], journal: Path) -> str:
         summary = summary[: SUMMARY_CHARS - 3] + "..."
     ref = record.get("thread") or "no ref"
     kind = record.get("message_kind")
-    # Older pending entries must reproduce their existing outbox text exactly.
     kind_label = f" ({kind})" if kind in ENVELOPE_KINDS else ""
     return (
         f"[muse] {ref}{kind_label} {record.get('subject') or '(no subject)'}: {summary} "
@@ -669,7 +666,6 @@ def _record_retry(target: Path, mailbox_key: str | None) -> None:
 
 
 def _retry_skips(target: Path) -> set[str]:
-    """Mailbox keys of pending mail failed too recently to retry this poll."""
     now = dt.datetime.now(dt.timezone.utc)
     path = _retry_path(target)
     data = _read_json_object(path) or {}
@@ -816,7 +812,6 @@ def _process_mail(
             }
             if mail.has_older_unfetched_mail and parents.difference(threads):
                 # The oldest lane can supply a missing parent on a later poll.
-                # Leave the reply unseen so its first delivery has that context.
                 continue
             for parent in parents:
                 reply_refs.update(threads.get(parent, ()))
@@ -888,7 +883,6 @@ def _process_mail(
 
 @contextmanager
 def _send_lock(journal: Path) -> Iterator[None]:
-    # Use a separate path from the old exclusive-create lock for upgrades.
     path = journal.with_name(journal.name + ".send-os.lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 6
@@ -952,7 +946,6 @@ def send(
                 f"{recent} slots used in the last hour"
             )
         # A confirmation updates the reserved position without moving it later
-        # in the chain if a reply arrived while SMTP was finishing.
         thread = {
             row["message_id"]: row for row in records
             if row.get("thread") == ref
@@ -1341,11 +1334,6 @@ class ImapMailbox:
             if _digest(f"{self._namespace}/{uid.decode('ascii')}") not in skip
         ]
         # Within a batch, process UIDs ascending so reply threading sees its
-        # parent. Across polls, reserve part of the limit for the oldest
-        # unseen and spend the rest on the newest: a fresh reply is never
-        # behind the backlog, and an old message still progresses. Recently
-        # failed pending mail is skipped for a backoff window, so it cannot
-        # hold a slot forever.
         reserve = limit // 4 if limit > 4 else (1 if limit > 1 else 0)
         newest_count = max(0, limit - reserve)
         selected = set(eligible[:reserve])

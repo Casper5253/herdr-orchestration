@@ -193,16 +193,13 @@ def test_unverified_reset_keeps_reservation_and_blocks_resend(pane, capsys, monk
 
     assert cli.main(['reset', 'dev-opencode']) == 1
     assert 'no new provider session' in capsys.readouterr().err
-    # The durable unknown outcome keeps its reservation.
     leases = json.loads(leases_path.read_text())
     hold = leases["sessions"].get("reset:dev-opencode")
     assert hold is not None and hold["state"] == "reset-unknown"
     assert hold["session_id"] == "old"
-    # A second call must not send keys again while the outcome is unknown.
     assert cli.main(['reset', 'dev-opencode']) == 1
     assert 'still unverified' in capsys.readouterr().err
     assert len(slashes) == 1
-    # Once the provider session changes, the hold resolves instead of blocking.
     agent['session_id'] = 'new'
     assert cli.main(['reset', 'dev-opencode']) == 0
     assert json.loads(capsys.readouterr().out)["action"] == "reset-verified"
@@ -227,15 +224,12 @@ def test_self_compacted_confirms_same_session_lower_telemetry(tmp_path, monkeypa
                                                 "work_item": "w1",
                                                 "at": (context._now() - dt.timedelta(seconds=1)).isoformat()}}),
                        encoding="utf-8")
-    # A different session proves nothing about this compaction.
     with pytest.raises(ValueError, match="same provider session"):
         controller.self_compacted("dev-lead", "other", work_item="w1")
     assert json.loads(pending.read_text()).get("dev-lead")
-    # Same session with fresh lower telemetry completes the confirmation.
     sample.update(utilisation=.2, sampled_at=context._now().isoformat())
     assert controller.self_compacted("dev-lead", "sid", work_item="w1")["action"] == "self-compacted"
     assert json.loads(pending.read_text()).get("dev-lead") is None
-    # Without a pending compaction there is nothing to confirm.
     with pytest.raises(ValueError, match="pending"):
         controller.self_compacted("dev-lead", "sid", work_item="w1")
 
@@ -251,7 +245,6 @@ def test_a_failed_reset_send_marks_the_hold_recoverable(pane, capsys, monkeypatc
     hold = json.loads(leases_path.read_text())["sessions"].get("reset:dev-opencode")
     assert hold is not None and hold["state"] == "reset-unknown"
 
-    # Pre-request telemetry cannot prove that failed keys have settled.
     assert cli.context.Controller().recover("dev-opencode")["action"] == "keep"
     monkeypatch.setattr(context, "telemetry", lambda *a: {
         "session_id": "old", "utilisation": .7,

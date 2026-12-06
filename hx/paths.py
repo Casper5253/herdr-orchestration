@@ -1,10 +1,3 @@
-"""hx.paths: root resolution for working from any project repo.
-
-``package_root()`` is the hx install dir (policy.json lives there).
-``project_root()`` is the repo the caller works in: HX_PROJECT_ROOT when set,
-else ``git rev-parse --show-toplevel`` of the cwd, else the cwd itself. All
-``.hx/`` state resolves against it.
-"""
 
 from __future__ import annotations
 

@@ -1,4 +1,3 @@
-"""hx say receipts: one line per send, the Enter press, and dead-role records."""
 from __future__ import annotations
 
 import hashlib
@@ -123,10 +122,6 @@ def _member(name, role=None, kind="codex", status="idle", address="t1"):
 
 
 # Live screen shapes, captured read-only with `hc read` on 16 Nov. A mid-turn
-# Codex keeps the pasted message in its composer and offers `tab to queue
-# message`; Tab moves it to the queued list and the empty composer prints the
-# `Ask Codex to do anything` placeholder. Devin's empty composer prints the
-# `Guide Devin while it works` placeholder above the footer rule.
 _CODEX_STATUS = "  gpt-5.2-codex high · 91% context left"
 _CODEX_BUSY_STAGED = (
     "• Working (13m 15s • esc to interrupt)\n\n"
@@ -171,8 +166,6 @@ _DEVIN_EMPTY = "❭ Guide Devin while it works\n" + "─" * 20 + "\nSWE-2 High �
 _OPENCODE_EMPTY = "┃  \nBuild · opencode"
 
 # The 1 Dec Q-1311 brief that receipted uncertain. OpenCode 1.19.5 replaces a
-# paste over 150 chars (or 3+ lines) with this chip in the composer while it
-# holds the real text behind it, so the composer never shows the sent words.
 _Q1321_BODY = ("New brief: read C:/Users/caspe/Documents/Projects/"
                "herdr-orchestration-q1306/.hx/briefs/Q-1311.md and do "
                "exactly that. Work in that worktree.")
@@ -197,7 +190,6 @@ _OPENCODE_CHIP_WORKING = (_OPENCODE_CHIP_IDLE + _OPENCODE_PASTE_CHIP
 
 
 class FakeHc:
-    """An hc-shaped host: roster lookup, a send queue, a screen, recorded keys."""
 
     def __init__(self):
         self.members = {
@@ -234,7 +226,7 @@ class FakeHc:
         self.sent.append((name, text))
         status = self.members[name]["status"]
         if self.advance:
-            self.members[name]["turn"] += 1  # a real submission advances the turn
+            self.members[name]["turn"] += 1
         if self.on_send:
             self.on_send(name)
         return host.SendResult(started=True, status=status, turn=4, ended=False, reason=None)
@@ -249,7 +241,7 @@ class FakeHc:
 
     def press(self, member, *keys):
         self.keys.append(["keys", member["address"], *keys])
-        member["turn"] += 1  # the Enter submits, so the turn advances
+        member["turn"] += 1
         self.views["dev-lead"] = "submitted\n>"
         return True
 
@@ -261,8 +253,6 @@ def fake(monkeypatch: pytest.MonkeyPatch, tmp_path):
     monkeypatch.setattr(say, "RESUBMIT_WAIT_SECONDS", 0.03)
     monkeypatch.setattr(say, "POLL_INTERVAL_SECONDS", 0.002)
     # The resubmit wait is read from policy.json, whose 15s value overrides the
-    # module constant above. The tests assert the outcome, not the wait, so keep
-    # the same wait path at 0.03s instead of paying 15s per uncertain send.
     monkeypatch.setattr(say, "_resubmit_wait_seconds", lambda policy: 0.03)
     hc = FakeHc()
     monkeypatch.setenv("HC_TERMINAL_ID", "t9")
@@ -287,7 +277,7 @@ def test_a_busy_receiver_is_reported_queued(fake, capsys):
 
 
 def test_no_visible_paste_means_no_enter_press(fake, capsys):
-    fake.advance = False  # no turn advance and nothing pasted: unproven
+    fake.advance = False
     fake.views["dev-lead"] = "completely different screen\n>"
     assert say.say("lead", "hi") == 1
     assert " -> t24: uncertain" in capsys.readouterr().out
@@ -311,7 +301,7 @@ def test_same_turn_working_status_is_not_submission(fake, capsys):
 
 def test_a_working_send_with_no_advance_is_uncertain_not_queued(fake, capsys):
     fake.members["dev-lead"]["status"] = "working"
-    fake.advance = False  # status alone: the 1312-char stuck-paste shape
+    fake.advance = False
     assert say.say("lead", "hi") == 1
     assert " -> t24: uncertain" in capsys.readouterr().out
 
@@ -600,7 +590,7 @@ def test_devin_queued_send_is_flushed_by_one_enter(fake, capsys):
     composer shows the placeholder. One Enter on the empty input sends it."""
     fake.members["dev-lead"]["kind"] = "devin"
     fake.views["dev-lead"] = _DEVIN_IDLE_234
-    fake.advance = False  # a client-side queue never advances the turn
+    fake.advance = False
 
     def queue_our_send(name):
         fake.views["dev-lead"] = _DEVIN_QUEUED_234.replace(
@@ -611,7 +601,7 @@ def test_devin_queued_send_is_flushed_by_one_enter(fake, capsys):
 
     def flush(member, *keys):
         fake.keys.append(list(keys))
-        fake.views["dev-lead"] = _DEVIN_IDLE_234  # Enter sent the queue
+        fake.views["dev-lead"] = _DEVIN_IDLE_234
         return True
     fake.press = flush
     assert say.say("lead", "brief ends here") == 0
@@ -620,11 +610,9 @@ def test_devin_queued_send_is_flushed_by_one_enter(fake, capsys):
     assert len(fake.sent) == 1
 
 
-# ---------- Q-862: the OpenCode plugin's message ack is submission evidence ----------
 
 
 def _opencode_ack(tmp_path: Path, address: str, text: str, received_ms: int) -> None:
-    """The ack the hc-status plugin leaves in the terminal's binding file."""
     directory = tmp_path / "state" / "hc-bindings"
     directory.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256("".join(text.split()).encode("utf-8")).hexdigest()
@@ -657,7 +645,6 @@ def test_busy_opencode_pane_ack_proves_submission(fake, capsys, tmp_path, monkey
 
 @pytest.mark.parametrize("case", ["missing", "stale", "different"])
 def test_opencode_ack_gaps_stay_uncertain(fake, capsys, tmp_path, monkeypatch, case):
-    """A missing, older, or different ack is never evidence for this send."""
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
     fake.members["dev-lead"].update(kind="opencode", status="working")
     fake.advance = False
@@ -690,7 +677,6 @@ def test_busy_opencode_midturn_transcript_message_is_submitted(fake, capsys):
 
 
 def test_busy_opencode_unchanged_transcript_stays_uncertain(fake, capsys):
-    """The same busy pane with no new transcript row is no evidence at all."""
     fake.members["dev-lead"].update(kind="opencode", status="working")
     fake.advance = False
     fake.views["dev-lead"] = _Q904_OPENCODE_BUSY_BEFORE.read_text(encoding="utf-8")
@@ -718,8 +704,6 @@ def test_opencode_paste_summary_chip_going_busy_is_submitted(fake, capsys):
 
 
 def test_opencode_paste_summary_chip_with_new_transcript_row_is_submitted(fake, capsys):
-    """The submitted brief renders in the transcript above the chip; that new
-    row is the proof, even with the chip still staged in the captured frame."""
     fake.members["dev-lead"].update(kind="opencode", status="idle")
     fake.views["dev-lead"] = _OPENCODE_EMPTY
     fake.advance = False
@@ -731,8 +715,6 @@ def test_opencode_paste_summary_chip_with_new_transcript_row_is_submitted(fake, 
 
 
 def test_unsubmitted_opencode_paste_summary_chip_is_not_submitted(fake, capsys):
-    """The same chip with no turn advance, no ack and no transcript row is a
-    brief that really sits unsubmitted: uncertain, and no key is pressed."""
     fake.members["dev-lead"].update(kind="opencode", status="idle")
     fake.views["dev-lead"] = _OPENCODE_EMPTY
     fake.advance = False
@@ -744,7 +726,6 @@ def test_unsubmitted_opencode_paste_summary_chip_is_not_submitted(fake, capsys):
 
 
 def test_devin_foreign_queue_never_earns_enter(fake, capsys):
-    """A queued message that is not ours gets no key and no receipt."""
     fake.members["dev-lead"]["kind"] = "devin"
     fake.views["dev-lead"] = _DEVIN_QUEUED_234
     fake.advance = False
@@ -825,7 +806,6 @@ def test_cli_pending_retry_keeps_foreign_draft_untouched(fake, capsys):
     assert len(fake.sent) == 1
 
 
-# ---------- Q-1131: one bounded resubmit after an uncertain send ----------
 
 
 def _uncertain(*_args, **_kwargs):

@@ -1,4 +1,3 @@
-"""hx say appends the pane's deny line to messages for a Devin teammate."""
 from __future__ import annotations
 
 import datetime as dt
@@ -69,7 +68,6 @@ def test_devin_target_gets_the_deny_line_from_its_state_config(tmp_path: Path, s
 
 
 def test_missing_state_config_falls_back_to_the_shipped_template(sent: list[list[str]]) -> None:
-    """No <state>/<name>/config.json: the line comes from team/devin-pane.config.json."""
     assert main(["say", "devin", "hi"]) == 0
     text = sent[0][4]
     assert "\n" not in text

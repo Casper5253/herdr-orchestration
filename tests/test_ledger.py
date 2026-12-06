@@ -1,4 +1,3 @@
-"""Tests for hx.ledger."""
 
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _owned_paths(leases: dict, ledger: ledger_mod.Ledger) -> list[str]:
-    """Flat list of file-lease paths inside this ledger's project partition."""
     partition = leases["files"].get(ledger._project_partition_key(), {})
     return list(partition)
 
@@ -332,7 +330,6 @@ def test_cli_task_add_conflict(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
 
 
 def test_context_lease_keyed_by_session_blocks_persistent_assign(ledger: ledger_mod.Ledger) -> None:
-    """hx.context writes sessions[<provider session id>] = {agent, token, state: compacting|compact-unknown}."""
     ledger.add_task("t1", title="Task 1", owner="hx-opencode", files=["src/a.py"])
     leases = json.loads(ledger.leases_path.read_text())
     leases["sessions"]["ses_9"] = {"agent": "hx-opencode", "task_id": "t1", "token": "k", "state": "compacting"}
@@ -341,7 +338,6 @@ def test_context_lease_keyed_by_session_blocks_persistent_assign(ledger: ledger_
         ledger.assign_task("t1", owner="hx-opencode", method="persistent", agent="hx-opencode")
 
 
-# ---------- correction round 1: shared leases lock, pid steal, partitions -----
 
 
 def _git(cwd: Path, *args: str) -> None:
@@ -462,7 +458,6 @@ def test_file_leases_partitioned_per_project(tmp_path: Path, monkeypatch: pytest
     subsession = raw["sessions"].get("x")
     assert subsession is None
 
-    # Recomputing project A's partition must not drop project B's leases.
     led_a.add_task("tA2", title="A2", owner="o", files=["b.py"])
     raw = json.loads(leases.read_text(encoding="utf-8"))
     partition_b = raw["files"][led_b._project_partition_key()]
@@ -505,7 +500,6 @@ def test_worktree_claims_verified_against_git_worktree_list(
     assert task["worktree"] is None
 
 
-# ---------- correction round 2 ------------------------------------------------
 
 
 def test_dual_lock_releases_acquired_locks_when_a_later_acquire_fails(
@@ -663,7 +657,7 @@ def test_task_release_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
         code = cli.main(["task", "release", "t1"])
     assert code == 0
     payload = json.loads(buf.getvalue())
-    assert payload["released"] == 2  # one session hold + one file claim
+    assert payload["released"] == 2
     assert led.get_session("hx-opencode") is None
 
 
@@ -674,10 +668,9 @@ def test_task_release_frees_file_reservations(ledger: ledger_mod.Ledger) -> None
     with pytest.raises(ledger_mod.OwnershipConflict):
         ledger.add_task("review", title="R", owner="dev-devin", files=["hx/host.py"])
 
-    assert ledger.release_task_reservations("stuck") == 1  # the file claim
+    assert ledger.release_task_reservations("stuck") == 1
     freed = ledger.add_task("review", title="R", owner="dev-devin", files=["hx/host.py"])
     assert freed["files"]
-    # The released task keeps its file list for history but no longer claims it.
     assert ledger.get_task("stuck")["files"]
     assert ledger.get_task("stuck")["released"]
 

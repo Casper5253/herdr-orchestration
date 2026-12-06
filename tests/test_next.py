@@ -1,4 +1,3 @@
-"""Q-1014 / I-132: hx next always hands out work that does not need the creator."""
 
 from __future__ import annotations
 
@@ -60,7 +59,6 @@ def _summary(item: dict[str, Any], data: dict[str, Any] | None = None) -> dict[s
 
 
 class FakeJotarium:
-    """The Jotarium query surface, served from the fixture. Never the live server."""
 
     def __init__(self, data: dict[str, Any]) -> None:
         self.data = data

@@ -1,11 +1,3 @@
-"""hx.task_index: user-level discovery index for open ledger tasks.
-
-Every project ledger stays the source of truth. This index only makes open
-tasks discoverable across repos; readers verify each entry against the repo
-ledger before trusting it, so a stale entry for closed work never blocks a
-new unit. Writes are whole-repo syncs under one user-level lock, which makes
-them idempotent and safe for concurrent hx processes.
-"""
 
 from __future__ import annotations
 
@@ -99,7 +91,6 @@ def sync_repo(
 
 
 def _verified_entry(entry: dict[str, Any], open_statuses: set[str] | frozenset[str]) -> dict[str, Any] | None:
-    """The entry refreshed from its repo ledger, or None when the task is not open."""
     try:
         ledger_data = json.loads(Path(str(entry.get("ledger_path") or "")).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -123,7 +114,6 @@ def open_entries(
     verify: bool = True,
     open_statuses: set[str] | frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Open tasks across every indexed repo, verified against their ledgers by default."""
     statuses = open_statuses or ledger_mod.Ledger.OPEN_STATUSES
     index_file = Path(index_path) if index_path is not None else default_index_path()
     data = _load_index(index_file)

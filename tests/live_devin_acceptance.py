@@ -1,15 +1,3 @@
-"""Live acceptance checks for the Devin SWE-2.1 worker (real CLI, real model).
-
-    python -I tests/live_devin_acceptance.py [--skip-live]
-
-Builds a disposable git repo under a temp dir and checks, in order: CLI
-discoverable and logged in, pinned SWE-2.1 ids offered as Free, paid and
-non-SWE-2.1 models refused before launch, an ended promotion refused by ocrun
-and skipped by route, a small task implemented and verified on swe-2-1-xhigh,
-a denied git push classified as a permission failure, and a timeout that
-kills the run. Live runs use SWE-2.1 only (free during the promotion) and take
-about a minute. Prints one PASS/FAIL line per check; exit 1 on any FAIL.
-"""
 
 from __future__ import annotations
 
@@ -23,8 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hx import devin, ocrun, route  # noqa: E402
-from hx.usage import load_policy, usage_snapshot  # noqa: E402
+from hx import devin, ocrun, route
+from hx.usage import load_policy, usage_snapshot
 
 RESULTS: list[tuple[str, bool, str]] = []
 

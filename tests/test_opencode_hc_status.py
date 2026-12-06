@@ -1,9 +1,3 @@
-"""The OpenCode hc status plugin, exercised through node.
-
-The plugin is a plain ES module with node built-ins only, so these tests load
-it in node and assert the exact OSC bytes, the no-op gates, the binding file
-shape, and the temp-then-rename write.
-"""
 
 from __future__ import annotations
 
@@ -560,7 +554,6 @@ console.log(JSON.stringify({first, second, kept: JSON.parse(fs.readFileSync(file
     plain_digest = hashlib.sha256(b"paddedtextsecond").hexdigest()
     assert out["first"] == {"text_sha256": wrapped_digest, "received_ms": 222}
     assert out["second"] == {"text_sha256": plain_digest, "received_ms": 222}
-    # A chat.message with no text parts leaves the last ack untouched.
     assert out["kept"] == out["second"]
 
 

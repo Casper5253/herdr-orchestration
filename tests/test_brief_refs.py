@@ -1,5 +1,4 @@
-﻿"""One Jotarium item per brief, enforced at the hx say boundary."""
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import os
 import shutil

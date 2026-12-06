@@ -1,4 +1,3 @@
-"""Tests for hx.doctor: ok, drift and unknown across the checks."""
 
 from __future__ import annotations
 
@@ -179,8 +178,6 @@ def test_drift_model_and_missing_skills(tmp_path: Path) -> None:
 
 def test_deny_profile_drift_and_unknown(tmp_path: Path) -> None:
     roots = _roots(tmp_path)
-    # Live pane config denies git push but the profile agrees, so ok; add a
-    # rule the profile does not narrow (hx say denied) -> drift.
     pane = json.loads(roots["devin_pane"].read_text(encoding="utf-8"))
     pane["permissions"]["deny"] = ["Exec(git push)", "Exec(hx say)"]
     roots["devin_pane"].write_text(json.dumps(pane), encoding="utf-8")
@@ -239,7 +236,6 @@ def test_installed_qwen_repo_deepseek_regression(monkeypatch, tmp_path):
         '{"model":"opencode-go/deepseek-v4.1-flash"}', encoding="utf-8")
     (home / ".herdr-team/opencode-trusted-dev.jsonc").write_text(
         '{"model":"opencode-go/qwen3.7-plus"}', encoding="utf-8")
-    # Reproduce the real install layout without reading the real home or DB.
     manifest = Path(__file__).resolve().parents[1] / "team/install-files.json"
     (repo / "team/install-files.json").write_bytes(manifest.read_bytes())
     monkeypatch.setattr(doctor.paths, "package_root", lambda: repo)
@@ -436,7 +432,6 @@ def test_member_model_codex_consistent_is_ok(tmp_path, monkeypatch):
 
 
 def test_member_model_codex_no_applied_record_stays_unknown(tmp_path, monkeypatch):
-    """No thread_settings_applied and no turn_context model: unknown, never ok."""
     model, member, policy, now = _codex_member_check(tmp_path, monkeypatch, [
         _rollout_event("2026-11-22T02:44:37Z", "session_meta",
                        {"id": "s1", "cwd": "C:\\repo", "model": None}),
@@ -450,7 +445,6 @@ def test_member_model_codex_no_applied_record_stays_unknown(tmp_path, monkeypatc
 
 
 def test_member_model_codex_turn_context_is_the_fallback_record(tmp_path, monkeypatch):
-    """The equivalent turn-context record counts when no thread setting exists."""
     model, member, policy, now = _codex_member_check(tmp_path, monkeypatch, [
         _rollout_event("2026-11-22T02:44:37Z", "session_meta",
                        {"id": "s1", "cwd": "C:\\repo", "model": None}),
@@ -546,7 +540,6 @@ def test_member_model_devin_stale_generation_falls_back_to_the_footer(tmp_path, 
 
 
 def test_member_model_devin_transcript_session_mismatch_falls_back(tmp_path, monkeypatch):
-    """A transcript naming a different bound session is not this pane's model."""
     roots = _devin_pane(tmp_path, transcript={
         "session_id": "ses-old",
         "agent": {"model_name": "SWE-2.1 Max"},
@@ -581,7 +574,6 @@ def test_member_model_devin_malformed_transcript_is_unknown_never_a_crash(
 
 
 def test_member_model_devin_falls_back_to_the_footer_label(tmp_path, monkeypatch):
-    """No transcript: the footer's `SWE-2.1 Max · …` label normalizes to the id."""
     roots = _devin_pane(tmp_path)
     monkeypatch.setattr(doctor.context, "_herdr_read", lambda name, lines=200:
         "SWE-2.1 Max · bypass                  Context: 118k / 262k tokens (45%)\n")
@@ -733,7 +725,6 @@ def test_doctor_policy_references_use_the_supplied_home(tmp_path: Path) -> None:
 
 
 def test_ready_reproduces_the_lead_terminal_output(tmp_path, monkeypatch):
-    """The exact t23 verdict: only the three true problems stay named."""
     monkeypatch.setattr(doctor.host, "tool_path", lambda exe: f"/bin/{exe}")
     roster = {
         "dev-lead": _member("dev-lead", kind="claude", status="idle", sid="s1"),
@@ -746,13 +737,9 @@ def test_ready_reproduces_the_lead_terminal_output(tmp_path, monkeypatch):
     }
     verdict = doctor.ready(_policy(), {}, detected=FakeHost(roster))
     assert verdict["ready"] is False
-    # Defect 1: a Claude lead does not make a Claude worker required.
     assert not any("role missing" in m and "claude" in m for m in verdict["missing"])
-    # Defect 2: the lead's model is information, never worker drift.
     assert not any("dev-lead" in m for m in verdict["missing"])
-    # Defect 3: hx's own devin-pane binding counts as a binding.
     assert not any("worker dev-devin: no session binding" in m for m in verdict["missing"])
-    # The true problems still named verbatim.
     assert any("dev-codex" in m and "no session binding" in m for m in verdict["missing"])
     assert any("dev-opencode" in m and "status unknown" in m for m in verdict["missing"])
     assert any("dev-opencode" in m and "no session binding" in m for m in verdict["missing"])

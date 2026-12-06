@@ -1,11 +1,3 @@
-"""hx.test_quality: the shared test quality gate (Q-1189, Q-1190).
-
-Scans the pytest and JavaScript/TypeScript test files of the repo it runs in.
-Fails on a test with no assertion, only truthiness or not-None assertions, or
-a patch of the module the test file is named after. Exceptions live in
-``test-quality-allowlist.json`` with a required reason; a stale entry fails
-the check.
-"""
 
 from __future__ import annotations
 

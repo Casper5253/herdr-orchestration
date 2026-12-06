@@ -1,5 +1,4 @@
-﻿"""Tests for hx.profile and profile-aware preflight."""
-
+﻿
 from __future__ import annotations
 
 import json
@@ -87,7 +86,6 @@ def test_prepare_run_renders_profiled_devin_config(tmp_path: Path) -> None:
     assert "`git push`" in prompt
 
 
-# ---------- C5: profiles fail closed ----------
 
 _BASE = {
     "permissions": {
@@ -122,7 +120,6 @@ def test_research_devin_config_is_read_only() -> None:
     assert "edit" in perms["deny"]
     assert "Write(**)" in perms["deny"]
     # exec is ask: the profile's allow list is the whole exec surface, and a
-    # specific Exec allow carves out of the broader ask.
     assert "exec" in perms["ask"]
     assert "Exec(git status)" in perms["allow"]
     assert "Exec(python -m pytest)" in perms["allow"]
@@ -170,12 +167,7 @@ def test_opencode_research_denies_edit_and_external() -> None:
         assert perm["external_directory"][root] == "allow", root
 
 
-# ---------- F: permission composition for one-off OpenCode runs ----------
-#
 # The matcher comes from the security review of the real 1.18.27 engine
-# (`.hx/reports/kx-rev-F.md`): last match wins, backslashes become slashes,
-# matching is case-insensitive, and external_directory is asked with
-# `dirname(file)\*`, never the file.
 
 HOME = str(Path.home())
 MODES = ("research", "review", "implement", "baseline")
@@ -254,8 +246,6 @@ def test_skill_edits_denied_in_every_mode(mode: str) -> None:
 @pytest.mark.parametrize("mode", MODES)
 def test_secret_directories_ask_or_deny_in_every_mode(mode: str) -> None:
     # A profiled run denies everything outside its roots; the unprofiled
-    # baseline asks, because the same directory also holds skills the run needs.
-    # SSH keys are denied in every mode.
     expected = "ask" if mode == "baseline" else "deny"
     permission = _permission(mode)
     for directory in SECRET_ASK_DIRS:
@@ -298,7 +288,6 @@ def test_writes_outside_the_repo_stay_denied(mode: str) -> None:
 @pytest.mark.parametrize("mode", MODES)
 def test_rule_keys_use_the_backslash_form_the_engine_matches(mode: str) -> None:
     # The engine normalises both sides, so a forward-slash target still matches
-    # a backslash rule; rule keys stay backslash for one readable form.
     permission = _permission(mode)
     for name in ("external_directory", "read", "edit"):
         block = permission[name]
@@ -330,9 +319,6 @@ def test_unprofiled_baseline_keeps_the_team_bash_boundary() -> None:
 
 
 # The external_directory asks from the log since 2 Nov. The two parent-directory
-# entries are the review finding: a read of a file directly in `.codex` or
-# `.config\opencode` asks (baseline) or is denied (profile) because those
-# directories also hold a token.
 MINED_ALLOW = [
     HOME + "\\.agents\\pstack\\*",
     HOME + "\\.agents\\skills\\kickoff\\*",
@@ -367,7 +353,6 @@ def test_mined_asks_resolve_as_designed(mode: str) -> None:
     for target in MINED_ALLOW:
         assert evaluate("external_directory", permission, target) == "allow", (mode, target)
     # The unprofiled baseline allows any external read; a profile denies
-    # everything outside its roots.
     cross = "allow" if mode == "baseline" else "deny"
     for target in MINED_CROSS_PROJECT:
         assert evaluate("external_directory", permission, target) == cross, (mode, target)

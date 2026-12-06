@@ -1,9 +1,3 @@
-"""Set-HerdrLead.ps1: the lead seat handover against a recording hc stub.
-
-F07/review finding 2: the old lead's family role comes from status.app, the
-whole plan validates before the first label change, and a stale raw name is
-reported so a launcher rerun still works.
-"""
 
 import json
 import shutil
@@ -97,7 +91,6 @@ def stage(tmp_path):
 
 
 def test_handover_to_a_worker_demotes_by_status_app(stage):
-    """The old lead's family comes from status.app, and the target keeps its raw name."""
     roster = [
         _member("t23", role="lead", app="claude-code", name=None),
         _member("t24", role="codex", app="codex", name="dev-codex"),
@@ -109,7 +102,7 @@ def test_handover_to_a_worker_demotes_by_status_app(stage):
     assert labels["t24"]["role"] == "lead"
     assert labels["t24"]["team"] == "dev"
     label_calls = [c for c in calls if c[0] == "label"]
-    assert label_calls[0][1] == "t23"  # the old lead is demoted before the new one rises
+    assert label_calls[0][1] == "t23"
     assert "keeps its raw name" in (proc.stdout + proc.stderr)
 
 

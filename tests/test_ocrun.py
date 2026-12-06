@@ -1,4 +1,3 @@
-"""Tests for hx.ocrun with recorded OpenCode event fixtures (no real calls)."""
 
 from __future__ import annotations
 
@@ -124,7 +123,7 @@ MALFORMED_STREAM = "\n".join([">{not json}dont parse me", json.dumps({"type": "e
 
 
 def _fake_execute(stream: str, exit_code: int = 0, timed_out: bool = False, terminated: bool = True):
-    def fake(cmd, cwd, timeout, env=None):  # noqa: ARG001
+    def fake(cmd, cwd, timeout, env=None):
         return exit_code, stream, "", timed_out, terminated
 
     return fake
@@ -346,7 +345,7 @@ def test_result_file_success_writes_utf8_json_after_the_run(
 ) -> None:
     result_path = tmp_path / "run-result.json"
 
-    def fake(cmd, cwd, timeout, env=None):  # noqa: ARG001
+    def fake(cmd, cwd, timeout, env=None):
         assert not result_path.exists(), "result file existed during the run"
         return 0, SUCCESS_STREAM, "", False, True
 
@@ -434,11 +433,9 @@ def test_default_routing_log_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     assert ocrun.default_routing_log() == tmp_path / "routing.jsonl"
 
 
-# ---------- regression tests for reviewer findings ----------
 
 
 def test_timeout_without_termination_confirmation(repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Finding 6: unconfirmed termination is still a tool failure but noted."""
     monkeypatch.setattr(ocrun, "execute", _fake_execute(SUCCESS_STREAM, -1, timed_out=True, terminated=False))
     result = ocrun.run("big task", "qwen3.7-plus", cwd=repo, routing_log=routing_log)
 
@@ -449,7 +446,6 @@ def test_timeout_without_termination_confirmation(repo: Path, routing_log: Path,
 
 
 def test_empty_output_exit_zero_is_incomplete(repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Finding 7: exit 0 with empty output is an incomplete event stream."""
     monkeypatch.setattr(ocrun, "execute", _fake_execute("", 0))
     result = ocrun.run("x", "qwen3.8-flash", cwd=repo, routing_log=routing_log)
 
@@ -459,7 +455,6 @@ def test_empty_output_exit_zero_is_incomplete(repo: Path, routing_log: Path, mon
 
 
 def test_garbage_output_exit_zero_is_incomplete(repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Finding 7: exit 0 with unparseable output is an incomplete event stream."""
     monkeypatch.setattr(ocrun, "execute", _fake_execute(">{not json}\n\nmore garbage", 0))
     result = ocrun.run("x", "qwen3.8-flash", cwd=repo, routing_log=routing_log)
 
@@ -469,7 +464,6 @@ def test_garbage_output_exit_zero_is_incomplete(repo: Path, routing_log: Path, m
 
 
 def test_truncated_output_without_step_finish_is_incomplete(repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Finding 7: a step_start without a final step_finish is incomplete."""
     stream = _evt("step_start", {"id": "prt_1", "messageID": "msg_1"})
     monkeypatch.setattr(ocrun, "execute", _fake_execute(stream, 0))
     result = ocrun.run("x", "qwen3.8-flash", cwd=repo, routing_log=routing_log)
@@ -480,7 +474,6 @@ def test_truncated_output_without_step_finish_is_incomplete(repo: Path, routing_
 
 
 def test_missing_session_id_is_incomplete(repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Finding 7: terminal success without a session id is incomplete."""
     stream = json.dumps({"type": "step_finish", "part": {"reason": "stop", "tokens": {"output": 1}}})
     monkeypatch.setattr(ocrun, "execute", _fake_execute(stream, 0))
     result = ocrun.run("x", "qwen3.8-flash", cwd=repo, routing_log=routing_log)
@@ -491,7 +484,6 @@ def test_missing_session_id_is_incomplete(repo: Path, routing_log: Path, monkeyp
 
 
 def test_error_finish_reason_is_incomplete(repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Finding 7: a final step_finish with reason=error is not terminal success."""
     stream = _evt("step_finish", {"reason": "error", "messageID": "msg_1", "tokens": {"output": 1}})
     monkeypatch.setattr(ocrun, "execute", _fake_execute(stream, 0))
     result = ocrun.run("x", "qwen3.8-flash", cwd=repo, routing_log=routing_log)
@@ -502,7 +494,6 @@ def test_error_finish_reason_is_incomplete(repo: Path, routing_log: Path, monkey
 
 
 def test_unresolved_tool_error_at_end_is_tool_failure(repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Finding 7: tool error with no later successful step_finish -> tool failure."""
     stream = "\n".join(
         [
             _evt("step_start", {"id": "prt_1", "messageID": "msg_1"}),
@@ -525,7 +516,6 @@ def test_unresolved_tool_error_at_end_is_tool_failure(repo: Path, routing_log: P
 
 
 def test_resolved_tool_error_with_stop_is_ok(repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Finding 7: tool error followed by a successful step_finish is not unresolved."""
     stream = "\n".join(
         [
             _evt("step_start", {"id": "prt_1", "messageID": "msg_1"}),
@@ -587,13 +577,11 @@ def test_completed_read_mentioning_rejection_is_not_a_permission_failure(
     assert result["ok"] is True, result["failure"]
 
 
-# ---------- regression tests for reviewer findings round 2 ----------
 
 
 def test_last_finish_tool_calls_is_incomplete_tool_failure(
     repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Finding 7: last step_finish reason 'tool-calls' is incomplete -> tool failure."""
     stream = "\n".join(
         [
             _evt("step_start", {"id": "prt_1", "messageID": "msg_1"}),
@@ -653,7 +641,6 @@ def test_last_finish_end_turn_is_success(
 def test_last_finish_length_nonzero_output_is_incomplete_capability(
     repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Finding 7: last step_finish reason 'length' with nonzero output is still incomplete."""
     stream = "\n".join(
         [
             _evt("step_start", {"id": "prt_1", "messageID": "msg_1"}),
@@ -680,7 +667,6 @@ def test_last_finish_length_nonzero_output_is_incomplete_capability(
 def test_timeout_confirmed_termination_has_no_retry_safe(
     repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Finding 6: confirmed termination does NOT add retry_safe."""
     monkeypatch.setattr(ocrun, "execute", _fake_execute("", -1, timed_out=True, terminated=True))
     result = ocrun.run("big task", "qwen3.7-plus", cwd=repo, routing_log=routing_log)
 
@@ -693,7 +679,6 @@ def test_timeout_confirmed_termination_has_no_retry_safe(
 def test_ocrun_outcome_carries_decision_and_task_id(
     repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Finding 9: outcome line carries both decision_id and task_id."""
     monkeypatch.setattr(ocrun, "execute", _fake_execute(SUCCESS_STREAM, 0))
     ocrun.run(
         "fix it",

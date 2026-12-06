@@ -1,4 +1,3 @@
-"""Behavior tests for tools/concept_audit.py (unittest, stdlib only)."""
 
 from __future__ import annotations
 
@@ -13,7 +12,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
-import concept_audit as ca  # noqa: E402
+import concept_audit as ca
 
 FIXTURES = ROOT / "tests" / "fixtures" / "concept_audit"
 CHECK_IDS = [check.id for check in ca.REGISTRY]

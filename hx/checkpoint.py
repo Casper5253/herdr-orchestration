@@ -1,11 +1,3 @@
-"""hx.checkpoint: task checkpoint files with git-derived facts for owned files.
-
-A checkpoint is a Markdown file in ``<repo>/.hx/checkpoints/<task-id>.md`` with
-fixed sections plus a ``ledger_rev`` line. The script fills git-derived
-sections; the agent supplies Decisions/Exact errors/Next action via flags or
-stdin. Validation enforces completeness and consistency with the working tree
-and the task's current revision.
-"""
 
 from __future__ import annotations
 
@@ -42,7 +34,6 @@ SECTIONS = [
 ]
 
 AGENT_SECTIONS = ["Decisions", "Exact errors", "Next action"]
-# Appended by hx step; not a required section, so older checkpoints still validate.
 STEPS_SECTION = "Steps"
 STEP_DETAIL_LIMIT = 300
 STEP_ID = re.compile(r" <!-- hx-step:([0-9a-f]{32}) -->$")
@@ -129,17 +120,13 @@ def _filter_owned(
     owned_files: set[str],
     workdir: Path,
 ) -> list[str]:
-    """Keep git status/diff lines whose path is owned by this task."""
     owned: list[str] = []
     for line in lines:
-        # status --porcelain: XY path or XY path -> orig
         if len(line) < 3:
             continue
-        # First two characters are the status codes; the path starts after them.
         path_part = line[3:].strip()
         if not path_part:
             continue
-        # Handle rename arrow.
         if " -> " in path_part:
             path_part = path_part.split(" -> ")[-1]
         full = _canonical_path(workdir / path_part)
@@ -149,10 +136,8 @@ def _filter_owned(
 
 
 def _parse_diff_files(stat_lines: list[str]) -> list[str]:
-    """Extract filenames from `git diff --stat` output."""
     files: list[str] = []
     for line in stat_lines:
-        # Each line looks like:  src/foo.py |  3 +--
         match = re.match(r"^(.+?)\s+\|\s+\d+", line)
         if match:
             files.append(match.group(1).strip())
@@ -175,7 +160,6 @@ def _compose_checkpoint(
     ledger_rev: int,
     steps: str = "",
 ) -> str:
-    """Assemble the checkpoint markdown (no I/O)."""
     owner_text = owner or task.get("owner", "")
     status_text = status or task.get("status", "")
     lines = [
@@ -299,9 +283,6 @@ def write_checkpoint(
 
     path = checkpoints_dir / f"{task_id}.md"
     with (nullcontext() if _lock_held else _checkpoint_lock(path)):
-        # Explicit non-empty flags override the saved text; saved text is the
-        # default for sections the caller left empty, so repeated writes preserve
-        # earlier agent prose unless the agent rewrites it.
         saved = _read_authored_sections(path)
         merged = {
             "objective": objective or saved.get("Objective", ""),
@@ -315,7 +296,6 @@ def write_checkpoint(
             "steps": steps or saved.get(STEPS_SECTION, ""),
         }
         # Record the checkpoint path in the ledger first so the file mtime is
-        # strictly newer than the task's updated timestamp when validated.
         task = ledger.update_task(task_id, checkpoint=str(path))
         _write_checkpoint(
             path,
@@ -417,8 +397,6 @@ def write_completion_checkpoint(
             steps=merged["steps"],
         )
 
-        # Validate BEFORE the close is committed; the writer runs inside the
-        # ledger lock, so raising here aborts complete_task without saving.
         validation_errors = _validate_content(text, task, rev, workdir)
         if validation_errors:
             _atomic_write_text(path, text)
@@ -476,7 +454,6 @@ def _extract_section(text: str, section: str) -> str | None:
 
 
 def _read_authored_sections(path: Path) -> dict[str, str]:
-    """Parse an existing (authored) checkpoint's sections for preservation."""
     sections: dict[str, str] = {}
     try:
         text = path.read_text(encoding="utf-8")
@@ -498,11 +475,6 @@ def _validate_content(
     rev: int,
     workdir: Path,
 ) -> list[str]:
-    """Validate assembled checkpoint markdown against the task state.
-
-    Contains the file-content checks shared by the pre-close validation (which
-    refuses to commit an invalid close) and disk validation after the fact.
-    """
     errors: list[str] = []
     for section in SECTIONS:
         content = _extract_section(text, section)
@@ -575,7 +547,6 @@ def validate_checkpoint(
         checkpoints_dir = ledger.repo_root / ".hx" / "checkpoints"
 
     # During the closing transition the task dict is already mutated in memory
-    # but not committed; callers pass the in-memory state explicitly.
     task = expected_task if expected_task is not None else ledger.get_task(task_id)
     rev = expected_rev if expected_rev is not None else task.get("rev", 0)
     path = checkpoints_dir / f"{task_id}.md"
@@ -598,7 +569,6 @@ def validate_checkpoint(
     workdir = _task_workdir(task, repo_root)
     errors.extend(_validate_content(text, task, rev, workdir))
 
-    # Detect owned files that were modified after the checkpoint was written.
     worktree_owned = {_canonical_path(workdir / f) for f in task.get("files", [])}
     for owned_path in [Path(f) for f in worktree_owned]:
         if owned_path.exists() and owned_path.stat().st_mtime > path.stat().st_mtime:
@@ -691,11 +661,6 @@ def append_steps(
     checkpoints_dir: Path | None = None,
     ledger: ledger_mod.Ledger | None = None,
 ) -> tuple[Path, int]:
-    """Append step lines to a task checkpoint, creating it from the ledger if needed.
-
-    A line already in the Steps section is skipped, so running the same harvest
-    twice appends nothing.
-    """
     directory = checkpoints_dir or default_checkpoints_dir()
     path = directory / f"{task_id}.md"
     wanted, _ = _merge_steps([], [line for line in lines if line.strip()])
@@ -742,7 +707,6 @@ def harvest(
     ledger: ledger_mod.Ledger | None = None,
     now: datetime.datetime | None = None,
 ) -> dict[str, Any]:
-    """Read the agent's steps since its brief and append them to the task checkpoint."""
     records = reconcile.load_records(hx_dir or paths.hx_dir())
     family = reconcile.role_family(agent)
     if family is None:

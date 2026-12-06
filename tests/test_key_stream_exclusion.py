@@ -161,8 +161,6 @@ def _seed_reset_hold(led: ledger.Ledger, agent: str = "dev-opencode",
 
 
 # reset:<agent> entries carry no token, so a check that only scans compaction
-# operations never sees them. A quick compaction must refuse them like the
-# guarded path does through _has_blocking_session_lease.
 
 @pytest.mark.parametrize("reset_state", ["resetting", "reset-unknown"])
 def test_quick_compaction_must_refuse_while_reset_unverified(
@@ -176,7 +174,6 @@ def test_quick_compaction_must_refuse_while_reset_unverified(
 
 
 # A reset types /new or /clear on the same pane a compaction verifies or an
-# hx say paste lands on, so its reservation must see both.
 
 def test_reset_must_refuse_during_active_compaction(
     controller: context.Controller
@@ -203,7 +200,6 @@ def test_reset_must_refuse_during_delivery_in_flight(
 
 
 # A delivery entry whose stamp cannot be read must count as abandoned:
-# hx context recover only touches sessions, so nothing else releases it.
 
 def test_delivery_without_timestamp_must_not_block_forever(
     fake: FakeHc, led: ledger.Ledger, monkeypatch: pytest.MonkeyPatch
@@ -220,7 +216,6 @@ def test_delivery_without_timestamp_must_not_block_forever(
 
 
 # An idle pane with no telemetry for the held session can release an obsolete
-# operation even when the live session id is unavailable.
 
 def test_recover_releases_obsolete_op_when_live_session_unknown(
     controller: context.Controller
