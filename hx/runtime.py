@@ -192,11 +192,6 @@ def source_repo(explicit: str | Path | None = None) -> Path:
         "or activate from a build that records its origin")
 
 
-def dirty_hx_changes(repo: Path) -> list[str]:
-    out = _git(repo, "status", "--porcelain", "--untracked-files=no", "--", *HX_PATHS)
-    return [line for line in out.splitlines() if line.strip()]
-
-
 def _read_state_format(install: Path) -> int:
     try:
         text = (install / "hx" / "__init__.py").read_text(encoding="utf-8")
@@ -282,16 +277,6 @@ def _verify_export(install: Path, reviewed: Path) -> None:
             shutil.rmtree(path)
         else:
             path.unlink()
-
-
-def _release_head(repo: Path) -> str:
-    try:
-        return _git(repo, "rev-parse", "--verify", "--end-of-options",
-                    f"{RELEASE_REF}^{{commit}}")
-    except RuntimeError as exc:
-        raise RuntimeError(
-            "refusing: origin/main is not fetched. Fetch the reviewed main, "
-            "then activate.") from exc
 
 
 def _require_reviewed_commit(source: Path, full: str) -> None:

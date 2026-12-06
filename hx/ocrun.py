@@ -423,10 +423,6 @@ def _sanitize_title(title: str) -> str | None:
     return slug
 
 
-def visible_run_dir(cwd: Path, title: str) -> Path:
-    return _repo_root(cwd) / ".hx" / "runs" / title
-
-
 def _prompt_arg(prompt_path: Path) -> str:
     """PowerShell expression that passes a prompt file as one native argument.
 

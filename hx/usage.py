@@ -40,10 +40,6 @@ def default_codex_sessions_dir() -> Path:
     return _env_path("HX_CODEX_SESSIONS_DIR", Path.home() / ".codex" / "sessions")
 
 
-def default_claude_status_path() -> Path:
-    return _env_path("HX_CLAUDE_STATUS", Path.home() / ".herdr-team" / "state" / "claude-status.json")
-
-
 def _claude_state_dir() -> Path:
     env = os.environ.get("HX_STATE_DIR")
     if env:
@@ -166,14 +162,6 @@ def load_policy(path: Path | None = None) -> dict[str, Any]:
         path = default_policy_path()
     with open(path, "r", encoding="utf-8") as fh:
         return json.load(fh)
-
-
-def _model_ids_in_policy(policy: dict[str, Any]) -> set[str]:
-    ladders = policy.get("ladders", {})
-    ids: set[str] = set()
-    for tier in ladders.values():
-        ids.update(tier)
-    return ids
 
 
 def _window_deltas() -> dict[str, datetime.timedelta]:

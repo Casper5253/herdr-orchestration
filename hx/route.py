@@ -24,7 +24,6 @@ DEFAULT_CODEX_ECONOMY_MODEL = "gpt-6-luna"
 DEFAULT_CODEX_STRONG_MODEL = "gpt-6.1-sol"
 CODEX_STRONG_MODEL = DEFAULT_CODEX_STRONG_MODEL
 CLAUDE_STRONG_MODEL = "sonnet"
-PERSISTENT_AGENT_NAME = "hx-opencode"
 WINDOWS: tuple[str, ...] = ("5h", "7d", "30d")
 TIER_ORDER: tuple[str, ...] = ("economy", "default", "strong")
 EFFORT_TO_TIER: dict[str, str] = {

@@ -465,8 +465,6 @@ def run_env() -> dict[str, str]:
     return env
 
 
-
-
 def slots_dir() -> Path:
     return state_dir() / "devin-slots"
 
@@ -492,18 +490,6 @@ def live_sessions(agents: list[host.Member] | None) -> list[dict[str, Any]] | No
 
 def _live_sessions_path() -> Path:
     return slots_dir() / LIVE_SESSIONS_FILE
-
-
-def _recorded_live_sessions(now: datetime.datetime) -> list[dict[str, Any]] | None:
-    path = _live_sessions_path()
-    try:
-        if _slot_expired(path, now):
-            return None
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    sessions = data.get("sessions") if isinstance(data, dict) else None
-    return [s for s in sessions or [] if isinstance(s, dict)]
 
 
 def _read_live_sessions() -> list[dict[str, Any]] | None:
@@ -637,8 +623,6 @@ def active_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
     return active
 
 
-
-
 def record_error(failure: dict[str, Any], model: str, now: datetime.datetime | None = None) -> None:
     if failure.get("kind") != "quota":
         return
@@ -665,8 +649,6 @@ def last_error(now: datetime.datetime | None = None) -> dict[str, Any] | None:
         return None
     data["age_seconds"] = round((now - at).total_seconds())
     return data
-
-
 
 
 def usage(
@@ -747,8 +729,6 @@ def _usage(
         "max_concurrent": max_concurrent,
         "last_error": error,
     }
-
-
 
 
 def parse_export(path: Path) -> dict[str, Any] | None:

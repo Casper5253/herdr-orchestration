@@ -52,7 +52,6 @@ from typing import Any
 from hx import devin as devin_mod
 from hx import paths
 
-WORKER_PROFILES: tuple[str, ...] = ("devin", "opencode", "codex")
 
 OPENCODE_CONFIG = "team/opencode-trusted-dev.jsonc"
 CODEX_PROFILE = ".codex/trusted-dev.config.toml"

@@ -32,4 +32,4 @@ def test_only_the_host_module_names_the_herdr_cli(needle: str) -> None:
 def test_host_module_holds_the_herdr_cli() -> None:
     source = HOST.read_text(encoding="utf-8")
     assert '"herdr"' in source
-    assert "herdr agent" in source
+    assert "herdr agent" in source or '["herdr", "agent"' in source

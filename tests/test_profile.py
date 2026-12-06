@@ -1,4 +1,4 @@
-﻿
+
 from __future__ import annotations
 
 import json
@@ -8,6 +8,9 @@ import pytest
 
 from hx import capability
 from hx import profile as profile_mod
+
+OPENCODE_SKILL_ROOTS = tuple(
+    profile_mod.boundary_mod.opencode_skill_roots(profile_mod._MANIFEST))
 from test_opencode_overlay import evaluate
 
 
@@ -153,7 +156,7 @@ def test_opencode_implement_edit_scoped_to_worktree_and_secrets_denied() -> None
     assert perm["edit"]["**\\.env*"] == "deny"
     assert perm["edit"]["**\\.git\\**"] == "deny"
     assert perm["external_directory"]["*"] == "deny"
-    assert perm["external_directory"][profile_mod.OPENCODE_SKILL_ROOTS[0]] == "allow"
+    assert perm["external_directory"][OPENCODE_SKILL_ROOTS[0]] == "allow"
     assert perm["read"]["~\\.ssh\\**"] == "deny"
 
 
@@ -163,7 +166,7 @@ def test_opencode_research_denies_edit_and_external() -> None:
     assert perm["edit"] == "deny"
     assert perm["external_directory"]["*"] == "deny"
     assert perm["bash"]["*"] == "deny"
-    for root in profile_mod.OPENCODE_SKILL_ROOTS:
+    for root in OPENCODE_SKILL_ROOTS:
         assert perm["external_directory"][root] == "allow", root
 
 
@@ -219,7 +222,7 @@ def _drive_relative(target: str) -> str:
 @pytest.mark.parametrize("mode", MODES)
 def test_skill_reads_allowed_in_every_mode(mode: str) -> None:
     permission = _permission(mode)
-    for root in profile_mod.OPENCODE_SKILL_ROOTS:
+    for root in OPENCODE_SKILL_ROOTS:
         assert evaluate("external_directory", permission, root) == "allow", (mode, root)
     for directory in (".agents/pstack", ".claude/skills", ".codex/skills",
                       "AppData/Roaming/devin/skills"):

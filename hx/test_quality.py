@@ -337,10 +337,6 @@ def _analyze_tree(
     return tests
 
 
-def analyze_source(file: str, text: str) -> list[dict[str, Any]]:
-    return _analyze_tree(file, ast.parse(text, filename=file))
-
-
 def scan_source(
     file: str, text: str, test_case_names: set[str] | None = None
 ) -> tuple[list[dict[str, Any]], list[str]]:

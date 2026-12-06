@@ -164,10 +164,6 @@ def _float(value: Any, fallback: float) -> float:
     return fallback
 
 
-def _truthy(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
-
-
 def _ref_number(ref: Any) -> int:
     match = re.search(r"(\d+)$", str(ref or ""))
     return int(match.group(1)) if match else 0

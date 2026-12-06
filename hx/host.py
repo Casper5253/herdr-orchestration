@@ -1339,27 +1339,6 @@ class HcHost:
         )
 
 
-def prompt_command(name: str, text: str) -> str:
-    """The CLI text that sends `text` to `name`, for instructions hx prints.
-
-    On the app core a standalone `herdr` command can never appear: a slash
-    command is typed as keys (`hc send` would wrap it so the provider could
-    not run it) and ordinary text goes through `hc send`.
-    """
-    if not os.environ.get("HC_TERMINAL_ID"):
-        return f"herdr agent prompt {name} '{text}'"
-    bare = name[1:-1] if len(name) > 2 and name.startswith("'") and name.endswith("'") else name
-    address = HcHost()._member_named(bare)["address"]
-    if not address:
-        raise ValueError(f"terminal {name} has no address")
-    executable = "& '" + tool_path("hc").replace("'", "''") + "'"
-    if text.startswith("/"):
-        keys = " ".join(text)
-        return f"{executable} keys {address} {keys}; {executable} keys {address} enter"
-    quoted_text = "'" + text.replace("'", "''") + "'"
-    return f"{executable} send {address} {quoted_text}"
-
-
 def detect() -> Host | None:
     if os.environ.get("HC_TERMINAL_ID"):
         return HcHost()
