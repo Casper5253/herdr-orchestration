@@ -36,8 +36,6 @@ _OPENCODE_OVERLAY = "team/opencode-trusted-dev.jsonc"
 _HERDR = "her" + "dr"
 
 
-
-
 def manifest_path(root: Path | None = None) -> Path:
     return (root or paths.package_root()) / MANIFEST_NAME
 
@@ -89,8 +87,6 @@ def _unexpand(rule: str, home: Path | None = None) -> str:
     if rule.startswith(prefix + "\\") or rule.startswith(prefix + "/"):
         return "$HOME" + rule[len(prefix):]
     return rule
-
-
 
 
 def opencode_team_bash(manifest: dict[str, Any]) -> dict[str, str]:
@@ -186,12 +182,6 @@ def profile_lists(name: str, manifest: dict[str, Any] | None = None) -> dict[str
 def profile_names(manifest: dict[str, Any] | None = None) -> list[str]:
     manifest = manifest or load_manifest()
     return [k for k in manifest["profiles"] if k != "note"]
-
-
-
-
-def _json_line(value: Any, indent: str) -> str:
-    return indent + json.dumps(value)
 
 
 def _deny_items(exec_deny: list[str], path_deny: list[str], kind: str) -> list[str]:
@@ -409,8 +399,6 @@ def splice_policy_profiles(text: str, profiles: dict[str, Any]) -> str:
     return text[: start + 1] + _profiles_block_text(profiles) + text[marker:]
 
 
-
-
 def extract_devin_deny(config: dict[str, Any]) -> tuple[list[str], list[str]]:
     return devin_mod.denied_prefixes(config)
 
@@ -439,8 +427,6 @@ def _load_jsonc(path: Path) -> dict[str, Any] | None:
         return json.loads(devin_mod._strip_json_comments(path.read_text(encoding="utf-8")))
     except Exception:
         return None
-
-
 
 
 def _word_eq(word: str, token: str) -> bool:
@@ -687,8 +673,6 @@ def _dict_diff(a: dict, b: dict, prefix: str = "") -> list[str]:
     return out
 
 
-
-
 def equivalence_failures(manifest: dict[str, Any], root: Path, home: Path) -> list[str]:
     failures: list[str] = []
     for kind in ("worker", "pane"):
@@ -772,8 +756,6 @@ def _normalize_home(value: Any, home: Path) -> Any:
     if isinstance(value, str):
         return _unexpand(value, home)
     return value
-
-
 
 
 def check(root: Path | None = None, out=None) -> int:

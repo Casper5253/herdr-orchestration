@@ -465,9 +465,6 @@ def test_decide_reports_the_codex_session_model(controller, tmp_path, monkeypatc
 def test_compact_steps_route_through_hx_compact_only(monkeypatch):
     """Q-919 finding 2: a printed `hc keys ... enter` recipe bypasses the screen
     guard — the steps name the guarded command, never the raw keys."""
-    def no_raw_keys(name, text):
-        raise AssertionError("prompt_command emits keys that skip the guard")
-    monkeypatch.setattr(host, "prompt_command", no_raw_keys)
     steps = context._compact_steps("hx-codex", "t")
     assert any("hx compact hx-codex --task t" in step for step in steps)
 

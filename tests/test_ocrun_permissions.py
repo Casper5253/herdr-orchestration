@@ -10,6 +10,9 @@ import pytest
 from hx import ocrun
 from hx import profile as profile_mod
 
+OPENCODE_SKILL_ROOTS = tuple(
+    profile_mod.boundary_mod.opencode_skill_roots(profile_mod._MANIFEST))
+
 SESSION = "ses_fixture00000000000000000000"
 STREAM = "\n".join(
     [
@@ -58,7 +61,7 @@ def test_unprofiled_run_renders_the_baseline_config(repo: Path, monkeypatch: pyt
     config_path = Path(captured["env"]["OPENCODE_CONFIG"])
     assert config_path == repo / ".hx" / "profiles" / "opencode-baseline.jsonc"
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    for root in profile_mod.OPENCODE_SKILL_ROOTS:
+    for root in OPENCODE_SKILL_ROOTS:
         assert config["permission"]["external_directory"][root] == "allow", root
     assert config["permission"]["bash"]["herdr *"] == "deny"
     assert config["permission"]["bash"]["hc *"] == "ask"

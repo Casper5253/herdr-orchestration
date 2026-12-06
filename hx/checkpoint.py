@@ -135,15 +135,6 @@ def _filter_owned(
     return owned
 
 
-def _parse_diff_files(stat_lines: list[str]) -> list[str]:
-    files: list[str] = []
-    for line in stat_lines:
-        match = re.match(r"^(.+?)\s+\|\s+\d+", line)
-        if match:
-            files.append(match.group(1).strip())
-    return files
-
-
 def _compose_checkpoint(
     task: dict[str, Any],
     objective: str,

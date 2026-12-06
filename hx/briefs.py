@@ -84,10 +84,6 @@ def refs_for(path: Path) -> list[str]:
     return _refs_from_text(_brief_text(path))
 
 
-def has_outside_check(path: Path) -> bool:
-    return _OUTSIDE_CHECK_LINE.search(_brief_text(path)) is not None
-
-
 def outside_check_required(path: Path) -> bool:
     try:
         return path.stat().st_mtime > OUTSIDE_CHECK_CUTOVER

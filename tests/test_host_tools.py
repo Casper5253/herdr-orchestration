@@ -36,8 +36,6 @@ def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHc:
     return fake
 
 
-
-
 def test_tool_path_prefers_path(monkeypatch: pytest.MonkeyPatch) -> None:
     host.tool_path.cache_clear()
     monkeypatch.setattr(host.shutil, "which", lambda name: "C:\\bin\\hc.exe")
@@ -96,8 +94,6 @@ def test_run_uses_the_resolved_executable(
     assert fake.runs[0] == [resolved, "ls", "--json"]
 
 
-
-
 def test_read_returns_text_with_completeness(fake: FakeHc) -> None:
     fake.read_payload = {
         "how": "screen", "complete": False, "why": "working", "text": "partial"}
@@ -143,47 +139,6 @@ def test_the_standalone_read_marks_its_source(fake: FakeHc, monkeypatch) -> None
     assert pane == "pane text"
     assert pane.how == "recent-unwrapped"
     assert pane.complete is None
-
-
-
-
-def test_prompt_command_stays_herdr_off_the_app_core(monkeypatch) -> None:
-    monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
-    assert host.prompt_command("dev-lead", "/compact") == \
-        "herdr agent prompt dev-lead '/compact'"
-
-
-def test_prompt_command_types_a_slash_command_as_keys(fake: FakeHc) -> None:
-    command = host.prompt_command("dev-codex", "/compact")
-    assert "herdr" not in command
-    assert command == "& 'hc' keys t7 / c o m p a c t; & 'hc' keys t7 enter"
-
-
-def test_prompt_command_unquotes_a_shell_quoted_name(fake: FakeHc) -> None:
-    assert host.prompt_command("'dev-codex'", "/clear") == \
-        "& 'hc' keys t7 / c l e a r; & 'hc' keys t7 enter"
-
-
-def test_prompt_command_uses_hc_send_for_plain_text(fake: FakeHc) -> None:
-    assert host.prompt_command("dev-codex", "hello") == "& 'hc' send t7 'hello'"
-
-
-def test_prompt_command_refuses_an_unknown_member(fake: FakeHc) -> None:
-    with pytest.raises(ValueError):
-        host.prompt_command("dev-ghost", "/compact")
-
-
-@pytest.mark.parametrize("text,expected", [
-    ("/clear", "& 'C:/installed tools/O''Brien/hc.exe' keys t7 / c l e a r; "
-     "& 'C:/installed tools/O''Brien/hc.exe' keys t7 enter"),
-    ("it's ready", "& 'C:/installed tools/O''Brien/hc.exe' send t7 'it''s ready'"),
-])
-def test_generated_commands_use_the_resolved_powershell_quoted_path(
-    fake: FakeHc, monkeypatch, text: str, expected: str,
-) -> None:
-    monkeypatch.setattr(host.HcHost, "_member_named", lambda self, name: {"address": "t7"})
-    monkeypatch.setattr(host, "tool_path", lambda name: "C:/installed tools/O'Brien/hc.exe")
-    assert host.prompt_command("dev-codex", text) == expected
 
 
 _CODEX_IDLE = "› \n  gpt-5.2-codex high · 91% context left"
@@ -611,8 +566,6 @@ def test_the_standalone_host_prompts_a_slash_command_natively(monkeypatch) -> No
     monkeypatch.setattr(host.subprocess, "run", run)
     assert host.HerdrHost().send_slash("dev-codex", "/compact") is True
     assert calls == [["herdr", "agent", "prompt", "dev-codex", "/compact"]]
-
-
 
 
 def test_a_send_whose_target_vanished_was_never_attempted(fake: FakeHc) -> None:

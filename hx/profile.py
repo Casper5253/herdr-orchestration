@@ -39,7 +39,6 @@ _MANIFEST = boundary_mod.load_manifest()
 OPENCODE_READ_ROOTS: tuple[str, ...] = tuple(boundary_mod.opencode_read_roots(_MANIFEST))
 OPENCODE_ASK_DIRS: tuple[str, ...] = tuple(boundary_mod.opencode_ask_dirs(_MANIFEST))
 
-OPENCODE_SKILL_ROOTS: tuple[str, ...] = tuple(boundary_mod.opencode_skill_roots(_MANIFEST))
 
 OPENCODE_SECRET_GLOBS: tuple[str, ...] = tuple(boundary_mod.opencode_secret_globs(_MANIFEST))
 

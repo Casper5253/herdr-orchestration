@@ -44,6 +44,7 @@ def _scratch_repo(base: Path) -> Path:
         REPO, repo,
         ignore=shutil.ignore_patterns(
             ".git", ".hx", ".pytest_cache", "__pycache__", "*.pyc",
+            "NUL", "nul",
             "node_modules", "vendor", "runs", ".artifacts", "tests", "docs",
             "bench", "evals", "research", "herdr-app", "skills", "scripts"))
     _git(repo, "init")
@@ -90,9 +91,7 @@ def reviewed_export(tmp_path, monkeypatch):
 
     monkeypatch.delenv("HX_RELEASE_REF", raising=False)
     monkeypatch.setattr(runtime, "_git", lambda repo, *args: args[-1].split("^")[0])
-    monkeypatch.setattr(runtime, "_release_head", lambda repo: "fetched")
     monkeypatch.setattr(runtime, "_is_ancestor", lambda repo, commit, ref: True)
-    monkeypatch.setattr(runtime, "dirty_hx_changes", lambda repo: [])
     monkeypatch.setattr(runtime, "_export", export)
     monkeypatch.setattr(runtime, "_self_check", lambda install, cwd: None)
     return source, tmp_path / "runtime"
