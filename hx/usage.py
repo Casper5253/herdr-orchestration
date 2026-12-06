@@ -17,6 +17,10 @@ from hx.host import TEAM_AGENT
 
 READY = frozenset({"idle", "done"})
 _AGENTS_UNSET = object()
+_CLAUDE_STATUS_SCAN_LIMIT = 2048
+_CODEX_LOOKBACK_DAYS = 30
+_CODEX_SCAN_LIMIT = 8192
+_CODEX_TAIL_BYTES = 4 * 1024 * 1024
 
 
 def _repo_root() -> Path:
@@ -89,12 +93,24 @@ def resolve_claude_status_path(policy: dict[str, Any]) -> Path:
         candidate = state_dir / f"claude-status-{_safe_session_id(session_id)}.json"
         if candidate.exists():
             return candidate
-    per_session = [
-        p for p in state_dir.glob("claude-status-*.json") if p.name != "claude-status.json"
-    ]
-    if per_session:
-        return max(per_session, key=lambda p: p.stat().st_mtime)
-    return state_dir / "claude-status.json"
+    aggregate = state_dir / "claude-status.json"
+    newest = aggregate
+    newest_mtime = float("-inf")
+    try:
+        with os.scandir(state_dir) as entries:
+            for count, entry in enumerate(entries):
+                if count >= _CLAUDE_STATUS_SCAN_LIMIT:
+                    return aggregate
+                if entry.name.startswith("claude-status-") and entry.name.endswith(".json"):
+                    try:
+                        mtime = entry.stat().st_mtime
+                    except OSError:
+                        continue
+                    if mtime > newest_mtime:
+                        newest, newest_mtime = Path(entry.path), mtime
+    except OSError:
+        return aggregate
+    return newest
 
 
 def _utcnow() -> datetime.datetime:
@@ -216,9 +232,7 @@ def _dashboard_reading(
     return {"at": at.isoformat(), "at_ms": int(at.timestamp() * 1000), "used_percent": used}
 
 
-def _is_error_message(msg: dict[str, Any]) -> str | None:
-    finish = msg.get("finish")
-    error = msg.get("error")
+def _is_error_message(finish: str | None, error: Any) -> str | None:
     if finish == "error" or error:
         if isinstance(error, dict):
             text = error.get("message") or error.get("text") or json.dumps(error)
@@ -297,36 +311,54 @@ def _local_opencode_usage(
     if not db_path.exists():
         return unknown("opencode.db not found")
 
-    cutoff_ms = min(int(_window_start(name, now).timestamp() * 1000) for name in deltas)
+    window_starts = {name: int(_window_start(name, now).timestamp() * 1000) for name in deltas}
+    cutoff_ms = min(window_starts.values())
+    now_ms = now.timestamp() * 1000
+    error_cutoff_ms = now_ms - 24 * 3600 * 1000
     reading = _dashboard_reading(policy, now, deltas)
     spend_since_reading = {name: 0.0 for name in deltas}
     newest_overall_ms = 0
 
     try:
         with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            source = "message AS m"
+            session_index = conn.execute(
+                "SELECT 1 FROM pragma_index_list('message') WHERE name = 'message_session_time_created_id_idx'"
+            ).fetchone()
+            if session_index:
+                # The index starts with session_id. Enumerate keys from the
+                # covering index, then seek directly to each session's window.
+                source = ("(SELECT DISTINCT session_id FROM message) AS s "
+                          "CROSS JOIN message AS m ON m.session_id IS s.session_id")
             rows = conn.execute(
-                "SELECT time_created, data FROM message WHERE time_created >= ? AND time_created <= ? ORDER BY time_created",
-                (cutoff_ms, int(now.timestamp() * 1000)),
+                f"""
+                SELECT m.time_created, json_extract(m.data, '$.modelID'), m.data -> '$.cost',
+                       CASE WHEN m.time_created >= :error_cutoff THEN json_extract(m.data, '$.finish') END,
+                       CASE WHEN m.time_created >= :error_cutoff THEN m.data -> '$.error' END
+                FROM {source}
+                WHERE m.time_created BETWEEN :cutoff AND :now
+                  AND json_extract(m.data, '$.role') = 'assistant'
+                ORDER BY m.time_created, m.rowid
+                """,
+                {"error_cutoff": error_cutoff_ms, "cutoff": cutoff_ms, "now": int(now_ms)},
             )
-            for ts_ms, raw in rows:
-                msg = json.loads(raw)
-                if msg.get("role") != "assistant":
-                    continue
-                cost = float(msg.get("cost") or 0.0)
+            for ts_ms, model_id, raw_cost, finish, raw_error in rows:
+                # Preserve Python's float rounding and ordered accumulation.
+                cost = float((json.loads(raw_cost) if raw_cost is not None else None) or 0.0)
                 if not math.isfinite(cost) or cost < 0:
                     raise ValueError("invalid assistant message cost")
-                model_id = msg.get("modelID") or "unknown-model"
+                model_id = model_id or "unknown-model"
                 state = model_state.setdefault(model_id, {
                     "windows": {name: {"spend": 0.0} for name in deltas},
                     "last_error": None, "newest_ms": 0})
                 state["newest_ms"] = max(state["newest_ms"], ts_ms)
                 newest_overall_ms = max(newest_overall_ms, ts_ms)
-                error_text = _is_error_message(msg)
-                if error_text and now.timestamp() * 1000 - ts_ms <= 24 * 3600 * 1000:
+                error_text = _is_error_message(finish, json.loads(raw_error) if raw_error is not None else None)
+                if error_text:
                     state["last_error"] = {"text": error_text,
-                        "age_seconds": int((now.timestamp() * 1000 - ts_ms) / 1000)}
-                for name in deltas:
-                    if ts_ms >= int(_window_start(name, now).timestamp() * 1000):
+                        "age_seconds": int((now_ms - ts_ms) / 1000)}
+                for name, start in window_starts.items():
+                    if ts_ms >= start:
                         windows[name]["spend"] += cost
                         state["windows"][name]["spend"] += cost
                 if reading and ts_ms >= reading["at_ms"]:
@@ -357,7 +389,7 @@ def _local_opencode_usage(
         "tag": "estimated",
         "sample_age_seconds": 0,
         "sampled_at": now.isoformat(),
-        "newest_message_age_seconds": int((now.timestamp() * 1000 - newest_overall_ms) / 1000) if newest_overall_ms else None,
+        "newest_message_age_seconds": int((now_ms - newest_overall_ms) / 1000) if newest_overall_ms else None,
         "plan": plan_name,
         "db_path": str(db_path),
         "pool": {"tag": "estimated", "windows": windows},
@@ -366,17 +398,32 @@ def _local_opencode_usage(
     }
 
 
-def _newest_codex_rollout(sessions_dir: Path) -> Path | None:
+def _newest_codex_rollout(sessions_dir: Path, today: datetime.date) -> Path | None:
+    recent_dirs = [sessions_dir]
+    for days_ago in range(_CODEX_LOOKBACK_DAYS):
+        day = today - datetime.timedelta(days=days_ago)
+        recent_dirs.extend((sessions_dir / day.strftime("%Y/%m/%d"), sessions_dir / day.strftime("%Y%m%d")))
+
     newest: Path | None = None
     newest_mtime = 0.0
-    for root, _dirs, files in os.walk(sessions_dir):
-        for fname in files:
-            if fname.endswith(".jsonl"):
-                path = Path(root) / fname
-                mtime = path.stat().st_mtime
-                if mtime > newest_mtime:
-                    newest_mtime = mtime
-                    newest = path
+    remaining = _CODEX_SCAN_LIMIT
+    for directory in recent_dirs:
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if remaining == 0:
+                        return None
+                    remaining -= 1
+                    if not entry.name.endswith(".jsonl"):
+                        continue
+                    try:
+                        mtime = entry.stat().st_mtime
+                        if mtime > newest_mtime and entry.is_file():
+                            newest, newest_mtime = Path(entry.path), mtime
+                    except OSError:
+                        continue
+        except OSError:
+            continue
     return newest
 
 
@@ -408,7 +455,7 @@ def codex_usage(
             "error": "Codex sessions directory not found",
         }
 
-    rollout = _newest_codex_rollout(sessions_dir)
+    rollout = _newest_codex_rollout(sessions_dir, now.astimezone().date())
     if rollout is None:
         return {
             "tag": "unknown",
@@ -423,24 +470,27 @@ def codex_usage(
     last_token_count: dict[str, Any] | None = None
     last_sample_ts: datetime.datetime | None = None
     try:
-        with open(rollout, "r", encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if event.get("type") != "event_msg":
-                    continue
-                payload = event.get("payload", {})
-                if payload.get("type") != "token_count":
-                    continue
+        with open(rollout, "rb") as fh:
+            start = max(0, fh.seek(0, os.SEEK_END) - _CODEX_TAIL_BYTES)
+            fh.seek(max(0, start - 1))
+            tail = fh.read(_CODEX_TAIL_BYTES + bool(start))
+        if start:
+            tail = tail.partition(b"\n")[2]
+        for line in reversed(tail.splitlines()):
+            try:
+                event = json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if not isinstance(event, dict) or event.get("type") != "event_msg":
+                continue
+            payload = event.get("payload")
+            if not isinstance(payload, dict) or payload.get("type") != "token_count":
+                continue
+            if last_token_count is None:
                 last_token_count = payload
-                sample = _parse_iso_timestamp(event.get("timestamp"))
-                if sample:
-                    last_sample_ts = sample
+            last_sample_ts = _parse_iso_timestamp(event.get("timestamp"))
+            if last_sample_ts:
+                break
     except Exception as exc:
         return {
             "tag": "unknown",

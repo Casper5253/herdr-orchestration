@@ -83,9 +83,13 @@ def test_load_policy() -> None:
     assert p["thresholds"]["pool_soft_limit"] == 0.98
 
 
-def test_opencode_usage(tmp_path: Path, policy: dict, now: datetime.datetime) -> None:
+@pytest.mark.parametrize("indexed", [False, True])
+def test_opencode_usage(tmp_path: Path, policy: dict, now: datetime.datetime, indexed: bool) -> None:
     db = tmp_path / "opencode.db"
     _make_opencode_db(db, now)
+    if indexed:
+        with sqlite3.connect(db) as conn:
+            conn.execute("CREATE INDEX message_session_time_created_id_idx ON message (session_id, time_created, id)")
 
     result = opencode_usage(policy, db_path=db, now=now)
 
@@ -121,6 +125,22 @@ def test_opencode_usage_missing_db(tmp_path: Path, policy: dict, now: datetime.d
     result = opencode_usage(policy, db_path=tmp_path / "missing.db", now=now)
     assert result["tag"] == "unknown"
     assert result["available"] == "unknown"
+
+
+def test_opencode_usage_keeps_same_timestamp_errors_in_insertion_order(tmp_path, policy, now):
+    db = tmp_path / "opencode.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT)")
+        conn.execute("CREATE INDEX message_session_time_created_id_idx ON message (session_id, time_created, id)")
+        ts = int(now.timestamp() * 1000)
+        for session in ("z", "a"):
+            conn.execute("INSERT INTO message VALUES (?, ?, ?, ?)", (session, session, ts, json.dumps({
+                "role": "assistant", "modelID": "some-model", "cost": 0, "error": {"message": session},
+            })))
+
+    result = opencode_usage(policy, db_path=db, now=now)
+
+    assert result["models"]["some-model"]["last_error"] == {"text": "a", "age_seconds": 0}
 
 
 def test_shared_pool_dashboard_calibration_includes_models_outside_ladders(tmp_path, policy, now):
@@ -209,6 +229,49 @@ def test_codex_usage(tmp_path: Path, policy: dict, now: datetime.datetime) -> No
 
 def test_codex_usage_missing_dir(tmp_path: Path, policy: dict, now: datetime.datetime) -> None:
     result = codex_usage(policy, sessions_dir=tmp_path / "nope", now=now)
+    assert result["tag"] == "unknown"
+    assert result["available"] == "unknown"
+
+
+def test_codex_usage_reads_recent_rollout_tail(tmp_path, policy, now, monkeypatch):
+    monkeypatch.setattr(usage, "_CODEX_TAIL_BYTES", 1024)
+    rollout = tmp_path / "2026" / "10" / "16" / "rollout.jsonl"
+    _make_codex_rollout(rollout)
+    saved = rollout.read_bytes()
+    stale_day = tmp_path / "2025" / "10" / "16" / "rollout.jsonl"
+    _make_codex_rollout(stale_day)
+    rollout.write_bytes(b"before-tail" * 200 + b"\n" + saved + b"\n{\"unfinished\":")
+    os.utime(stale_day, (now.timestamp() + 1, now.timestamp() + 1))
+    os.utime(rollout, (now.timestamp(), now.timestamp()))
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["rollout"] == str(rollout)
+    assert result["context"]["input_tokens"] == 1000
+    assert result["sample_age_seconds"] == 30 * 60
+
+
+def test_codex_usage_reports_unknown_when_latest_sample_is_outside_tail(tmp_path, policy, now, monkeypatch):
+    monkeypatch.setattr(usage, "_CODEX_TAIL_BYTES", 1024)
+    rollout = tmp_path / "rollout.jsonl"
+    _make_codex_rollout(rollout)
+    with rollout.open("ab") as fh:
+        fh.write(b"\n" + json.dumps({"type": "other", "padding": "x" * 2048}).encode("utf-8"))
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["tag"] == "unknown"
+    assert result["available"] == "unknown"
+    assert result["rollout"] == str(rollout)
+
+
+def test_codex_usage_reports_unknown_when_list_exceeds_scan_limit(tmp_path, policy, now, monkeypatch):
+    monkeypatch.setattr(usage, "_CODEX_SCAN_LIMIT", 1)
+    _make_codex_rollout(tmp_path / "first.jsonl")
+    _make_codex_rollout(tmp_path / "second.jsonl")
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
     assert result["tag"] == "unknown"
     assert result["available"] == "unknown"
 
@@ -443,11 +506,15 @@ def test_claude_prefers_newest_per_session_without_ledger(
     assert result["context_window"]["used_percentage"] == 20.0
 
 
+@pytest.mark.parametrize("over_scan_limit", [False, True])
 def test_claude_aggregate_is_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claude_state: Path, now: datetime.datetime
+    monkeypatch: pytest.MonkeyPatch, claude_state: Path, now: datetime.datetime, over_scan_limit: bool
 ) -> None:
     mtime = now.timestamp() - 60
     _write_claude_status(claude_state / "claude-status.json", 50.0, mtime)
+    if over_scan_limit:
+        monkeypatch.setattr(usage, "_CLAUDE_STATUS_SCAN_LIMIT", 1)
+        _write_claude_status(claude_state / "claude-status-session.json", 90.0, mtime)
 
     result = claude_usage({"team_prefix": "hx-", "thresholds": {"pool_soft_limit": 0.85}}, now=now)
 
