@@ -1,6 +1,7 @@
 """hx say appends the pane's deny line to messages for a Devin teammate."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 from pathlib import Path
 
@@ -33,6 +34,7 @@ def sent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
     monkeypatch.setattr(say.context, "telemetry", lambda *args: {"session_id": "sid", "utilisation": None, "sampled_at": None})
     monkeypatch.setattr(usage, "load_policy", lambda: {
         "team_prefix": "dev-", "lead_role": "claude", "context": {"pressure_threshold": .75},
+        "devin": {"enabled": True, "promo": {"ends_at": "2999-01-01T00:00:00Z"}},
     })
 
     class Done:
@@ -109,3 +111,47 @@ def test_header_rules_still_apply_to_devin_targets(tmp_path: Path, sent: list[li
     text = sent[0][4]
     assert text.startswith("[team report from dev-codex] STATUS: done")
     assert "Denied for you" in text
+
+
+def _brief(tmp_path: Path) -> None:
+    directory = tmp_path / ".hx" / "briefs"
+    directory.mkdir(parents=True)
+    directory.joinpath("Q-1.md").write_text(
+        "Jotarium: Q-1\nOutside check: synthetic\nInvariants: synthetic\nBlast radius: scratch\n",
+        encoding="utf-8",
+    )
+
+
+def _post_promo_devin_policy() -> dict:
+    return {
+        "team_prefix": "dev-", "lead_role": "claude", "context": {"pressure_threshold": .75},
+        "devin": {"enabled": True, "promo": {"ends_at": "2026-12-10T10:00:00Z"}},
+    }
+
+
+def _at_cutoff() -> dt.datetime:
+    return dt.datetime(2026, 12, 10, 10, 0, tzinfo=dt.timezone.utc)
+
+
+def test_new_work_for_devin_is_refused_after_the_promo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list[list[str]],
+) -> None:
+    _brief(tmp_path)
+    monkeypatch.setattr(usage, "load_policy", _post_promo_devin_policy)
+    monkeypatch.setattr(devin, "_utcnow", _at_cutoff)
+    monkeypatch.setattr(usage, "usage_snapshot", lambda policy: {})
+
+    assert main(["say", "devin", "New brief: read .hx/briefs/Q-1.md"]) == 1
+
+    assert not [call for call in sent if call[:3] == ["herdr", "agent", "prompt"]]
+
+
+def test_a_control_message_still_reaches_devin_after_the_promo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list[list[str]],
+) -> None:
+    monkeypatch.setattr(usage, "load_policy", _post_promo_devin_policy)
+    monkeypatch.setattr(devin, "_utcnow", _at_cutoff)
+
+    assert main(["say", "devin", "recover the pane", "--control"]) == 0
+
+    assert [call for call in sent if call[:3] == ["herdr", "agent", "prompt"]]

@@ -385,7 +385,7 @@ def _idle_devin_pane(
             and session.get("status") in hx_usage.READY
             and session.get("model") in allowed
             and (required_model is None or session["model"] == required_model)
-            and hx_devin.preflight(policy, session["model"]) is None
+            and hx_devin.preflight(policy, session["model"], now=_now()) is None
         ):
             return pane
     return None
@@ -554,6 +554,8 @@ def _devin_idle(
     task: dict[str, Any], usage: dict[str, Any], policy: dict[str, Any]
 ) -> bool:
     """A free one-off slot or an idle team pane can take Devin work now."""
+    if not hx_devin.devin_usable(policy, _now())["usable"]:
+        return False
     block = usage.get("devin") or {}
     status = block.get("status")
     pane = _idle_devin_pane(usage, policy)
@@ -754,6 +756,9 @@ def _devin_decision(
         escalation = _devin_capability_escalation(task, policy, stages)
         if escalation is not None:
             return escalation
+    if not hx_devin.devin_usable(policy, _now())["usable"]:
+        stages.append("devin:unusable")
+        return None
     # A retry never steps down from the strongest model it already ran on.
     if prev.get("worker") == "devin" and prev.get("model") == strongest:
         effort = "max"

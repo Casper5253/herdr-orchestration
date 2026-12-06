@@ -96,6 +96,21 @@ def test_promo_missing_or_garbage_ends_at_is_inactive(tmp_path: Path, promo: dic
     assert status["reason"] == "no valid policy.devin.promo.ends_at"
 
 
+def test_devin_usable_requires_enabled_and_an_active_promo(tmp_path: Path) -> None:
+    usable = devin.devin_usable(_policy(tmp_path), now=NOW)
+    assert usable["usable"] is True
+
+    disabled = devin.devin_usable(_policy(tmp_path, enabled=False), now=NOW)
+    assert disabled["usable"] is False
+    assert disabled["reason"] == "policy.devin.enabled is false"
+
+    expired = devin.devin_usable(
+        _policy(tmp_path, promo={"ends_at": "2000-01-01T00:00:00Z"}), now=NOW
+    )
+    assert expired["usable"] is False
+    assert "promotion ended" in expired["reason"]
+
+
 # ---------- preflight ----------
 
 

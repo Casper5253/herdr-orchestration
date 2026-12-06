@@ -173,6 +173,16 @@ def promo_status(policy: dict[str, Any], now: datetime.datetime | None = None) -
     }
 
 
+def devin_usable(policy: dict[str, Any], now: datetime.datetime | None = None) -> dict[str, Any]:
+    """The one policy decision for whether Devin may receive work now."""
+    promo = promo_status(policy, now)
+    if not settings(policy).get("enabled"):
+        return {"usable": False, "reason": "policy.devin.enabled is false", "promo": promo}
+    if not promo["active"]:
+        return {"usable": False, "reason": promo["reason"], "promo": promo}
+    return {"usable": True, "reason": "promotion active", "promo": promo}
+
+
 def list_models(bin_path: Path, timeout: float = 60.0) -> tuple[dict[str, Any] | None, str | None]:
     """``devin models list --format json`` as {model_uid: variant}.
 
@@ -221,13 +231,11 @@ def preflight(
     models_lister=list_models,
 ) -> dict[str, Any] | None:
     """None when a run may start, else a failure dict. Fails closed."""
-    if not settings(policy).get("enabled"):
-        return {"kind": "policy", "reason": "policy.devin.enabled is false"}
+    usable = devin_usable(policy, now)
+    if not usable["usable"]:
+        return {"kind": "policy", "reason": usable["reason"]}
     if model not in allowed_models(policy):
         return {"kind": "policy", "reason": f"model {model} is not in policy.devin.allowed_models"}
-    promo = promo_status(policy, now)
-    if not promo["active"]:
-        return {"kind": "policy", "reason": promo["reason"]}
     bin_path = devin_bin(policy)
     if bin_path is None:
         return {"kind": "tool", "reason": "devin CLI not found (policy.devin.bin)"}
@@ -720,7 +728,8 @@ def _usage(
     policy: dict[str, Any], now: datetime.datetime, agents: list[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
     conf = settings(policy)
-    promo = promo_status(policy, now)
+    usable = devin_usable(policy, now)
+    promo = usable["promo"]
     error = last_error(now)
     slots = active_slots(now)
     live_now = live_sessions(agents)
@@ -731,12 +740,10 @@ def _usage(
         ]
     max_concurrent = int(conf.get("max_concurrent", 1))
     unmapped = sorted({model_for_effort(e, policy) for e in DEFAULT_MODELS} - set(allowed_models(policy)))
-    if not conf.get("enabled"):
-        status, reason = "disabled", "policy.devin.enabled is false"
+    if not usable["usable"]:
+        status, reason = "disabled", usable["reason"]
     elif max_concurrent < 1:
         status, reason = "disabled", "policy.devin.max_concurrent is below 1"
-    elif not promo["active"]:
-        status, reason = "disabled", promo["reason"]
     elif devin_bin(policy) is None:
         status, reason = "disabled", "devin CLI not found"
     elif not worker_config_template(policy).exists():

@@ -314,7 +314,7 @@ def _devin(
             "reason": "usage unknown; not treated as exhausted",
             "windows": [],
         }
-    if promo.get("active") and devin.promo_status(policy, now)["active"]:
+    if promo.get("active") and devin.devin_usable(policy, now)["usable"]:
         return {
             "pool": "devin",
             "label": POOL_LABELS["devin"],

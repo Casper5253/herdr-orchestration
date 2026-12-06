@@ -430,6 +430,49 @@ def test_expired_promo_starts_the_team_without_a_devin_pane(stage):
     assert {"dev-codex", "dev-opencode"} <= set(names)
 
 
+def test_timezoneless_promo_cutoff_is_refused_before_any_mutation(stage):
+    policy = json.loads(stage.policy.read_text())
+    policy["devin"]["promo"]["ends_at"] = "2099-11-30T10:00:00"
+    stage.policy.write_text(json.dumps(policy))
+
+    proc, calls = stage.run(_hc_ls(), dry=False)
+
+    assert proc.returncode != 0, proc.stdout
+    assert "policy.devin.promo.ends_at" in proc.stdout
+    assert not [c for c in calls if c[0] in {"run", "label", "do"}]
+
+
+def test_expired_promo_does_not_require_devin_model_inputs(stage):
+    policy = json.loads(stage.policy.read_text())
+    policy["devin"]["promo"]["ends_at"] = "2000-01-01T00:00:00Z"
+    del policy["devin"]["models"]
+    stage.policy.write_text(json.dumps(policy))
+
+    proc, calls = stage.run(_hc_ls(), dry=False)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    runs = [call for call in calls if call and call[0] == "run"]
+    names = [call[call.index("--name") + 1] for call in runs if "--name" in call]
+    assert "dev-devin" not in names
+    assert {"dev-codex", "dev-opencode"} <= set(names)
+
+
+def test_expired_promo_ignores_a_leftover_devin_roster_conflict(stage):
+    roster = _hc_ls(("t9", "dev-devin"))
+    roster["terminals"][1]["cwd"] = str(stage.home)
+    policy = json.loads(stage.policy.read_text())
+    policy["devin"]["promo"]["ends_at"] = "2000-01-01T00:00:00Z"
+    stage.policy.write_text(json.dumps(policy))
+
+    proc, calls = stage.run(roster, dry=False)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    runs = [call for call in calls if call and call[0] == "run"]
+    names = [call[call.index("--name") + 1] for call in runs if "--name" in call]
+    assert "dev-devin" not in names
+    assert {"dev-codex", "dev-opencode"} <= set(names)
+
+
 @pytest.mark.parametrize("conflict", ["cwd", "labels", "argv", "duplicate"])
 def test_conflicting_live_identity_is_refused(stage, conflict):
     roster = _hc_ls(("t9", "dev-codex"))

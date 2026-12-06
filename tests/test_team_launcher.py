@@ -115,6 +115,7 @@ def test_devin_launch_refuses_a_model_outside_allowed_models(tmp_path):
     policy.write_text(json.dumps({
         "persistent_opencode_model": "deepseek-v4.1-flash",
         "devin": {
+            "enabled": True,
             "models": {"medium": "swe-2-high"},
             "allowed_models": ["swe-2-1-xhigh", "swe-2-1-max"],
             "promo": {"ends_at": "2999-01-01T00:00:00Z"},
@@ -167,6 +168,7 @@ def test_devin_launch_skips_the_pane_after_the_promo(tmp_path):
     policy.write_text(json.dumps({
         "persistent_opencode_model": "deepseek-v4.1-flash",
         "devin": {
+            "enabled": True,
             "models": {"medium": "swe-2-1-xhigh"},
             "allowed_models": ["swe-2-1-xhigh", "swe-2-1-max"],
             "promo": {"ends_at": "2000-01-01T00:00:00Z"},
@@ -222,6 +224,7 @@ def test_devin_launch_refuses_an_allowlisted_model_the_live_list_tags_paid(tmp_p
     policy.write_text(json.dumps({
         "persistent_opencode_model": "deepseek-v4.1-flash",
         "devin": {
+            "enabled": True,
             "models": {"medium": "swe-2-1-xhigh"},
             "allowed_models": ["swe-2-1-xhigh", "swe-2-1-max"],
             "promo": {"ends_at": "2999-01-01T00:00:00Z"},
@@ -252,4 +255,74 @@ try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.M
     calls = [json.loads(line) for line in recording.read_text().splitlines()] if recording.exists() else []
     assert result.returncode == 1
     assert "not Free" in result.stdout
+    assert calls == []
+
+
+def _run_legacy_devin_launch(tmp_path, policy):
+    powershell = shutil.which("powershell") or shutil.which("pwsh")
+    if not powershell:
+        pytest.skip("PowerShell is required for the team launcher")
+    repo = Path(__file__).resolve().parents[1]
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    launcher = tmp_path / "Start-HerdrTeam.ps1"
+    launcher.write_bytes((repo / "team/Start-HerdrTeam.ps1").read_bytes())
+    for name in ("DevinModelGate.ps1", "Resolve-HxPolicy.ps1", "devin-pane.config.json"):
+        (tmp_path / name).write_bytes((repo / "team" / name).read_bytes())
+    (tmp_path / "opencode-trusted-dev.jsonc").write_text("{}", encoding="utf-8")
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(json.dumps(policy), encoding="utf-8")
+    recording = tmp_path / "calls.jsonl"
+    runner = tmp_path / "run.ps1"
+    runner.write_text(r'''
+param($Project, $HomePath, $PolicyPath, $Launcher, $Recording)
+$env:HERDR_ENV = '1'
+$env:USERPROFILE = $HomePath
+$env:HX_POLICY_PATH = $PolicyPath
+$global:LASTEXITCODE = 0
+function herdr {
+    ConvertTo-Json -Compress -InputObject @($args) | Add-Content -LiteralPath $Recording
+    '{"result":{"root_pane":{"pane_id":"fake-lead"},"pane":{"pane_id":"fake-worker"}}}'
+}
+function devin {
+    '{"families":[{"variants":[{"model_uid":"swe-2-1-xhigh","cost_tier":"Free"}]}]}'
+    $global:LASTEXITCODE = 0
+}
+try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.Message; exit 1 }
+''', encoding="utf-8")
+    result = subprocess.run([
+        powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(runner),
+        str(project), str(home), str(policy_path), str(launcher), str(recording),
+    ], capture_output=True, text=True, timeout=30)
+    calls = [json.loads(line) for line in recording.read_text().splitlines()] if recording.exists() else []
+    return result, calls
+
+
+def _legacy_policy(devin_policy):
+    return {
+        "persistent_opencode_model": "deepseek-v4.1-flash",
+        "devin": {
+            "enabled": True,
+            "models": {"medium": "swe-2-1-xhigh"},
+            "allowed_models": ["swe-2-1-xhigh", "swe-2-1-max"],
+            "promo": {"ends_at": "2999-01-01T00:00:00Z"},
+            **devin_policy,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "case,devin_policy,message",
+    [
+        ("disabled", {"enabled": False}, "policy.devin.enabled"),
+        ("timezone_missing", {"promo": {"ends_at": "2099-11-30T10:00:00"}}, "policy.devin.promo.ends_at"),
+    ],
+)
+def test_legacy_devin_launch_refuses_an_unusable_policy(tmp_path, case, devin_policy, message):
+    result, calls = _run_legacy_devin_launch(tmp_path, _legacy_policy(devin_policy))
+
+    assert result.returncode == 1, case + result.stdout + result.stderr
+    assert message in result.stdout
     assert calls == []

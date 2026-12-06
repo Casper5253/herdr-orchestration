@@ -31,18 +31,21 @@ if (-not $NoOpenCode) {
     $opencodeModel = "opencode-go/$model"
 }
 if ($Devin) {
-    $promoEnd = $null
-    try { $promoEnd = [DateTimeOffset]::Parse($policy.devin.promo.ends_at) } catch {}
-    if (-not $promoEnd) {
-        throw 'SWE-2.1 promotion ended or policy.devin.promo.ends_at is missing; re-verify pricing and get approval before re-enabling.'
-    } elseif ([DateTimeOffset]::UtcNow -ge $promoEnd) {
-        Write-Output 'skipping devin pane: SWE-2.1 promotion ended'
-        $Devin = $false
-        $devinModel = $null
+    . (Join-Path $dir 'DevinModelGate.ps1')
+    $usability = Get-DevinUsability -Policy $policy
+    if (-not $usability.Usable) {
+        if ($usability.Kind -eq 'expired') {
+            Write-Output 'skipping devin pane: SWE-2.1 promotion ended'
+            $Devin = $false
+            $devinModel = $null
+        } elseif ($usability.Kind -eq 'disabled') {
+            throw 'policy.devin.enabled must be true.'
+        } else {
+            throw 'policy.devin.promo.ends_at must be a valid timestamp with an explicit time zone; re-verify pricing and get approval before re-enabling.'
+        }
     } else {
         $devinModel = $policy.devin.models.medium
         if (-not $devinModel) { throw 'policy.devin.models.medium is not set.' }
-        . (Join-Path $dir 'DevinModelGate.ps1')
         Assert-DevinModelFree -Policy $policy -Model $devinModel
     }
 }

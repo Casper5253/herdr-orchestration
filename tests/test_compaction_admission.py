@@ -19,6 +19,7 @@ POLICY = {
     "team_prefix": "dev-",
     "lead_role": "lead",
     "say": {"work_ttl_seconds": 86400},
+    "devin": {"enabled": True, "promo": {"ends_at": "2099-11-30T10:00:00Z"}},
     "context": {
         "pressure_threshold": .75,
         "compact_wait_seconds": 0,

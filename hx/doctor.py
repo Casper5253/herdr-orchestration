@@ -384,7 +384,7 @@ def _check_members(policy: dict[str, Any], roots: dict[str, Path],
         return {"status": "unknown", "reason": f"team roster unavailable: {exc}", "members": {}}
     moment = now or dt.datetime.now(dt.timezone.utc)
     selected = _selected_models(policy)
-    devin_active = devin_mod.promo_status(policy, moment)["active"]
+    devin_active = devin_mod.devin_usable(policy, moment)["usable"]
     if not devin_active:
         selected.pop("devin", None)
     lead_role = str(policy.get("lead_role", "lead"))
@@ -443,7 +443,7 @@ def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = 
         missing.append("team roster: empty; no live members on this team")
     moment = now or dt.datetime.now(dt.timezone.utc)
     selected = _selected_models(policy)
-    devin_active = devin_mod.promo_status(policy, moment)["active"]
+    devin_active = devin_mod.devin_usable(policy, moment)["usable"]
     if not devin_active:
         selected.pop("devin", None)
     lead_role = str(policy.get("lead_role", "lead"))
