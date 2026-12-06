@@ -305,14 +305,18 @@ $museLaunchName = "$Team-muse"
 for ($n = 2; $takenNames.ContainsKey($museLaunchName); $n++) { $museLaunchName = "$Team-muse-$n" }
 
 if (-not $live.ContainsKey('devin')) {
-    if ($policy.devin.enabled -ne $true) { throw 'policy.devin.enabled must be true.' }
     $promoEnd = $null
     try { $promoEnd = [DateTimeOffset]::Parse($policy.devin.promo.ends_at) } catch {}
-    if (-not $promoEnd -or [DateTimeOffset]::UtcNow -ge $promoEnd) {
+    if (-not $promoEnd) {
         throw 'SWE-2.1 promotion ended or policy.devin.promo.ends_at is missing; re-verify pricing and get approval before starting a Devin pane.'
+    } elseif ([DateTimeOffset]::UtcNow -ge $promoEnd) {
+        Write-Output 'skipping devin pane: SWE-2.1 promotion ended'
+        $roles.Remove('devin') | Out-Null
+    } else {
+        if ($policy.devin.enabled -ne $true) { throw 'policy.devin.enabled must be true.' }
+        . (Join-Path $dir 'DevinModelGate.ps1')
+        Assert-DevinModelFree -Policy $policy -Model $devinModel
     }
-    . (Join-Path $dir 'DevinModelGate.ps1')
-    Assert-DevinModelFree -Policy $policy -Model $devinModel
 }
 
 Invoke-Planned @('hc', 'label', $lead, "team=$Team", "role=$leadRole") | Out-Null
