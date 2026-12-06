@@ -144,6 +144,61 @@ try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.M
     assert calls == []
 
 
+def test_devin_launch_skips_the_pane_after_the_promo(tmp_path):
+    """After the promo ends the team starts without a Devin pane, and does not fail."""
+    powershell = shutil.which("powershell") or shutil.which("pwsh")
+    if not powershell:
+        pytest.skip("PowerShell is required for the team launcher")
+    repo = Path(__file__).resolve().parents[1]
+    project = tmp_path / "project"
+    (project / ".git").mkdir(parents=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    launcher = tmp_path / "Start-HerdrTeam.ps1"
+    launcher.write_bytes((repo / "team/Start-HerdrTeam.ps1").read_bytes())
+    (tmp_path / "DevinModelGate.ps1").write_bytes(
+        (repo / "team/DevinModelGate.ps1").read_bytes())
+    (tmp_path / "Resolve-HxPolicy.ps1").write_bytes(
+        (repo / "team/Resolve-HxPolicy.ps1").read_bytes())
+    (tmp_path / "devin-pane.config.json").write_bytes(
+        (repo / "team/devin-pane.config.json").read_bytes())
+    (tmp_path / "opencode-trusted-dev.jsonc").write_text("{}", encoding="utf-8")
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps({
+        "persistent_opencode_model": "deepseek-v4.1-flash",
+        "devin": {
+            "models": {"medium": "swe-2-1-xhigh"},
+            "allowed_models": ["swe-2-1-xhigh", "swe-2-1-max"],
+            "promo": {"ends_at": "2000-01-01T00:00:00Z"},
+        },
+    }), encoding="utf-8")
+    recording = tmp_path / "calls.jsonl"
+    runner = tmp_path / "run.ps1"
+    runner.write_text(r"""
+param($Project, $HomePath, $PolicyPath, $Launcher, $Recording)
+$env:HERDR_ENV = '1'
+$env:USERPROFILE = $HomePath
+$env:HX_POLICY_PATH = $PolicyPath
+$global:LASTEXITCODE = 0
+function herdr {
+    ConvertTo-Json -Compress -InputObject @($args) | Add-Content -LiteralPath $Recording
+    '{"result":{"root_pane":{"pane_id":"fake-lead"},"pane":{"pane_id":"fake-worker"}}}'
+}
+try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.Message; exit 1 }
+""", encoding="utf-8")
+    result = subprocess.run([
+        powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(runner),
+        str(project), str(home), str(policy), str(launcher), str(recording),
+    ], capture_output=True, text=True, timeout=30)
+    calls = [json.loads(line) for line in recording.read_text().splitlines()] if recording.exists() else []
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "skipping devin pane" in result.stdout
+    starts = [call for call in calls if call[:3] == ["agent", "start", "dev-devin"]]
+    assert starts == []
+    assert any(call[:3] == ["agent", "start", "dev-codex"] for call in calls)
+    assert any(call[:3] == ["agent", "start", "dev-opencode"] for call in calls)
+
+
 def test_devin_launch_refuses_an_allowlisted_model_the_live_list_tags_paid(tmp_path):
     """Allowlisted is not enough: the live `devin models list` must tag it Free."""
     powershell = shutil.which("powershell") or shutil.which("pwsh")

@@ -399,15 +399,13 @@ def test_live_run_places_the_grid(stage):
     assert "already live t10" in proc2.stdout
 
 
-@pytest.mark.parametrize("change", ["disabled", "disallowed", "expired", "paid", "unavailable"])
+@pytest.mark.parametrize("change", ["disabled", "disallowed", "paid", "unavailable"])
 def test_devin_admission_refuses_before_any_mutation(stage, change):
     policy = json.loads(stage.policy.read_text())
     if change == "disabled":
         policy["devin"]["enabled"] = False
     elif change == "disallowed":
         policy["devin"]["models"]["medium"] = "swe-2-1-xhigh-lightning"
-    elif change == "expired":
-        policy["devin"]["promo"]["ends_at"] = "2000-01-01T00:00:00Z"
     else:
         stage.models.write_text(json.dumps({"families": [{"variants": [] if change == "unavailable" else [
             {"model_uid": "swe-2-1-xhigh", "cost_tier": "Paid"}]}]}))
@@ -415,6 +413,21 @@ def test_devin_admission_refuses_before_any_mutation(stage, change):
     proc, calls = stage.run(_hc_ls(), dry=False)
     assert proc.returncode != 0, proc.stdout
     assert not [c for c in calls if c[0] in {"run", "label", "do"}], calls
+
+
+def test_expired_promo_starts_the_team_without_a_devin_pane(stage):
+    policy = json.loads(stage.policy.read_text())
+    policy["devin"]["promo"]["ends_at"] = "2000-01-01T00:00:00Z"
+    stage.policy.write_text(json.dumps(policy))
+
+    proc, calls = stage.run(_hc_ls(), dry=False)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "skipping devin pane" in proc.stdout
+    runs = [call for call in calls if call and call[0] == "run"]
+    names = [call[call.index("--name") + 1] for call in runs if "--name" in call]
+    assert "dev-devin" not in names
+    assert {"dev-codex", "dev-opencode"} <= set(names)
 
 
 @pytest.mark.parametrize("conflict", ["cwd", "labels", "argv", "duplicate"])

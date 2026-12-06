@@ -382,11 +382,15 @@ def _check_members(policy: dict[str, Any], roots: dict[str, Path],
         roster = detected.team(prefix)
     except Exception as exc:
         return {"status": "unknown", "reason": f"team roster unavailable: {exc}", "members": {}}
+    moment = now or dt.datetime.now(dt.timezone.utc)
     selected = _selected_models(policy)
+    devin_active = devin_mod.promo_status(policy, moment)["active"]
+    if not devin_active:
+        selected.pop("devin", None)
     lead_role = str(policy.get("lead_role", "lead"))
     out: dict[str, Any] = {}
     for name, member in roster.items():
-        model = _member_model(member, roots, policy, now)
+        model = _member_model(member, roots, policy, moment)
         want = selected.get(str(member.get("kind")))
         if model["observed"] is None or want is None:
             model["status"] = "unknown"
@@ -406,7 +410,7 @@ def _check_members(policy: dict[str, Any], roots: dict[str, Path],
 
 
 def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = None,
-          detected: Any = None) -> dict[str, Any]:
+          detected: Any = None, now: dt.datetime | None = None) -> dict[str, Any]:
     """One kickoff verdict: ready, or not ready with the exact missing pieces."""
     if policy is None:
         try:
@@ -437,7 +441,11 @@ def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = 
         roster = {}
     if not roster and detected is not None:
         missing.append("team roster: empty; no live members on this team")
+    moment = now or dt.datetime.now(dt.timezone.utc)
     selected = _selected_models(policy)
+    devin_active = devin_mod.promo_status(policy, moment)["active"]
+    if not devin_active:
+        selected.pop("devin", None)
     lead_role = str(policy.get("lead_role", "lead"))
     # Required workers are the team's worker kinds, never the lead's family:
     # a Claude lead does not mean a Claude worker must exist.
@@ -448,8 +456,9 @@ def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = 
     present_roles = {str(m.get("role") or "") for m in roster.values()}
     for role in sorted(required - present_roles):
         missing.append(f"worker role missing from roster: {role}")
-    now = dt.datetime.now(dt.timezone.utc)
     for name, member in sorted(roster.items()):
+        if member.get("kind") == "devin" and not devin_active:
+            continue
         if not member.get("status") or member.get("status") == "unknown":
             missing.append(f"worker {name}: status unknown")
         sid = member.get("session_id")
@@ -463,7 +472,7 @@ def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = 
             continue
         if member.get("role") == lead_role:
             continue  # the lead's model is information, not worker evidence
-        model = _member_model(member, roots, policy, now)
+        model = _member_model(member, roots, policy, moment)
         want = selected.get(str(member.get("kind")))
         if model["observed"] is None:
             missing.append(f"worker {name}: live model unknown ({model['reason']})")
