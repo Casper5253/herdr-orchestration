@@ -1,8 +1,3 @@
-"""The v2 binding writer shared by the Claude and Codex hooks.
-
-The hc lookup and the process ancestor list are injected, so these tests never
-touch a live terminal.
-"""
 
 from __future__ import annotations
 

@@ -1,4 +1,3 @@
-"""The shared pytest test quality gate (Q-1189)."""
 
 import json
 from pathlib import Path

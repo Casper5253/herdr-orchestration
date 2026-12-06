@@ -1,11 +1,4 @@
-﻿"""Q-346 recheck round 2 probes.
-
-Each test asserts the behavior the recheck requires, so a failure documents a
-real gap in the worktree code. Run:
-
-    python -m pytest tests/test_q346_recheck2.py -q
-"""
-
+﻿
 from __future__ import annotations
 
 import copy
@@ -203,8 +196,6 @@ def test_ordinary_pending_message_is_still_held_by_compaction(
 
 
 # Finding 2 root: the unknown-live-session rule is shared by every held
-# operation. A reset whose outcome is unknown must not be released just because
-# the live session id is unknown; a busy pane is not proof the keys never landed.
 def test_recover_keeps_reset_unknown_when_live_sid_is_unknown(
     controller: context.Controller
 ) -> None:
@@ -326,8 +317,6 @@ def test_control_still_arrives_when_the_ledger_cannot_admit(
 
 
 # Finding 3 root: the guarded reserve consults the shared rule for real state,
-# not only through a patched key_stream_reason. A live delivery hold and a live
-# reset hold must both stop the keys.
 @pytest.fixture
 def guarded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> context.Controller:
     monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
@@ -369,8 +358,6 @@ def test_guarded_compact_refuses_a_real_reset_hold(guarded: context.Controller) 
 
 
 # Finding 4 root: a control send is a key stream. While one is in flight to the
-# lead, the lead's guarded quick compaction must not type /compact into the same
-# pane. Lead reports are control by role and must reserve their key stream.
 def test_lead_quick_compact_waits_for_an_in_flight_control_send(
     monkeypatch: pytest.MonkeyPatch, led: ledger.Ledger
 ) -> None:
@@ -426,7 +413,6 @@ def test_lead_quick_compact_waits_for_an_in_flight_control_send(
 
 
 # Design invariant 5: every lease mutation preserves deliveries. A task release
-# must not drop a live send reservation or another agent's compaction operation.
 def test_task_release_preserves_deliveries_and_session_operations(
     led: ledger.Ledger
 ) -> None:

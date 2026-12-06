@@ -1,4 +1,3 @@
-"""Claude lead decisions use session-bound status files and explicit confirmation."""
 
 import copy
 import datetime as dt
@@ -38,15 +37,12 @@ def lead(tmp_path, monkeypatch):
 
 
 def _set_lead_usage(lead, tokens, when):
-    """A fresh status file at `when` carrying `tokens` of current usage."""
     lead.status["timestamp"] = when.isoformat()
     lead.status["context_window"]["current_usage"] = {"input_tokens": tokens}
     lead.path.write_text(json.dumps(lead.status))
 
 
 def _confirm_compaction(lead, monkeypatch, when, tokens=20000, session="lead-sid"):
-    """Same-session compaction proof: the status file drops below the pending
-    utilisation, then `self_compacted` confirms it."""
     monkeypatch.setattr(context, "_now", lambda: when)
     _set_lead_usage(lead, tokens, when)
     return lead.self_compacted("test-claude", session)
@@ -179,7 +175,7 @@ def test_cli_session_fallback_and_herdr_precedence(lead, capsys):
 def test_cli_confirmation_records_guard_and_interval(lead, capsys, monkeypatch):
     lead.decide("test-claude")
     with pytest.raises(ValueError, match="unproven"):
-        lead.self_compacted("test-claude", "lead-sid")  # telemetry did not drop
+        lead.self_compacted("test-claude", "lead-sid")
     later = context._now() + dt.timedelta(seconds=2)
     monkeypatch.setattr(context, "_now", lambda: later)
     _set_lead_usage(lead, 20000, later)
@@ -307,7 +303,7 @@ def test_self_compacted_needs_the_pending_session_and_a_lower_sample(lead):
     with pytest.raises(ValueError, match="same provider session"):
         lead.self_compacted("test-claude", "other-session")
     with pytest.raises(ValueError, match="unproven"):
-        lead.self_compacted("test-claude", "lead-sid")  # telemetry did not drop
+        lead.self_compacted("test-claude", "lead-sid")
     assert json.loads(lead.recovery_path.read_text())["test-claude"]
     assert not lead.guard_path.exists()
 

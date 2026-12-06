@@ -1,4 +1,3 @@
-"""After the free SWE-2.1 promotion ends, hx routes away from Devin."""
 
 from __future__ import annotations
 

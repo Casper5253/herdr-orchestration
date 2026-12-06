@@ -1,4 +1,3 @@
-"""Devin pane footer telemetry and the compaction decision path."""
 
 import copy
 import json
@@ -280,7 +279,6 @@ def test_devin_compaction_verifies_after_the_acknowledgement_turn(controller, mo
 
     def send_checked(name, text, **kwargs):
         controller.calls.append((name, text, kwargs))
-        # The acknowledgement turn runs and the footer comes back lower.
         controller.footer = "Context: 40k / 262k tokens (15%)\n"
         return {"started": True, "status": "unknown", "turn": None, "ended": True, "reason": None}
 
@@ -314,7 +312,7 @@ def test_devin_compaction_continues_when_the_pane_goes_working_mid_send(controll
     def info(name):
         agent = copy.deepcopy(controller.agent)
         if agent["status"] == "working" and t[0] >= 2:
-            agent["status"] = "idle"  # the compaction turn finished between polls
+            agent["status"] = "idle"
         return agent
 
     def read(name, lines=200):
@@ -325,15 +323,14 @@ def test_devin_compaction_continues_when_the_pane_goes_working_mid_send(controll
 
     def send_checked(name, text, **kwargs):
         controller.calls.append((name, text, kwargs))
-        # The acknowledgement turn runs and the footer comes back lower.
         controller.footer = "Context: 40k / 262k tokens (15%)\n"
         return {"started": True, "status": "unknown", "turn": None, "ended": True, "reason": None}
 
     def send_slash(member, command):
         controller.calls.append((member["name"], command, {}))
         controller.footer = footer_gone
-        controller.agent["status"] = "working"  # the Enter started /compact
-        return False  # the composer check ran while the pane was working
+        controller.agent["status"] = "working"
+        return False
 
     monkeypatch.setattr(context, "agent_info", info)
     monkeypatch.setattr(context, "_send_checked", send_checked)
@@ -349,8 +346,6 @@ def test_devin_compaction_continues_when_the_pane_goes_working_mid_send(controll
 
 
 def test_devin_compaction_still_unknown_when_the_footer_never_proves_it(controller, monkeypatch):
-    """A footer that stays absent or not-lower after the acknowledgement turn is
-    still an unverified compaction, never a success."""
     footer_gone = "SWE-2 High · accept edits\n"
 
     def read(name, lines=200):
@@ -374,7 +369,6 @@ def test_devin_compaction_still_unknown_when_the_footer_never_proves_it(controll
 
 
 def test_compact_sends_slash_compact_for_codex_too(controller, monkeypatch):
-    """Every provider kind gets the same /compact keys."""
     controller.agent["kind"] = "codex"
     controller.agent["session_id"] = "sid"
     del controller.agent["address"]

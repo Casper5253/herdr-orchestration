@@ -1,4 +1,3 @@
-"""Tests for hx.route using synthetic usage snapshots (no network)."""
 
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ from hx.route import (
 )
 
 
-# ---------- fixtures and helpers ----------
 
 
 @pytest.fixture
@@ -177,11 +175,9 @@ def _feature_task(**overrides) -> dict:
     return task
 
 
-# ---------- tests per stage ----------
 
 
 def test_stage_attempt_cap(policy: dict) -> None:
-    """Stage 1: attempt > max_attempts -> strong model + stop."""
     result = route(
         _feature_task(attempt=4),
         _all_available_usage(),
@@ -197,7 +193,6 @@ def test_stage_attempt_cap(policy: dict) -> None:
 
 
 def test_stage_failure_cause_missing_context_keeps_same_model(policy: dict) -> None:
-    """Stage 2: missing-context failure reuses the prior decision."""
     usage = _all_available_usage()
     base = _feature_task(attempt=1, last_failure="none")
     r_base = route(base, usage, policy)
@@ -225,7 +220,6 @@ def test_stage_failure_cause_missing_context_keeps_same_model(policy: dict) -> N
 
 
 def test_stage_pool_selection(policy: dict) -> None:
-    """Stage 3: trivial/review/architecture/risk-high dispatch correctly."""
     usage = _all_available_usage()
 
     trivial = route(_feature_task(kind="trivial"), usage, policy)
@@ -264,7 +258,6 @@ def test_ladder_fallback_when_first_rate_limited(policy: dict) -> None:
 
 
 def test_all_opencode_exhausted_fallback(policy: dict) -> None:
-    """A full shared pool blocks every model, including models with no spend."""
     usage = _make_usage(
         opencode_7d=0.9,
         opencode_models={
@@ -306,7 +299,6 @@ def test_input_repair_cannot_reuse_opencode_after_shared_pool_exhaustion(policy)
 
 
 def test_capability_failure_escalates_one_step(policy: dict) -> None:
-    """Each capability failure escalates effort/tier one step from prev."""
     usage = _all_available_usage()
     prev = {
         "worker": "opencode",
@@ -343,50 +335,40 @@ def test_models_without_history_follow_ladder_order(policy: dict) -> None:
 
 
 def test_persistent_vs_ocrun_decision(policy: dict) -> None:
-    """Method: trivial -> direct; parallel -> ocrun;
-    iterative -> persistent only if persistent block matches; else ocrun."""
     usage_idle = _all_available_usage()
 
     persistent = {"model": "minimax-m3", "effort": "medium", "status": "idle"}
 
-    # Large task implies iterative + persistent matches -> persistent.
     large_match = _feature_task(size="large", persistent=persistent)
     result = route(large_match, usage_idle, policy)
     assert result["method"] == "persistent"
     assert result["model"] == "minimax-m3"
 
-    # Parallel overrides -> ocrun.
     parallel = _feature_task(
         size="large", parallel=True, persistent=persistent, iterative=True
     )
     assert route(parallel, usage_idle, policy)["method"] == "ocrun"
 
-    # Bounded (small, not iterative) -> ocrun.
     bounded = _feature_task(size="small", persistent=persistent)
     assert route(bounded, usage_idle, policy)["method"] == "ocrun"
 
-    # Iterative but persistent model mismatch -> ocrun.
     iterative_mismatch = _feature_task(
         iterative=True, persistent={"model": "other", "effort": "medium", "status": "idle"}
     )
     assert route(iterative_mismatch, usage_idle, policy)["method"] == "ocrun"
 
-    # Iterative but agent busy -> ocrun.
     busy = {"model": "minimax-m3", "effort": "medium", "status": "working"}
     large_busy = _feature_task(size="large", persistent=busy)
     assert route(large_busy, usage_idle, policy)["method"] == "ocrun"
 
-    # Iterative with unknown effort matching policy default -> persistent.
     persistent_unknown = {"model": "minimax-m3", "effort": "unknown", "status": "idle"}
     large_unknown = _feature_task(size="large", persistent=persistent_unknown)
     assert route(large_unknown, usage_idle, policy)["method"] == "persistent"
 
 
-# ---------- regression tests for correction round 1 ----------
 
 
 def test_input_repair_reuses_prior_despite_quota_change(policy: dict) -> None:
-    """Regression 1: missing-context reuses prev even if quota rose, unless exhausted."""
     usage = _make_usage(
         opencode_7d=.84,
         opencode_models={
@@ -411,7 +393,6 @@ def test_input_repair_reuses_prior_despite_quota_change(policy: dict) -> None:
 
 
 def test_input_repair_reselects_when_model_exhausted(policy: dict) -> None:
-    """Regression 1: missing-context reselects only when prev model is exhausted."""
     usage = _make_usage(
         opencode_models={
             "minimax-m3": _model_state(last_error={"text": "rate limit", "age_seconds": 1}),
@@ -435,11 +416,9 @@ def test_input_repair_reselects_when_model_exhausted(policy: dict) -> None:
 
 
 def test_iterative_field_overrides_size_heuristic(policy: dict) -> None:
-    """Regression 1: explicit iterative flag controls persistence."""
     usage = _all_available_usage()
     persistent = {"model": "minimax-m3", "effort": "medium", "status": "idle"}
 
-    # small + iterative=True -> persistent.
     assert (
         route(
             _feature_task(size="small", iterative=True, persistent=persistent),
@@ -449,7 +428,6 @@ def test_iterative_field_overrides_size_heuristic(policy: dict) -> None:
         == "persistent"
     )
 
-    # large + iterative=False -> ocrun.
     assert (
         route(
             _feature_task(size="large", iterative=False, persistent=persistent),
@@ -459,7 +437,6 @@ def test_iterative_field_overrides_size_heuristic(policy: dict) -> None:
         == "ocrun"
     )
 
-    # attempt>=2 no longer implies iterative.
     assert (
         route(
             _feature_task(size="small", attempt=3, persistent=persistent),
@@ -471,9 +448,7 @@ def test_iterative_field_overrides_size_heuristic(policy: dict) -> None:
 
 
 def test_escalation_starts_from_prev_effort(policy: dict) -> None:
-    """Regression 2: capability failure escalates from prev.effort, not kind baseline."""
     usage = _all_available_usage()
-    # prev was already high on a review task; one more capability failure -> max.
     prev = {
         "worker": "codex",
         "model": _codex_strong_model(policy),
@@ -489,7 +464,6 @@ def test_escalation_starts_from_prev_effort(policy: dict) -> None:
 
 
 def test_capability_failures_counter_increments(policy: dict) -> None:
-    """Regression 2: capability_failures = prev.capability_failures + 1."""
     usage = _all_available_usage()
     prev = {
         "worker": "opencode",
@@ -499,7 +473,6 @@ def test_capability_failures_counter_increments(policy: dict) -> None:
         "method": "ocrun",
         "capability_failures": 1,
     }
-    # One prior capability failure + one now = 2 escalations: medium -> max.
     retry = _feature_task(attempt=3, last_failure="capability", prev=prev)
     result = route(retry, usage, policy)
     assert result["effort"] == "max"
@@ -507,7 +480,6 @@ def test_capability_failures_counter_increments(policy: dict) -> None:
 
 
 def test_persistent_ineligible_when_model_differs(policy: dict) -> None:
-    """Regression 3: persistent block rejected when model does not match chosen."""
     usage = _all_available_usage()
     persistent = {"model": "deepseek-v4-pro", "effort": "high", "status": "idle"}
     result = route(
@@ -520,7 +492,6 @@ def test_persistent_ineligible_when_model_differs(policy: dict) -> None:
 
 
 def test_persistent_ineligible_when_effort_differs(policy: dict) -> None:
-    """Regression 3: persistent block rejected when effort differs from chosen."""
     usage = _all_available_usage()
     persistent = {"model": "minimax-m3", "effort": "low", "status": "idle"}
     result = route(
@@ -533,7 +504,6 @@ def test_persistent_ineligible_when_effort_differs(policy: dict) -> None:
 
 
 def test_opencode_unknown_when_stale(policy: dict) -> None:
-    """Regression 4: opencode pool unknown when sample_age > stale_seconds."""
     usage = _make_usage(
         opencode_models={m: _model_state() for m in _all_ladder_models()},
         opencode_age=3601,
@@ -545,7 +515,6 @@ def test_opencode_unknown_when_stale(policy: dict) -> None:
 
 
 def test_opencode_unknown_when_window_missing(policy: dict) -> None:
-    """Missing shared pool windows are unknown, never treated as zero."""
     usage = _make_usage(
         opencode_models={
             "deepseek-v4.1-flash": _model_state(),
@@ -559,19 +528,16 @@ def test_opencode_unknown_when_window_missing(policy: dict) -> None:
 
 
 def test_codex_secondary_null_is_unknown(policy: dict) -> None:
-    """Regression 4: codex secondary=null is treated as unknown."""
     usage = _make_usage(
         opencode_7d=0.9,
         opencode_models={m: _model_state(spend_5h=0.9) for m in _all_ladder_models()},
     )
     usage["codex"]["rate_limits"]["secondary"] = None
     result = route(_feature_task(), usage, policy)
-    # codex unknown, claude available -> claude fallback.
     assert result["worker"] == "claude"
 
 
 def test_claude_rate_limits_null_does_not_crash(policy: dict) -> None:
-    """A Claude status file written before the first API response has rate_limits: null."""
     usage = _make_usage(
         opencode_7d=0.9,
         opencode_models={m: _model_state(spend_5h=0.9) for m in _all_ladder_models()},
@@ -582,7 +548,6 @@ def test_claude_rate_limits_null_does_not_crash(policy: dict) -> None:
 
 
 def test_claude_spend_limit_considered(policy: dict) -> None:
-    """Regression 4: claude rate_limits.spend_limit is included in headroom."""
     usage = _make_usage(
         opencode_7d=0.9,
         opencode_models={m: _model_state(spend_5h=0.9) for m in _all_ladder_models()},
@@ -590,25 +555,21 @@ def test_claude_spend_limit_considered(policy: dict) -> None:
         claude_spend_pct=90.0,
     )
     result = route(_feature_task(), usage, policy)
-    # spend_limit pushes claude into exhausted; codex wins.
     assert result["worker"] == "codex"
 
 
 def test_context_window_not_quota_headroom(policy: dict) -> None:
-    """Regression 4: context_window is never used as quota headroom."""
     usage = _make_usage(
         opencode_7d=0.9,
         opencode_models={m: _model_state(spend_5h=0.9) for m in _all_ladder_models()},
         claude_pct=90.0,
     )
-    # Remove rate_limits so only context_window remains; claude becomes unknown.
     usage["claude"]["rate_limits"] = {}
     result = route(_feature_task(), usage, policy)
     assert result["worker"] == "codex"
 
 
 def test_defer_when_all_fallbacks_exhausted(policy: dict) -> None:
-    """Regression 5: defer with resets_at when OpenCode + fallback pools exhausted."""
     usage = _make_usage(
         opencode_7d=0.9,
         opencode_models={
@@ -640,7 +601,6 @@ def test_missing_model_history_does_not_escalate_to_costlier_tier(policy: dict) 
 
 
 def test_last_error_non_quota_does_not_suppress(policy: dict) -> None:
-    """Regression 7: non-quota last_error does not suppress a model."""
     usage = _make_usage(
         opencode_models={
             "deepseek-v4.1-flash": _model_state(
@@ -657,7 +617,6 @@ def test_last_error_non_quota_does_not_suppress(policy: dict) -> None:
 
 
 def test_last_error_quota_suppresses_model(policy: dict) -> None:
-    """Regression 7: quota/rate-limit last_error suppresses a model."""
     usage = _make_usage(
         opencode_models={
             "deepseek-v4.1-flash": _model_state(
@@ -674,7 +633,6 @@ def test_last_error_quota_suppresses_model(policy: dict) -> None:
 
 
 def test_effort_by_kind_from_policy(policy: dict) -> None:
-    """Regression 8: effort is read from policy effort_by_kind."""
     usage = _all_available_usage()
 
     investigate = route(_feature_task(kind="investigate"), usage, policy)
@@ -691,7 +649,6 @@ def test_effort_by_kind_from_policy(policy: dict) -> None:
 
 
 def test_codex_models_read_from_policy(policy: dict) -> None:
-    """Regression 8: review and fallback use the models declared in policy.json."""
     usage = _make_usage(
         opencode_7d=0.9,
         opencode_models={m: _model_state(spend_5h=0.9) for m in _all_ladder_models()},
@@ -703,7 +660,6 @@ def test_codex_models_read_from_policy(policy: dict) -> None:
     assert fallback["model"] == policy["codex"]["economy_model"]
 
 
-# ---------- integration: decide() and main() ----------
 
 
 def test_decide_writes_jsonl(
@@ -711,12 +667,11 @@ def test_decide_writes_jsonl(
     tmp_path: Path,
     policy: dict,
 ) -> None:
-    """decide() appends one JSON line per call to .hx/routing.jsonl."""
     monkeypatch.setattr(route_pkg, "_repo_root", lambda: tmp_path)
 
     captured: dict = {}
 
-    def fake_snapshot(policy=None, now=None):  # noqa: ARG001
+    def fake_snapshot(policy=None, now=None):
         snapshot = _all_available_usage()
         captured["snapshot"] = snapshot
         return snapshot
@@ -769,17 +724,14 @@ def test_main_prints_json(
 
 
 def test_module_main_block_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Smoke test: the module can be executed as a script (uses sys.argv)."""
     assert hasattr(route_pkg, "route")
     assert hasattr(route_pkg, "decide")
     assert hasattr(route_pkg, "main")
 
 
-# ---------- regression tests for reviewer findings ----------
 
 
 def test_input_repair_keeps_persistent_when_eligible(policy: dict) -> None:
-    """Finding 8: missing-context reuses prev model/effort but re-runs eligibility -> persistent."""
     usage = _all_available_usage()
     prev = {
         "worker": "opencode",
@@ -803,7 +755,6 @@ def test_input_repair_keeps_persistent_when_eligible(policy: dict) -> None:
 
 
 def test_input_repair_falls_back_to_ocrun_when_persistent_busy(policy: dict) -> None:
-    """Finding 8: eligible persistent agent is busy -> reuse model but dispatch as ocrun."""
     usage = _all_available_usage()
     prev = {
         "worker": "opencode",
@@ -826,7 +777,6 @@ def test_input_repair_falls_back_to_ocrun_when_persistent_busy(policy: dict) -> 
 
 
 def test_input_repair_falls_back_to_ocrun_on_persistent_model_mismatch(policy: dict) -> None:
-    """Finding 8: persistent block matches a different model -> reuse prev model, ocrun dispatch."""
     usage = _all_available_usage()
     prev = {
         "worker": "opencode",
@@ -849,7 +799,6 @@ def test_input_repair_falls_back_to_ocrun_on_persistent_model_mismatch(policy: d
 
 
 def test_input_repair_reselects_when_prev_codex_exhausted(policy: dict) -> None:
-    """Finding 8: tool failure with exhausted codex pool falls through to ladder selection."""
     usage = _make_usage(
         opencode_models={m: _model_state() for m in _all_ladder_models()},
         codex_pct=90.0,
@@ -877,7 +826,6 @@ def test_decide_returns_decision_id(
     tmp_path: Path,
     policy: dict,
 ) -> None:
-    """Finding 9: decide() returns its generated decision_id in the result."""
     monkeypatch.setattr(route_pkg, "_repo_root", lambda: tmp_path)
     monkeypatch.setattr(route_pkg.hx_usage, "usage_snapshot", lambda policy=None, now=None: _all_available_usage())
     monkeypatch.setattr(route_pkg.hx_usage, "load_policy", lambda: policy)
@@ -897,7 +845,6 @@ def test_decide_returns_decision_id(
     assert record["result"]["decision_id"] == result["decision_id"]
 
 
-# ---------- regression tests for reviewer findings round 2 ----------
 
 
 def test_decide_returns_task_id(
@@ -905,7 +852,6 @@ def test_decide_returns_task_id(
     tmp_path: Path,
     policy: dict,
 ) -> None:
-    """Finding 9: decide() carries task_id in its return value."""
     monkeypatch.setattr(route_pkg, "_repo_root", lambda: tmp_path)
     monkeypatch.setattr(route_pkg.hx_usage, "usage_snapshot", lambda policy=None, now=None: _all_available_usage())
     monkeypatch.setattr(route_pkg.hx_usage, "load_policy", lambda: policy)
@@ -922,7 +868,6 @@ def test_cli_task_id_flag(
     policy: dict,
     capsys: pytest.CaptureFixture,
 ) -> None:
-    """Finding 9: --task-id CLI flag is passed into the task and surfaced in output."""
     monkeypatch.setattr(route_pkg, "_repo_root", lambda: tmp_path)
     monkeypatch.setattr(route_pkg.hx_usage, "usage_snapshot", lambda policy=None, now=None: _all_available_usage())
     monkeypatch.setattr(route_pkg.hx_usage, "load_policy", lambda: policy)
@@ -950,7 +895,6 @@ def test_decision_and_outcome_share_ids(
     tmp_path: Path,
     policy: dict,
 ) -> None:
-    """Finding 9: an ocrun outcome line and route decision line share decision_id and task_id."""
     from hx import ocrun
 
     monkeypatch.setattr(route_pkg, "_repo_root", lambda: tmp_path)
@@ -968,7 +912,7 @@ def test_decision_and_outcome_share_ids(
         json.dumps({"type": "step_finish", "timestamp": 0, "sessionID": session, "part": {"reason": "stop", "sessionID": session, "type": "step_finish", "tokens": {"total": 10, "input": 1, "output": 9, "reasoning": 0, "cache": {"write": 0, "read": 0}}, "cost": 0.001}}),
     ])
 
-    def fake_execute(cmd, cwd, timeout, env=None):  # noqa: ARG001
+    def fake_execute(cmd, cwd, timeout, env=None):
         return 0, stream, "", False, True
 
     monkeypatch.setattr(ocrun, "execute", fake_execute)
@@ -1009,7 +953,6 @@ def test_iterative_work_still_uses_cheapest_capable_ladder_model() -> None:
     assert (d["model"], d["method"]) == ("qwen3.7-plus", "ocrun"), d
 
 
-# ---------- opencode variants ----------
 
 
 MEASURED_VARIANTS = {

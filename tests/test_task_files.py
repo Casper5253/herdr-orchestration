@@ -1,4 +1,3 @@
-"""Tests for hx task files: extend and shrink a task's file ownership."""
 
 from __future__ import annotations
 

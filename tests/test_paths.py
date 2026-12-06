@@ -1,4 +1,3 @@
-"""Tests for hx.paths root resolution."""
 
 from __future__ import annotations
 

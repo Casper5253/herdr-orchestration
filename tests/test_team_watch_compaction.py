@@ -1,4 +1,3 @@
-"""hx team watch auto-compacts only eligible idle workers."""
 from __future__ import annotations
 
 import json

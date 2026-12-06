@@ -1,4 +1,3 @@
-"""Q-854: hx.spawn hides a child's console window only when the parent has none."""
 
 from __future__ import annotations
 

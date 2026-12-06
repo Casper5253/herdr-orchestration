@@ -126,7 +126,6 @@ def _git(repo: Path | str, *args: str) -> str:
 
 
 def _caller_member() -> host.Member | None:
-    """The verified team member running this process, or None outside a team."""
     detected = host.detect()
     return detected.own() if detected is not None else None
 
@@ -177,11 +176,6 @@ def _is_ancestor(repo: Path | str, commit: str, ref: str) -> bool:
 
 
 def source_repo(explicit: str | Path | None = None) -> Path:
-    """The git checkout a commit is exported from.
-
-    Explicit argument, then HX_SOURCE_REPO, then this package's own checkout
-    (the bootstrap case), then the origin recorded in the build metadata.
-    """
     if explicit:
         return Path(explicit).resolve()
     env = os.environ.get("HX_SOURCE_REPO")
@@ -199,8 +193,6 @@ def source_repo(explicit: str | Path | None = None) -> Path:
 
 
 def dirty_hx_changes(repo: Path) -> list[str]:
-    """Tracked, uncommitted changes to the hx runtime (untracked files are not
-    exported by the commit, so they cannot go live through activation)."""
     out = _git(repo, "status", "--porcelain", "--untracked-files=no", "--", *HX_PATHS)
     return [line for line in out.splitlines() if line.strip()]
 
@@ -218,11 +210,6 @@ def _read_state_format(install: Path) -> int:
 
 
 def _self_check(install: Path, cwd: Path) -> None:
-    """Import the exported build in an isolated interpreter before switching.
-
-    ``-I`` ignores an inherited PYTHONPATH and the cwd, so only the export can
-    satisfy the imports. cwd is a neutral dir, never the source checkout.
-    """
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
     env["HX_RUNTIME_DIR"] = str(install)
     code = (
@@ -256,7 +243,6 @@ def _export(repo: Path, commit: str, staging: Path, root: Path) -> None:
 def _export_files(
     directory: Path, caches: list[Path] | None = None,
 ) -> dict[str, tuple[str, str]]:
-    """Inventory the export without following symlinks or directory junctions."""
     files = {}
     for path in directory.iterdir():
         info = path.lstat()
@@ -286,7 +272,6 @@ def _verify_export(install: Path, reviewed: Path) -> None:
         raise RuntimeError(f"refusing: export {install} differs from the reviewed commit")
     caches: list[Path] = []
     actual = _export_files(install, caches)
-    # Activation generates this metadata after exporting the commit.
     metadata = actual.pop(BUILD_FILE, None)
     if (metadata is None or metadata[0] != "file"
             or actual != _export_files(reviewed)):
@@ -427,7 +412,6 @@ def rollback(root: str | Path | None = None) -> dict[str, Any]:
 
 
 def status(package_root: str | Path | None = None) -> dict[str, Any]:
-    """Loaded commit and install path for the doctor. Never raises."""
     pkg = Path(package_root) if package_root is not None else paths.package_root()
     try:
         build = read_build(pkg)

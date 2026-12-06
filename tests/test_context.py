@@ -1,4 +1,3 @@
-"""Protected compaction with fake Herdr and provider telemetry."""
 
 import copy
 import datetime as dt
@@ -15,7 +14,6 @@ from hx import __main__ as cli
 from hx import checkpoint, context, host, ledger
 
 # The controller fixture fakes context.telemetry; tests that measure the real
-# rollout scan restore the module-level original saved here.
 _REAL_TELEMETRY = context.telemetry
 
 
@@ -27,7 +25,6 @@ def controller(tmp_path, monkeypatch):
     cp = tmp_path / "checkpoint.md"
     cp.write_text("## Decisions\nKeep the design.\n\n## Exact errors\nNone.\n\n## Next action\nRun acceptance.\n\n## References\nDocs.\n", encoding="utf-8")
     # Patch the checkpoint git work before closing the task: set_status('done')
-    # writes a completion checkpoint, and the real git scan is pure setup cost.
     monkeypatch.setattr(checkpoint, "validate_checkpoint", lambda *a, **kw: {"ok": True, "checkpoint": str(cp)})
     monkeypatch.setattr(checkpoint, "_run_git", lambda *a: (0, "", ""))
     led.set_status("t", "done")
@@ -54,7 +51,6 @@ def controller(tmp_path, monkeypatch):
 
     monkeypatch.setattr(context, "_send_checked", send_checked)
     monkeypatch.setattr(context, "_send_slash", send_slash)
-    # The pane read returns plain text, not JSON.
     monkeypatch.setattr(context, "_herdr_read", lambda name, lines=60: (
         json.loads(led.leases_path.read_text())["sessions"]["sid"]["token"] + " Run acceptance."))
     return c
@@ -457,7 +453,6 @@ def _thread_settings(model, ts):
 ])
 def test_decide_reports_the_codex_session_model(controller, tmp_path, monkeypatch,
                                               events, selected, expected, observed):
-    """`hx context decide` reports the bound rollout's applied model, never config."""
     monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(tmp_path))
     _codex_rollout(tmp_path, "sid", events)
     controller.policy["codex"] = {"strong_model": selected}
@@ -716,7 +711,7 @@ def test_compaction_waits_for_the_post_send_settle(controller, monkeypatch):
 
     def send_slash(member, command):
         controller.calls.append((member["name"], command))
-        controller.agent["status"] = "working"  # the compaction turn starts
+        controller.agent["status"] = "working"
         return True
     monkeypatch.setattr(context, "_send_slash", send_slash)
 

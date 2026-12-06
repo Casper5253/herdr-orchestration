@@ -1,4 +1,3 @@
-"""Target-filtered pending delivery shares the guarded say path."""
 from __future__ import annotations
 
 from hx import host, say

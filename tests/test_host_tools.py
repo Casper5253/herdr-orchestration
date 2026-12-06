@@ -36,7 +36,6 @@ def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHc:
     return fake
 
 
-# ---------- F03: executable resolution ----------
 
 
 def test_tool_path_prefers_path(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -97,7 +96,6 @@ def test_run_uses_the_resolved_executable(
     assert fake.runs[0] == [resolved, "ls", "--json"]
 
 
-# ---------- F11: read completeness ----------
 
 
 def test_read_returns_text_with_completeness(fake: FakeHc) -> None:
@@ -147,7 +145,6 @@ def test_the_standalone_read_marks_its_source(fake: FakeHc, monkeypatch) -> None
     assert pane.complete is None
 
 
-# ---------- F18: slash transport ----------
 
 
 def test_prompt_command_stays_herdr_off_the_app_core(monkeypatch) -> None:
@@ -198,7 +195,6 @@ _DEVIN_STAGED = "❭ /compact\n" + _DEVIN_RULE + "\nSWE-2 High · accept edits"
 
 
 def _reads_staged_until_enter(fake, monkeypatch, staged: str, idle: str) -> None:
-    """Reads that show the typed command staged until the first Enter lands."""
     enters = [0]
     original = fake.run
 
@@ -282,7 +278,6 @@ def test_send_slash_presses_enter_once_more_when_the_command_stays_staged(
 def test_send_slash_is_unverified_when_the_command_stays_staged(
     fake: FakeHc, monkeypatch
 ) -> None:
-    """Still staged after the retry: unverified, and Enter was pressed exactly once more."""
     fake.read_payload = {"how": "screen", "complete": True, "text": _DEVIN_STAGED}
     monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
     assert host.HcHost().send_slash("dev-devin", "/compact") is False
@@ -389,8 +384,6 @@ def test_send_slash_retries_enter_for_the_opencode_input_box(
 def test_send_slash_is_unverified_for_a_provider_without_a_composer_position(
     fake: FakeHc, monkeypatch
 ) -> None:
-    """A kind with no defined composer position never earns Enter: unverified,
-    not submitted."""
     fake.read_payload = {"how": "screen", "complete": True, "text": "> /compact"}
     monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
     assert host.HcHost().send_slash("dev-claude", "/compact") is False
@@ -454,7 +447,6 @@ def test_send_slash_refuses_a_pending_offer_before_enter(
 def test_send_slash_refuses_when_the_command_never_staged(
     fake: FakeHc, monkeypatch
 ) -> None:
-    """Placeholder copy where the command should be: the keys went to a modal."""
     fake.read_payload = {"how": "screen", "complete": True, "text": _CODEX_PLACEHOLDER}
     monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
     with pytest.raises(host.SendNotAttempted, match="pending prompt"):
@@ -487,7 +479,6 @@ def test_send_slash_refuses_enter_when_the_screen_read_fails_with_text(
 def test_send_slash_refuses_enter_on_an_incomplete_screen_read(
     fake: FakeHc, monkeypatch
 ) -> None:
-    """A partial screen can show the composer while an offer sits off-screen."""
     fake.read_payload = {"how": "screen", "complete": False,
                          "why": "still rendering", "text": _CODEX_STAGED}
     monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
@@ -571,7 +562,6 @@ def test_send_slash_keeps_main_key_ordering_off_codex(
 def test_send_slash_ignores_the_command_in_output_above_the_composer(
     fake: FakeHc, monkeypatch
 ) -> None:
-    """A submitted command's echo in output never earns another Enter."""
     fake.read_payload = {"how": "screen", "complete": True,
                          "text": "Finished /compact successfully.\n" + _DEVIN_IDLE}
     monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
@@ -583,7 +573,6 @@ def test_send_slash_ignores_the_command_in_output_above_the_composer(
 def test_send_slash_ignores_a_scrollback_echo_above_an_empty_prompt(
     fake: FakeHc, monkeypatch
 ) -> None:
-    """A submitted `❭ /compact` in scrollback above the live composer is not staged."""
     fake.read_payload = {"how": "screen", "complete": True,
                          "text": "❭ /compact\nFinished /compact successfully.\n" + _DEVIN_IDLE}
     monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
@@ -595,7 +584,6 @@ def test_send_slash_ignores_a_scrollback_echo_above_an_empty_prompt(
 def test_staged_command_matches_the_exact_command_only(
     fake: FakeHc, monkeypatch
 ) -> None:
-    """`❭ /compactx` is not the `/compact` send_slash typed."""
     fake.read_payload = {"how": "screen", "complete": True,
                          "text": "❭ /compactx\n" + _DEVIN_RULE + "\nSWE-2 High · accept edits"}
     monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
@@ -625,7 +613,6 @@ def test_the_standalone_host_prompts_a_slash_command_natively(monkeypatch) -> No
     assert calls == [["herdr", "agent", "prompt", "dev-codex", "/compact"]]
 
 
-# ---------- review finding 1: a never-attempted send ----------
 
 
 def test_a_send_whose_target_vanished_was_never_attempted(fake: FakeHc) -> None:

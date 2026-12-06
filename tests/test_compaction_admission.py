@@ -1,5 +1,4 @@
-﻿"""Compaction admission: ordinary work waits while a compaction is active or unknown."""
-
+﻿
 from __future__ import annotations
 
 import copy

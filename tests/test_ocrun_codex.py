@@ -1,4 +1,3 @@
-"""Tests for the codex worker of hx.ocrun (faked launch, fake CODEX_HOME)."""
 
 from __future__ import annotations
 
@@ -94,7 +93,6 @@ def codex_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pa
 
 def test_codex_visible_ok_and_tokens(codex_env: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     home, root = codex_env
-    # A stale rollout in another cwd must be ignored.
     _write_rollout(
         home,
         Path(r"C:\elsewhere"),

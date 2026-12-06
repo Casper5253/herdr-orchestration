@@ -1,4 +1,3 @@
-"""Tests for hx.checkpoint."""
 
 from __future__ import annotations
 
@@ -97,7 +96,6 @@ def test_validate_git_mismatch(repo: Path, ledger: ledger_mod.Ledger) -> None:
     result = checkpoint.validate_checkpoint("t1", ledger=ledger)
     assert result["ok"] is True
 
-    # Modify the owned file after the checkpoint was written.
     (repo / "owned.py").write_text("v2\n", encoding="utf-8")
     result = checkpoint.validate_checkpoint("t1", ledger=ledger)
     assert result["ok"] is False
@@ -199,12 +197,10 @@ def test_checkpoint_only_owned_files(repo: Path, ledger: ledger_mod.Ledger) -> N
     (repo / "other.py").write_text("changed\n", encoding="utf-8")
     path = checkpoint.write_checkpoint("t1", ledger=ledger, next_action="Next")
     text = path.read_text(encoding="utf-8")
-    # owned.py is owned by t1; other.py is not.
     assert "owned.py" in text
     assert "other.py" not in text
 
 
-# ---------- correction round 1: authored preservation and close refusal -------
 
 
 def test_task_done_keeps_authored_checkpoint(
@@ -283,8 +279,6 @@ def test_task_done_refuses_when_validation_fails(
     assert after["status"] == before["status"]
     assert after["rev"] == before["rev"]
 
-    # Empty Decisions means the close is invalid; the writer's trace file
-    # exists but the ledger refuses to close.
     result = checkpoint.validate_checkpoint("t1", ledger=ledger)
     assert result["ok"] is False
 
@@ -300,7 +294,6 @@ def test_task_done_refuses_when_validation_fails(
     assert ledger.get_task("t1")["status"] == "done"
 
 
-# ---------- helpers -----------------------------------------------------------
 
 
 def json_recover(stdout: str, task_id: str) -> dict:
@@ -310,7 +303,6 @@ def json_recover(stdout: str, task_id: str) -> dict:
     return obj
 
 
-# ---------- correction round 2: checkpoint write overrides saved text ---------
 
 
 def test_checkpoint_write_explicit_flags_override_saved_text(

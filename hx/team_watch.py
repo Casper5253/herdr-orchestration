@@ -24,7 +24,6 @@ from typing import Any
 
 from hx import context, devin, host, say, usage
 
-# A member settling into one of these counts as finished work when it was busy.
 SETTLED = frozenset({"idle", "done", "blocked", "error"})
 BUSY = frozenset({"working", "unknown"})
 COMPACT_ACTIONS = frozenset({"compact", "compact-needed"})
@@ -35,7 +34,6 @@ SCREEN_READ_LINES = 40
 
 
 def blocked_command(screen: str) -> str | None:
-    """The command on the last blocked-command line in the screen tail."""
     lines = [line.strip() for line in (screen or "").splitlines() if line.strip()]
     for line in reversed(lines[-BLOCKED_SCREEN_LINES:]):
         if line.startswith(BLOCKED_COMMAND_MARK):
@@ -46,11 +44,6 @@ def blocked_command(screen: str) -> str | None:
 
 def _blocked_notice(detected: host.Host, name: str, member: host.Member,
                     lead: str) -> str | None:
-    """One-line lead notice when a Devin turn ended on a denied command.
-
-    The notice exists only when the worker has not reported since its last
-    delivered brief and its current screen tail still shows the blocked line.
-    """
     if str(member.get("kind") or "") != devin.PROVIDER:
         return None
     if say.has_report_since_brief(name, lead):
@@ -71,7 +64,6 @@ def _member_turn(member: host.Member) -> int | None:
 
 
 def _decision(controller: context.Controller, name: str) -> dict[str, Any]:
-    """One guarded decide for the newly idle worker; refusals are data, not crashes."""
     try:
         result = controller.decide(name)
     except Exception as exc:
@@ -85,7 +77,6 @@ def _decision(controller: context.Controller, name: str) -> dict[str, Any]:
 
 def _compact(controller: context.Controller, name: str,
              decision: dict[str, Any]) -> dict[str, Any]:
-    """Run the matching guarded compaction and return its outcome as data."""
     try:
         if decision.get("action") == "compact":
             return controller.compact(name)
@@ -123,19 +114,10 @@ def watch(
     sleep=time.sleep,
     clock=time.monotonic,
 ) -> int:
-    """Watch the team until a worker finishes work, then return.
-
-    Every event prints as one JSON line with address, name, role, from, to and
-    turn; a ready transition carries the guarded decision outcome. A recoverable
-    decision prints a second line with the compaction outcome and, after a
-    verified success, the pending-delivery counts. Returns 0 whether an event
-    fired or the timeout elapsed, 1 on misuse.
-    """
     if emit is None:
         emit = lambda line: print(line, flush=True)
     detected = detected if detected is not None else context._detect()
     controller = controller or context.Controller()
-    # The caller is never a worker event - exclude own even under --team.
     try:
         own = detected.own()
     except Exception:
@@ -164,20 +146,19 @@ def watch(
             if status not in SETTLED | BUSY:
                 status = "unknown"
             if status == "unknown":
-                continue  # telemetry gap: keep the last known baseline
+                continue
             previous = seen.get(name)
             seen[name] = {"status": status, "turn": _member_turn(member)}
             if previous is None:
-                continue  # first sight only baselines; startup idle is not an event
+                continue
             # A turn advance is observed completed work only when the member
-            # settled: idle@4 -> working@5 is a task starting, not a finish.
             advanced = (
                 isinstance(previous["turn"], int) and isinstance(seen[name]["turn"], int)
                 and not isinstance(seen[name]["turn"], bool)
                 and seen[name]["turn"] > previous["turn"]
             )
             if status == previous["status"] and not advanced:
-                continue  # a heartbeat is never finished work
+                continue
             if status in SETTLED and (advanced or previous["status"] == "working"):
                 event = {
                     "address": str(member.get("address") or ""),
@@ -202,7 +183,6 @@ def watch(
         for name in list(seen):
             if name in members or name == own_name:
                 continue
-            # A vanished member exited: surface it once, then forget the baseline.
             events.append({
                 "address": "",
                 "name": name,

@@ -1,4 +1,3 @@
-"""Boundary decisions are durable, including refused and unknown recovery."""
 
 import datetime as dt
 import io
@@ -137,7 +136,6 @@ def test_lead_guard_is_per_work_item(boundary_controller, monkeypatch):
     assert '--work-item' in another['steps'][-1]
 
 
-# --- worker boundary manifest (team/boundary.json) ---------------------------
 
 _MANIFEST_FILES = [
     boundary_mod.MANIFEST_NAME,
@@ -151,7 +149,6 @@ _MANIFEST_FILES = [
 
 
 def _copy_boundary_tree(root: Path, tmp_path: Path) -> Path:
-    """A scratch copy of every config the manifest generates, plus the manifest."""
     clone = tmp_path / "tree"
     for rel in _MANIFEST_FILES:
         target = clone / rel
@@ -161,7 +158,6 @@ def _copy_boundary_tree(root: Path, tmp_path: Path) -> Path:
 
 
 def test_manifest_check_report(capsys):
-    """hx boundary check on this tree: prints the divergence report, passes on no drift."""
     out = io.StringIO()
     rc = boundary_mod.check(out=out)
     print("\n" + out.getvalue())
@@ -169,7 +165,6 @@ def test_manifest_check_report(capsys):
 
 
 def test_manifest_check_names_a_planted_deny(tmp_path):
-    """One extra Exec rule in a copied config fails the check and names the file."""
     clone = _copy_boundary_tree(paths.package_root(), tmp_path)
     worker = clone / "team/devin-worker.config.json"
     config = json.loads(devin_mod._strip_json_comments(worker.read_text(encoding="utf-8")))
@@ -186,7 +181,6 @@ def test_manifest_check_names_a_planted_deny(tmp_path):
 
 
 def test_manifest_check_names_a_planted_path_rule(tmp_path):
-    """An extra Write() deny in a copied config is reported the same way."""
     clone = _copy_boundary_tree(paths.package_root(), tmp_path)
     pane = clone / "team/devin-pane.config.json"
     config = json.loads(devin_mod._strip_json_comments(pane.read_text(encoding="utf-8")))

@@ -1,8 +1,3 @@
-"""hx.usage: snapshot of provider availability and quota.
-
-All data is tagged measured | estimated | unknown, and every sample carries an
-age in seconds. Only the Python standard library is used.
-"""
 
 from __future__ import annotations
 
@@ -64,7 +59,6 @@ def _safe_session_id(session_id: Any) -> str:
 
 
 def _lead_session_id(prefix: str) -> str | None:
-    """Lead session id from the ledger's session leases (read-only peek)."""
     try:
         from hx import ledger as ledger_mod
 
@@ -88,12 +82,6 @@ def _lead_session_id(prefix: str) -> str | None:
 
 
 def resolve_claude_status_path(policy: dict[str, Any]) -> Path:
-    """Pick the freshest trusted claude status file.
-
-    Order: HX_CLAUDE_STATUS override, the per-session file of the lead's
-    session id recorded in the ledger, the newest per-session file, then the
-    aggregate ``claude-status.json`` as last resort.
-    """
     env = os.environ.get("HX_CLAUDE_STATUS")
     if env:
         return Path(env)
@@ -209,10 +197,6 @@ def _window_start(name: str, now: datetime.datetime) -> datetime.datetime:
 
 
 # A dashboard percentage is a point-in-time snapshot of a rolling window. It
-# cannot be carried forward as a flat baseline: the spend that produced it
-# starts rolling out immediately, so an old snapshot overstates the current
-# window. Local spend is the rolling measurement; keep the snapshot only long
-# enough to correct a recent local-cost drift.
 MAX_DASHBOARD_AGE = datetime.timedelta(hours=24)
 
 
@@ -276,7 +260,6 @@ def opencode_usage(
     db_path: Path | None = None,
     now: datetime.datetime | None = None,
 ) -> dict[str, Any]:
-    """Prefer provider quota; retain local spend estimates on API failure."""
     now = now or _utcnow()
     local = _local_opencode_usage(policy, db_path, now)
     auth_path = _env_path("HX_OPENCODE_AUTH", (db_path or default_opencode_db_path()).with_name("auth.json"))
@@ -298,10 +281,6 @@ def _local_opencode_usage(
     db_path: Path | None = None,
     now: datetime.datetime | None = None,
 ) -> dict[str, Any]:
-    """Estimate shared OpenCode spend over 5h/7d/30d windows, across all models.
-
-    Reads only the ``message`` table from ``opencode.db`` opened read-only.
-    """
     if db_path is None:
         db_path = default_opencode_db_path()
     if now is None:
@@ -365,7 +344,7 @@ def _local_opencode_usage(
                 if reading and ts_ms >= reading["at_ms"]:
                     for name in spend_since_reading:
                         spend_since_reading[name] += cost
-    except Exception as exc:  # pragma: no cover - defensive
+    except Exception as exc:
         return unknown(f"database read failed: {exc}")
 
     for win in windows.values():
@@ -474,7 +453,7 @@ def codex_usage(
                 sample = _parse_iso_timestamp(event.get("timestamp"))
                 if sample:
                     last_sample_ts = sample
-    except Exception as exc:  # pragma: no cover
+    except Exception as exc:
         return {
             "tag": "unknown",
             "sample_age_seconds": None,
@@ -609,7 +588,6 @@ def claude_usage(
 
 
 def live_members() -> list[host.Member]:
-    """Every live agent on the detected host: the one list call path."""
     members = host.all_members()
     if members is None:
         raise RuntimeError("hx is not running on a team host")
@@ -617,7 +595,6 @@ def live_members() -> list[host.Member]:
 
 
 # A team agent is <team>-<role>, for example dev-claude or my-team-luna. Roles and models are not listed
-# anywhere: membership is the team prefix, and the provider comes from the host's detected agent kind.
 
 
 def lead_name(policy: dict[str, Any], prefix: str) -> str:
@@ -630,7 +607,6 @@ def lead_name(policy: dict[str, Any], prefix: str) -> str:
 
 
 def team_agents(prefix: str) -> dict[str, host.Member]:
-    """Live host agents on this team, by name."""
     detected = host.detect()
     if detected is None:
         return {}
@@ -638,11 +614,6 @@ def team_agents(prefix: str) -> dict[str, host.Member]:
 
 
 def team_prefix(policy: dict[str, Any]) -> str:
-    """The prefix of the team hx runs in (any <team>- name), per the herdr-team skill.
-
-    HX_HERDR_PREFIX wins; otherwise the host agent whose pane is this pane names
-    the team; policy.team_prefix is the fallback outside a team host.
-    """
     env = os.environ.get("HX_HERDR_PREFIX")
     if env:
         return env
@@ -738,7 +709,6 @@ def agents_usage(
 
 
 def _unknown_reason(agent: host.Member) -> str:
-    """Why a live member cannot be identified, without any prompt text."""
     if agent.get("kind") == "unknown":
         return "provider kind unresolved: no status.app and argv gives no provider"
     return f"member status unknown: {agent.get('session_reason') or 'no status reported'}"
@@ -760,10 +730,8 @@ def usage_snapshot(
 
     devin_block = devin.usage(policy, now=now, agents=agents)
     if agents is not None:
-        # Keep a diagnostic snapshot; admission reads the host again.
         devin.mark_live_sessions(devin.live_sessions(agents) or [], now)
         # F21: when admission refuses because one member cannot be identified,
-        # name that member — address, role, and why it is unknown.
         if devin_block.get("live_sessions") is None:
             devin_block["unresolved_members"] = [
                 {"name": a["name"], "address": a["address"],

@@ -32,8 +32,6 @@ from hx import devin as devin_mod
 
 REQUIRED_SKILLS = ("herdr-team", "hx-router", "poteto-mode")
 
-# Prose rules: (id, glob-under-roots, regex, policy description, message).
-# A match is stale prose contradicting the named policy fact.
 PROSE_RULES: tuple[dict[str, Any], ...] = (
     {
         "id": "hx-router-per-model-allowance",
@@ -168,7 +166,6 @@ def _selected_models(policy: dict[str, Any]) -> dict[str, str | None]:
 
 
 def _observed_model(worker: str, roots: dict[str, Path], policy: dict[str, Any]) -> tuple[str | None, str | None]:
-    """Read the live session or host configuration; unknown is never overlay evidence."""
     if worker == "codex":
         return _toml_value(roots["codex_profile"], "model"), str(roots["codex_profile"])
     if worker == "opencode":
@@ -192,17 +189,14 @@ def _age_seconds(timestamp: str | None, now: dt.datetime) -> int | None:
 
 
 def _model_unknown(reason: str, source: str | None = None) -> dict[str, Any]:
-    """A model that could not be observed: unknown, never drift, never verified."""
     return {"status": "unknown", "observed": None, "source": source,
             "age_seconds": None, "reason": reason}
 
 
 def _member_model(member: dict[str, Any], roots: dict[str, Path],
                   policy: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
-    """The model behind a member's bound provider session, with provenance."""
     sid = member.get("session_id")
     if not sid and member.get("kind") == "devin":
-        # As in context._session: the pane is Devin's only stable identity.
         pane = str(member.get("address") or member.get("name") or "")
         sid = f"devin-pane:{pane}" if pane else None
     if not sid:
@@ -221,12 +215,10 @@ def _member_model(member: dict[str, Any], roots: dict[str, Path],
 
 
 def _devin_model_id(label: Any) -> str | None:
-    """A Devin model label ("SWE-2.1 XHigh") normalized to the policy id ("swe-2-1-xhigh")."""
     return devin_mod.model_id(label)
 
 
 def _devin_transcript_path(member: dict[str, Any], roots: dict[str, Path]) -> Path:
-    """The pane's --export transcript: <state>/<member>/transcript.json."""
     name = str(member.get("name") or "")
     pane = roots.get("devin_pane")
     if pane is not None and Path(pane).parent.name == name:
@@ -267,8 +259,6 @@ def _transcript_model(doc: Any, member: dict[str, Any], transcript: Path) -> str
 
 def _devin_member_model(member: dict[str, Any], roots: dict[str, Path],
                         now: dt.datetime) -> dict[str, Any]:
-    """Devin's live model: the export transcript's agent.model_name, else the
-    footer's model label — each normalized to the policy ids, source named."""
     name = str(member.get("name") or "")
     transcript = _devin_transcript_path(member, roots)
     doc = stamp = None
@@ -298,7 +288,6 @@ def _devin_member_model(member: dict[str, Any], roots: dict[str, Path],
 
 
 def _claude_family(model: Any) -> str | None:
-    """Normalize a Claude model id to its family: claude-sonnet-4-6 -> sonnet."""
     if isinstance(model, dict):
         model = model.get("id") or model.get("name")
     if not isinstance(model, str) or not model:
@@ -370,7 +359,6 @@ def _opencode_member_model(roots: dict[str, Path], sid: str, now: dt.datetime) -
 
 def _check_members(policy: dict[str, Any], roots: dict[str, Path],
                    now: dt.datetime, detected: Any = None) -> dict[str, Any]:
-    """Live model evidence for every team member, from bound sessions only."""
     detected = detected if detected is not None else host.detect()
     if detected is None:
         return {"status": "unknown", "reason": "no team host detected", "members": {}}
@@ -411,7 +399,6 @@ def _check_members(policy: dict[str, Any], roots: dict[str, Path],
 
 def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = None,
           detected: Any = None, now: dt.datetime | None = None) -> dict[str, Any]:
-    """One kickoff verdict: ready, or not ready with the exact missing pieces."""
     if policy is None:
         try:
             policy = usage.load_policy()
@@ -448,7 +435,6 @@ def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = 
         selected.pop("devin", None)
     lead_role = str(policy.get("lead_role", "lead"))
     # Required workers are the team's worker kinds, never the lead's family:
-    # a Claude lead does not mean a Claude worker must exist.
     lead_kind = next((m.get("kind") for m in roster.values()
                       if m.get("role") == lead_role), None)
     required = {lead_role} | {kind for kind, model in selected.items()
@@ -471,7 +457,7 @@ def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = 
                 f"({member.get('session_reason') or 'provider reports none'})")
             continue
         if member.get("role") == lead_role:
-            continue  # the lead's model is information, not worker evidence
+            continue
         model = _member_model(member, roots, policy, moment)
         want = selected.get(str(member.get("kind")))
         if model["observed"] is None:
@@ -496,7 +482,6 @@ def _skills_check(target: Path | None) -> dict[str, Any]:
 
 
 def _deny_check(worker: str, roots: dict[str, Path], policy: dict[str, Any]) -> dict[str, Any]:
-    """Whether the C4 profile's verdicts agree with the live pane config's own."""
     if worker != "devin":
         return {"status": "ok", "probes": "same source as profile"}
     live = _load_jsonc(roots["devin_pane"])
@@ -534,14 +519,13 @@ def _check_workers(policy: dict[str, Any], roots: dict[str, Path]) -> dict[str, 
         "claude": roots["claude_skills"],
         "codex": roots["codex_skills"],
         "devin": roots["devin_skills"],
-        "opencode": roots["claude_skills"],  # opencode reads the shared Claude set
+        "opencode": roots["claude_skills"],
     }
     out: dict[str, Any] = {}
     for worker in ("claude", "codex", "opencode", "devin"):
         observed, source = _observed_model(worker, roots, policy)
         want = selected.get(worker)
         # These sources are installed configuration, never a live bound model:
-        # "config" is equality of configs, not proof of the running model.
         if observed is None:
             status = "unknown"
         elif want is None:
@@ -673,7 +657,6 @@ def _skill_eval_check(policy: dict[str, Any], roots: dict[str, Path]) -> dict[st
 
 
 def _creator_names_check(roots: dict[str, Path]) -> dict[str, Any]:
-    """Whether the optional local creator_names file exists and is well formed."""
     home = roots.get("home") or Path.home()
     path = home / ".hx" / "creator_names.json"
     shape = 'JSON list of strings, for example ["Creator"]'
@@ -787,7 +770,6 @@ def _policy_references_check(policy: dict[str, Any], roots: dict[str, Path]) -> 
 
 
 def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = None) -> dict[str, Any]:
-    """The full read-only drift report; never raises on unreadable inputs."""
     if policy is None:
         from hx.usage import load_policy
 
@@ -805,7 +787,6 @@ def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None =
     skill_shadow = _skill_shadow_check(roots)
     policy_references = _policy_references_check(policy, roots)
     # Runtime drift is informational: a newer main than the pinned build is
-    # expected between releases and never a failed check.
     drift = any(
         part.get("status") == "drift"
         for worker in workers.values()

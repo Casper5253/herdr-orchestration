@@ -1,18 +1,3 @@
-"""Score a repo against the machine-checkable concept cards.
-
-Stdlib only. Run isolated so nothing leaks into the scan:
-
-    python -I tools/concept_audit.py --out .hx/audit/2026-12-05/concepts-self <repo>...
-
-The domain is a registry of Check records over a RepoView. A file-scoped check
-iterates the view; a repo-scoped check aggregates across files. Adding a check
-means adding one Check entry to REGISTRY.
-
-Each check returns either a list[Finding] or (total_count, top_findings) when it
-caps the report. The harness sets count from the return value, sorts the
-findings deterministically and keeps the first five as examples, so the scan is
-independent of file order.
-"""
 
 from __future__ import annotations
 
@@ -148,9 +133,6 @@ MAX_FILE_BYTES = 2_000_000
 MAX_LINE_CHARS = 500
 
 
-# --------------------------------------------------------------------------
-# Data model
-# --------------------------------------------------------------------------
 
 
 @dataclass
@@ -192,9 +174,6 @@ class Check:
     signal: str = "score"
 
 
-# --------------------------------------------------------------------------
-# Small utilities
-# --------------------------------------------------------------------------
 
 
 class LineIndex:
@@ -428,11 +407,10 @@ def _ast_of(info: FileInfo) -> ast.AST | None:
                 info.ast_tree = ast.parse(info.text)
             except SyntaxError:
                 info.ast_tree = None
-    return info.ast_tree  # type: ignore[return-value]
+    return info.ast_tree
 
 
 def _css_segments(info: FileInfo) -> list[tuple[int, str]]:
-    """Return (line_offset, css_text) segments for a file."""
     if info.kind in {"css", "scss"}:
         return [(1, info.text)]
     if info.kind not in {"html", "htm", "vue", "svelte"}:
@@ -445,9 +423,6 @@ def _css_segments(info: FileInfo) -> list[tuple[int, str]]:
     return segments
 
 
-# --------------------------------------------------------------------------
-# Colour maths
-# --------------------------------------------------------------------------
 
 _HEX_RE = re.compile(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b")
 _RGB_RE = re.compile(r"rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*(?:,\s*([0-9.]+)\s*)?\)")
@@ -535,13 +510,9 @@ def _normalise_colour(value: str) -> tuple[str, tuple[int, int, int, float]] | N
     return None
 
 
-# --------------------------------------------------------------------------
-# JS comment / brace helpers
-# --------------------------------------------------------------------------
 
 
 def _scan_js(text: str) -> tuple[str, list[tuple[int, int, str]]]:
-    """Mask strings/comments and collect comment spans in one pass."""
     chars = list(text)
     spans: list[tuple[int, int, str]] = []
     i, n = 0, len(text)
@@ -590,7 +561,7 @@ def _scan_js(text: str) -> tuple[str, list[tuple[int, int, str]]]:
 
 def _js_spans_of(info: FileInfo) -> list[tuple[int, int, str]]:
     _masked_text(info)
-    return info.js_spans or []  # type: ignore[return-value]
+    return info.js_spans or []
 
 
 def _mask_python(text: str) -> str:
@@ -648,9 +619,6 @@ _PY_DIRECTIVE_RE = re.compile(
 )
 
 
-# --------------------------------------------------------------------------
-# Checks
-# --------------------------------------------------------------------------
 
 
 _GRID_PROP_RE = re.compile(
@@ -1073,7 +1041,6 @@ def _python_comment_counts(info: FileInfo) -> tuple[int, int, int, int]:
 
 
 def _python_comments(text: str) -> list[tuple[int, str]]:
-    """Comment-only lines as (line number, comment text)."""
     found: list[tuple[int, str]] = []
     for line_no, line in enumerate(text.splitlines(), start=1):
         stripped = line.lstrip()
@@ -1572,9 +1539,6 @@ def _names(raw: str) -> list[str]:
     return out
 
 
-# --------------------------------------------------------------------------
-# Registry and scan
-# --------------------------------------------------------------------------
 
 
 REGISTRY: list[Check] = [
@@ -1620,7 +1584,7 @@ def scan_paths(
     for check in selected:
         try:
             total, findings = _normalise_findings(check.run(view))
-        except Exception as exc:  # a broken check must not abort the whole audit
+        except Exception as exc:
             results[check.id] = {"count": 0, "examples": [], "error": f"{type(exc).__name__}: {exc}"}
             continue
         examples = [
@@ -1648,9 +1612,6 @@ def scan_repo(root: Path, checks: Sequence[Check] | None = None) -> dict:
     return scan_paths(root.name or root.as_posix(), root, paths, checks, skipped_dirs=skipped)
 
 
-# --------------------------------------------------------------------------
-# Report rendering
-# --------------------------------------------------------------------------
 
 PAGE_CSS = """
 :root { color-scheme: light; }

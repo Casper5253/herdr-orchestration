@@ -1,4 +1,3 @@
-"""hx say reaches only the sender's own team."""
 from __future__ import annotations
 
 import datetime
@@ -382,7 +381,6 @@ def test_say_report_brief_coverage(monkeypatch, sent, tmp_path, brief_goal, ment
     assert sent[-1] == ["herdr", "agent", "prompt", "dev-claude", report + advisory]
 
 
-# ---------- Q-558: stale uncertain records stay out of --pending output ----------
 
 
 def _record(tmp_path, name: str, sender: str, sender_key: str, target: str,
@@ -463,7 +461,6 @@ def test_pending_list_leaves_held_messages_untouched(monkeypatch, sent, tmp_path
     assert "Pending stale -> dev-claude" in output
 
 
-# ---------- Q-558: no report since the last brief ----------
 
 
 def test_a_worker_brief_with_no_report_has_no_report_since_it(

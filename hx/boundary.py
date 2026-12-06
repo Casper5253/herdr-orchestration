@@ -1,19 +1,3 @@
-"""hx.boundary: one manifest for every worker boundary, plus the drift check.
-
-``team/boundary.json`` is the only file a worker deny rule is edited in.
-``hx boundary gen`` renders each worker config from it:
-
-- ``team/devin-worker.config.json`` and ``team/devin-pane.config.json``
-- ``team/opencode-trusted-dev.jsonc``
-- the ``profiles`` block inside ``policy.json``
-- ``team/herdr-team.rules`` (Codex)
-- the ``permissions`` block inside ``team/claude-settings.json``
-
-``hx boundary check`` is read-only: it extracts denied commands and denied
-paths from every worker config and every generated run config it can find,
-prints where they differ, and exits 1 when a config differs from what the
-manifest generates.
-"""
 
 from __future__ import annotations
 
@@ -49,11 +33,9 @@ _POLICY_FILE = "policy.json"
 _OPENCODE_OVERLAY = "team/opencode-trusted-dev.jsonc"
 
 # The host boundary test forbids the literal CLI words outside hx/host.py;
-# these are permission globs, so the name is assembled.
 _HERDR = "her" + "dr"
 
 
-# --- manifest -----------------------------------------------------------------
 
 
 def manifest_path(root: Path | None = None) -> Path:
@@ -77,16 +59,10 @@ def _localappdata() -> Path:
 
 
 def _backslash(value: str) -> str:
-    """OpenCode normalises every permission target to backslashes."""
     return value.replace("/", "\\")
 
 
 def _expand(entry: str, home: Path | None = None) -> str:
-    """A manifest path entry as an absolute backslash path.
-
-    ``APPDATA/...`` and ``LOCALAPPDATA/...`` resolve to the user's AppData
-    dirs; anything else is under the home directory.
-    """
     home = home or _home()
     if entry.startswith("APPDATA/"):
         return _backslash(str(_appdata() / entry[len("APPDATA/"):]))
@@ -115,7 +91,6 @@ def _unexpand(rule: str, home: Path | None = None) -> str:
     return rule
 
 
-# --- component lists ------------------------------------------------------------
 
 
 def opencode_team_bash(manifest: dict[str, Any]) -> dict[str, str]:
@@ -181,7 +156,6 @@ def _with_hx_rules(exec_deny: list[str], mode: str, manifest: dict[str, Any]) ->
 
 
 def devin_deny_lists(kind: str, manifest: dict[str, Any] | None = None) -> tuple[list[str], list[str]]:
-    """(Exec command prefixes, other deny rules) for 'worker' or 'pane'."""
     manifest = manifest or load_manifest()
     mode = manifest["devin"][kind]["hx"]
     exec_deny = _with_hx_rules(manifest["shared"]["exec_deny"], mode, manifest)
@@ -189,7 +163,6 @@ def devin_deny_lists(kind: str, manifest: dict[str, Any] | None = None) -> tuple
 
 
 def profile_lists(name: str, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
-    """The policy.json profile entry the manifest generates for ``name``."""
     manifest = manifest or load_manifest()
     spec = manifest["profiles"].get(name)
     if spec is None or not isinstance(spec, dict):
@@ -215,7 +188,6 @@ def profile_names(manifest: dict[str, Any] | None = None) -> list[str]:
     return [k for k in manifest["profiles"] if k != "note"]
 
 
-# --- renderers ------------------------------------------------------------------
 
 
 def _json_line(value: Any, indent: str) -> str:
@@ -223,7 +195,6 @@ def _json_line(value: Any, indent: str) -> str:
 
 
 def _deny_items(exec_deny: list[str], path_deny: list[str], kind: str) -> list[str]:
-    """The deny array body for a Devin config, comments and order intact."""
     items = [
         "      // String rules are guardrails against accidents, not a sandbox: an agent that writes a script",
         "      // and runs it can step around them. The lead's diff review is the real gate (docs/audit/devin.md).",
@@ -241,7 +212,6 @@ def _deny_items(exec_deny: list[str], path_deny: list[str], kind: str) -> list[s
 
 
 def render_devin_config(kind: str, manifest: dict[str, Any] | None = None) -> str:
-    """The full JSONC text for the devin worker or pane config template."""
     manifest = manifest or load_manifest()
     exec_deny, path_deny = devin_deny_lists(kind, manifest)
     if kind == "worker":
@@ -292,7 +262,6 @@ def render_devin_config(kind: str, manifest: dict[str, Any] | None = None) -> st
 
 
 def render_opencode_overlay(manifest: dict[str, Any] | None = None, home: Path | None = None, model: str | None = None) -> str:
-    """The full JSONC text for team/opencode-trusted-dev.jsonc."""
     manifest = manifest or load_manifest()
     home = home or _home()
     oc = manifest["opencode"]
@@ -398,7 +367,6 @@ def render_opencode_overlay(manifest: dict[str, Any] | None = None, home: Path |
 
 
 def render_codex_rules(manifest: dict[str, Any] | None = None) -> str:
-    """The full text for team/herdr-team.rules."""
     manifest = manifest or load_manifest()
     lines = ["# " + GENERATED_NOTE]
     for entry in manifest["codex"]["rules"]:
@@ -419,7 +387,6 @@ def render_policy_profiles(manifest: dict[str, Any] | None = None) -> dict[str, 
 
 
 def _profiles_block_text(profiles: dict[str, Any]) -> str:
-    """The `"profiles": { ... }` block in policy.json's own style."""
     lines = ['  "profiles": {']
     names = list(profiles)
     for i, name in enumerate(names):
@@ -437,13 +404,11 @@ def _profiles_block_text(profiles: dict[str, Any]) -> str:
 
 
 def splice_policy_profiles(text: str, profiles: dict[str, Any]) -> str:
-    """Replace the profiles block inside policy.json text, keeping the rest."""
     start = text.index('\n  "profiles": {')
     marker = text.index('\n  "profiles_note"', start)
     return text[: start + 1] + _profiles_block_text(profiles) + text[marker:]
 
 
-# --- extractors -----------------------------------------------------------------
 
 
 def extract_devin_deny(config: dict[str, Any]) -> tuple[list[str], list[str]]:
@@ -451,7 +416,6 @@ def extract_devin_deny(config: dict[str, Any]) -> tuple[list[str], list[str]]:
 
 
 def extract_codex_rules(text: str) -> list[tuple[str, str]]:
-    """(pattern_json, decision) pairs in file order."""
     out = []
     for match in re.finditer(r'prefix_rule\(pattern=(\[.*?\]),\s*decision="(\w+)"\)', text, re.S):
         try:
@@ -463,7 +427,6 @@ def extract_codex_rules(text: str) -> list[tuple[str, str]]:
 
 
 def _expand_pattern(pattern: Any) -> list[list[str]]:
-    """A codex prefix_rule pattern to the commands it covers (alternations expanded)."""
     commands = [[]]
     for token in pattern:
         options = token if isinstance(token, list) else [token]
@@ -478,7 +441,6 @@ def _load_jsonc(path: Path) -> dict[str, Any] | None:
         return None
 
 
-# --- divergence report ------------------------------------------------------------
 
 
 def _word_eq(word: str, token: str) -> bool:
@@ -558,7 +520,6 @@ def _opencode_decision(bash: dict[str, str], command: str) -> str:
 
 
 def _surfaces(manifest: dict[str, Any], root: Path, home: Path) -> dict[str, dict[str, Any]]:
-    """Every boundary surface and its extracted denied commands and paths."""
     surfaces: dict[str, dict[str, Any]] = {}
 
     for kind, name in (("worker", "devin-worker"), ("pane", "devin-pane")):
@@ -606,7 +567,6 @@ def _surfaces(manifest: dict[str, Any], root: Path, home: Path) -> dict[str, dic
 
 
 def divergence_lines(manifest: dict[str, Any], surfaces: dict[str, dict[str, Any]], root: Path, home: Path) -> list[str]:
-    """Where the worker boundaries differ, command by command and path by path."""
     lines: list[str] = []
     devin_family = ["devin-worker", "devin-pane"] + [f"profile {n}" for n in profile_names(manifest) if n != "release"]
 
@@ -694,7 +654,6 @@ def divergence_lines(manifest: dict[str, Any], surfaces: dict[str, dict[str, Any
 
 
 def _expected_run_permission(stem: str, manifest: dict[str, Any], home: Path) -> dict[str, Any] | None:
-    """What ocrun would write for .hx/profiles/<stem>.jsonc today."""
     try:
         from hx import profile as profile_mod
     except Exception:
@@ -713,7 +672,6 @@ def _expected_run_permission(stem: str, manifest: dict[str, Any], home: Path) ->
 
 
 def _dict_diff(a: dict, b: dict, prefix: str = "") -> list[str]:
-    """Keys where b differs from a, flattened."""
     out = []
     if not isinstance(a, dict) or not isinstance(b, dict):
         return [prefix or "<root>"] if a != b else []
@@ -729,11 +687,9 @@ def _dict_diff(a: dict, b: dict, prefix: str = "") -> list[str]:
     return out
 
 
-# --- manifest equivalence ---------------------------------------------------------
 
 
 def equivalence_failures(manifest: dict[str, Any], root: Path, home: Path) -> list[str]:
-    """One line per way a source config differs from what the manifest generates."""
     failures: list[str] = []
     for kind in ("worker", "pane"):
         rel = manifest["devin"][kind]["file"]
@@ -818,7 +774,6 @@ def _normalize_home(value: Any, home: Path) -> Any:
     return value
 
 
-# --- check and gen ----------------------------------------------------------------
 
 
 def check(root: Path | None = None, out=None) -> int:

@@ -1,4 +1,3 @@
-"""hx step harvest reads a worker transcript and appends steps to the checkpoint."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor

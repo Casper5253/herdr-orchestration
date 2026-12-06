@@ -23,7 +23,6 @@ DEFAULT_READ = {"*": "allow", "*.env": "ask", "*.env.*": "ask", "*.env.example":
 
 
 def match(target: str, pattern: str) -> bool:
-    """The engine matcher, with its fromConfig expansion of home prefixes."""
     target = target.replace(BS, "/")
     home = HOME.rstrip(BS)
     if pattern.startswith("~/"):
@@ -43,7 +42,6 @@ def match(target: str, pattern: str) -> bool:
 
 
 def evaluate(permission: str, rules: dict, target: str) -> str:
-    """Resolve one permission target: last match wins, default ask."""
     seq: list[tuple[str, str]] = []
     if permission == "read":
         seq += list(DEFAULT_READ.items())
@@ -65,7 +63,6 @@ def _overlay() -> dict:
 
 
 def _directory_patterns(directory: str) -> list[str]:
-    """The exact forms the engine may send for a file in this directory."""
     base = HOME + directory
     variants = [base + BS + "*", base.replace(BS, "/") + "/*"]
     return variants + [value.lower() for value in variants] + [value.upper() for value in variants]
@@ -99,7 +96,6 @@ SECRET_DIRS = [
 ]
 
 # The engine asks with the directory, so a secret file is reached through its
-# parent directory. These are the parents that hold a token file.
 SECRET_FILE_DIRS = [
     ".codex",
     ".claude",
@@ -162,7 +158,6 @@ def test_root_env_is_denied_on_read():
 
 def test_tilde_backslash_is_literal_and_home_rules_expand():
     # OpenCode leaves a "~" followed by a backslash literal, so the overlay
-    # must use a form the engine expands and the evaluator must reach it.
     target = HOME + ".codex" + BS + "sub" + BS + "file"
     assert not match(target, "~" + BS + ".codex" + BS + "*")
     assert match(target, "~/.codex/*")
@@ -249,9 +244,6 @@ def test_worker_can_report_to_the_lead_with_hx_say():
 
 
 # Every external_directory and bash ask in the log since 2 Nov, parsed with no
-# secret content. Counts are the number of log entries. The two parent-directory
-# asks are the review's finding 1: a read of a file directly in `.codex` or
-# `.config\opencode` now asks, because those directories also hold a token.
 MINED_EXTERNAL = {
     "C:\\Users\\tester\\.agents\\pstack\\*": 7,
     "C:\\Users\\tester\\.agents\\skills\\herdr-team\\*": 1,

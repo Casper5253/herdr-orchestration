@@ -1,4 +1,3 @@
-"""Tests for the devin branch of hx.route (synthetic usage, no network)."""
 
 from __future__ import annotations
 
@@ -139,7 +138,6 @@ def _task(**overrides) -> dict:
     ],
 )
 def test_implementation_kinds_go_to_devin(policy: dict, kind: str, effort: str) -> None:
-    """With devin first in routing_order: low/medium -> swe-2-1-xhigh."""
     result = route(_task(kind=kind), _make_usage(), policy)
     assert result["worker"] == "devin"
     assert result["model"] == "swe-2-1-xhigh"
@@ -149,7 +147,6 @@ def test_implementation_kinds_go_to_devin(policy: dict, kind: str, effort: str) 
 
 
 def test_high_effort_maps_to_swe21_xhigh(policy: dict) -> None:
-    """A capability failure escalates effort medium -> high -> swe-2-1-xhigh on devin."""
     prev = {
         "worker": "opencode",
         "model": "minimax-m3",
@@ -166,7 +163,6 @@ def test_high_effort_maps_to_swe21_xhigh(policy: dict) -> None:
 
 
 def test_non_implementation_pools_unchanged(policy: dict) -> None:
-    """architecture/risk=high/trivial never reach the devin branch; review does."""
     usage = _make_usage()
 
     review = route(_task(kind="review"), usage, policy)
@@ -207,7 +203,6 @@ def test_devin_unavailable_falls_through_to_opencode(
 
 
 def test_capability_failure_on_swe21_max_goes_codex_strong(policy: dict) -> None:
-    """A capability failure on the strongest SWE-2.1 model escalates to Codex."""
     prev = {
         "worker": "devin",
         "model": "swe-2-1-max",
@@ -225,7 +220,6 @@ def test_capability_failure_on_swe21_max_goes_codex_strong(policy: dict) -> None
 
 
 def test_capability_failure_on_swe21_xhigh_climbs_to_swe21_max(policy: dict) -> None:
-    """A capability failure below the strongest model climbs one model, not one effort."""
     prev = {
         "worker": "devin",
         "model": "swe-2-1-xhigh",
@@ -263,7 +257,6 @@ def test_a_max_model_retry_never_steps_down(
 
 
 def test_fix_input_retry_keeps_devin(policy: dict) -> None:
-    """missing-context reuses the prior devin decision unchanged."""
     prev = {
         "worker": "devin",
         "model": "swe-2-1-xhigh",
@@ -281,7 +274,6 @@ def test_fix_input_retry_keeps_devin(policy: dict) -> None:
 
 
 def test_fix_input_retry_takes_the_model_from_current_policy(policy: dict) -> None:
-    """A retired --prev model is never carried into a retry."""
     prev = {
         "worker": "devin",
         "model": "swe-2-high",
@@ -296,7 +288,6 @@ def test_fix_input_retry_takes_the_model_from_current_policy(policy: dict) -> No
 
 
 def test_fix_input_retry_reselects_when_devin_exhausted(policy: dict) -> None:
-    """_prev_model_exhausted treats a devin status outside available/busy as gone."""
     prev = {
         "worker": "devin",
         "model": "swe-2-1-xhigh",
@@ -328,7 +319,6 @@ def test_fix_input_retry_reselects_when_devin_busy(policy: dict) -> None:
     assert "devin:busy" in result["stages"]
 
 
-# ---------- routing order: OpenCode first, Devin as fallback ----------
 
 
 def _with_order(policy: dict, order: list[str] | None) -> dict:
@@ -341,7 +331,6 @@ def _with_order(policy: dict, order: list[str] | None) -> dict:
 
 
 def test_default_order_picks_opencode_deepseek_first(policy: dict) -> None:
-    """policy.routing_order defaults to opencode before devin."""
     result = route(_task(kind="test"), _make_usage(), _with_order(policy, None))
     assert result["worker"] == "opencode"
     assert result["model"] == "deepseek-v4.1-flash"
@@ -350,7 +339,6 @@ def test_default_order_picks_opencode_deepseek_first(policy: dict) -> None:
 
 
 def test_devin_chosen_when_opencode_exhausted(policy: dict) -> None:
-    """Devin is the fallback when the shared OpenCode pool is spent."""
     usage = _make_usage()
     usage["opencode"]["pool"]["windows"]["7d"]["utilisation"] = 0.9
     result = route(_task(kind="feature"), usage, _with_order(policy, ["opencode", "devin"]))
@@ -361,7 +349,6 @@ def test_devin_chosen_when_opencode_exhausted(policy: dict) -> None:
 
 
 def test_routing_order_read_from_policy(policy: dict) -> None:
-    """The order is data: swapping it swaps the first worker."""
     usage = _make_usage()
     opencode_first = route(
         _task(kind="test"), usage, _with_order(policy, ["opencode", "devin"])
@@ -375,7 +362,6 @@ def test_routing_order_read_from_policy(policy: dict) -> None:
     assert devin_first["model"] == "swe-2-1-xhigh"
 
 
-# ---------- routing_balance: Devin and OpenCode equally until the promo ends ----------
 
 
 def _with_balance(policy: dict, until: str = "2999-01-01T00:00:00Z") -> dict:
@@ -452,7 +438,6 @@ def test_balance_after_until_picks_opencode(policy: dict) -> None:
 def test_decide_counts_recent_log_routes(
     monkeypatch: pytest.MonkeyPatch, tmp_path, policy: dict
 ) -> None:
-    """decide() reads .hx/routing.jsonl, so the tie-break sees real history."""
     import json
     from datetime import datetime, timezone
 
@@ -473,7 +458,6 @@ def test_decide_counts_recent_log_routes(
 
 
 def test_balance_keeps_capability_escalation_to_codex(policy: dict) -> None:
-    """Balancing does not swallow the SWE-2 max capability escalation."""
     prev = {
         "worker": "devin",
         "model": "swe-2-1-max",

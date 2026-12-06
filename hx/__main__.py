@@ -1,4 +1,3 @@
-"""Entry point: hx <command>."""
 
 from __future__ import annotations
 
@@ -245,7 +244,6 @@ def _build_parser() -> argparse.ArgumentParser:
     reset.set_defaults(func=lambda args: print(json.dumps(
         context.Controller().reset(args.agent, session_id=args.session))))
     # route and ocrun dispatch to their own main(argv) in main() before argparse
-    # runs; these subparsers exist so `hx --help` lists them.
     subparsers.add_parser(
         "route",
         help="Deterministic task router: task -> worker, model, effort, method.",

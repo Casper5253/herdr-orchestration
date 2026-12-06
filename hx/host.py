@@ -1,8 +1,3 @@
-"""The one boundary to the team host.
-
-`herdr` today; the Herdr app's `hc` core arrives as a second `Host` behind this
-module. Nothing else in hx runs the host CLI or reads its wire format.
-"""
 
 from __future__ import annotations
 
@@ -26,36 +21,18 @@ STATUSES = frozenset({"idle", "working", "done", "blocked", "error"})
 SETTLED = frozenset({"idle", "done"})
 ERROR_TYPES = frozenset({"timeout", "agent_prompt_stalled", "agent_blocked", "error"})
 WAIT_DEFAULT_MS = 300000
-# A typed slash command's Enter press gets a beat before the composer check.
 SLASH_ENTER_SETTLE_SECONDS = 0.75
 # The composer sits at a fixed position per provider: Devin's `❭` input line
-# directly above the footer rule, OpenCode's `┃` input-box lines directly
-# above the `Build` status line, Codex's `›` input line above its model
-# status line — a blank row and a wrapped paste's indented continuation rows
-# sit between them. A prompt-shaped line anywhere else is output, never the
-# composer — Markdown `> /compact` and scrollback echoes earn nothing.
 _DEVIN_FOOTER_RULE = re.compile(r"[─—\-=\s]*[─—\-=][─—\-=\s]*")
 _DEVIN_COMPOSER_TOP = re.compile(r"─{3,}(?: \S.* ─+)?")
 _DEVIN_STATUS_LINE = re.compile(r"\S.* · \S.*")
 _CODEX_STATUS_LINE = re.compile(r"context left|^\s*gpt-", re.IGNORECASE)
 
 
-# Provider kinds whose composer region `_composer_text` can read; for the rest
-# a caller has no composer evidence to check at all.
 _COMPOSER_KINDS = frozenset({"codex", "devin", "opencode"})
 
 
 def _composer_text(text: str, kind: str, *, allow_full_devin: bool = False) -> str | None:
-    """The text staged in the provider's composer at its fixed position.
-
-    The region is the prompt row plus its continuation rows: a paste wider
-    than the pane wraps onto indented rows, and a blank prompt row can sit
-    above pasted text. Every row counts; a creator's edit on a continuation
-    row is part of the staged text, never invisible. An empty string means
-    the composer rendered with nothing staged — the typed command provably
-    left. None means no composer was identified: an unknown provider kind or
-    a screen without the position anchors.
-    """
     lines = (text or "").rstrip().splitlines()
     if kind == "devin":
         rule = next((index for index in range(len(lines) - 1, -1, -1)
@@ -130,14 +107,10 @@ def _below_codex_status(text: str) -> str:
 
 
 # Codex's own key-hint row under the status line (live idle screen, 23 Nov:
-# "← for agents · ? for shortcuts   ⚠ 4 warnings · f2 to view"). It is chrome
-# on every settled screen, not a popup, so it never owns Enter.
 _CODEX_FOOTER_HINT = re.compile(r"\? for shortcuts|f2 to view")
 
 
 # Placeholder copy an empty composer prints on its input line, observed on
-# live screens 16 Nov (`hc read`): it is the composer holding nothing, never
-# staged text. Providers without one leave the line blank.
 _COMPOSER_PLACEHOLDERS = {
     "codex": {"Ask Codex to do anything"},
     "devin": {"Ask Devin to build features, fix bugs, or work on your code",
@@ -145,14 +118,12 @@ _COMPOSER_PLACEHOLDERS = {
 }
 
 # OpenCode rotates the quoted example in its placeholder per session (20 Nov:
-# "Fix broken tests"), so only its frame is fixed.
 _COMPOSER_PLACEHOLDER_PATTERNS = {
     "opencode": re.compile(r'Ask anything… "[^"]+"'),
 }
 
 
 def _composer_empty(staged: str, kind: str) -> bool:
-    """The composer is provably free of staged text: blank or placeholder copy."""
     if staged == "" or staged in _COMPOSER_PLACEHOLDERS.get(kind, ()):
         return True
     pattern = _COMPOSER_PLACEHOLDER_PATTERNS.get(kind)
@@ -160,18 +131,14 @@ def _composer_empty(staged: str, kind: str) -> bool:
 
 
 # OpenCode replaces a paste over 150 characters or three lines with this chip
-# in the composer while it keeps the real text behind it (opencode 1.19.5 paste
-# handler). The chip is the pasted send, never a foreign draft.
 _OPENCODE_PASTE_SUMMARY = re.compile(r"\[Pasted ~\d+ lines\]")
 
 
 def _opencode_paste_summary(staged: str) -> bool:
-    """Whether the composer holds exactly one OpenCode paste-summary chip."""
     return _OPENCODE_PASTE_SUMMARY.fullmatch(staged.strip()) is not None
 
 
 def _composer_working(screen: str, kind: str) -> bool:
-    """Read the provider's busy indicator beside the composer, outside scrollback."""
     rows = screen.splitlines()
     if kind == "opencode":
         for index in range(len(rows) - 2, -1, -1):
@@ -187,9 +154,6 @@ def _composer_working(screen: str, kind: str) -> bool:
 
 
 # The key a staged paste still needs, by (provider kind, screen evidence), and
-# the receipt its press earns. A mid-turn Codex dead-drops Enter and says so
-# in its footer; Tab files the paste into its queue. Every other provider and
-# state submits on Enter.
 _SUBMIT_KEYS = {
     ("codex", "tab to queue message"): ("tab", "queued"),
 }
@@ -217,17 +181,10 @@ def _submit_key(screen: str, kind: str) -> tuple[str, str]:
 
 
 # Devin holds sends in a client-side queue while the agent works: a
-# `── N queued ──` banner lists them as `○` rows, and Enter on the empty
-# composer sends them. No other provider renders the banner.
 _DEVIN_QUEUE_BANNER = re.compile(r"[─—\s]*\d+\s+queued\b")
 
 
 def _queued_text(text: str, kind: str) -> str | None:
-    """The provider's queued-send region as text, or None when none shows.
-
-    The region is the rows under the banner down to the next rule, prompt or
-    blank row; matching never reaches the composer or the scrollback above it.
-    """
     if kind != "devin":
         return None
     lines = (text or "").splitlines()
@@ -264,11 +221,6 @@ def _queue_holds(screen: str, kind: str, sent: str) -> bool:
 
 
 def _opencode_transcript(screen: str) -> str:
-    """The rows above an OpenCode composer box, or "" when the box is absent.
-
-    The transcript ends where the composer box's topmost `┃` row begins; a
-    screen without the `Build` status anchor has no readable transcript.
-    """
     lines = (screen or "").splitlines()
     status = next((index for index in range(len(lines) - 1, -1, -1)
                    if lines[index].strip().lstrip("┃").strip().startswith("Build")),
@@ -310,12 +262,6 @@ HC_APP_KINDS = {
     "devin": "devin",
 }
 # A launcher can wrap a provider in PowerShell so `status.app` never names it.
-# Measured 26 Nov on the Herdr app: an OpenCode pane launched as `powershell -NoExit
-# -Command "... opencode"` had `status: null`, but its live foreground process was
-# `opencode.exe`. The foreground is what runs now; the terminal's startup argv is not.
-# Only the provider's own CLI executable names it: a helper (`codex-code-mode-host.exe`),
-# a launcher shim (`opencode.cmd`), or a shell running another provider stays unknown.
-# Windows may report `devin.EXE`, so the comparison is case-insensitive.
 _HC_CLI_NAMES = {
     "claude": "claude",
     "claude.exe": "claude",
@@ -344,9 +290,7 @@ def _foreground_kind(foreground: Any) -> str:
     return _HC_CLI_NAMES.get(base, "unknown")
 
 
-# A team or role label that can flow into a path and a logical name.
 HC_LABEL = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
-# A terminal address safe to use as an hc-bindings file name (the plugin's own rule).
 HC_ADDRESS = re.compile(r"[A-Za-z0-9_-]+\Z")
 
 
@@ -378,12 +322,6 @@ class HostToolMissing(FileNotFoundError):
 
 
 class ReadText(str):
-    """Terminal text plus the host's completeness metadata.
-
-    `hc read --json` answers a screen that may be a truncated or in-progress
-    view: `complete` and `why` say whether the caller got the whole output.
-    Hosts that cannot report completeness leave them None.
-    """
 
     complete: bool | None
     why: str | None
@@ -398,7 +336,6 @@ class ReadText(str):
 
 
 class Member(TypedDict):
-    """One live teammate, host-neutral."""
 
     name: str
     team: str
@@ -415,7 +352,6 @@ class Member(TypedDict):
 
 
 class SendResult(TypedDict):
-    """A checked send, with the wait outcome kept separate from process success."""
 
     started: bool | None
     status: str
@@ -460,7 +396,6 @@ def _split_name(name: str) -> tuple[str, str]:
 
 
 def member(raw: dict[str, Any]) -> Member:
-    """herdr agent JSON -> Member. The one place the wire shape is read."""
     name = str(raw.get("name") or "")
     team, role = _split_name(name)
     kind = str(raw.get("agent") or "unknown")
@@ -492,7 +427,6 @@ def _unknown_send(reason: str, *, started: bool | None = None, status: str = "un
 
 
 def _error_send(error: Any, fallback: str) -> SendResult:
-    """A Herdr error envelope, or its older result-type form, as a SendResult."""
     if not isinstance(error, dict):
         return _unknown_send(fallback)
     code = str(error.get("type") or error.get("code") or "")
@@ -508,7 +442,6 @@ def _error_send(error: Any, fallback: str) -> SendResult:
 
 
 def _send_result(data: Any, wait: bool, fallback: str) -> SendResult:
-    """A `herdr agent prompt` response as SendResult, with no invented evidence."""
     if not isinstance(data, dict):
         return _unknown_send(fallback)
     if data.get("error") is not None:
@@ -534,7 +467,6 @@ def _send_result(data: Any, wait: bool, fallback: str) -> SendResult:
 
 
 class HerdrHost:
-    """The standalone `herdr` CLI, behind the Host interface."""
 
     def __init__(self, pane_id: str | None = None) -> None:
         self.pane_id = pane_id if pane_id is not None else os.environ.get("HERDR_PANE_ID")
@@ -577,12 +509,10 @@ class HerdrHost:
         return spawn.run(["herdr", "agent", "prompt", name, text], timeout=60).returncode
 
     def send_slash(self, member: Member | str, command: str) -> bool:
-        """A native prompt carries the slash command on the standalone host."""
         name = str(member["name"]) if isinstance(member, dict) else member
         return self.send(name, command) == 0
 
     def press(self, member: Member | str, *keys: str) -> bool:
-        # The standalone herdr CLI has no key-press transport.
         return False
 
     def send_checked(
@@ -631,7 +561,6 @@ class HerdrHost:
         return ReadText(result.stdout, how="recent-unwrapped")
 
     def _command(self, *args: str, timeout: float = 30) -> dict[str, Any]:
-        """A checked `herdr agent` call; callers go through the Host methods."""
         result = spawn.run(
             ["herdr", "agent", *args], capture_output=True, text=True, encoding="utf-8",
             errors="replace", check=True, timeout=timeout, shell=False,
@@ -647,7 +576,6 @@ def _hc_state_dir() -> Path:
     return Path(env) if env else Path.home() / ".herdr-team" / "state"
 
 
-# `%LOCALAPPDATA%/Programs/<dir>` install locations the PATH lookup falls back to.
 _TOOL_INSTALL_DIRS = {
     "hc": "herdr-core",
     "herdr-app": "herdr-app",
@@ -664,11 +592,6 @@ def _tool_candidates(name: str) -> list[Path]:
 
 @functools.lru_cache(maxsize=None)
 def tool_path(name: str) -> str:
-    """A host executable's full path, resolved once: PATH, then known install dirs.
-
-    A backend environment can lose PATH entries the direct command route had;
-    a missing executable raises an error that names every searched location.
-    """
     found = shutil.which(name)
     if found:
         return found
@@ -680,7 +603,6 @@ def tool_path(name: str) -> str:
 
 
 def _windows_process_parents(images: dict[int, str] | None = None) -> dict[int, int]:
-    """pid -> parent pid for every live process, from a Toolhelp32 snapshot."""
     import ctypes
     from ctypes import wintypes
 
@@ -723,7 +645,6 @@ def _windows_process_parents(images: dict[int, str] | None = None) -> dict[int, 
 
 
 def _procfs_process_parents(images: dict[int, str] | None = None) -> dict[int, int]:
-    """pid -> parent pid from /proc/<pid>/stat, for non-Windows hosts."""
     parents: dict[int, int] = {}
     try:
         entries = list(Path("/proc").iterdir())
@@ -744,7 +665,6 @@ def _procfs_process_parents(images: dict[int, str] | None = None) -> dict[int, i
 
 
 def _process_parents() -> dict[int, int]:
-    """pid -> parent pid for live processes; {} when the inventory is unavailable."""
     try:
         if os.name == "nt":
             return _windows_process_parents()
@@ -754,8 +674,6 @@ def _process_parents() -> dict[int, int]:
 
 
 # Git for Windows is the MSYS runtime whose process table can prove the logical
-# parentage hidden by its exec emulation. Use only the system-wide install: a
-# PATH lookup would let the process being verified choose the witness.
 _MSYS_PS_CANDIDATES = (
     Path(r"C:\Program Files\Git\usr\bin\ps.exe"),
     Path(r"C:\Program Files (x86)\Git\usr\bin\ps.exe"),
@@ -794,7 +712,6 @@ def _parse_msys_ps_parents(text: str) -> dict[int, int]:
 
 
 def _msys_process_parents() -> dict[int, int]:
-    """The live MSYS logical parent map, or {} when Git's ps is unavailable."""
     if os.name != "nt":
         return {}
     ps = next((path for path in _MSYS_PS_CANDIDATES if path.is_file()), None)
@@ -817,7 +734,6 @@ MSYS_SHELLS = frozenset({"bash.exe", "sh.exe"})
 
 
 def _detached_shell_hint(terminal_id: str) -> str:
-    """A next step when an MSYS shell broke the ancestry walk, else ""."""
     try:
         chain = process_chain()
     except Exception:
@@ -830,7 +746,6 @@ def _detached_shell_hint(terminal_id: str) -> str:
 
 
 def _is_descendant(pid: int, ancestor: int, parents: dict[int, int]) -> bool:
-    """True when `ancestor` is `pid` itself or appears in its parent chain."""
     seen: set[int] = set()
     current = pid
     while current and current not in seen:
@@ -842,7 +757,6 @@ def _is_descendant(pid: int, ancestor: int, parents: dict[int, int]) -> bool:
 
 
 class _MsysParents:
-    """The MSYS logical-parent map, read at most once for one process snapshot."""
 
     def __init__(self) -> None:
         self._map: dict[int, int] | None = None
@@ -886,7 +800,6 @@ class ProcessEntry(TypedDict):
 
 
 def process_chain() -> list[ProcessEntry]:
-    """The caller and its live ancestors, without arguments or environment."""
     images: dict[int, str] = {}
     parents = (_windows_process_parents(images) if os.name == "nt"
                else _procfs_process_parents(images))
@@ -902,7 +815,6 @@ def process_chain() -> list[ProcessEntry]:
 
 
 def _label(value: Any) -> str:
-    """A safe team/role label, or "" when it is missing or not a plain path-safe word."""
     text = str(value or "")
     return text if HC_LABEL.fullmatch(text) else ""
 
@@ -1092,7 +1004,6 @@ def _hc_send_result(data: Any, until: tuple[str, ...] = ()) -> SendResult:
     conditions = until or ("idle", "done")
     waited_reason = str(waited.get("reason") or "")
     # An exit can keep the last idle/done status. A blocked or error status is
-    # never completion, even when the caller put it in `until`.
     ended = (
         waited.get("ended") is True
         and waited_reason != "exit"
@@ -1109,7 +1020,6 @@ def _hc_send_result(data: Any, until: tuple[str, ...] = ()) -> SendResult:
 
 
 class HcHost:
-    """The Herdr app core (`hc`), behind the same Host interface."""
 
     def __init__(self, terminal_id: str | None = None) -> None:
         self.terminal_id = (
@@ -1244,12 +1154,6 @@ class HcHost:
         return self._run("send", self._send_address(name), text, timeout=60).returncode
 
     def press(self, member: Member | str, *keys: str) -> bool:
-        """Press `keys` in the member's terminal via the resolved `hc` path.
-
-        `hc keys <address> <key names...>` types them exactly; True only when
-        the key call was accepted. Resolution failures are SendNotAttempted:
-        nothing was pressed.
-        """
         if isinstance(member, dict):
             address = str(member.get("address") or "")
             if not address:
@@ -1457,11 +1361,6 @@ def prompt_command(name: str, text: str) -> str:
 
 
 def detect() -> Host | None:
-    """The host this process runs on.
-
-    A terminal of the Herdr app's core (`HC_TERMINAL_ID`) uses `hc`; anything
-    else uses the standalone `herdr` CLI, with or without the pane marker.
-    """
     if os.environ.get("HC_TERMINAL_ID"):
         return HcHost()
     return HerdrHost()

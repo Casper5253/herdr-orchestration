@@ -1,38 +1,3 @@
-"""hx say: message a teammate, never an agent of another team.
-
-The sender's team is this pane's host identity: the prefix of its host name, or
-the `team` label of its hc terminal. A dev-codex pane can reach dev-claude and
-dev-opencode but not hx-claude. Agent permissions allow `hx say` and ask for a
-raw host prompt or `hc send`, which makes this the only unattended send path.
-
-Every message is written to a per-sender outbox before delivery. A send the
-host reports as started is marked delivered; any other outcome (a blocked lead,
-a finished terminal, an unknown response) leaves it pending, so a report is
-never lost and `hx say --pending` can retry it.
-
-A record may also carry the task id it belongs to, the destination session, an
-expiry time and an optional `supersedes` id. Worker records without an explicit
-expiry get the policy's default work TTL, measured from `created_at` for legacy
-records. Inside the per-record delivery claim, the shared path marks a worker
-record `cancelled` when it is expired, its task is closed, its destination
-session changed, or a newer record to the same target supersedes it. Messages
-resolved to the lead role are durable reports and are never cancelled by this
-guard. A pending retry also has a shorter age limit. Records past that limit
-become `expired`, and manual retries print expired lead reports for review.
-A worker message whose target is working is recorded as `queued-busy` and never
-typed, unless the message is forced or a control order. The next `hx say
---pending`, an idle event hook, or a later `hx say` to the same worker drains it
-once the worker settles. While that hold is active, `uncertain` is reserved for
-a target state that cannot be read at all.
-
-A sender can withdraw a held worker message with `hx say --cancel <id>`; cancellation is terminal and never touches a delivered record or a lead report.
-Both `cancelled` and `expired` are terminal. An `uncertain` record was already attempted:
-it is never resent by --pending (a record with no valid age counts as uncertain), so it stays
-unconfirmed until its age expires it.
-An uncertain send gets one bounded resume first: if the pane's turn did not start
-and its composer is clear, `hx say` presses the submit key once, never retyping;
-a second failed start is recorded as `lost-unstarted` and named in one stderr line.
-"""
 from __future__ import annotations
 
 import datetime
@@ -48,39 +13,24 @@ from pathlib import Path
 
 from hx import briefs, context, devin, host, ledger, pace, paths, report_coverage, usage
 
-# A process that dies between claiming and marking a record leaves the claim;
-# after this long the delivery is unknown, not unsent.
 CLAIM_STALE_SECONDS = 120
-# How long a second sender waits for the target's delivery reservation before
-# leaving its record pending for an explicit --pending retry.
 DELIVERY_WAIT_SECONDS = 2.0
 # Live probe on 9 Nov: a 103-char message arrived automatically; 1120-1312 char
-# report bodies stayed in Codex's composer as pasted content although hc
-# returned started=true. Long reports to an hc Codex lead travel as a short
-# pointer to the full outbox record instead.
 UNCONFIRMED_LONG_CHARS = 1000
 # The pointer must stay inside the transport bound that the probe showed works.
 POINTER_MAX_CHARS = 280
 _SAME_TURN_COMPOSERS = frozenset({"opencode", "devin"})
-# How long `hx say` watches a receiver for a turn to start before it checks
-# the composer for unsubmitted text, and how long the submit-key press gets
-# to settle before the one recheck.
 SUBMIT_POLL_SECONDS = 10.0  # a busy receiver's turn advances at its next provider turn
 KEY_SETTLE_SECONDS = 0.75
 POLL_INTERVAL_SECONDS = 0.25
 # An uncertain send gets one bounded chance to start late, then at most one
-# submit-key press. The live 27 Nov compaction loss left the text in the pane
-# with no turn; the press never retypes the message.
 RESUBMIT_WAIT_SECONDS = 15.0
-# The host explicitly refused or never accepted the text; a retry is safe.
 UNSENT_REASONS = frozenset({
     "blocked", "finished", "unavailable", "status_mismatch", "not_found",
     "machine_unknown", "invalid_params", "config", "stalled",
     "agent_blocked", "agent_prompt_stalled",
 })
 
-# A record in either state may be handed to the one guarded delivery path.
-# queued-busy is a deliberate wait for a working worker, not a failed send.
 RETRYABLE_STATES = frozenset({"pending", "queued-busy"})
 
 def resolve(sender: host.Member, target: str) -> tuple[str, host.Member]:
@@ -104,7 +54,6 @@ def resolve(sender: host.Member, target: str) -> tuple[str, host.Member]:
 
 
 def with_header(sender: str, message: str) -> str:
-    """Team messages start with a header naming the real sender; a header naming anyone else is refused."""
     if not message.startswith("[team"):
         return f"[team from {sender}] {message}"
     header = message.split("]", 1)[0]
@@ -114,7 +63,6 @@ def with_header(sender: str, message: str) -> str:
 
 
 def _under_pressure(name: str) -> bool:
-    """Hold worker messages at fresh pressure; leave lead reporting reachable."""
     try:
         policy = usage.load_policy()
         agent = context.agent_info(name)
@@ -147,7 +95,6 @@ _BRIEF_POINTER = re.compile(r"\.hx[\\/]briefs[\\/]", re.IGNORECASE)
 
 
 def _over_pace(name: str, body: str) -> bool:
-    """Hold a new brief to a pool that is ahead of pace; name the pools with room."""
     if not _BRIEF_POINTER.search(body or ""):
         return False
     try:
@@ -167,7 +114,6 @@ def _over_pace(name: str, body: str) -> bool:
         )
         return True
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, OverflowError, subprocess.SubprocessError):
-        # Unknown usage must not block team communication.
         return False
 
 
@@ -263,9 +209,6 @@ def _read_composer(detected: host.Host, name: str, kind: str) -> tuple[str, str 
     except Exception:
         return "", None
     # hc marks a live screen read incomplete (no full history), but the
-    # composer sits on that screen, so a screen read is composer evidence.
-    # A history read ends at the same live screen, and the composer anchors
-    # sit in its tail; any other incomplete read is no evidence at all.
     if (getattr(screen, "complete", None) is False
             and getattr(screen, "how", None) not in ("screen", "history")):
         return str(screen), None
@@ -287,7 +230,6 @@ def _flush_queued_send(
     the text; anything less stays retryable, never receipted.
     """
     # A working receiver drains its own queue when the turn ends; pressing
-    # the key would force our text into the middle of that turn.
     if member["status"] == "working":
         return "queued", None
     if member["status"] not in ("idle", "done"):
@@ -320,7 +262,6 @@ def _submission_evidence(
     evidence: dict[str, object],
     before_screen: str = "",
 ) -> tuple[str, str | None]:
-    """Verify a send admitted with an empty composer, retry its submit key once."""
     member = _host_member(detected, name)
     evidence["sent_turn"] = result["turn"]
     evidence["samples"] = []
@@ -351,8 +292,6 @@ def _submission_evidence(
             return "uncertain", "no composer identified"
         if not host._composer_empty(staged, kind):
             # OpenCode shows a `[Pasted ~N lines]` chip instead of a long pasted
-            # send. The chip holds our text, so it is not a foreign draft: fall
-            # through to the turn, ack and transcript checks below.
             paste_summary = kind == "opencode" and host._opencode_paste_summary(staged)
             if same_turn and not paste_summary:
                 wrapped = re.fullmatch(r'<hc from="[^"]+">(.*)</hc>', staged)
@@ -369,11 +308,9 @@ def _submission_evidence(
         if host._queue_holds(screen, kind, text):
             return _flush_queued_send(detected, observed, name, kind, text, screen)
         # A message folded into a running OpenCode turn never advances the
-        # turn and never marks the queue; its transcript row is the proof.
         if host._transcript_shows_new_message(screen, kind, text, before_screen):
             return "submitted", None
         # The host saw this send start, and the worker changed from settled to
-        # busy with no remaining draft. An empty pane alone proves neither.
         if ((same_turn or kind == "codex") and status_before in host.SETTLED
                 and result["started"] is True
                 and observed["status"] not in ("blocked", "error")
@@ -410,14 +347,6 @@ def _resume_uncertain(
     seconds: float,
     evidence: dict[str, object],
 ) -> tuple[str, str | None, str] | None:
-    """One bounded resume of an uncertain send; never the text again.
-
-    Waits for a late turn advance or a busy pane, then presses the submit key
-    once only when the composer is empty and no queued message is visible. A
-    pressed Enter that starts nothing is `lost-unstarted`. A busy pane, held
-    text, a queue or an unreadable composer keeps the record uncertain with no
-    press, and None means keep the original reason.
-    """
     member = _host_member(detected, name)
     if member is None or str(member["address"]) != address:
         return None
@@ -500,7 +429,6 @@ def _outbox_dir(sender_key: str, *, legacy: bool = False) -> Path:
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    """Write through a flushed sibling temp file, then replace the final path."""
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as handle:
@@ -576,7 +504,6 @@ def _write_state(path: Path, state: str, **fields: object) -> None:
 
 
 def records_for(sender: str) -> list[tuple[str, Path, dict | None]]:
-    """A sender's unresolved records, oldest first; a corrupt record is kept, never dropped."""
     entries = []
     directories = {_outbox_dir(sender), _outbox_dir(sender, legacy=True)}
     for path in (path for directory in directories for path in directory.glob("*.json")):
@@ -595,7 +522,6 @@ def records_for(sender: str) -> list[tuple[str, Path, dict | None]]:
 
 
 def _all_records(sender_key: str) -> list[dict]:
-    """Every readable record in the sender's outboxes, terminal states included."""
     records = []
     directories = {_outbox_dir(sender_key), _outbox_dir(sender_key, legacy=True)}
     for directory in directories:
@@ -638,7 +564,6 @@ def _report_advisory(sender: host.Member, lead: host.Member, body: str) -> str:
 
 
 def _task_closed(task_id: object) -> bool:
-    """The record's task is closed; an unknown or unreadable task proves nothing."""
     if not isinstance(task_id, str) or not task_id:
         return False
     try:
@@ -660,7 +585,6 @@ def _is_lead(destination: host.Member, policy: dict) -> bool:
 
 
 # Used when policy.json is missing or unreadable, so worker briefs never become
-# immortal by accident; policy say.work_ttl_seconds overrides it.
 DEFAULT_WORK_TTL_SECONDS = 86400.0
 DEFAULT_PENDING_MAX_AGE_S = 1800.0
 
@@ -764,7 +688,6 @@ def _release_claim(path: Path) -> None:
 
 
 def _claim(path: Path) -> str:
-    """Claim a record for this process: claimed, busy, or stale."""
     claim = _claim_path(path)
     try:
         fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -809,7 +732,6 @@ def _delivery_state(result: host.SendResult) -> tuple[str, str | None]:
 
 
 def _pointer_message(sender: str, path: Path, *, marker: str | None = None) -> str | None:
-    """A short, sender-authenticated pointer to the full outbox record."""
     try:
         record = path.resolve()
     except OSError:
@@ -822,7 +744,6 @@ def _pointer_message(sender: str, path: Path, *, marker: str | None = None) -> s
 def _admit_delivery(
     name: str, holder: str, destination: host.Member, *, control: bool = False,
 ) -> tuple[bool, str]:
-    """Reserve one send, allowing control to bypass session-operation holds."""
     try:
         led = ledger.default_ledger()
         return led.admit_delivery(
@@ -854,12 +775,6 @@ def _deliver(
     control: bool | None = None,
     retry: bool = False,
 ) -> tuple[str, str | None, tuple[str, str]]:
-    """The one guarded delivery path, shared by a first send and a retry.
-
-    Returns the durable record state, a reason, and a `(where, outcome)` receipt:
-    the destination address plus `submitted`, `queued`, `pending`, `uncertain`,
-    `lost-unstarted` or `failed` — the short line `hx say` prints.
-    """
     sender = sender_member["name"]
     try:
         name, destination = resolve(sender_member, target)
@@ -1028,7 +943,6 @@ def _deliver(
         except host.SendNotAttempted as exc:
             transport_started = False
             # Provably never sent (vanished target, missing hc): pending, and
-            # the claim releases so --pending can retry it immediately.
             try:
                 _write_state(path, "pending", note=str(exc))
             except OSError:
@@ -1036,7 +950,6 @@ def _deliver(
             return "pending", str(exc), (where, "pending")
         except Exception:
             # The send may have happened. Keep the claim so a later retry sees
-            # an in-flight or stale claim and never replays it blindly.
             release = False
             try:
                 _write_state(path, "uncertain", note="send raised")
@@ -1071,7 +984,6 @@ def _deliver(
                     print(f"lost-unstarted: {name} did not start a turn; "
                           f"run `hc read {where}`", file=sys.stderr)
         # Keep the claim until the outcome is durable: releasing it first lets a
-        # second sender claim the same still-pending record and send twice.
         try:
             _write_state(path, state, note=note, receipt=outcome,
                          receipt_evidence=receipt_evidence)
@@ -1080,7 +992,6 @@ def _deliver(
                 _write_state(path, "uncertain", note="outcome write failed")
             except OSError:
                 # No durable state and no durable outcome: retain the claim so
-                # the next retry treats it as in flight, then as uncertain.
                 release = False
                 return "uncertain", "outcome write failed; claim retained", (where, "uncertain")
             return "uncertain", "outcome write failed", (where, "uncertain")
@@ -1101,13 +1012,6 @@ def _deliver(
 
 
 def has_report_since_brief(worker: str, lead: str) -> bool:
-    """Whether the worker has reported to the lead since its last delivered brief.
-
-    Both sides are read from the project outbox: a brief must be a delivered
-    record from the lead to the worker, and a report is any record the worker
-    delivered to the lead. With no delivered brief
-    there is nothing to expect, so the answer is True.
-    """
     worker_role = worker.rsplit("-", 1)[-1]
     lead_role = lead.rsplit("-", 1)[-1]
     briefs: list[datetime.datetime] = []
@@ -1140,13 +1044,6 @@ def has_report_since_brief(worker: str, lead: str) -> bool:
 
 
 def notify(target: str, text: str) -> tuple[str, str | None]:
-    """Send one system notice line to a teammate, without a team header.
-
-    Resolution, delivery admission and the checked send are the same ones a
-    report uses, so a notice cannot go to another team and never sits behind
-    an active compaction. It is not an outbox record: a missed notice is
-    re-derived from the pane.
-    """
     if not text or "\n" in text:
         raise ValueError("a notice is one line")
     detected = host.detect()
@@ -1243,7 +1140,6 @@ def cancel(message_id: str) -> int:
 
 
 def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> int:
-    """List the sender's unresolved records or retry pending ones through the guarded path."""
     if os.environ.get("HX_OCRUN_SENDER"):
         raise ValueError("one-off workers report through their final message; hx say cannot use the caller identity")
     detected = host.detect()
@@ -1327,7 +1223,6 @@ def _worker_targets(sender_member: host.Member, record_target: str, worker: str)
 
 
 def retry_pending_for(detected: host.Host, worker: str) -> dict[str, int]:
-    """Deliver the sender's pending records addressed to one worker."""
     sender_member = detected.own()
     if not sender_member:
         raise ValueError("hx say has no live sender identity; pending records were kept")
@@ -1369,11 +1264,6 @@ def retry_pending_for(detected: host.Host, worker: str) -> dict[str, int]:
 
 def _flush_queued_busy_for(detected: host.Host, sender_member: host.Member,
                            worker: str) -> None:
-    """Drain older queued-busy records for one worker before a new say.
-
-    The new message must still be persisted and handled when an older delivery
-    fails, so this is best-effort and never raises.
-    """
     try:
         sender = sender_member["name"]
         for path, record, state in records_for(_sender_key(sender_member)):

@@ -1,14 +1,3 @@
-"""hx check: run a command and leave a receipt tied to the exact code.
-
-A receipt is one JSON file under the repo's ``.hx/receipts``. It names the
-repo, the code's git tree, the base HEAD commit, the command, its start and
-end, its exit code and the last 40 output lines. For a dirty tree the tree is
-computed through a temporary index. Untracked Git-ignored files and untracked
-state under .hx/ (except briefs) and .artifacts/ are excluded. The real index, working files
-and HEAD are untouched, and the receipt file is named by its tree. A rerun
-for the same tree and command replaces its receipt atomically, so a retry
-converges on the latest result.
-"""
 
 from __future__ import annotations
 
@@ -57,13 +46,11 @@ def _git(cwd: Path, *args: str, env: dict[str, str] | None = None,
 
 
 def repo_root(cwd: Path | None = None) -> Path:
-    """The repo root for a command run in ``cwd``."""
     start = Path(cwd) if cwd is not None else Path.cwd()
     return Path(_git(start, "rev-parse", "--show-toplevel")).resolve()
 
 
 def worktree_status(root: Path) -> str:
-    """Return evidence of tracked changes or eligible untracked files."""
     return _git(root, "status", "--porcelain", "--untracked-files=no") or _git(
         root, "ls-files", "--others", "--exclude-standard", "--directory",
         "--", ".", *_UNTRACKED_STATE_EXCLUDES,
@@ -71,7 +58,6 @@ def worktree_status(root: Path) -> str:
 
 
 def working_tree(root: Path) -> str:
-    """The tree of the working files, computed without touching the real index."""
     real_index = Path(_git(root, "rev-parse", "--git-path", "index"))
     if not real_index.is_absolute():
         real_index = root / real_index
@@ -121,7 +107,6 @@ def _slug(command: Sequence[str]) -> str:
 
 
 def receipt_path(root: Path, revision: str, command: Sequence[str]) -> Path:
-    """The receipt file for a commit or tree revision and command."""
     return root / _RECEIPT_DIR / f"{revision}-{_slug(command)}.json"
 
 
@@ -168,7 +153,6 @@ def _write_output(stream: Any, text: str) -> None:
 
 def run(command: Sequence[str], *, cwd: Path | None = None,
         stream: Any = None) -> int:
-    """Run one command and write its receipt. Returns the command's exit code."""
     argv = [str(part) for part in command]
     if not argv:
         print("hx check: no command given", file=sys.stderr)
@@ -250,7 +234,6 @@ def _recorded_command(receipt: dict[str, Any]) -> str:
 
 def verify(commit_ref: str, command: str | None = None, *,
            cwd: Path | None = None) -> int:
-    """Print a passing receipt for the commit tree and command; 0 only when one exists."""
     start_dir = Path(cwd) if cwd is not None else Path.cwd()
     try:
         root = repo_root(start_dir)

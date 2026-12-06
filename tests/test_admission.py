@@ -18,10 +18,6 @@ from hx import ocrun
 from hx import route as route_pkg
 from hx.route import route
 
-# The q196-setup brief, reduced to the lines the preflight reads. Step 2's
-# clone instruction, the follow-up `gh api` fallback, `herdr-app check`, the
-# `hx usage`/`hx context` data collection and the `hx say` report line were all
-# denied for the devin worker that got the task.
 Q196_BRIEF = """\
 # Brief: Herdr app setup, the Triage layout plus our own usage and context bar (Q-196)
 
@@ -69,7 +65,6 @@ def _feature_task(**overrides) -> dict:
 
 
 def _usage() -> dict:
-    """All pools available, devin ready, so the router can pick devin."""
     models = [
         "deepseek-v4.1-flash",
         "mimo-v2.6-flash",
@@ -140,11 +135,9 @@ def _route_policy() -> dict:
     }
 
 
-# ---------- profile table ----------
 
 
 def test_devin_profile_denies_documented_commands() -> None:
-    """The live/shipped devin config denies the commands q196 died on."""
     profile = capability.worker_profile("devin")
     assert profile is not None
     assert profile["sources"], "expected at least the shipped worker template"
@@ -153,20 +146,16 @@ def test_devin_profile_denies_documented_commands() -> None:
     assert capability.denied_exec(profile, "git checkout feat/x") == "Exec(git checkout)"
     assert capability.denied_exec(profile, "hx ocrun --worker devin") == "Exec(hx ocrun)"
     assert capability.denied_exec(profile, "git status --short") is None
-    # The pane's narrower hx denies leave report/checkpoint commands allowed.
     assert capability.denied_exec(profile, "hx say claude done") is None
     assert capability.denied_exec(profile, "hx checkpoint write t") is None
     assert capability.denied_exec(profile, "hx usage --json") is None
     # Literal-word matching, per docs/audit/devin.md: devin.exe needed its own
-    # rule, `herdr-app` is not the `herdr` word, and `claude` as an argument
-    # of `hx say` is not a command.
     assert capability.denied_exec(profile, "devin.exe --version") == "Exec(devin.exe)"
     assert capability.denied_exec(profile, "herdr-app check mods/x") is None
     assert capability.denied_exec(profile, "claude --help") == "Exec(claude)"
 
 
 def test_devin_deny_match_is_word_subsequence() -> None:
-    """git global flags don't hide the subcommand; compound lines still match."""
     profile = capability.worker_profile("devin")
     assert capability.denied_exec(profile, "git -C . push origin main") == "Exec(git push)"
     assert capability.denied_exec(profile, "echo hi && git push") == "Exec(git push)"
@@ -189,18 +178,15 @@ def test_codex_profile_bounds_writes() -> None:
     assert profile["writes_outside_cwd"] is False
 
 
-# ---------- the preflight scan ----------
 
 
 def test_q196_brief_findings_for_devin(tmp_path: Path) -> None:
-    """Only the executable instructions flag: the clone and the `gh api` fallback."""
     findings = capability.prompt_findings("devin", Q196_BRIEF, tmp_path)
     rules = {f["rule"] for f in findings}
     assert rules == {"Exec(git clone)", "Exec(gh)"}
 
 
 def test_q196_brief_is_clean_for_opencode(tmp_path: Path) -> None:
-    """OpenCode may run everything the q196 brief names."""
     assert capability.prompt_findings("opencode", Q196_BRIEF, tmp_path) == []
 
 
@@ -258,7 +244,6 @@ def test_devin_denied_path_rules(tmp_path: Path) -> None:
 
 
 def test_all_todays_briefs_give_zero_findings(tmp_path: Path) -> None:
-    """The real briefs the lead replayed that carry no denied instruction."""
     fixtures = Path(__file__).parent / "fixtures" / "briefs"
     for name in (
         "greats-gather-devin.md",
@@ -271,7 +256,6 @@ def test_all_todays_briefs_give_zero_findings(tmp_path: Path) -> None:
 
 
 def test_herdr_app_setup_brief_flags_its_real_denied_steps(tmp_path: Path) -> None:
-    """C4: an unrelated 'never' must not hide the brief's real `gh api` step."""
     text = (Path(__file__).parent / "fixtures" / "briefs" / "herdr-app-setup.md").read_text(
         encoding="utf-8"
     )
@@ -290,7 +274,6 @@ def test_herdr_app_setup_brief_flags_its_real_denied_steps(tmp_path: Path) -> No
     ],
 )
 def test_run_phrase_verbs_catch_denied_command(line: str, tmp_path: Path) -> None:
-    """C12 it1: bare-prose run/execute/invoke/start/try phrasing still flags."""
     rules = {f["rule"] for f in capability.prompt_findings("devin", line, tmp_path)}
     assert "Exec(git checkout)" in rules
 
@@ -303,7 +286,6 @@ REFUSED_BROWSER_LINES = (
 
 @pytest.mark.parametrize("line", REFUSED_BROWSER_LINES)
 def test_browser_prose_is_not_a_denied_tool(line: str, tmp_path: Path) -> None:
-    """Q-1289: 'run one browser spec' is prose, not a browser-tool call."""
     assert capability.prompt_findings("devin", line, tmp_path) == []
 
 
@@ -319,7 +301,6 @@ def test_backticked_denied_command_is_still_refused(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("separator", [";", "&&", "||", "|"])
 def test_denied_tool_after_a_command_separator_is_refused(separator: str, tmp_path: Path) -> None:
-    """Q-1297: every command position is checked, not only the first token."""
     findings = capability.prompt_findings(
         "devin", f"```\ncd x {separator} browser open\n```", tmp_path
     )
@@ -340,7 +321,6 @@ def test_quoted_command_separator_is_argument_data(quote: str, tmp_path: Path) -
 
 
 def test_documented_denial_cases_still_caught(tmp_path: Path) -> None:
-    """The q196 clone line and a checkout instruction are real instructions."""
     q196 = "Vendor Triage for review: `git clone --depth 1 https://github.com/sgomez/herdr-triage herdr-app/vendor/herdr-triage`."
     rules = {f["rule"] for f in capability.prompt_findings("devin", q196, tmp_path)}
     assert "Exec(git clone)" in rules
@@ -350,7 +330,6 @@ def test_documented_denial_cases_still_caught(tmp_path: Path) -> None:
 
 
 def test_disclosure_lines_are_not_findings(tmp_path: Path) -> None:
-    """A forwarded pane deny footer must not refuse itself."""
     brief = (
         "Do the task. Denied for you (a denied call cancels your turn): `git push`, `gh`.\n"
         "Also denied: `Write(.env*)`.\n"
@@ -360,18 +339,15 @@ def test_disclosure_lines_are_not_findings(tmp_path: Path) -> None:
     assert capability.prompt_findings("devin", brief, tmp_path) == []
 
 
-# ---------- C4: a prohibition suppresses only its own instruction ----------
 
 
 def test_unrelated_no_phrase_does_not_suppress_same_line(tmp_path: Path) -> None:
-    """'No tests' on a line must not hide a real `git push` instruction."""
     brief = "No tests are needed for this change. Run `git push` when done."
     rules = {f["rule"] for f in capability.prompt_findings("devin", brief, tmp_path)}
     assert "Exec(git push)" in rules
 
 
 def test_prohibition_does_not_suppress_other_lines(tmp_path: Path) -> None:
-    """'Do not run X' on line 1 must not hide a real X instruction on line 2."""
     brief = "Do not run `git push` yourself.\nOnce reviewed, run `git push` to ship it."
     findings = capability.prompt_findings("devin", brief, tmp_path)
     assert all(f["line"] == 2 for f in findings)
@@ -393,7 +369,6 @@ def test_prohibition_does_not_suppress_same_command_in_next_clause(tmp_path: Pat
 
 
 def test_implement_write_scope_is_cwd_not_anywhere(tmp_path: Path) -> None:
-    """C5/C4: write_roots 'cwd' means inside cwd, not anywhere."""
     import json as _json
 
     policy = _json.loads(Path("policy.json").read_text(encoding="utf-8"))
@@ -417,14 +392,12 @@ def test_research_refuses_even_inside_cwd_writes(tmp_path: Path) -> None:
     assert any(f["kind"] == "outside-cwd" for f in findings)
 
 
-# ---------- ocrun refusal ----------
 
 
 def test_ocrun_devin_refuses_q196_before_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Replay of the documented case: the brief dies at admission, not mid-run."""
     launched: list[str] = []
 
-    def _forbid(*args, **kwargs):  # noqa: ARG001
+    def _forbid(*args, **kwargs):
         launched.append("run_devin")
         raise AssertionError("worker launched despite refused preflight")
 
@@ -512,11 +485,10 @@ def test_ocrun_main_returns_2_with_named_fixes(
 
 
 def test_allow_preflight_risk_launches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The explicit override lets the launch proceed to the worker's own guards."""
     prompt = "run `herdr agent prompt dev-x hi` for me"
     seen: list[str] = []
 
-    def fake_execute(cmd, cwd, timeout, env=None):  # noqa: ARG001
+    def fake_execute(cmd, cwd, timeout, env=None):
         seen.append("execute")
         return 0, "", "", False, True
 
@@ -533,7 +505,6 @@ def test_allow_preflight_risk_launches(tmp_path: Path, monkeypatch: pytest.Monke
     assert (result.get("failure") or {}).get("kind") != "admission"
 
 
-# ---------- ocrun: the named profile is the boundary ----------
 
 
 def test_unknown_profile_is_a_refusal_not_a_fallback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -588,7 +559,6 @@ def test_main_passes_the_real_policy_to_run(tmp_path: Path, monkeypatch: pytest.
     assert captured["policy"] is not None and "profiles" in captured["policy"]
 
 
-# ---------- route: retries by cause ----------
 
 
 def _denied_clone_outcome(worker: str = "devin") -> dict:
@@ -605,7 +575,6 @@ def _denied_clone_outcome(worker: str = "devin") -> dict:
 
 
 def test_route_refuses_same_denied_cause_on_devin() -> None:
-    """q196 attempt shape: last_failure=tool, devin picked again, same denial."""
     task = _feature_task(last_outcome=_denied_clone_outcome())
     result = route(task, _usage(), _route_policy())
     assert result["method"] == "refuse"
@@ -615,7 +584,6 @@ def test_route_refuses_same_denied_cause_on_devin() -> None:
 
 
 def test_route_refuses_devin_tool_denial_retry() -> None:
-    """The webfetch shape from the real q196 outcome: a denied tool, not exec."""
     outcome = _denied_clone_outcome()
     outcome["failure"] = {
         "kind": "tool",
@@ -644,14 +612,13 @@ def test_route_refuses_repeating_one_off_devin_hx_denial() -> None:
 
 
 def test_route_allows_retry_on_worker_that_may() -> None:
-    """A webfetch denial on devin does not block an opencode retry."""
     outcome = _denied_clone_outcome()
     outcome["failure"] = {
         "kind": "tool",
         "reason": 'permission denied: webfetch {"url": "https://api.github.com/x"}',
     }
     usage = _usage()
-    usage["devin"]["status"] = "busy"  # force the opencode pick
+    usage["devin"]["status"] = "busy"
     task = _feature_task(last_outcome=outcome)
     result = route(task, usage, _route_policy())
     assert result["worker"] == "opencode"
@@ -659,7 +626,6 @@ def test_route_allows_retry_on_worker_that_may() -> None:
 
 
 def test_route_without_previous_denial_routes_normally() -> None:
-    """A tool failure without a denied cause keeps the fix-the-input retry."""
     task = _feature_task(last_failure="tool", last_outcome={
         "kind": "outcome",
         "task_id": "t",
@@ -674,7 +640,6 @@ def test_route_without_previous_denial_routes_normally() -> None:
 def test_decide_reads_last_outcome_for_task(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """decide() pulls the denied cause out of routing.jsonl by task_id."""
     monkeypatch.setattr(route_pkg, "_repo_root", lambda: tmp_path)
     log = tmp_path / ".hx" / "routing.jsonl"
     log.parent.mkdir(parents=True)

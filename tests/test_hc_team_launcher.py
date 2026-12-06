@@ -1,9 +1,3 @@
-"""Exercise the Herdr-app team launcher with recording hc and herdr-app stubs.
-
-The stubs record every invocation as a JSON line in calls.jsonl and answer
-`ls` from fixture files, so the launcher's real logic runs end to end without
-touching a live core or app.
-"""
 
 import json
 import shutil
@@ -371,7 +365,7 @@ def test_live_run_places_the_grid(stage):
     assert [c[4] for c in runs] == ["dev-codex", "dev-devin", "dev-opencode"]
     codex_command = runs[0][runs[0].index("-Command") + 1]
     assert "codex --no-daemon -p trusted-dev" in codex_command
-    assert str(stage.home) in codex_command  # policy codex_bin_dir, tilde-expanded
+    assert str(stage.home) in codex_command
     devin_argv = runs[1][runs[1].index("--") + 1:]
     assert devin_argv[:2] == ["devin", "--model"]
     assert devin_argv[devin_argv.index("--config") + 1].endswith("dev-devin\\config.json")
@@ -388,7 +382,6 @@ def test_live_run_places_the_grid(stage):
         ["do", "terminal.keep", "--terminal", "t12", "--place", "tab"],
     ]
     assert "opencode t12 placed in tab" in proc.stdout
-    # A second run on a full roster changes nothing.
     proc2, calls2 = stage.run(
         _hc_ls(("t10", "dev-codex"), ("t11", "dev-devin"), ("t12", "dev-opencode")),
         dry=False,
@@ -553,7 +546,6 @@ def test_live_identity_accepts_canonical_cwd(stage):
 
 
 def _unnamed(addr, role, app, cwd, **extra):
-    """A live terminal in the real t24 shape: name null, labels, status.app, shell argv."""
     detail = {
         "address": addr, "name": None, "state": "live", "cwd": cwd,
         "labels": {"team": "dev", "role": role},
@@ -565,7 +557,6 @@ def _unnamed(addr, role, app, cwd, **extra):
 
 
 def test_an_unnamed_labelled_worker_is_reused(stage):
-    """F05: a manually opened, labelled, unnamed codex is a member, not invisible."""
     roster = _hc_ls()
     roster["terminals"].append(_unnamed("t24", "codex", "codex", str(stage.project)))
     roster["terminals"].append(_unnamed("t11", "devin", "devin", str(stage.project)))
@@ -596,7 +587,6 @@ def test_an_incompatible_labelled_worker_is_a_conflict(stage, kind):
 
 
 def test_a_stale_named_teammate_warns_but_never_blocks(stage):
-    """Review finding 2: after a handover the lead keeps the raw name dev-codex."""
     roster = _hc_ls()
     roster["terminals"].append(_unnamed(
         "t24", "lead", "codex", str(stage.project), name="dev-codex",

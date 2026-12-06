@@ -79,7 +79,6 @@ def _load_jsonc(path: Path) -> dict[str, Any] | None:
 
 
 def _exec_commands(config: dict[str, Any], section: str) -> list[str]:
-    """Exec command prefixes in one permission section, in config order."""
     commands: list[str] = []
     for rule in ((config.get("permissions") or {}).get(section) or []):
         if not isinstance(rule, str):
@@ -91,12 +90,10 @@ def _exec_commands(config: dict[str, Any], section: str) -> list[str]:
 
 
 def _seq_rules(config: dict[str, Any]) -> list[list[str]]:
-    """Exec deny rules as word lists, in config order."""
     return [cmd.split() for cmd in _exec_commands(config, "deny")]
 
 
 def _path_rules(config: dict[str, Any]) -> list[tuple[str, str]]:
-    """Non-Exec deny rules as (tool, glob) pairs, lower-cased tool."""
     _, other = devin_mod.denied_prefixes(config)
     rules: list[tuple[str, str]] = []
     for rule in other:
@@ -107,11 +104,6 @@ def _path_rules(config: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def _devin_configs(policy: dict[str, Any] | None) -> list[tuple[Path, dict[str, Any]]]:
-    """Readable devin configs, primary first: the run template, then the live pane config.
-
-    The pane name follows the team prefix (``dev-devin`` on the live team);
-    the shipped pane template stands in when the live file is absent.
-    """
     sources: list[Path] = []
     if policy is not None:
         sources.append(devin_mod.worker_config_template(policy))
@@ -162,7 +154,6 @@ def _narrow_by_pane(worker_seq: list[list[str]], pane_seq: list[list[str]]) -> l
 
 
 def _devin_config_profile(config: dict[str, Any], source: Path) -> dict[str, Any]:
-    """The capability view of one exact Devin permission config."""
     seq = _seq_rules(config)
     for command in _exec_commands(config, "ask"):
         words = command.split()
@@ -183,7 +174,6 @@ def _devin_config_profile(config: dict[str, Any], source: Path) -> dict[str, Any
 
 
 def _devin_one_off_profile(policy: dict[str, Any] | None) -> dict[str, Any]:
-    """The unprofiled one-off boundary, from the config the run itself receives."""
     effective = policy if policy is not None else {"devin": {}}
     source = devin_mod.worker_config_template(effective)
     try:
@@ -323,14 +313,12 @@ def worker_profile(
             profile["bash_rules"] = list(profile_mod.render_opencode_permission(named)["bash"].items())
             profile["writable_roots"] = [r for r in roots if r != "cwd"]
             # 'cwd' is a real root: writes are allowed inside it, nowhere else.
-            # An empty write_roots means no writable scope at all.
             profile["cwd_writable"] = "cwd" in roots
             profile["writes_outside_cwd"] = False
     return profile
 
 
 def _tokens(text: str) -> list[str]:
-    """Shell-ish words: split on whitespace and command separators, edges cleaned."""
     out: list[str] = []
     for raw in _TOKEN_SPLIT_RE.split(text):
         token = raw.strip(_TOKEN_EDGE_CHARS)
@@ -367,7 +355,6 @@ _SHELL_PART_RE = re.compile(r"""\\[^\n]|'[^']*'|"(?:[^"\\]|\\.)*"|(&&|\|\||[;|\n
 
 
 def _command_segments(command: str) -> Iterator[str]:
-    """Yield command spans, skipping separators consumed by quotes or escapes."""
     start = 0
     for match in _SHELL_PART_RE.finditer(command):
         if match.group(1) is not None:
@@ -377,7 +364,6 @@ def _command_segments(command: str) -> Iterator[str]:
 
 
 def _opencode_denied(profile: dict[str, Any], command: str) -> str | None:
-    """The deciding bash rule when OpenCode would not run ``command`` unasked."""
     decision = "deny"
     decided_by = None
     for pattern, action in profile.get("bash_rules") or []:
@@ -430,7 +416,6 @@ def denied_exec(profile: dict[str, Any], command: str) -> str | None:
 
 
 def tool_denied(profile: dict[str, Any], tool: str) -> bool:
-    """Whether a named tool is denied by omission from the allow list."""
     allow = profile.get("allowed_tools")
     if allow is None:
         return False
@@ -497,7 +482,6 @@ _RUN_PHRASE_RE = re.compile(
 _LIST_MARKER_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 
 # A code span is a command only where a command would be given: line start,
-# after a colon or separator, or after a verb that introduces an invocation.
 _EXEC_TRIGGERS = frozenset(
     {
         "run", "runs", "execute", "executes", "invoke", "invokes", "call", "calls",
@@ -509,10 +493,6 @@ _EXEC_TRIGGERS = frozenset(
 )
 
 # Lines that prohibit or discuss denials are skipped for path scanning, and
-# the denied commands the prohibition names suppress only the sentence it
-# speaks in: "denied: X" and "X is denied" scope to the same instruction, but
-# another command in a different sentence on the same line or elsewhere in
-# the brief is still evaluated.
 _SKIP_RE = re.compile(
     r"\b(?:do\s+not|don'?t|never|must\s+not|denied|denial|deny|no)\b", re.IGNORECASE
 )
@@ -520,7 +500,6 @@ _SENTENCE_END_RE = re.compile(r"[.!?]")
 
 
 def _prohibition_scope(line: str, match: re.Match) -> str:
-    """The sentence a prohibition speaks in, around the negation."""
     before = line[: match.start()]
     start = max(before.rfind("."), before.rfind("!"), before.rfind("?")) + 1
     end = _SENTENCE_END_RE.search(line, match.end())
@@ -538,7 +517,6 @@ def _exec_position(before: str) -> bool:
 
 
 def _command_candidates(lines: list[str]) -> list[tuple[int, str]]:
-    """(lineno, command candidate): fenced/indented code, spans in exec position, run phrases."""
     candidates: list[tuple[int, str]] = []
     in_fence = False
     for lineno, line in enumerate(lines, 1):
@@ -569,7 +547,6 @@ def _harvest_suppressed(
     suppressed_rules: set[str],
     suppressed_tools: set[str],
 ) -> None:
-    """Denied commands and tools named on a skipped line suppress their rules."""
     tokens = _tokens(line)
     for words in profile.get("seq_rules") or []:
         if len(words) <= len(tokens) and _is_subsequence(words, tokens):
@@ -605,8 +582,6 @@ def _eval_candidate(
             }
         )
     # Check every command position, not only the first. A line such as
-    # "cd x; browser open" is two commands; a prose run phrase such as
-    # "run one browser spec" is one segment whose first word is "one".
     for segment in _command_segments(candidate):
         tokens = _tokens(segment)
         command = tokens[0] if tokens else ""
@@ -663,14 +638,6 @@ def prompt_findings(
     profile_name: str | None = None,
     one_off: bool = False,
 ) -> list[dict[str, Any]]:
-    """Every denied command or out-of-scope write path the brief asks to run.
-
-    Suppression is local to a prose sentence or clause. Code spans and
-    fenced/indented commands remain intact, and findings retain the original
-    line numbers. A prohibition never covers a separate instruction. With
-    ``profile_name`` the named execution profile governs, not the static
-    worker list.
-    """
     profile = worker_profile(worker, policy, profile_name, one_off=one_off)
     if profile is None:
         return []
@@ -722,7 +689,6 @@ def prompt_findings(
 
 
 def format_refusal(worker: str, findings: list[dict[str, Any]]) -> str:
-    """The refusal text: each problem, and the fix the brief prescribes."""
     lines = [f"admission preflight refused {worker} launch:"]
     for finding in findings:
         if finding["kind"] == "profile":
@@ -752,14 +718,6 @@ def format_refusal(worker: str, findings: list[dict[str, Any]]) -> str:
 
 
 def retry_denied_cause(reason: str | None, profile: dict[str, Any]) -> str | None:
-    """The denied command or tool inside a previous failure reason.
-
-    ``reason`` is an outcome's failure text, e.g. Devin's
-    ``permission denied: exec_command {"command": "gh api ..."}`` or
-    ``permission denied: webfetch {...}``, or OpenCode's
-    ``auto-rejected permission: ...``. Returns the denied token when the
-    chosen worker's profile still denies it.
-    """
     if not reason:
         return None
     match = _DEVIN_REJECTION_RE.match(reason.strip())

@@ -1,4 +1,3 @@
-"""Windows PowerShell 5.1 quoting for visible runs, exercised with real powershell.exe."""
 from __future__ import annotations
 
 import json

@@ -1,4 +1,3 @@
-"""Q-1015: heavy/light dispatch and the stuck-worker watchdog."""
 import datetime as dt
 import json
 import os

@@ -1,4 +1,3 @@
-"""Q-260 fix round 1: the review probes, kept as real regression tests."""
 from __future__ import annotations
 
 import copy

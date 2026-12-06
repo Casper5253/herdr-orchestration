@@ -1,9 +1,3 @@
-"""Read-only Jotarium audit for work nobody holds.
-
-Covers in-progress items with no owner, creator send-backs that no follow-up
-item, child item, fresh Needs-you card or live worker answers, and open items
-whose ref landed in a commit on main in the last 14 days.
-"""
 from __future__ import annotations
 
 import json
@@ -153,11 +147,6 @@ def in_progress_items(query: Callable[[str, dict[str, Any]], dict[str, Any]]) ->
 
 
 def _instant(value: object) -> datetime | None:
-    """An ISO timestamp as an aware UTC instant, or None when unreadable.
-
-    Payloads may carry offsets or different fractional-second precision, so the
-    text is parsed once here and every comparison works on the instant.
-    """
     if not isinstance(value, str) or not value:
         return None
     try:
@@ -274,7 +263,6 @@ def send_back_coverage(
     items: list[dict[str, Any]],
     live: list[dict[str, Any]],
 ) -> str | None:
-    """Why a creator send-back needs no flag, or None when it does."""
     at = review["instant"]
     follow_up = _follow_up_after(item, review, items)
     if follow_up is not None:
@@ -503,11 +491,6 @@ def audited_items(query: Callable[[str, dict[str, Any]], dict[str, Any]]) -> lis
 
 
 def landed_commits(cwd: str | None = None) -> list[dict[str, Any]]:
-    """Commits on main in the last 14 days that name item refs, newest first.
-
-    The project repo is the checkout the audit runs in. Outside one, or without
-    a main branch, git fails and the check has nothing to say.
-    """
     try:
         completed = spawn.run(
             ["git", "-C", cwd or os.getcwd(), "log", "main", "--since=14.days", "--format=%h%x09%s"],
