@@ -560,6 +560,34 @@ def test_unverified_report_reaches_lead_and_logs_chain(fake, monkeypatch, tmp_pa
     assert record["text"].startswith(marker)
 
 
+@pytest.mark.parametrize("failure", ["missing", "timeout", "nonzero"])
+def test_msys_ps_failure_still_tags_the_report(
+    fake, monkeypatch, tmp_path, capsys, real_msys_process_parents, failure
+):
+    """Each ps.exe failure fails closed and still delivers a tagged report."""
+    fake.terminals["t1"]["labels"]["role"] = "lead"
+    monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "lead"})
+    monkeypatch.setattr(
+        host, "_process_parents", lambda: {os.getpid(): 4242, 4242: 26064})
+    ps = tmp_path / "ps.exe"
+    if failure != "missing":
+        ps.write_text("", encoding="utf-8")
+    monkeypatch.setattr(host, "_MSYS_PS_CANDIDATES", (ps,))
+
+    def run(argv, **kwargs):
+        if str(argv[0]) == str(ps):
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, 2)
+            return subprocess.CompletedProcess(argv, 1, "", "")
+        return fake.run(argv, **kwargs)
+
+    monkeypatch.setattr(host.subprocess, "run", run)
+    assert main(["say", "lead", "done"]) == 0
+    marker = "[unverified sender: claims dev-codex t7; ancestry check failed]"
+    assert fake.sent == [("t1", marker + " [team from dev-codex] done")]
+    assert "unverified sender" in capsys.readouterr().err
+
+
 def test_unverified_sender_still_cannot_message_worker(fake, monkeypatch, tmp_path):
     monkeypatch.setattr(host, "_process_parents", lambda: {})
     assert main(["say", "--force", "devin", "continue"]) == 1

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -145,9 +146,163 @@ def test_own_refuses_a_process_carrying_copied_terminal_env(
         host.HcHost().own()
 
 
-# ---------- Q-558: Git Bash detaches the MSYS child tree ----------
+# ---------- Q-558/Q-1428: Git Bash detaches the MSYS child tree ----------
 #
-# A shared console does not establish ancestry.
+# A shared console does not establish ancestry. MSYS's own live process table
+# does: its exec emulation keeps the shim's logical parent after the Windows
+# creator pid dies.
+
+
+def _msys_exec_detached_chain() -> dict[int, int]:
+    """Native parentage for python -> live shim -> dead shim, beside a real shell."""
+    return {
+        os.getpid(): 4242,
+        4242: 26064,
+        2000: 1944,
+        1944: 0,
+    }
+
+
+def test_own_accepts_the_msys_exec_shim_shape(
+    fake: FakeHc, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Q-1428: the activated sh shim execs python after MSYS detaches creator ancestry."""
+    monkeypatch.setattr(host, "_process_parents", _msys_exec_detached_chain)
+    monkeypatch.setattr(host, "_msys_process_parents", lambda: {os.getpid(): 2000})
+    member = host.HcHost().own()
+    assert member is not None
+    assert member["name"] == "dev-codex"
+    assert member["address"] == "t24"
+
+
+def test_an_outside_msys_tree_cannot_claim_the_terminal(
+    fake: FakeHc, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An outsider can carry copied env and use MSYS, but its tree never reaches t24."""
+    parents = _msys_exec_detached_chain()
+    parents[2000] = 777
+    parents[777] = 0
+    monkeypatch.setenv("HC_SCOPE", "0-copied-scope")
+    monkeypatch.setattr(host, "_process_parents", lambda: parents)
+    monkeypatch.setattr(host, "_msys_process_parents", lambda: {os.getpid(): 2000})
+    with pytest.raises(host.IdentityError, match="not this process or an ancestor"):
+        host.HcHost().own()
+
+
+def test_a_msys_logical_parent_outside_the_live_native_table_cannot_verify(
+    fake: FakeHc, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The MSYS edge is not a resurrection proof for a dead or recycled pid."""
+    parents = _msys_exec_detached_chain()
+    del parents[2000]
+    monkeypatch.setattr(host, "_process_parents", lambda: parents)
+    monkeypatch.setattr(host, "_msys_process_parents", lambda: {os.getpid(): 2000})
+    with pytest.raises(host.IdentityError, match="not this process or an ancestor"):
+        host.HcHost().own()
+
+
+def test_parse_msys_ps_parents_translates_logical_ppids_to_winpids() -> None:
+    text = """      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND
+   164734  164733  164733      16468  ?         197609 09:20:15 /c/tools/python
+   164733       1  164733      11304  ?         197609 09:20:15 /usr/bin/bash
+   164732       1  164732      17556  ?         197609 09:20:15 /usr/bin/ps
+"""
+    assert host._parse_msys_ps_parents(text) == {16468: 11304}
+
+
+def test_parse_msys_ps_parents_ignores_malformed_and_orphaned_rows() -> None:
+    text = """      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND
+   164734  164733  164733      16468  ?         197609 09:20:15 /c/tools/python
+   164735       1  164735      17556  ?         197609 09:20:15 /usr/bin/orphan
+not-a-process-row
+"""
+    assert host._parse_msys_ps_parents(text) == {}
+
+
+def test_hc_binding_counts_a_provider_reached_only_through_the_overlay(
+    fake: FakeHc, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A v2 provider pid reaches the terminal through Git logical parentage."""
+    fake.terminals["t24"]["foreground"]["pid"] = 1944
+    monkeypatch.setattr(
+        host, "_process_parents",
+        lambda: {222: 999, 999: 0, 1944: 0, 2000: 1944},
+    )
+    monkeypatch.setattr(host, "_msys_process_parents", lambda: {222: 2000})
+    _binding(tmp_path, "t24", _v2(provider_pid=222))
+    member = {m["address"]: m for m in host.HcHost().all_members()}["t24"]
+    assert member["session_id"] == "ses_t24"
+    assert member["session_reason"] == "v2 binding"
+
+
+def test_all_members_reads_the_msys_map_once_for_the_whole_listing(
+    fake: FakeHc, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Several overlay bindings share one ps.exe read, not one per member."""
+    fake.add(_terminal(
+        "t25", team="dev", role="devin", app="devin", state="done",
+        pid=3000, created_ms=1794205754478,
+    ))
+    fake.terminals["t24"]["foreground"]["pid"] = 1944
+    fake.terminals["t25"]["foreground"]["pid"] = 3000
+    parents = {
+        222: 999, 999: 0, 1944: 0, 2000: 1944,
+        333: 888, 888: 0, 3000: 0, 4000: 3000,
+    }
+    monkeypatch.setattr(host, "_process_parents", lambda: parents)
+    reads: list[int] = []
+
+    def msys_parents() -> dict[int, int]:
+        reads.append(1)
+        return {222: 2000, 333: 4000}
+
+    monkeypatch.setattr(host, "_msys_process_parents", msys_parents)
+    _binding(tmp_path, "t24", _v2(provider_pid=222))
+    _binding(tmp_path, "t25", _v2(
+        terminal="t25", terminal_created_ms=1794205754478, provider="devin",
+        session_id="ses_t25", provider_pid=333,
+    ))
+    members = {m["address"]: m for m in host.HcHost().all_members()}
+    assert members["t24"]["session_id"] == "ses_t24"
+    assert members["t25"]["session_id"] == "ses_t25"
+    assert len(reads) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git ps.exe is a Windows path")
+def test_msys_ps_missing_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_msys_process_parents
+) -> None:
+    monkeypatch.setattr(host, "_MSYS_PS_CANDIDATES", (tmp_path / "missing-ps.exe",))
+    assert real_msys_process_parents() == {}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git ps.exe is a Windows path")
+def test_msys_ps_timeout_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_msys_process_parents
+) -> None:
+    ps = tmp_path / "ps.exe"
+    ps.write_text("", encoding="utf-8")
+    monkeypatch.setattr(host, "_MSYS_PS_CANDIDATES", (ps,))
+
+    def timeout(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], 2)
+
+    monkeypatch.setattr(host.spawn, "run", timeout)
+    assert real_msys_process_parents() == {}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git ps.exe is a Windows path")
+def test_msys_ps_nonzero_exit_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_msys_process_parents
+) -> None:
+    ps = tmp_path / "ps.exe"
+    ps.write_text("", encoding="utf-8")
+    monkeypatch.setattr(host, "_MSYS_PS_CANDIDATES", (ps,))
+    monkeypatch.setattr(
+        host.spawn, "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 1, "", ""),
+    )
+    assert real_msys_process_parents() == {}
 
 
 def test_a_detached_process_on_the_terminals_console_is_refused(

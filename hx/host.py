@@ -753,6 +753,65 @@ def _process_parents() -> dict[int, int]:
         return {}
 
 
+# Git for Windows is the MSYS runtime whose process table can prove the logical
+# parentage hidden by its exec emulation. Use only the system-wide install: a
+# PATH lookup would let the process being verified choose the witness.
+_MSYS_PS_CANDIDATES = (
+    Path(r"C:\Program Files\Git\usr\bin\ps.exe"),
+    Path(r"C:\Program Files (x86)\Git\usr\bin\ps.exe"),
+)
+
+
+def _parse_msys_ps_parents(text: str) -> dict[int, int]:
+    """Windows pid -> logical Windows parent pid from `ps -l` rows.
+
+    MSYS keeps its own pid space. Its `exec` of a native executable can leave
+    the native creator chain pointing at a dead shim while the logical shell
+    lives on under another Windows pid; the PPID column preserves that logical
+    parent and WINPID translates it back into the native table.
+    """
+    rows: dict[int, tuple[int, int]] = {}
+    for line in text.splitlines():
+        columns = line.split()
+        if len(columns) < 4:
+            continue
+        try:
+            msys_pid = int(columns[0])
+            msys_ppid = int(columns[1])
+            winpid = int(columns[3])
+        except ValueError:
+            continue
+        if msys_pid > 0 and winpid > 0:
+            rows[msys_pid] = (msys_ppid, winpid)
+    parents: dict[int, int] = {}
+    for msys_ppid, winpid in rows.values():
+        if msys_ppid <= 1:
+            continue
+        parent = rows.get(msys_ppid)
+        if parent is not None and parent[1] > 0:
+            parents[winpid] = parent[1]
+    return parents
+
+
+def _msys_process_parents() -> dict[int, int]:
+    """The live MSYS logical parent map, or {} when Git's ps is unavailable."""
+    if os.name != "nt":
+        return {}
+    ps = next((path for path in _MSYS_PS_CANDIDATES if path.is_file()), None)
+    if ps is None:
+        return {}
+    try:
+        completed = spawn.run(
+            [str(ps), "-l"], capture_output=True, text=True, encoding="utf-8",
+            errors="replace", check=False, timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if completed.returncode != 0:
+        return {}
+    return _parse_msys_ps_parents(completed.stdout)
+
+
 # MSYS shells whose fork emulation detaches the Windows parent chain.
 MSYS_SHELLS = frozenset({"bash.exe", "sh.exe"})
 
@@ -780,6 +839,44 @@ def _is_descendant(pid: int, ancestor: int, parents: dict[int, int]) -> bool:
         seen.add(current)
         current = parents.get(current, 0)
     return False
+
+
+class _MsysParents:
+    """The MSYS logical-parent map, read at most once for one process snapshot."""
+
+    def __init__(self) -> None:
+        self._map: dict[int, int] | None = None
+
+    def get(self) -> dict[int, int]:
+        if self._map is None:
+            self._map = _msys_process_parents()
+        return self._map
+
+
+def _is_descendant_with_msys(pid: int, ancestor: int, parents: dict[int, int],
+                             msys: _MsysParents | None = None) -> bool:
+    """Native ancestry, with Git MSYS logical parentage only as a fallback.
+
+    The overlay is still a live-process proof: both ends must be in the same
+    native inventory, and an outside MSYS tree contributes no edge to the
+    terminal. Empty or unavailable inventories therefore stay refusals. A team
+    listing passes one `_MsysParents` so ps.exe runs at most once, and only if
+    a native walk fails.
+    """
+    if _is_descendant(pid, ancestor, parents):
+        return True
+    if os.name != "nt" or not parents:
+        return False
+    logical_source = msys.get() if msys is not None else _msys_process_parents()
+    logical = {
+        child: parent for child, parent in logical_source.items()
+        if child in parents and parent in parents
+    }
+    if not logical:
+        return False
+    merged = dict(parents)
+    merged.update(logical)
+    return _is_descendant(pid, ancestor, merged)
 
 
 class ProcessEntry(TypedDict):
@@ -814,7 +911,8 @@ def _pid(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _hc_binding(raw: dict[str, Any], parents: dict[int, int] | None) -> tuple[str | None, str]:
+def _hc_binding(raw: dict[str, Any], parents: dict[int, int] | None,
+                msys: _MsysParents | None = None) -> tuple[str | None, str]:
     """(session_id, reason) from this terminal's binding file, per hc-binding v2.
 
     A v2 binding must name this terminal, this terminal generation
@@ -873,7 +971,7 @@ def _hc_binding(raw: dict[str, Any], parents: dict[int, int] | None) -> tuple[st
     if provider_pid != terminal_pid and provider_pid != foreground_pid:
         if terminal_pid is None:
             return None, "terminal has no live pid to compare"
-        if not _is_descendant(provider_pid, terminal_pid, parents):
+        if not _is_descendant_with_msys(provider_pid, terminal_pid, parents, msys):
             return None, "provider pid is not this terminal's process or a live descendant"
     session = data.get("session_id")
     if not isinstance(session, str) or not session:
@@ -908,7 +1006,8 @@ def chat_ack_received(address: str, text: str, *, since_ms: int) -> bool:
     return ack.get("text_sha256") == digest
 
 
-def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None) -> Member:
+def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
+              msys: _MsysParents | None = None) -> Member:
     """One `hc get` Terminal -> Member.
 
     Team and role labels are the canonical logical identity. A raw terminal name
@@ -930,7 +1029,7 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None) -> 
     if _label(labels.get("service")):
         kind = "service"
     state = str(status_raw.get("state") or "")
-    session, session_reason = _hc_binding(raw, parents)
+    session, session_reason = _hc_binding(raw, parents, msys)
     return Member(
         name=name,
         team=team,
@@ -1065,12 +1164,13 @@ class HcHost:
                 f"{detail.get('address') or 'another terminal'}")
         pid = _pid(detail.get("pid"))
         parents = _process_parents()
-        if pid is None or not _is_descendant(os.getpid(), pid, parents):
+        msys = _MsysParents()
+        if pid is None or not _is_descendant_with_msys(os.getpid(), pid, parents, msys):
             raise IdentityError(
                 f"terminal {self.terminal_id} pid {pid} is not this process or an ancestor."
                 + _detached_shell_hint(self.terminal_id),
-                claimed=hc_member(detail, parents=parents), terminal_pid=pid)
-        found = hc_member(detail, parents=parents)
+                claimed=hc_member(detail, parents=parents, msys=msys), terminal_pid=pid)
+        found = hc_member(detail, parents=parents, msys=msys)
         if not found["team"] or not found["role"]:
             return None
         return found
@@ -1084,12 +1184,13 @@ class HcHost:
         if any(not isinstance(row, dict) for row in terminals):
             raise ValueError("hc returned no valid terminal list")
         parents = _process_parents()
+        msys = _MsysParents()
         members = []
         for row in terminals:
             address = row.get("address")
             if not isinstance(address, str) or not address:
                 raise ValueError("hc returned a terminal without an address")
-            members.append(hc_member(self._detail(address), parents=parents))
+            members.append(hc_member(self._detail(address), parents=parents, msys=msys))
         return members
 
     def team(self, prefix: str) -> dict[str, Member]:
