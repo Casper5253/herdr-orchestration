@@ -518,3 +518,52 @@ def test_delivery_time_not_creation_time_decides_latest_brief(monkeypatch, sent,
     record["delivered_at"] = "2026-11-16T09:30:00+00:00"
     report.write_text(json.dumps(record), encoding="utf-8")
     assert say.has_report_since_brief("dev-devin", "dev-lead") is False
+
+
+def test_a_busy_worker_records_queued_busy_then_submitted(
+    monkeypatch, sent, tmp_path, capsys,
+):
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    idle = [host.member(agent) for agent in AGENTS["result"]["agents"]]
+    busy = [host.member({**agent, "agent_status": "working"})
+            if agent["name"] == "dev-claude" else host.member(agent)
+            for agent in AGENTS["result"]["agents"]]
+    monkeypatch.setattr(host.HerdrHost, "all_members", lambda self: busy)
+
+    assert main(["say", "claude", "hold please"]) == 0
+    path = next((tmp_path / ".hx" / "outbox").glob("*/*.json"))
+    record = say._read_record(path)
+    assert record is not None
+    assert record["state"] == "queued-busy"
+    assert [entry["state"] for entry in record["history"]] == ["held", "queued-busy"]
+    assert all(entry.get("at") for entry in record["history"])
+
+    capsys.readouterr()
+    assert say.retry_pending(list_only=True) == 0
+    line = capsys.readouterr().out
+    assert "queued-busy since" in line
+    assert "first held" in line
+
+    monkeypatch.setattr(host.HerdrHost, "all_members", lambda self: idle)
+    assert say.retry_pending() == 0
+    record = say._read_record(path)
+    assert record is not None
+    states = [entry["state"] for entry in record["history"]]
+    assert states.index("queued-busy") < states.index("submitted"), states
+    assert all(entry.get("at") for entry in record["history"])
+    assert record["state"] == "delivered"
+
+
+def test_an_old_record_without_history_still_lists(
+    monkeypatch, sent, tmp_path, capsys,
+):
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    created = "2026-11-13T00:00:00+00:00"
+    _record(tmp_path, "old-1", "dev-codex", "dev__codex", "dev-opencode",
+            created, state="pending")
+
+    assert main(["say", "--pending", "--list"]) == 0
+    output = capsys.readouterr().out
+    assert "old-1 -> dev-opencode" in output
+    assert "held since" in output
+    assert f"first held {created}" in output

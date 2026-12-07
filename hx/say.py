@@ -399,6 +399,16 @@ _OUTCOME_WORDS = {
     "cancelled": "cancelled",
 }
 
+_HISTORY_WORDS = {
+    "pending": "held",
+    "queued-busy": "queued-busy",
+    "delivered": "submitted",
+    "uncertain": "uncertain",
+    "failed": "cancelled",
+    "cancelled": "cancelled",
+    "expired": "cancelled",
+}
+
 
 def _now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -451,6 +461,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
     directory = _outbox_dir(sender_key)
     directory.mkdir(parents=True, exist_ok=True)
     message_id = message_id or uuid.uuid4().hex
+    created_at = _now()
     record = {
         "id": message_id,
         "sender": sender,
@@ -458,9 +469,10 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
         "target": target,
         "body": body,
         "text": text,
-        "created_at": _now(),
-        "updated_at": _now(),
+        "created_at": created_at,
+        "updated_at": created_at,
         "state": "pending",
+        "history": [{"state": "held", "at": created_at}],
         "delivered": False,
         "delivered_at": None,
         "task_id": task_id,
@@ -490,16 +502,60 @@ def _record_state(record: dict) -> str:
     return "delivered" if record.get("delivered") else "pending"
 
 
-def _write_state(path: Path, state: str, **fields: object) -> None:
+def _history_entries(record: dict) -> list:
+    history = record.get("history")
+    return history if isinstance(history, list) else []
+
+
+def _history_last(record: dict) -> tuple[str, str | None]:
+    for entry in reversed(_history_entries(record)):
+        if isinstance(entry, dict) and entry.get("state"):
+            return str(entry["state"]), entry.get("at")
+    return _HISTORY_WORDS.get(_record_state(record), "held"), (
+        record.get("updated_at") or record.get("created_at"))
+
+
+def _history_first_held(record: dict) -> str | None:
+    for entry in _history_entries(record):
+        if (isinstance(entry, dict) and entry.get("state") in ("held", "queued-busy")
+                and entry.get("at")):
+            return str(entry["at"])
+    return record.get("created_at") or record.get("updated_at")
+
+
+def _state_line(record: dict) -> str:
+    last, at = _history_last(record)
+    return f"{last} since {at}; first held {_history_first_held(record)}"
+
+
+def _write_state(path: Path, state: str, *, history_extra: str | None = None,
+                 **fields: object) -> None:
     record = _read_record(path)
     if record is None:
         return
+    history = _history_entries(record)
+    if not history:
+        prior = _HISTORY_WORDS.get(_record_state(record))
+        if prior is not None:
+            history.append({
+                "state": prior,
+                "at": record.get("created_at") or record.get("updated_at") or _now(),
+            })
     record.update(fields)
     record["state"] = state
     record["delivered"] = state == "delivered"
     record["updated_at"] = _now()
     if state == "delivered":
-        record["delivered_at"] = _now()
+        record["delivered_at"] = record["updated_at"]
+    mapped = _HISTORY_WORDS.get(state)
+    if mapped is not None and (not history or history[-1].get("state") != mapped):
+        entry = {"state": mapped, "at": record["updated_at"]}
+        if fields.get("note") is not None:
+            entry["note"] = fields["note"]
+        history.append(entry)
+    if history_extra and (not history or history[-1].get("state") != history_extra):
+        history.append({"state": history_extra, "at": record["updated_at"]})
+    record["history"] = history
     _atomic_write(path, json.dumps(record, indent=2) + "\n")
 
 
@@ -986,7 +1042,10 @@ def _deliver(
         # Keep the claim until the outcome is durable: releasing it first lets a
         try:
             _write_state(path, state, note=note, receipt=outcome,
-                         receipt_evidence=receipt_evidence)
+                         receipt_evidence=receipt_evidence,
+                         history_extra="acknowledged"
+                         if state == "delivered" and result.get("started") is True
+                         else None)
         except OSError:
             try:
                 _write_state(path, "uncertain", note="outcome write failed")
@@ -1161,7 +1220,7 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> i
         print(f"No pending messages for {sender}.")
         return 0
     unresolved = 0
-    kept_uncertain: list[tuple[str, str]] = []
+    kept_uncertain: list[tuple[str, str, dict]] = []
     for path, record, state in records:
         if record is None or state == "corrupt":
             print(f"Unresolved {path.name}: corrupt record, kept for reconciliation")
@@ -1185,10 +1244,10 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> i
             unresolved += 1
             continue
         if state == "uncertain":
-            kept_uncertain.append((message_id, target))
+            kept_uncertain.append((message_id, target, record))
             unresolved += 1
             continue
-        pending_line = f"Pending {message_id} -> {target} ({record.get('created_at')})"
+        pending_line = f"Pending {message_id} -> {target}: {_state_line(record)}"
         if list_only:
             print(pending_line)
             continue
@@ -1206,9 +1265,9 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> i
             unresolved += 1
     if kept_uncertain:
         if list_only:
-            for message_id, target in kept_uncertain:
-                print(f"Unresolved {message_id} -> {target}: uncertain delivery, "
-                      f"reconcile before resend")
+            for message_id, target, record in kept_uncertain:
+                print(f"Unresolved {message_id} -> {target}: {_state_line(record)}; "
+                      f"uncertain delivery, reconcile before resend")
         print(f"{len(kept_uncertain)} older uncertain records kept; "
               f"hx say --pending --list to show them")
     return 0 if unresolved == 0 else 1
