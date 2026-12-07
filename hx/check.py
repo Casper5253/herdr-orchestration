@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 from typing import Any, Sequence
 
-from hx import spawn
+from hx import spawn, usage
 
 TAIL_LINES = 40
 RECEIPT_VERSION = 2
@@ -23,6 +23,13 @@ _RECEIPT_DIR = Path(".hx") / "receipts"
 _UNTRACKED_STATE_EXCLUDES = (":(exclude,top,literal).hx",
                              ":(exclude,top,literal).artifacts")
 _BRIEFS = ":(top,literal).hx/briefs"
+
+
+_HEAVY_LOCK_NAME = "hx-check.lock"
+_MIN_FREE_MEMORY_GB = 4.0
+_MEMORY_TIMEOUT_SECONDS = 600.0
+_MEMORY_POLL_SECONDS = 15.0
+_ORPHAN_LOCK_GRACE_SECONDS = 30.0
 
 
 class CheckError(RuntimeError):
@@ -149,6 +156,207 @@ def _write_output(stream: Any, text: str) -> None:
     except UnicodeEncodeError:
         encoding = stream.encoding
         stream.write(text.encode(encoding, errors="replace").decode(encoding))
+
+
+
+def heavy_lock_path() -> Path:
+    return Path(tempfile.gettempdir()) / _HEAVY_LOCK_NAME
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        import ctypes
+
+        kernel = ctypes.windll.kernel32
+        handle = kernel.OpenProcess(0x1000, False, int(pid))
+        if not handle:
+            return bool(ctypes.GetLastError() == 5)
+        try:
+            code = ctypes.c_ulong()
+            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return True
+            return code.value == 259
+        finally:
+            kernel.CloseHandle(handle)
+    except AttributeError:
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    except Exception:
+        return True
+
+
+def _read_lock(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def lock_holder(path: Path | None = None) -> dict[str, Any] | None:
+    target = Path(path) if path is not None else heavy_lock_path()
+    info = _read_lock(target)
+    pid = info.get("pid") if info else None
+    return info if isinstance(pid, int) and _pid_alive(pid) else None
+
+
+def _lock_is_stale(path: Path, info: dict[str, Any] | None) -> bool:
+    pid = info.get("pid") if info else None
+    if isinstance(pid, int) and pid > 0:
+        return not _pid_alive(pid)
+    try:
+        return time.time() - path.stat().st_mtime > _ORPHAN_LOCK_GRACE_SECONDS
+    except FileNotFoundError:
+        return False
+
+
+class _HeavyLock:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.owned = True
+
+    def release(self) -> None:
+        if not self.owned:
+            return
+        self.owned = False
+        info = _read_lock(self.path)
+        if info and info.get("pid") not in (None, os.getpid()):
+            return
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def acquire_heavy_lock(path: Path | None = None, *, command: Sequence[str] = (),
+                       repo: Path | str | None = None, poll: float = 2.0,
+                       on_wait: Any = None) -> _HeavyLock:
+    target = Path(path) if path is not None else heavy_lock_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({
+        "pid": os.getpid(),
+        "command": _command_text(command),
+        "repo": str(repo) if repo is not None else str(Path.cwd()),
+        "started_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+    }).encode("utf-8")
+    announced = False
+    while True:
+        try:
+            handle = os.open(str(target), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            info = _read_lock(target)
+            if _lock_is_stale(target, info):
+                try:
+                    target.unlink()
+                except FileNotFoundError:
+                    pass
+                continue
+            if not announced and on_wait is not None:
+                on_wait(info)
+                announced = True
+            time.sleep(poll)
+            continue
+        try:
+            os.write(handle, payload)
+            os.fsync(handle)
+        finally:
+            os.close(handle)
+        return _HeavyLock(target)
+
+
+def _announce_holder(info: dict[str, Any] | None) -> None:
+    if not info:
+        print("hx check: waiting for the heavy-run lock (holder unreadable)",
+              file=sys.stderr)
+        return
+    print(
+        "hx check: waiting for the heavy-run lock held by "
+        f"{info.get('command') or 'unknown command'} in "
+        f"{info.get('repo') or 'unknown repo'} "
+        f"(pid {info.get('pid')}, started {info.get('started_at') or 'unknown'})",
+        file=sys.stderr,
+    )
+
+
+def _min_free_memory_gb() -> float:
+    try:
+        value = float(usage.load_policy().get("check_min_free_memory_gb"))
+    except Exception:
+        return _MIN_FREE_MEMORY_GB
+    return value if value >= 0 else _MIN_FREE_MEMORY_GB
+
+
+def wait_for_memory(*, threshold_gb: float | None = None,
+                    timeout: float = _MEMORY_TIMEOUT_SECONDS,
+                    poll: float = _MEMORY_POLL_SECONDS,
+                    reader: Any = None, now: Any = None, sleep: Any = None,
+                    stream: Any = None) -> bool:
+    threshold = _min_free_memory_gb() if threshold_gb is None else threshold_gb
+    read = usage.free_memory_gb if reader is None else reader
+    clock = time.monotonic if now is None else now
+    pause = time.sleep if sleep is None else sleep
+    err = sys.stderr if stream is None else stream
+    minutes = int(round(timeout / 60))
+    started = clock()
+    announced = False
+    while True:
+        free = read()
+        if free is None or free >= threshold:
+            if announced:
+                shown = "unknown" if free is None else f"{free:.1f} GB"
+                print(f"hx check: memory is {shown}; starting", file=err)
+            return True
+        if not announced:
+            print(
+                f"hx check: only {free:.1f} GB free, below the {threshold:.1f} GB "
+                f"policy threshold; waiting up to {minutes} minutes for other heavy runs to finish",
+                file=err,
+            )
+            announced = True
+        if clock() - started >= timeout:
+            print(
+                f"hx check: still only {free:.1f} GB free after {minutes} minutes; starting anyway",
+                file=err,
+            )
+            return False
+        pause(poll)
+
+
+def status(lock: Path | None = None) -> int:
+    info = lock_holder(lock)
+    if info:
+        print(
+            "hx check: "
+            f"{info.get('command') or 'unknown command'} in "
+            f"{info.get('repo') or 'unknown repo'} "
+            f"(pid {info.get('pid')}, started {info.get('started_at') or 'unknown'})"
+        )
+    else:
+        print("hx check: free")
+    return 0
+
+
+def run_locked(command: Sequence[str], *, cwd: Path | None = None,
+               stream: Any = None, lock_path: Path | None = None,
+               memory_threshold_gb: float | None = None,
+               memory_reader: Any = None) -> int:
+    start_dir = Path(cwd) if cwd is not None else Path.cwd()
+    try:
+        root: Path | None = repo_root(start_dir)
+    except CheckError:
+        root = None
+    held = acquire_heavy_lock(lock_path, command=command, repo=root or start_dir,
+                              on_wait=_announce_holder)
+    try:
+        wait_for_memory(threshold_gb=memory_threshold_gb, reader=memory_reader)
+        return run(command, cwd=cwd, stream=stream)
+    finally:
+        held.release()
 
 
 def run(command: Sequence[str], *, cwd: Path | None = None,
@@ -294,13 +502,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.add_argument("--command", help="Exact command text recorded in the receipt.")
         parsed = parser.parse_args(args[1:])
         return verify(parsed.commit, parsed.command)
+    if args and args[0] == "--status":
+        return status()
     if args and args[0] == "--":
         command = args[1:]
         if not command:
             print("hx check: no command after --", file=sys.stderr)
             return 2
-        return run(command)
+        return run_locked(command)
     print("usage: hx check -- <command ...>\n"
+          "       hx check --status\n"
           "       hx check verify <commit-or-HEAD> [--command <command>]",
           file=sys.stderr)
     return 2

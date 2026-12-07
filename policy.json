@@ -1,6 +1,7 @@
 {
   "team_prefix": "hx-",
   "lead_role": "lead",
+  "check_min_free_memory_gb": 4.0,
   "stall_minutes": 30,
   "active_plan": "go",
   "projects": {
