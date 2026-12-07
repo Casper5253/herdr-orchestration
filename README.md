@@ -44,6 +44,8 @@ Workers run their final full check through `hx check` from the repo or worktree 
 
 It runs the command on a clean or dirty tree and writes `.hx/receipts/<tree>-<slug>.json` with the repo, the exact git tree, the base HEAD commit, command, start and end, duration, exit code and the last 40 output lines. For a clean tree the tree is HEAD's and the file is named by the commit. For a dirty tree the tree includes tracked changes and untracked files that are not ignored. It is built through a temporary index, so the real index, working files and HEAD stay untouched, and the file is named by the tree. It exits with the command's code. Report the receipt path with the result.
 
+Receipts also record `lock_wait_s`, `memory_wait_s` and `memory_wait_timed_out`, the seconds spent waiting for the heavy-run lock and for free memory, and whether the memory wait timed out. Run any command under the same lock and memory wait with `hx heavy -- <command ...>`. It writes no receipt, exits with the command's code, and prints one line when it has to wait and why. `hx heavy --status` shows the same holder as `hx check --status`.
+
 The lead verifies the receipt instead of rerunning a check a worker already ran on the same code:
 
     hx check verify HEAD --command 'npm run check'

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -30,6 +31,13 @@ _MIN_FREE_MEMORY_GB = 4.0
 _MEMORY_TIMEOUT_SECONDS = 600.0
 _MEMORY_POLL_SECONDS = 15.0
 _ORPHAN_LOCK_GRACE_SECONDS = 30.0
+
+
+@dataclass(frozen=True)
+class WaitStats:
+    lock_wait_s: float = 0.0
+    memory_wait_s: float = 0.0
+    memory_wait_timed_out: bool = False
 
 
 class CheckError(RuntimeError):
@@ -130,7 +138,8 @@ def _write_receipt(root: Path, receipt: dict[str, Any]) -> Path:
 
 def _receipt(root: Path, cwd: Path, base_commit: str, tree: str,
              dirty: bool, command: Sequence[str], started: float,
-             ended: float, exit_code: int, tail: list[str]) -> dict[str, Any]:
+             ended: float, exit_code: int, tail: list[str],
+             waits: WaitStats) -> dict[str, Any]:
     return {
         "version": RECEIPT_VERSION,
         "repo": str(root),
@@ -147,6 +156,9 @@ def _receipt(root: Path, cwd: Path, base_commit: str, tree: str,
         "exit_code": exit_code,
         "passed": exit_code == 0,
         "output_tail": tail,
+        "lock_wait_s": round(waits.lock_wait_s, 3),
+        "memory_wait_s": round(waits.memory_wait_s, 3),
+        "memory_wait_timed_out": waits.memory_wait_timed_out,
     }
 
 
@@ -160,6 +172,9 @@ def _write_output(stream: Any, text: str) -> None:
 
 
 def heavy_lock_path() -> Path:
+    override = os.environ.get("HX_HEAVY_LOCK_PATH")
+    if override:
+        return Path(override)
     return Path(tempfile.gettempdir()) / _HEAVY_LOCK_NAME
 
 
@@ -269,13 +284,14 @@ def acquire_heavy_lock(path: Path | None = None, *, command: Sequence[str] = (),
         return _HeavyLock(target)
 
 
-def _announce_holder(info: dict[str, Any] | None) -> None:
+def _announce_holder(info: dict[str, Any] | None,
+                     label: str = "hx check") -> None:
     if not info:
-        print("hx check: waiting for the heavy-run lock (holder unreadable)",
+        print(f"{label}: waiting for the heavy-run lock (holder unreadable)",
               file=sys.stderr)
         return
     print(
-        "hx check: waiting for the heavy-run lock held by "
+        f"{label}: waiting for the heavy-run lock held by "
         f"{info.get('command') or 'unknown command'} in "
         f"{info.get('repo') or 'unknown repo'} "
         f"(pid {info.get('pid')}, started {info.get('started_at') or 'unknown'})",
@@ -295,7 +311,7 @@ def wait_for_memory(*, threshold_gb: float | None = None,
                     timeout: float = _MEMORY_TIMEOUT_SECONDS,
                     poll: float = _MEMORY_POLL_SECONDS,
                     reader: Any = None, now: Any = None, sleep: Any = None,
-                    stream: Any = None) -> bool:
+                    stream: Any = None, label: str = "hx check") -> bool:
     threshold = _min_free_memory_gb() if threshold_gb is None else threshold_gb
     read = usage.free_memory_gb if reader is None else reader
     clock = time.monotonic if now is None else now
@@ -309,18 +325,18 @@ def wait_for_memory(*, threshold_gb: float | None = None,
         if free is None or free >= threshold:
             if announced:
                 shown = "unknown" if free is None else f"{free:.1f} GB"
-                print(f"hx check: memory is {shown}; starting", file=err)
+                print(f"{label}: memory is {shown}; starting", file=err)
             return True
         if not announced:
             print(
-                f"hx check: only {free:.1f} GB free, below the {threshold:.1f} GB "
+                f"{label}: only {free:.1f} GB free, below the {threshold:.1f} GB "
                 f"policy threshold; waiting up to {minutes} minutes for other heavy runs to finish",
                 file=err,
             )
             announced = True
         if clock() - started >= timeout:
             print(
-                f"hx check: still only {free:.1f} GB free after {minutes} minutes; starting anyway",
+                f"{label}: still only {free:.1f} GB free after {minutes} minutes; starting anyway",
                 file=err,
             )
             return False
@@ -344,27 +360,74 @@ def status(lock: Path | None = None) -> int:
 def run_locked(command: Sequence[str], *, cwd: Path | None = None,
                stream: Any = None, lock_path: Path | None = None,
                memory_threshold_gb: float | None = None,
-               memory_reader: Any = None) -> int:
+               memory_reader: Any = None, record: bool = True,
+               label: str = "hx check", now: Any = None,
+               sleep: Any = None) -> int:
+    clock = time.monotonic if now is None else now
     start_dir = Path(cwd) if cwd is not None else Path.cwd()
     try:
         root: Path | None = repo_root(start_dir)
     except CheckError:
         root = None
+    lock_started = clock()
     held = acquire_heavy_lock(lock_path, command=command, repo=root or start_dir,
-                              on_wait=_announce_holder)
+                              on_wait=lambda info: _announce_holder(info, label))
+    lock_wait_s = clock() - lock_started
     try:
-        wait_for_memory(threshold_gb=memory_threshold_gb, reader=memory_reader)
-        return run(command, cwd=cwd, stream=stream)
+        memory_started = clock()
+        memory_ok = wait_for_memory(
+            threshold_gb=memory_threshold_gb, reader=memory_reader,
+            label=label, now=now, sleep=sleep)
+        memory_wait_s = clock() - memory_started
+        waits = WaitStats(lock_wait_s, memory_wait_s, not memory_ok)
+        return run(command, cwd=cwd, stream=stream, waits=waits, record=record,
+                   label=label)
     finally:
         held.release()
 
 
-def run(command: Sequence[str], *, cwd: Path | None = None,
-        stream: Any = None) -> int:
+def _execute(command: Sequence[str], *, cwd: Path | None = None,
+             stream: Any = None,
+             label: str = "hx check") -> tuple[int, list[str]]:
     argv = [str(part) for part in command]
     if not argv:
-        print("hx check: no command given", file=sys.stderr)
-        return 2
+        print(f"{label}: no command given", file=sys.stderr)
+        return 2, []
+    start_dir = Path(cwd) if cwd is not None else Path.cwd()
+    output = sys.stdout if stream is None else stream
+    tail: list[str] = []
+    executable = shutil.which(argv[0])
+    launch = [executable or argv[0], *argv[1:]]
+    try:
+        process = spawn.Popen(
+            launch, cwd=str(start_dir), stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            errors="replace", bufsize=1,
+        )
+    except OSError as exc:
+        message = f"{label}: could not run {argv[0]}: {exc}"
+        print(message, file=sys.stderr)
+        return 127, [message]
+
+    assert process.stdout is not None
+    for line in process.stdout:
+        _write_output(output, line)
+        output.flush()
+        tail.append(line.rstrip("\n"))
+        if len(tail) > TAIL_LINES:
+            tail.pop(0)
+    return process.wait(), tail
+
+
+def run(command: Sequence[str], *, cwd: Path | None = None,
+        stream: Any = None, waits: WaitStats | None = None,
+        record: bool = True, label: str = "hx check") -> int:
+    if not record:
+        return _execute(command, cwd=cwd, stream=stream, label=label)[0]
+    argv = [str(part) for part in command]
+    if not argv:
+        return _execute(command, cwd=cwd, stream=stream, label=label)[0]
+    waits = WaitStats() if waits is None else waits
     start_dir = Path(cwd) if cwd is not None else Path.cwd()
     output = sys.stdout if stream is None else stream
     try:
@@ -378,42 +441,16 @@ def run(command: Sequence[str], *, cwd: Path | None = None,
             tree = head_tree
             dirty = False
     except CheckError as exc:
-        print(f"hx check: {exc}", file=sys.stderr)
+        print(f"{label}: {exc}", file=sys.stderr)
         return 1
 
     started = time.time()
-    tail: list[str] = []
-    executable = shutil.which(argv[0])
-    launch = [executable or argv[0], *argv[1:]]
-    try:
-        process = spawn.Popen(
-            launch, cwd=str(start_dir), stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-            errors="replace", bufsize=1,
-        )
-    except OSError as exc:
-        ended = time.time()
-        message = f"hx check: could not run {argv[0]}: {exc}"
-        print(message, file=sys.stderr)
-        path = _write_receipt(root, _receipt(
-            root, start_dir, commit, tree, dirty, argv, started, ended, 127,
-            [message]))
-        _write_output(output, f"hx check: receipt {path}\n")
-        return 127
-
-    assert process.stdout is not None
-    for line in process.stdout:
-        _write_output(output, line)
-        output.flush()
-        tail.append(line.rstrip("\n"))
-        if len(tail) > TAIL_LINES:
-            tail.pop(0)
-    exit_code = process.wait()
+    exit_code, tail = _execute(command, cwd=cwd, stream=stream, label=label)
     ended = time.time()
     path = _write_receipt(root, _receipt(
         root, start_dir, commit, tree, dirty, argv, started, ended, exit_code,
-        tail))
-    _write_output(output, f"hx check: receipt {path}\n")
+        tail, waits))
+    _write_output(output, f"{label}: receipt {path}\n")
     return exit_code
 
 
@@ -513,5 +550,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     print("usage: hx check -- <command ...>\n"
           "       hx check --status\n"
           "       hx check verify <commit-or-HEAD> [--command <command>]",
+          file=sys.stderr)
+    return 2
+
+
+def heavy_main(argv: Sequence[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "--status":
+        return status()
+    if args and args[0] == "--":
+        command = args[1:]
+        if not command:
+            print("hx heavy: no command after --", file=sys.stderr)
+            return 2
+        return run_locked(command, record=False, label="hx heavy")
+    print("usage: hx heavy -- <command ...>\n"
+          "       hx heavy --status",
           file=sys.stderr)
     return 2
