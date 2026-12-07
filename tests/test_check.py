@@ -1,10 +1,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 from hx import check
@@ -205,6 +208,8 @@ def test_receipt_fields_and_exit_code_passthrough(tmp_path):
 
 def test_check_cli_writes_unicode_receipt_with_cp1252_stdout(tmp_path):
     root = repo(tmp_path)
+    policy = tmp_path / "policy-zero.json"
+    policy.write_text('{"check_min_free_memory_gb": 0}', encoding="utf-8")
     line = "\u276f \u96ea caf\u00e9"
     payload = (line + "\n").encode("utf-8")
     child = f"import sys; sys.stdout.buffer.write({payload!r})"
@@ -212,7 +217,8 @@ def test_check_cli_writes_unicode_receipt_with_cp1252_stdout(tmp_path):
         [sys.executable, "-m", "hx", "check", "--", sys.executable, "-c", child],
         cwd=root,
         env={**os.environ, "PYTHONPATH": str(Path(check.__file__).resolve().parents[1]),
-             "PYTHONUTF8": "1", "PYTHONIOENCODING": "cp1252:strict"},
+             "PYTHONUTF8": "1", "PYTHONIOENCODING": "cp1252:strict",
+             "HX_POLICY_PATH": str(policy)},
         capture_output=True, encoding="cp1252",
     )
 
@@ -331,3 +337,118 @@ def test_untracked_brief_counts_so_committing_it_with_the_code_verifies(tmp_path
     git(root, "commit", "-q", "-m", "code and brief")
 
     assert check.verify("HEAD", " ".join(command), cwd=root) == 0
+
+
+def test_a_second_check_waits_while_the_first_holds_the_lock(tmp_path, capsys):
+    root = repo(tmp_path)
+    lock = tmp_path / "heavy.lock"
+    first = check.acquire_heavy_lock(lock, command=["first", "check"], repo=root)
+    finished = threading.Event()
+    result = {}
+
+    def second():
+        result["rc"] = check.run_locked(
+            [sys.executable, "-c", "print('second ran')"], cwd=root,
+            stream=io.StringIO(), lock_path=lock, memory_reader=lambda: 8.0)
+        finished.set()
+
+    thread = threading.Thread(target=second)
+    thread.start()
+    time.sleep(0.3)
+    assert not finished.is_set(), "the second check did not wait for the lock"
+    assert receipts(root) == [], "the second check ran while the lock was held"
+    first.release()
+    thread.join(10)
+    assert finished.is_set()
+    assert result["rc"] == 0
+    assert len(receipts(root)) == 1
+    assert not lock.exists()
+    assert "first check" in capsys.readouterr().err
+
+
+def test_a_dead_holders_lock_is_taken_over(tmp_path):
+    lock = tmp_path / "heavy.lock"
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait()
+    lock.write_text(json.dumps({
+        "pid": dead.pid, "command": "dead run", "repo": str(tmp_path),
+        "started_at": "2026-12-07T00:00:00+00:00"}), encoding="utf-8")
+
+    held = check.acquire_heavy_lock(lock, command=["new", "check"], repo=tmp_path,
+                                    poll=0.02)
+    try:
+        info = json.loads(lock.read_text(encoding="utf-8"))
+        assert info["pid"] == os.getpid()
+        assert info["command"] == "new check"
+    finally:
+        held.release()
+    assert not lock.exists()
+
+
+def test_the_memory_wait_prints_why_and_starts_when_memory_recovers(capsys):
+    readings = iter([1.0, 1.0, 5.0])
+    clock = [0.0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    assert check.wait_for_memory(
+        threshold_gb=4.0, timeout=600, poll=15,
+        reader=lambda: next(readings), now=lambda: clock[0], sleep=sleep) is True
+    err = capsys.readouterr().err
+    assert "below the 4.0 GB" in err
+    assert "memory is 5.0 GB; starting" in err
+
+
+def test_the_memory_wait_times_out_after_ten_minutes_and_says_so(capsys):
+    clock = [0.0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    assert check.wait_for_memory(
+        threshold_gb=4.0, timeout=600, poll=15, reader=lambda: 1.0,
+        now=lambda: clock[0], sleep=sleep) is False
+    assert "starting anyway" in capsys.readouterr().err
+
+
+def test_status_prints_free_or_the_live_holder(tmp_path, capsys):
+    lock = tmp_path / "heavy.lock"
+    assert check.status(lock) == 0
+    assert "free" in capsys.readouterr().out
+
+    lock.write_text(json.dumps({
+        "pid": os.getpid(), "command": "npm run check", "repo": str(tmp_path),
+        "started_at": "2026-12-07T00:00:00+00:00"}), encoding="utf-8")
+    assert check.status(lock) == 0
+    out = capsys.readouterr().out
+    assert "npm run check" in out
+    assert str(os.getpid()) in out
+    lock.unlink()
+
+
+def test_cli_status_reports_free_when_no_check_is_running(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(check, "heavy_lock_path", lambda: tmp_path / "heavy.lock")
+    assert check.main(["--status"]) == 0
+    assert "free" in capsys.readouterr().out
+
+
+def test_run_locked_releases_the_lock_and_keeps_the_receipt(tmp_path):
+    root = repo(tmp_path)
+    lock = tmp_path / "heavy.lock"
+    command = [sys.executable, "-c", "print('locked receipt')"]
+    assert check.run_locked(command, cwd=root, lock_path=lock,
+                            memory_reader=lambda: 8.0) == 0
+    assert not lock.exists()
+    data = json.loads(receipts(root)[0].read_text(encoding="utf-8"))
+    assert data["exit_code"] == 0
+    assert "locked receipt" in data["output_tail"]
+
+
+def test_run_locked_releases_the_lock_when_the_command_fails(tmp_path):
+    root = repo(tmp_path)
+    lock = tmp_path / "heavy.lock"
+    assert check.run_locked([sys.executable, "-c", "import sys; sys.exit(4)"],
+                            cwd=root, lock_path=lock,
+                            memory_reader=lambda: 8.0) == 4
+    assert not lock.exists()
