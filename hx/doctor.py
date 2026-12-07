@@ -23,11 +23,12 @@ import json
 import os
 import re
 import sqlite3
+import stat
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from hx import capability, context, host, paths, runtime, usage
+from hx import capability, context, host, paths, runtime, usage, worktree
 from hx import devin as devin_mod
 
 REQUIRED_SKILLS = ("herdr-team", "hx-router", "poteto-mode")
@@ -769,6 +770,135 @@ def _policy_references_check(policy: dict[str, Any], roots: dict[str, Path]) -> 
     return {"status": status, "findings": findings, "missing": missing}
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    return os.path.normcase(os.path.abspath(str(left))) == os.path.normcase(os.path.abspath(str(right)))
+
+
+def _delete_command(path: Path) -> str:
+    if os.name == "nt":
+        return f'Remove-Item -Recurse -Force -LiteralPath "{path}"'
+    return f'rm -rf -- "{path}"'
+
+
+def _is_project_folder(path: Path) -> bool:
+    if not (path / ".git").is_dir():
+        return False
+    try:
+        return _same_path(worktree.main_checkout(path), path)
+    except Exception:
+        return False
+
+
+def _is_readable_worktree(path: Path) -> bool:
+    if not (path / ".git").is_file():
+        return False
+    try:
+        main = worktree.main_checkout(path)
+        if _same_path(main, path):
+            return False
+        return any(_same_path(entry, path) for entry in worktree.registered_worktrees(main))
+    except Exception:
+        return False
+
+
+_SKIP_REPO_DIRS = {
+    "node_modules", ".venv", "venv", ".git", "dist", "build", "target",
+    ".next", ".nuxt", ".cache", "vendor", "bin", "obj", "__pycache__",
+}
+
+
+def _is_real_dir(entry: os.DirEntry[str]) -> bool:
+    try:
+        info = entry.stat(follow_symlinks=False)
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return False
+    if getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    return stat.S_ISDIR(info.st_mode)
+
+
+def _repo_folders(root: Path, max_depth: int = 2) -> list[Path]:
+    found: list[Path] = []
+    stack = [(root, 0)]
+    while stack:
+        directory, depth = stack.pop()
+        if depth >= max_depth:
+            continue
+        try:
+            entries = list(os.scandir(directory))
+        except OSError:
+            continue
+        for entry in entries:
+            if (entry.name.startswith(".") or entry.name.casefold() in _SKIP_REPO_DIRS
+                    or not _is_real_dir(entry)):
+                continue
+            path = Path(entry.path)
+            if (path / ".git").is_dir():
+                found.append(path)
+            stack.append((path, depth + 1))
+    return sorted(set(found), key=lambda item: str(item).casefold())
+
+
+def _projects_check(policy: dict[str, Any]) -> dict[str, Any]:
+    projects = policy.get("projects")
+    root_value = projects.get("root") if isinstance(projects, dict) else None
+    if not isinstance(root_value, str) or not root_value.strip():
+        return {"status": "unknown", "reason": "policy projects.root is not set",
+                "root": None, "offenders": []}
+    root = Path(os.path.expanduser(root_value)).resolve()
+    if not root.is_dir():
+        return {"status": "unknown", "reason": f"projects root is not a directory: {root}",
+                "root": str(root), "offenders": []}
+    config = projects if isinstance(projects, dict) else {}
+    extra = {str(name).casefold() for name in (config.get("extra_folders") or [])
+             if isinstance(name, str)}
+    rows: dict[str, dict[str, Any]] = {}
+
+    def add(path: Path, reasons: list[str]) -> None:
+        key = os.path.normcase(os.path.abspath(str(path)))
+        row = rows.get(key)
+        if row is None:
+            row = {"path": str(path), "reasons": [], "fix": ""}
+            rows[key] = row
+        for reason in reasons:
+            if reason not in row["reasons"]:
+                row["reasons"].append(reason)
+        if ("registered worktree outside ~/.worktrees" in row["reasons"]
+                or _is_readable_worktree(path)):
+            row["fix"] = f'hx worktree remove "{path}"'
+        elif not row["fix"]:
+            row["fix"] = _delete_command(path)
+
+    for child in sorted(root.iterdir(), key=lambda item: item.name.casefold()):
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        project = _is_project_folder(child)
+        reasons = []
+        if "archive" in child.name.casefold():
+            reasons.append("archive folder")
+        if not project and child.name.casefold() not in extra:
+            reasons.append("not a project folder")
+        if reasons:
+            add(child, reasons)
+    for repo in _repo_folders(root):
+        try:
+            worktrees = worktree.registered_worktrees(repo)
+        except Exception:
+            continue
+        for path in worktrees:
+            if _same_path(path, repo) or worktree.is_managed(path):
+                continue
+            add(path, ["registered worktree outside ~/.worktrees"])
+    archive_dir = root.parent / "Archive"
+    if archive_dir.is_dir():
+        add(archive_dir, ["archive folder"])
+    result = list(rows.values())
+    return {"status": "drift" if result else "ok", "root": str(root),
+            "offenders": result}
+
+
 def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = None) -> dict[str, Any]:
     if policy is None:
         from hx.usage import load_policy
@@ -786,6 +916,7 @@ def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None =
     skill_evals = _skill_eval_check(policy, roots)
     skill_shadow = _skill_shadow_check(roots)
     policy_references = _policy_references_check(policy, roots)
+    projects = _projects_check(policy)
     # Runtime drift is informational: a newer main than the pinned build is
     drift = any(
         part.get("status") == "drift"
@@ -796,12 +927,14 @@ def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None =
         for member in members.get("members", {}).values()
     ) or any(f.get("status") == "drift" for f in prose + installed) or (
         skill_shadow.get("status") == "drift" or policy_references.get("status") == "drift"
+        or projects.get("status") == "drift"
     )
     return {"workers": workers, "members": members, "prose": prose,
             "installed_files": installed, "runtime": runtime_check,
             "skill_evals": skill_evals,
             "skill_shadow": skill_shadow,
             "policy_references": policy_references,
+            "projects": projects,
             "creator_names": _creator_names_check(roots), "drift": drift}
 
 
@@ -873,6 +1006,14 @@ def _summary(report: dict[str, Any]) -> str:
             f"drift  {finding['file']}:{finding['line']} {finding['kind']} "
             f"{finding['value']} is not in policy.json"
         )
+    projects = report.get("projects") or {}
+    for offender in projects.get("offenders", []):
+        lines.append(
+            f"drift  projects {', '.join(offender['reasons'])}: {offender['path']} "
+            f"fix: {offender['fix']}"
+        )
+    if projects.get("status") == "unknown":
+        lines.append(f"projects: unknown ({projects.get('reason')})")
     lines.append("drift found" if report["drift"] else "no drift")
     return "\n".join(lines)
 

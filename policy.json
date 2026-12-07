@@ -3,6 +3,21 @@
   "lead_role": "lead",
   "stall_minutes": 30,
   "active_plan": "go",
+  "projects": {
+    "root": "~/Documents/Projects",
+    "extra_folders": [
+      "Exploration",
+      "QuantLab",
+      "algo-trading",
+      "davinci-resolve-agent",
+      "fde-portfolio-wealthops",
+      "release-assets",
+      "talk-assets",
+      "tools",
+      "x-bookmarks"
+    ],
+    "note": "2026-12-07 creator: one folder per project. A direct child of root is a project only when it is its own git repo's main checkout or is named here. hx doctor fails on a stray folder, a registered worktree outside ~/.worktrees, or an archive folder."
+  },
   "opencode_pool": {
     "go": {
       "5h": 12,

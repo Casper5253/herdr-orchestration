@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, boundary, check, checkpoint, context, doctor, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage
+from hx import balance, bg, boundary, check, checkpoint, context, doctor, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -229,6 +229,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_checkpoint_parser(subparsers)
     _add_step_parser(subparsers)
     _add_test_quality_parser(subparsers)
+    worktree.add_parser(subparsers)
     fresh_check.add_parser(subparsers)
     boundary = subparsers.add_parser("boundary", help="Record a context decision without executing compaction. `hx boundary check|gen` handles the worker boundary manifest.")
     boundary.add_argument("agent")
