@@ -218,7 +218,8 @@ def test_check_cli_writes_unicode_receipt_with_cp1252_stdout(tmp_path):
         cwd=root,
         env={**os.environ, "PYTHONPATH": str(Path(check.__file__).resolve().parents[1]),
              "PYTHONUTF8": "1", "PYTHONIOENCODING": "cp1252:strict",
-             "HX_POLICY_PATH": str(policy)},
+             "HX_POLICY_PATH": str(policy),
+             "HX_HEAVY_LOCK_PATH": str(tmp_path / "heavy.lock")},
         capture_output=True, encoding="cp1252",
     )
 
@@ -452,3 +453,72 @@ def test_run_locked_releases_the_lock_when_the_command_fails(tmp_path):
                             cwd=root, lock_path=lock,
                             memory_reader=lambda: 8.0) == 4
     assert not lock.exists()
+
+
+def test_heavy_lock_path_honours_the_override(tmp_path, monkeypatch):
+    target = tmp_path / "heavy.lock"
+    monkeypatch.setenv("HX_HEAVY_LOCK_PATH", str(target))
+    assert check.heavy_lock_path() == target
+
+
+def test_run_locked_records_wait_fields(tmp_path):
+    root = repo(tmp_path)
+    lock = tmp_path / "heavy.lock"
+    clock = [0.0]
+    readings = iter([1.0, 1.0, 8.0])
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    command = [sys.executable, "-c", "print('waits')"]
+    assert check.run_locked(
+        command, cwd=root, lock_path=lock, memory_threshold_gb=4.0,
+        memory_reader=lambda: next(readings), now=lambda: clock[0],
+        sleep=sleep) == 0
+
+    data = json.loads(check.receipt_path(root, head(root), command).read_text(encoding="utf-8"))
+    assert data["lock_wait_s"] == 0.0
+    assert data["memory_wait_s"] == 30.0
+    assert data["memory_wait_timed_out"] is False
+
+
+def test_run_locked_records_a_memory_timeout(tmp_path):
+    root = repo(tmp_path)
+    lock = tmp_path / "heavy.lock"
+    clock = [0.0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    command = [sys.executable, "-c", "print('timeout')"]
+    assert check.run_locked(
+        command, cwd=root, lock_path=lock, memory_threshold_gb=4.0,
+        memory_reader=lambda: 1.0, now=lambda: clock[0], sleep=sleep) == 0
+
+    data = json.loads(check.receipt_path(root, head(root), command).read_text(encoding="utf-8"))
+    assert data["memory_wait_timed_out"] is True
+    assert data["memory_wait_s"] == 600.0
+
+
+def test_heavy_runs_without_a_receipt_and_passes_the_exit_code(tmp_path, monkeypatch):
+    root = repo(tmp_path)
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(check, "heavy_lock_path", lambda: tmp_path / "heavy.lock")
+    monkeypatch.setattr(check, "wait_for_memory", lambda *args, **kwargs: True)
+
+    assert check.heavy_main(
+        ["--", sys.executable, "-c", "import sys; sys.exit(5)"]) == 5
+    assert receipts(root) == []
+
+
+def test_heavy_status_matches_check_status(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(check, "heavy_lock_path", lambda: tmp_path / "heavy.lock")
+    capsys.readouterr()
+
+    assert check.main(["--status"]) == 0
+    check_out = capsys.readouterr().out
+    assert check.heavy_main(["--status"]) == 0
+    heavy_out = capsys.readouterr().out
+
+    assert check_out == heavy_out
+    assert "free" in check_out

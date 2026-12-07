@@ -516,13 +516,14 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"hx: {exc}", file=sys.stderr)
             return 1
-    if args_list and args_list[0] in {"route", "ocrun", "doctor", "profile", "check", "next", "muse", "test-quality"}:
+    if args_list and args_list[0] in {"route", "ocrun", "doctor", "profile", "check", "heavy", "next", "muse", "test-quality"}:
         handler = {
             "route": route.main,
             "ocrun": ocrun.main,
             "doctor": doctor.main,
             "profile": profile.main,
             "check": check.main,
+            "heavy": check.heavy_main,
             "next": next_mod.main,
             "muse": muse.main,
             "test-quality": test_quality.main,
