@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -708,26 +710,45 @@ def test_write_run_script_variant_only_when_declared(tmp_path: Path, monkeypatch
     assert "--variant 'medium'" in script
 
 
-def test_headless_worker_gets_a_hidden_console_on_windows(tmp_path, monkeypatch) -> None:
-    import subprocess as sp
-    import sys as _sys
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows job and detached process")
+@pytest.mark.parametrize("worker_times_out", [False, True])
+def test_headless_worker_reaps_detached_descendants(worker_times_out) -> None:
+    import _winapi
 
-    seen: dict = {}
+    worker = """
+import subprocess
+import sys
+import time
 
-    class FakeProc:
-        returncode = 0
-        pid = 1
-
-        def communicate(self, timeout=None):
-            return "", ""
-
-    def fake_popen(cmd, **kw):
-        seen.update(kw)
-        return FakeProc()
-
-    monkeypatch.setattr(_sys, "platform", "win32")
-    monkeypatch.setattr(sp, "CREATE_NO_WINDOW", 0x08000000, raising=False)
-    monkeypatch.setattr(ocrun.subprocess, "Popen", fake_popen)
-    ocrun.execute(["opencode", "run"], tmp_path, 5.0)
-    assert seen["creationflags"] == 0x08000000
-    assert seen["stdin"] is sp.DEVNULL
+child = subprocess.Popen(
+    [sys.executable, '-c', 'import time; time.sleep(20)'],
+    creationflags=subprocess.DETACHED_PROCESS,
+    stdout=sys.stdout,
+    stderr=sys.stderr,
+)
+print(child.pid, flush=True)
+print('worker stderr', file=sys.stderr, flush=True)
+if sys.argv[1] == 'True':
+    time.sleep(20)
+"""
+    code, out, err, timed_out, terminated = ocrun.execute(
+        [sys.executable, "-c", worker, str(worker_times_out)], Path.cwd(), 5.0,
+    )
+    pid = int(out.strip())
+    try:
+        process = _winapi.OpenProcess(0x100001, False, pid)
+    except OSError as exc:
+        assert exc.winerror == 87
+    else:
+        try:
+            status = _winapi.WaitForSingleObject(process, 2000)
+            if status == _winapi.WAIT_TIMEOUT:
+                _winapi.TerminateProcess(process, 1)
+            assert status == _winapi.WAIT_OBJECT_0
+        finally:
+            _winapi.CloseHandle(process)
+    assert "worker stderr" in err
+    assert timed_out is worker_times_out
+    assert terminated
+    if not worker_times_out:
+        assert code == 0

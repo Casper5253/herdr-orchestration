@@ -1,0 +1,27 @@
+{
+  "team_prefix": "dev-",
+  "lead_role": "lead",
+  "ladders": {
+    "economy": ["deepseek-v4.1-flash", "mimo-v2.6-flash"],
+    "default": ["deepseek-v4.1-flash", "qwen3.7-plus"],
+    "strong": ["deepseek-v4.1-flash"]
+  },
+  "thresholds": {"pool_soft_limit": 0.98, "stale_seconds": 3600},
+  "codex": {"economy_model": "gpt-6-luna", "strong_model": "gpt-6.2-sol"},
+  "effort_by_kind": {"routine": "low", "investigate": "low", "test": "low", "review": "high"},
+  "default_effort": "medium",
+  "routing_balance": {
+    "mode": "balanced",
+    "workers": ["devin", "opencode"],
+    "until": "2026-12-10T10:00:00Z",
+    "then": "opencode",
+    "window_seconds": 86400
+  },
+  "devin": {
+    "enabled": true,
+    "kinds": ["routine", "investigate", "feature", "debug", "refactor", "test", "review"],
+    "models": {"low": "swe-2-1-xhigh", "medium": "swe-2-1-xhigh", "high": "swe-2-1-xhigh"},
+    "allowed_models": ["swe-2-1-xhigh", "swe-2-1-max"],
+    "promo": {"ends_at": "2026-12-10T10:00:00Z"}
+  }
+}
