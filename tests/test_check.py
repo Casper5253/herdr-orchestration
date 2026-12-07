@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -9,6 +10,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+import pytest
 
 from hx import check
 
@@ -363,7 +366,7 @@ def test_a_second_check_waits_while_the_first_holds_the_lock(tmp_path, capsys):
     assert finished.is_set()
     assert result["rc"] == 0
     assert len(receipts(root)) == 1
-    assert not lock.exists()
+    assert check.lock_holder(lock) is None
     assert "first check" in capsys.readouterr().err
 
 
@@ -383,7 +386,7 @@ def test_a_dead_holders_lock_is_taken_over(tmp_path):
         assert info["command"] == "new check"
     finally:
         held.release()
-    assert not lock.exists()
+    assert check.lock_holder(lock) is None
 
 
 def test_the_memory_wait_prints_why_and_starts_when_memory_recovers(capsys):
@@ -418,14 +421,14 @@ def test_status_prints_free_or_the_live_holder(tmp_path, capsys):
     assert check.status(lock) == 0
     assert "free" in capsys.readouterr().out
 
-    lock.write_text(json.dumps({
-        "pid": os.getpid(), "command": "npm run check", "repo": str(tmp_path),
-        "started_at": "2026-12-07T00:00:00+00:00"}), encoding="utf-8")
-    assert check.status(lock) == 0
-    out = capsys.readouterr().out
-    assert "npm run check" in out
-    assert str(os.getpid()) in out
-    lock.unlink()
+    held = check.acquire_heavy_lock(lock, command=["npm", "run", "check"], repo=tmp_path)
+    try:
+        assert check.status(lock) == 0
+        out = capsys.readouterr().out
+        assert "npm run check" in out
+        assert str(os.getpid()) in out
+    finally:
+        held.release()
 
 
 def test_cli_status_reports_free_when_no_check_is_running(tmp_path, monkeypatch, capsys):
@@ -440,7 +443,7 @@ def test_run_locked_releases_the_lock_and_keeps_the_receipt(tmp_path):
     command = [sys.executable, "-c", "print('locked receipt')"]
     assert check.run_locked(command, cwd=root, lock_path=lock,
                             memory_reader=lambda: 8.0) == 0
-    assert not lock.exists()
+    assert check.lock_holder(lock) is None
     data = json.loads(receipts(root)[0].read_text(encoding="utf-8"))
     assert data["exit_code"] == 0
     assert "locked receipt" in data["output_tail"]
@@ -452,7 +455,7 @@ def test_run_locked_releases_the_lock_when_the_command_fails(tmp_path):
     assert check.run_locked([sys.executable, "-c", "import sys; sys.exit(4)"],
                             cwd=root, lock_path=lock,
                             memory_reader=lambda: 8.0) == 4
-    assert not lock.exists()
+    assert check.lock_holder(lock) is None
 
 
 def test_heavy_lock_path_honours_the_override(tmp_path, monkeypatch):
@@ -522,3 +525,200 @@ def test_heavy_status_matches_check_status(tmp_path, monkeypatch, capsys):
 
     assert check_out == heavy_out
     assert "free" in check_out
+
+
+def _wait_for_marker(*paths):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        for path in paths:
+            if path.exists():
+                return path
+        time.sleep(0.01)
+    raise AssertionError(f"No marker from: {paths}")
+
+
+def test_stale_lock_waiters_never_both_enter(tmp_path):
+    lock = tmp_path / "heavy.lock"
+    lock.write_text(json.dumps({"pid": 2147483647}), encoding="utf-8")
+    script = """
+import sys, time
+from pathlib import Path
+from hx import check
+
+root, name = Path(sys.argv[1]), sys.argv[2]
+unlink = Path.unlink
+if name == 'b':
+    def pause_stale_delete(path, *args, **kwargs):
+        if path == root / 'heavy.lock':
+            (root / 'b-before-delete').touch()
+            for _ in range(500):
+                if (root / 'a-owned').exists():
+                    break
+                time.sleep(.01)
+        return unlink(path, *args, **kwargs)
+    Path.unlink = pause_stale_delete
+
+held = check.acquire_heavy_lock(root / 'heavy.lock', poll=.01,
+    on_wait=lambda _: (root / (name + '-waiting')).touch())
+try:
+    (root / (name + '-owned')).touch()
+    for _ in range(1000):
+        if (root / 'release').exists():
+            break
+        time.sleep(.01)
+finally:
+    held.release()
+"""
+    workers = []
+    try:
+        workers.append(subprocess.Popen([sys.executable, "-c", script, str(tmp_path), "b"]))
+        b_state = _wait_for_marker(tmp_path / "b-before-delete", tmp_path / "b-owned")
+        workers.append(subprocess.Popen([sys.executable, "-c", script, str(tmp_path), "a"]))
+        a_state = _wait_for_marker(tmp_path / "a-waiting", tmp_path / "a-owned")
+        if b_state.name == "b-before-delete":
+            b_state = _wait_for_marker(tmp_path / "b-waiting", tmp_path / "b-owned")
+        assert (a_state.name, b_state.name) == ("a-waiting", "b-owned")
+    finally:
+        (tmp_path / "release").touch()
+        for worker in workers:
+            assert worker.wait(timeout=12) == 0
+    assert (tmp_path / "a-owned").exists()
+
+
+def test_output_failure_keeps_other_process_out_until_child_exits(tmp_path):
+    root = repo(tmp_path)
+    workload = """
+from pathlib import Path
+import sys, time
+root = Path(sys.argv[1])
+print('started', flush=True)
+for _ in range(1000):
+    if (root / 'release').exists():
+        break
+    time.sleep(.01)
+(root / 'child-exited').touch()
+"""
+    first_script = """
+from pathlib import Path
+import sys
+from hx import check
+root = Path(sys.argv[1])
+class BrokenOutput:
+    def write(self, text):
+        (root / 'broken-output').touch()
+        raise BrokenPipeError('closed output consumer')
+try:
+    check.run_locked([sys.executable, '-c', sys.argv[2], str(root)], cwd=root,
+        stream=BrokenOutput(), lock_path=root / 'heavy.lock', memory_reader=lambda: 8)
+except BrokenPipeError:
+    (root / 'error-propagated').touch()
+"""
+    second_script = """
+from pathlib import Path
+import sys
+from hx import check
+root = Path(sys.argv[1])
+held = check.acquire_heavy_lock(root / 'heavy.lock', poll=.01,
+    on_wait=lambda _: (root / 'second-waiting').touch())
+try:
+    (root / ('second-after' if (root / 'child-exited').exists() else 'second-overlap')).touch()
+finally:
+    held.release()
+"""
+    workers = [subprocess.Popen([sys.executable, "-c", first_script, str(root), workload])]
+    try:
+        _wait_for_marker(root / "broken-output")
+        workers.append(subprocess.Popen([sys.executable, "-c", second_script, str(root)]))
+        state = _wait_for_marker(root / "second-waiting", root / "second-overlap")
+        assert state.name == "second-waiting"
+        assert not (root / "error-propagated").exists()
+    finally:
+        (root / "release").touch()
+        for worker in workers:
+            assert worker.wait(timeout=12) == 0
+    assert (root / "second-after").exists()
+    assert (root / "error-propagated").exists()
+
+
+def test_lock_path_is_shared_with_different_shell_temp_directories(tmp_path, monkeypatch):
+    monkeypatch.delenv("HX_HEAVY_LOCK_PATH", raising=False)
+    script = "from hx.check import heavy_lock_path; print(heavy_lock_path())"
+    paths = []
+    for name in ("shell-a", "shell-b"):
+        temp = tmp_path / name
+        temp.mkdir()
+        env = {**os.environ, "TMPDIR": str(temp), "TMP": str(temp), "TEMP": str(temp)}
+        paths.append(subprocess.check_output([sys.executable, "-c", script],
+                                             env=env, text=True).strip())
+    assert paths[0] == paths[1]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process creation time")
+def test_status_rejects_holder_metadata_with_reused_pid(tmp_path):
+    lock = tmp_path / "heavy.lock"
+    held = check.acquire_heavy_lock(lock, command=["current process"])
+    try:
+        assert check.lock_holder(lock)["command"] == "current process"
+        payload = json.loads(lock.read_text(encoding="utf-8"))
+        payload.update(started_at="2000-01-01T00:00:00+00:00", process_started=1)
+        lock.write_text(json.dumps(payload), encoding="utf-8")
+        assert check.lock_holder(lock) is None
+    finally:
+        held.release()
+
+
+def test_publish_failure_releases_lock_with_current_pid(tmp_path, monkeypatch):
+    lock = tmp_path / "heavy.lock"
+    for error in (KeyboardInterrupt, OSError):
+        def fail(_fd):
+            raise error("publication interrupted")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(check.os, "fsync", fail)
+            with pytest.raises(error, match="publication interrupted"):
+                check.acquire_heavy_lock(lock)
+
+        assert check.lock_holder(lock) is None
+        new = check.acquire_heavy_lock(lock, poll=.01)
+        new.release()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reader denies file deletion")
+def test_open_reader_does_not_mask_child_exit_or_prevent_next_holder(tmp_path, monkeypatch):
+    lock = tmp_path / "heavy.lock"
+    original_acquire = check.acquire_heavy_lock
+
+    with contextlib.ExitStack() as readers:
+        def acquire_with_reader(*args, **kwargs):
+            held = original_acquire(*args, **kwargs)
+            readers.enter_context(lock.open("rb"))
+            return held
+
+        with monkeypatch.context() as patch:
+            patch.setattr(check, "acquire_heavy_lock", acquire_with_reader)
+            assert check.run_locked(
+                [sys.executable, "-c", "import sys; sys.exit(7)"],
+                cwd=repo(tmp_path), lock_path=lock, memory_reader=lambda: 8,
+            ) == 7
+        assert check.lock_holder(lock) is None
+        held = original_acquire(lock, poll=.01)
+        held.release()
+
+
+def test_unknown_memory_samples_wait_for_recovery_or_deadline():
+    for readings, expected_wait, expected_success in (
+        ([None, 8], 15, True),
+        ([1, None, 8], 30, True),
+        ([None] * 41, 600, False),
+    ):
+        samples = iter(readings)
+        clock = [0.0]
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        assert check.wait_for_memory(
+            threshold_gb=4, reader=lambda: next(samples), now=lambda: clock[0],
+            sleep=sleep, stream=io.StringIO(),
+        ) is expected_success
+        assert clock[0] == expected_wait
