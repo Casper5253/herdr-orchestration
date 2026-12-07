@@ -41,7 +41,8 @@ def test_headless_worker_has_own_identity(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ocrun, "execute", execute)
     result = ocrun.run("Return your result", "test-model", title="q421", cwd=tmp_path,
-                       mode="headless", policy={}, routing_log=tmp_path / "routing.jsonl")
+                       mode="headless", policy={"ocrun": {"require_idle_pane_check": False}},
+                       routing_log=tmp_path / "routing.jsonl")
     assert result["sender"] == "ocrun-opencode-q421"
     assert seen["HX_OCRUN_SENDER"] == result["sender"]
     assert "HC_TERMINAL_ID" not in seen

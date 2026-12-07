@@ -58,6 +58,9 @@ VISIBLE_LAST_FILE = "last.txt"
 VISIBLE_DONE_MARKER = "HX-DONE"
 POLL_INTERVAL_S = 2.0
 TITLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+# Implementation panes only: Codex is reviews-only and idles by design.
+WORKER_PANE_ROLES = re.compile(r"^(?:opencode|devin\d*)$")
+IDLE_PANE_STATUSES = frozenset({"idle", "done"})
 
 CODEX_WARNING_MARKERS = ("prefer_mxc", "hook timeout")
 CODEX_MAX_ROLLOUT_FILES = 200
@@ -977,6 +980,67 @@ def _unique_run_dir(cwd: Path, title: str | None) -> Path:
     return candidate
 
 
+
+def _team_prefix(policy: dict[str, Any]) -> str:
+    from hx import usage
+
+    prefix = str(usage.team_prefix(policy) or "")
+    return prefix if prefix.endswith("-") else prefix + "-"
+
+
+def _read_team_members() -> tuple[list[dict[str, Any]] | None, str | None]:
+    from hx import usage
+
+    try:
+        return usage.live_members(), None
+    except Exception as exc:
+        return None, str(exc) or type(exc).__name__
+
+
+def _idle_worker_panes(members: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
+    idle: list[dict[str, Any]] = []
+    for member in members:
+        name = str(member.get("name") or "")
+        role = str(member.get("role") or "")
+        if not name.startswith(prefix) or not WORKER_PANE_ROLES.fullmatch(role):
+            continue
+        if str(member.get("status") or "") in IDLE_PANE_STATUSES:
+            idle.append(member)
+    return idle
+
+
+def _pane_check(
+    policy: dict[str, Any], pane_unfit: str | None, brief_path: str | None
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    if pane_unfit is not None:
+        reason = str(pane_unfit).strip()
+        if not reason:
+            raise ValueError("--pane-unfit requires a non-empty reason")
+        return None, {"pane_check": "bypassed", "pane_unfit": reason}
+    conf = policy.get("ocrun")
+    if isinstance(conf, dict) and not bool(conf.get("require_idle_pane_check", True)):
+        return None, {"pane_check": "disabled"}
+    members, error = _read_team_members()
+    if members is None:
+        return None, {
+            "pane_check": "skipped",
+            "pane_check_reason": error or "pane list unavailable",
+        }
+    prefix = _team_prefix(policy)
+    idle = _idle_worker_panes(members, prefix)
+    if not idle:
+        return None, {"pane_check": "passed"}
+    names = ", ".join(str(member.get("name") or "?") for member in idle)
+    role = str(idle[0].get("role") or idle[0].get("name") or "lead")
+    path = brief_path or "<path>"
+    brief = f'hx say {role} "New brief: read {path} and do exactly that."'
+    reason = (
+        f"idle worker pane(s) on {prefix.rstrip('-')}: {names}. "
+        f"Brief one instead: {brief}"
+    )
+    return {"kind": "pane-idle", "reason": reason}, {"pane_check": "refused"}
+
+
 def run_visible(args_kw: dict[str, Any]) -> dict[str, Any]:
     worker = args_kw.get("worker", "opencode")
     effort = args_kw.get("effort")
@@ -988,6 +1052,7 @@ def run_visible(args_kw: dict[str, Any]) -> dict[str, Any]:
     title = args_kw.get("title")
     task_id = args_kw.get("task_id")
     decision_id = args_kw.get("decision_id")
+    pane_meta = args_kw.get("pane_meta")
 
     started = time.monotonic()
     run_dir = _unique_run_dir(cwd, title)
@@ -1035,6 +1100,7 @@ def run_visible(args_kw: dict[str, Any]) -> dict[str, Any]:
         result["sender"] = sender
         result["effort"] = effort
         result["permission_config"] = permission_config
+        result.update(pane_meta or {})
         _append_outcome_entry(
             result,
             run_dir.name,
@@ -1078,6 +1144,7 @@ def run_visible(args_kw: dict[str, Any]) -> dict[str, Any]:
     _save_report(result, result.get("final_message", ""), sender, run_dir)
     result["effort"] = effort
     result["permission_config"] = permission_config
+    result.update(pane_meta or {})
     _append_outcome_entry(
         result,
         run_title,
@@ -1208,7 +1275,8 @@ def _append_outcome_entry(
         "worker": result.get("worker", "opencode"),
         "effort": result.get("effort"),
     }
-    for key in ("provider", "models_seen", "permission_config"):
+    for key in ("provider", "models_seen", "permission_config",
+                "pane_check", "pane_unfit", "pane_check_reason"):
         if key in result:
             entry[key] = result[key]
     append_outcome(routing_log or default_routing_log(cwd), entry)
@@ -1353,6 +1421,7 @@ def run_devin(
     policy: dict[str, Any] | None = None,
     models_lister=None,
     profile: str | None = None,
+    pane_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     from hx.usage import load_policy
 
@@ -1394,6 +1463,7 @@ def run_devin(
             }
         )
         result.update(extra or {})
+        result.update(pane_meta or {})
         _append_outcome_entry(result, run_title, model, None, cwd, task_id, decision_id, routing_log)
         return result
 
@@ -1564,6 +1634,9 @@ def run(
     allow_preflight_risk: bool = False,
     policy: dict[str, Any] | None = None,
     profile: str | None = None,
+    pane_unfit: str | None = None,
+    brief_path: str | None = None,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     if cwd is None:
         cwd = _repo_root()
@@ -1571,6 +1644,27 @@ def run(
         from hx.usage import load_policy
 
         policy = load_policy()
+    refusal, pane_meta = _pane_check(policy, pane_unfit, brief_path)
+    if refusal is not None:
+        result = _outcome_result(
+            refusal, None, None, 0.0, None, False, True, mode or "headless", None)
+        result.update(pane_meta)
+        result["worker"] = worker
+        result["effort"] = effort
+        _append_outcome_entry(
+            result, title, model, variant, Path(cwd), task_id, decision_id, routing_log)
+        return result
+    if dry_run:
+        result: dict[str, Any] = {
+            "ok": True,
+            "failure": None,
+            "dry_run": True,
+            "mode": mode or "headless",
+            "worker": worker,
+            "effort": effort,
+        }
+        result.update(pane_meta)
+        return result
     findings: list[dict[str, Any]] = []
     if profile is not None:
         from hx import profile as profile_mod
@@ -1617,6 +1711,7 @@ def run(
             mode=mode or "headless",
             policy=policy,
             profile=profile,
+            pane_meta=pane_meta,
         )
     if mode == "visible":
         return run_visible(
@@ -1634,6 +1729,7 @@ def run(
                 "effort": effort,
                 "profile": profile,
                 "policy": policy,
+                "pane_meta": pane_meta,
             }
         )
     if worker != "opencode":
@@ -1672,6 +1768,7 @@ def run(
         "permission_config": permission_config,
         "run_dir": str(run_dir),
     }
+    result.update(pane_meta or {})
     _save_report(result, parsed.get("final_message", ""), sender, run_dir)
 
     if timed_out and not terminated:
@@ -1698,6 +1795,9 @@ def run(
         "session_id": result["session_id"],
         "permission_config": permission_config,
     }
+    for key in ("pane_check", "pane_unfit", "pane_check_reason"):
+        if key in result:
+            entry[key] = result[key]
     append_outcome(routing_log or default_routing_log(cwd), entry)
     return result
 
@@ -1747,6 +1847,16 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="write the final JSON result to this path atomically as UTF-8",
     )
+    parser.add_argument(
+        "--pane-unfit",
+        default=None,
+        help="bypass the idle-pane guard; the reason is recorded in the run record and routing log",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="evaluate the idle-pane guard and print the result without launching",
+    )
     args = parser.parse_args(argv)
 
     result_path = Path(args.result_file) if args.result_file else None
@@ -1764,6 +1874,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.worker == "codex" and args.headless:
         parser.error("codex worker supports visible mode only (drop --headless)")
+    if args.pane_unfit is not None and not args.pane_unfit.strip():
+        parser.error("--pane-unfit requires a non-empty reason")
     mode = resolve_mode(args.visible, args.worker)
 
     from hx.usage import load_policy
@@ -1783,6 +1895,9 @@ def main(argv: list[str] | None = None) -> int:
         allow_preflight_risk=args.allow_preflight_risk,
         policy=load_policy(),
         profile=args.profile,
+        pane_unfit=args.pane_unfit,
+        brief_path=args.prompt_file,
+        dry_run=args.dry_run,
     )
     payload = json.dumps(result, indent=2)
     print(payload)
