@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, BinaryIO, Sequence
 
 from hx import spawn, usage
 
@@ -30,7 +31,7 @@ _HEAVY_LOCK_NAME = "hx-check.lock"
 _MIN_FREE_MEMORY_GB = 4.0
 _MEMORY_TIMEOUT_SECONDS = 600.0
 _MEMORY_POLL_SECONDS = 15.0
-_ORPHAN_LOCK_GRACE_SECONDS = 30.0
+_HEAVY_LOCK_BYTE = 1 << 30
 
 
 @dataclass(frozen=True)
@@ -175,34 +176,39 @@ def heavy_lock_path() -> Path:
     override = os.environ.get("HX_HEAVY_LOCK_PATH")
     if override:
         return Path(override)
-    return Path(tempfile.gettempdir()) / _HEAVY_LOCK_NAME
+    if os.name != "nt":
+        return Path("/tmp") / _HEAVY_LOCK_NAME
+
+    import ctypes
+
+    directory = ctypes.create_unicode_buffer(260)
+    if ctypes.windll.shell32.SHGetFolderPathW(None, 0x23, None, 0, directory):
+        raise CheckError("could not resolve the Windows common application data folder")
+    return Path(directory.value) / "Herdr" / _HEAVY_LOCK_NAME
 
 
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
+def _process_started(pid: int) -> int | None:
+    if os.name != "nt" or not 0 < pid <= 0xFFFFFFFF:
+        return None
+
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.windll.kernel32
+    open_process = kernel.OpenProcess
+    open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    open_process.restype = wintypes.HANDLE
+    handle = open_process(0x1000, False, pid)
+    if not handle:
+        return None
     try:
-        import ctypes
-
-        kernel = ctypes.windll.kernel32
-        handle = kernel.OpenProcess(0x1000, False, int(pid))
-        if not handle:
-            return bool(ctypes.GetLastError() == 5)
-        try:
-            code = ctypes.c_ulong()
-            if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return True
-            return code.value == 259
-        finally:
-            kernel.CloseHandle(handle)
-    except AttributeError:
-        try:
-            os.kill(pid, 0)
-            return True
-        except OSError:
-            return False
-    except Exception:
-        return True
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not kernel.GetProcessTimes(wintypes.HANDLE(handle), *(ctypes.byref(t) for t in times)):
+            return None
+        created = times[0]
+        return (created.dwHighDateTime << 32) | created.dwLowDateTime
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
 
 
 def _read_lock(path: Path) -> dict[str, Any] | None:
@@ -210,42 +216,59 @@ def _read_lock(path: Path) -> dict[str, Any] | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    pid = data.get("pid")
+    if type(pid) is not int or pid <= 0:
+        return None
+    if os.name == "nt":
+        started = _process_started(pid)
+        if started is None or started != data.get("process_started"):
+            return None
+    return data
+
+
+def _open_lock_file(path: str, flags: int) -> int:
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
+
+
+def _try_heavy_lock(handle: BinaryIO) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            # Keep the locked byte past the diagnostic JSON so status can read it.
+            handle.seek(_HEAVY_LOCK_BYTE)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            return False
+        raise
+    return True
 
 
 def lock_holder(path: Path | None = None) -> dict[str, Any] | None:
     target = Path(path) if path is not None else heavy_lock_path()
-    info = _read_lock(target)
-    pid = info.get("pid") if info else None
-    return info if isinstance(pid, int) and _pid_alive(pid) else None
-
-
-def _lock_is_stale(path: Path, info: dict[str, Any] | None) -> bool:
-    pid = info.get("pid") if info else None
-    if isinstance(pid, int) and pid > 0:
-        return not _pid_alive(pid)
     try:
-        return time.time() - path.stat().st_mtime > _ORPHAN_LOCK_GRACE_SECONDS
+        with open(target, "r+b", buffering=0, opener=_open_lock_file) as handle:
+            if not _try_heavy_lock(handle):
+                return _read_lock(target)
     except FileNotFoundError:
-        return False
+        pass
+    return None
 
 
 class _HeavyLock:
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self.owned = True
+    def __init__(self, handle: BinaryIO) -> None:
+        self._handle = handle
 
     def release(self) -> None:
-        if not self.owned:
-            return
-        self.owned = False
-        info = _read_lock(self.path)
-        if info and info.get("pid") not in (None, os.getpid()):
-            return
-        try:
-            self.path.unlink()
-        except FileNotFoundError:
-            pass
+        # Closing releases the OS lock. The file stays in place for all waiters.
+        self._handle.close()
 
 
 def acquire_heavy_lock(path: Path | None = None, *, command: Sequence[str] = (),
@@ -253,35 +276,31 @@ def acquire_heavy_lock(path: Path | None = None, *, command: Sequence[str] = (),
                        on_wait: Any = None) -> _HeavyLock:
     target = Path(path) if path is not None else heavy_lock_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps({
-        "pid": os.getpid(),
-        "command": _command_text(command),
-        "repo": str(repo) if repo is not None else str(Path.cwd()),
-        "started_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-    }).encode("utf-8")
     announced = False
-    while True:
-        try:
-            handle = os.open(str(target), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            info = _read_lock(target)
-            if _lock_is_stale(target, info):
-                try:
-                    target.unlink()
-                except FileNotFoundError:
-                    pass
-                continue
+    handle = open(target, "a+b", buffering=0, opener=_open_lock_file)
+    try:
+        while not _try_heavy_lock(handle):
             if not announced and on_wait is not None:
-                on_wait(info)
+                on_wait(_read_lock(target))
                 announced = True
             time.sleep(poll)
-            continue
-        try:
-            os.write(handle, payload)
-            os.fsync(handle)
-        finally:
-            os.close(handle)
-        return _HeavyLock(target)
+        pid = os.getpid()
+        payload = json.dumps({
+            "pid": pid,
+            "process_started": _process_started(pid),
+            "command": _command_text(command),
+            "repo": str(repo) if repo is not None else str(Path.cwd()),
+            "started_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        }).encode("utf-8")
+        handle.truncate(0)
+        handle.seek(0)
+        if handle.write(payload) != len(payload):
+            raise OSError("incomplete heavy-run holder record")
+        os.fsync(handle.fileno())
+        return _HeavyLock(handle)
+    except BaseException:
+        handle.close()
+        raise
 
 
 def _announce_holder(info: dict[str, Any] | None,
@@ -322,25 +341,22 @@ def wait_for_memory(*, threshold_gb: float | None = None,
     announced = False
     while True:
         free = read()
-        if free is None or free >= threshold:
+        if free is not None and free >= threshold:
             if announced:
-                shown = "unknown" if free is None else f"{free:.1f} GB"
-                print(f"{label}: memory is {shown}; starting", file=err)
+                print(f"{label}: memory is {free:.1f} GB; starting", file=err)
             return True
         if not announced:
-            print(
-                f"{label}: only {free:.1f} GB free, below the {threshold:.1f} GB "
-                f"policy threshold; waiting up to {minutes} minutes for other heavy runs to finish",
-                file=err,
-            )
+            reason = ("free memory is unknown" if free is None else
+                      f"only {free:.1f} GB free, below the {threshold:.1f} GB policy threshold")
+            print(f"{label}: {reason}; waiting up to {minutes} minutes for other heavy runs to finish",
+                  file=err)
             announced = True
-        if clock() - started >= timeout:
-            print(
-                f"{label}: still only {free:.1f} GB free after {minutes} minutes; starting anyway",
-                file=err,
-            )
+        remaining = timeout - (clock() - started)
+        if remaining <= 0:
+            reason = "free memory is still unknown" if free is None else f"still only {free:.1f} GB free"
+            print(f"{label}: {reason} after {minutes} minutes; starting anyway", file=err)
             return False
-        pause(poll)
+        pause(min(poll, remaining))
 
 
 def status(lock: Path | None = None) -> int:
@@ -372,8 +388,8 @@ def run_locked(command: Sequence[str], *, cwd: Path | None = None,
     lock_started = clock()
     held = acquire_heavy_lock(lock_path, command=command, repo=root or start_dir,
                               on_wait=lambda info: _announce_holder(info, label))
-    lock_wait_s = clock() - lock_started
     try:
+        lock_wait_s = clock() - lock_started
         memory_started = clock()
         memory_ok = wait_for_memory(
             threshold_gb=memory_threshold_gb, reader=memory_reader,
@@ -410,13 +426,34 @@ def _execute(command: Sequence[str], *, cwd: Path | None = None,
         return 127, [message]
 
     assert process.stdout is not None
-    for line in process.stdout:
-        _write_output(output, line)
-        output.flush()
-        tail.append(line.rstrip("\n"))
-        if len(tail) > TAIL_LINES:
-            tail.pop(0)
-    return process.wait(), tail
+    with process.stdout:
+        try:
+            for line in process.stdout:
+                _write_output(output, line)
+                output.flush()
+                tail.append(line.rstrip("\n"))
+                if len(tail) > TAIL_LINES:
+                    tail.pop(0)
+            return process.wait(), tail
+        except BaseException:
+            # Keep consuming the pipe until the real child finishes. Closing it
+            # early can break the child, and unread output can block its exit.
+            while True:
+                try:
+                    for _ in process.stdout:
+                        pass
+                    break
+                except KeyboardInterrupt:
+                    continue
+                except OSError:
+                    break
+            while True:
+                try:
+                    process.wait()
+                    break
+                except KeyboardInterrupt:
+                    continue
+            raise
 
 
 def run(command: Sequence[str], *, cwd: Path | None = None,
