@@ -88,7 +88,7 @@
       "devin",
       "opencode"
     ],
-    "until": "2026-12-10T10:00:00Z",
+    "until": "2027-12-31T00:00:00Z",
     "then": "opencode",
     "window_seconds": 86400,
     "note": "2026-11-26 creator correction: Devin moved to SWE-2.1, which is free for about two weeks; leverage Devin SWE-2.1 and OpenCode equally until 2026-12-10T10:00Z. Both idle -> the worker with fewer decision lines in the recent .hx/routing.jsonl wins, so over a day the split is about 50/50; one busy or unavailable -> the other. After until, OpenCode on the ladder (deepseek-v4.1-flash first) is the default and Devin is not routed."
@@ -297,10 +297,10 @@
     "permission_mode": "accept-edits",
     "max_concurrent": 2,
     "promo": {
-      "ends_at": "2026-12-10T10:00:00Z",
-      "verified_at": "2026-11-26",
+      "ends_at": "2027-12-31T00:00:00Z",
+      "verified_at": "2026-12-07",
       "source": "Creator, 26 Nov 2026: 'devin has swapped to SWE-2.1 since that model is free for the next 2 weeks. use xhigh for everything and max for deeper thinking and review tasks'. devin models list on Devin CLI v3000.11.234 tags swe-2-1-xhigh and swe-2-1-max cost_tier Free (Lightning variants of SWE-2.1 are paid).",
-      "note": "The creator said two weeks from 26 Nov 2026, so free routing ends at 2026-12-10T10:00:00Z. After that, or if the live model list stops tagging the model Free, hx refuses Devin runs. Extending ends_at needs renewed pricing verification and the user's approval."
+      "note": "Creator, 7 Dec 2026: Devin extended its free SWE models for the foreseeable future ('should remain free forever, or at least until further notice'), so ends_at is a far placeholder, not a known end. After that, or if the live model list stops tagging the model Free, hx refuses Devin runs. Extending ends_at needs renewed pricing verification and the user's approval."
     },
     "note": "2026-11-26 creator correction: Devin moved to SWE-2.1, free for about two weeks, so leverage Devin SWE-2.1 and OpenCode equally while the promotion lasts, then OpenCode with deepseek-v4.1-flash first is the default and Devin is not routed. routing_balance holds the rule; Lightning variants are paid and never allowed. models maps effort low/medium/high to swe-2-1-xhigh and max to swe-2-1-max (xhigh for everything, max for deeper thinking and review).",
     "max_concurrent_note": "2026-10-31: two concurrent runs measured (separate repos, both ok on swe-2-1-xhigh, no throttling); a third was refused busy. Raise only after measuring; parallel runs still need disjoint files or worktrees.",
