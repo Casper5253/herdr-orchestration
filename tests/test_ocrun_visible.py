@@ -88,6 +88,7 @@ def test_visible_run_writes_and_launches_script(
         title=TITLE,
         routing_log=tmp_path / "routing.jsonl",
         mode="visible",
+        policy={"ocrun": {"require_idle_pane_check": False}},
     )
     assert result["ok"] is True
 
