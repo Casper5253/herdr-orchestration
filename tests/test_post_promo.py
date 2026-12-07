@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+from pathlib import Path
 
 import pytest
 
@@ -16,7 +17,7 @@ KINDS = ("routine", "investigate", "feature", "debug", "refactor", "test")
 
 @pytest.fixture
 def policy() -> dict:
-    return usage.load_policy()
+    return usage.load_policy(Path(__file__).parent / "fixtures" / "post-promo-policy.json")
 
 
 @pytest.mark.parametrize("kind", KINDS)

@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, boundary, check, checkpoint, context, doctor, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage
+from hx import balance, bg, boundary, check, checkpoint, context, doctor, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -252,6 +252,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "ocrun",
         help="Headless OpenCode worker wrapper with silent-failure detection.",
     )
+    background = subparsers.add_parser("bg", help="Start a background command and print its PID.")
+    background.add_argument("argv", nargs=argparse.REMAINDER, metavar="COMMAND")
+    background.set_defaults(func=lambda args: bg.command(args.argv))
     subparsers.add_parser(
         "next",
         help="Print the next unit of work that does not need the creator.",

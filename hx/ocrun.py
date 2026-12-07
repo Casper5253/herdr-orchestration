@@ -30,6 +30,7 @@ Every run appends one outcome line to ``<repo>/.hx/routing.jsonl``.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import datetime
 import hashlib
 import json
@@ -63,7 +64,6 @@ CODEX_MAX_ROLLOUT_FILES = 200
 
 FINISH_ERROR_REASONS = {"error"}
 TERMINAL_FINISH_REASONS = {"stop", "end_turn"}
-PROCESS_TREE_KILL_TIMEOUT = 10.0
 PROCESS_TREE_DRAIN_TIMEOUT = 10.0
 PROCESS_TREE_POLL_TIMEOUT = 2.0
 
@@ -86,6 +86,9 @@ def _one_off_env(sender: str, base: dict[str, str] | None = None) -> dict[str, s
 def _identity_script(sender: str) -> list[str]:
     return [*(f"Remove-Item 'Env:{key}' -ErrorAction SilentlyContinue" for key in ONE_OFF_IDENTITY_ENV),
             f"$env:HX_OCRUN_SENDER = '{sender}'"]
+
+
+BACKGROUND_RULE = ("Never start a background program with plain Start-Process, cmd start, start or a trailing &: on this machine that opens an empty terminal window on the creator's screen. Use Start-Process -WindowStyle Hidden, or start the server inside your own script and stop it there; stop everything you started before you finish.")
 
 
 def _report_prompt(prompt: str, sender: str) -> str:
@@ -374,37 +377,24 @@ def build_command(
 
 
 def _kill_process_tree(proc: subprocess.Popen) -> bool:
-    if sys.platform == "win32":
-        try:
-            result = spawn.run(
-                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                capture_output=True,
-                timeout=PROCESS_TREE_KILL_TIMEOUT,
-                check=False,
-            )
-            if result.returncode != 0:
-                return False
-        except Exception:
-            return False
-    else:
-        try:
-            pgid = os.getpgid(proc.pid)
-            os.killpg(pgid, signal.SIGTERM)
-        except ProcessLookupError:
-            return True
-        except Exception:
-            return False
-        try:
-            proc.wait(timeout=2.0)
-            return True
-        except subprocess.TimeoutExpired:
-            pass
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except ProcessLookupError:
-            return True
-        except Exception:
-            return False
+    try:
+        pgid = os.getpgid(proc.pid)
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    except Exception:
+        return False
+    try:
+        proc.wait(timeout=2.0)
+        return True
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True
+    except Exception:
+        return False
 
     try:
         proc.wait(timeout=PROCESS_TREE_POLL_TIMEOUT)
@@ -827,31 +817,45 @@ def execute(
     timeout: float,
     env: dict[str, str] | None = None,
 ) -> tuple[int | None, str, str, bool, bool]:
+    popen_kwargs: dict[str, Any] = {
+        "cwd": str(cwd),
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "env": env,
+    }
     try:
-        popen_kwargs: dict[str, Any] = {
-            "cwd": str(cwd),
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.PIPE,
-            "text": True,
-            "encoding": "utf-8",
-            "errors": "replace",
-        }
-        if env is not None:
-            popen_kwargs["env"] = env
-        if sys.platform != "win32":
-            popen_kwargs["start_new_session"] = True
-        else:
-            # A hidden console of its own, inherited by every helper the worker
-            popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-            popen_kwargs["stdin"] = subprocess.DEVNULL
-        proc = spawn.Popen(cmd, **popen_kwargs)
+        if sys.platform == "win32":
+            from hx import windows_job
+
+            with windows_job.launch(cmd, **popen_kwargs) as (proc, job):
+                return _capture_worker(proc, timeout, job.close)
+        proc = spawn.Popen(cmd, start_new_session=True, **popen_kwargs)
     except OSError as exc:
         return 1, "", str(exc), False, True
+    return _capture_worker(proc, timeout)
+
+
+def _capture_worker(
+    proc: subprocess.Popen[str],
+    timeout: float,
+    close_job: Callable[[], None] | None = None,
+) -> tuple[int | None, str, str, bool, bool]:
     try:
         out, err = proc.communicate(timeout=timeout)
         return proc.returncode, out or "", err or "", False, True
     except subprocess.TimeoutExpired:
-        terminated = _kill_process_tree(proc)
+        if close_job is None:
+            terminated = _kill_process_tree(proc)
+        else:
+            try:
+                close_job()
+                proc.wait(timeout=PROCESS_TREE_POLL_TIMEOUT)
+                terminated = True
+            except (OSError, subprocess.TimeoutExpired):
+                terminated = False
         out, err = "", ""
         if proc.stdout is not None or proc.stderr is not None:
             try:
@@ -1214,6 +1218,7 @@ DEVIN_PREAMBLE = """You are a Devin worker started by hx for the Herdr team lead
 - Work only inside {cwd}. Do not commit, push, switch branches or reset; the lead reviews and commits.
 - Never hand off to Devin Cloud. Use Questlog only when this brief asks for it. Its Review screen is for things the creator must check or decide; never set an item done without the brief saying so, and then use the set_status review field (kind: check, decide or do) for the request -- never write review instructions into notes or comments.
 - Run the tests the brief names (or the obvious focused ones) before you finish.
+- {background_rule}
 - End with a final message: files changed, tests run with their results, and anything left unfinished.
 
 Brief:
@@ -1411,7 +1416,7 @@ def run_devin(
     exit_code: int | None = None
     timed_out, terminated = False, True
     try:
-        files = devin_mod.prepare_run(run_dir, DEVIN_PREAMBLE.format(cwd=cwd) + prompt, policy, profile=profile)
+        files = devin_mod.prepare_run(run_dir, DEVIN_PREAMBLE.format(cwd=cwd, background_rule=BACKGROUND_RULE) + prompt, policy, profile=profile)
         cmd = devin_mod.build_command(
             devin_mod.devin_bin(policy), model, files["prompt"], files["config"], files["export"], permission_mode
         )
