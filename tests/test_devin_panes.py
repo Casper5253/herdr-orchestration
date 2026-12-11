@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from hx import devin, host
+from hx import route as route_pkg
 from hx import usage as hx_usage
 from hx.route import route
 
@@ -15,6 +16,11 @@ MODEL = "swe-2-1-xhigh"
 ENDS_AT = "2026-12-10T10:00:00Z"
 NOW = datetime.datetime(2026, 11, 1, tzinfo=datetime.timezone.utc)
 REAL_LIVE_MEMBERS = hx_usage.live_members
+
+
+@pytest.fixture(autouse=True)
+def fixed_route_clock(monkeypatch):
+    monkeypatch.setattr(route_pkg, "_now", lambda: NOW)
 
 
 @pytest.fixture(autouse=True)

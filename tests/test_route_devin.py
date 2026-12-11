@@ -1,10 +1,19 @@
 
 from __future__ import annotations
 
+import datetime
+
 import pytest
 
 from hx import route as route_pkg
 from hx.route import route
+
+FIXED_NOW = datetime.datetime(2026, 11, 1, tzinfo=datetime.timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def fixed_route_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(route_pkg, "_now", lambda: FIXED_NOW)
 
 
 @pytest.fixture
@@ -527,3 +536,14 @@ def test_balance_end_keeps_max_capability_escalation(policy: dict) -> None:
         _with_balance(policy, until="2020-01-01T00:00:00Z"),
     )
     assert (result["worker"], result["model"]) == ("codex", policy["codex"]["strong_model"])
+
+def test_route_refuses_devin_after_the_promotion_ended(
+    policy: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    after = datetime.datetime(2026, 12, 11, tzinfo=datetime.timezone.utc)
+    monkeypatch.setattr(route_pkg, "_now", lambda: after)
+
+    result = route(_task(kind="feature"), _make_usage(), policy)
+
+    assert result["worker"] == "opencode"
+    assert "devin:unusable" in result["stages"]
