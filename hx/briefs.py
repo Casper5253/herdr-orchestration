@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import re
 from pathlib import Path
 
@@ -17,6 +18,99 @@ _BLAST_RADIUS_LINE = re.compile(r"(?im)^\s*Blast\s+radius\s*:\s*\S")
 _GOLDEN_FIRST_LINE = re.compile(r"(?im)^\s*Golden\s+first\s*:\s*\S")
 _REFACTORING_PLAYBOOK = re.compile(r"(?i)\bRefactoring\s+playbook\b")
 _REF = re.compile(r"\b([PFQ]-\d+)\b", re.IGNORECASE)
+_INLINE_BACKTICK = re.compile(r"`([^`\n]+)`")
+_FENCED_BACKTICK = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
+_NPM_RUN = re.compile(
+    r"\bnpm\s+(?:run|run-script)\s+((?:--?\S+\s+)*)([A-Za-z0-9:_][A-Za-z0-9:_-]*)"
+)
+_NPM_BARE = re.compile(r"\bnpm\s+([A-Za-z][A-Za-z0-9:_-]*)")
+_SCRIPT_ALIASES = {"t": "test", "tst": "test"}
+_SCRIPTLESS_NPM = frozenset(
+    {
+        "access",
+        "adduser",
+        "audit",
+        "bugs",
+        "cache",
+        "ci",
+        "completion",
+        "config",
+        "dedupe",
+        "deprecate",
+        "diff",
+        "dist-tag",
+        "docs",
+        "doctor",
+        "edit",
+        "exec",
+        "explain",
+        "explore",
+        "find-dupes",
+        "fund",
+        "get",
+        "help",
+        "help-search",
+        "hook",
+        "init",
+        "install",
+        "install-ci-test",
+        "install-test",
+        "link",
+        "login",
+        "logout",
+        "ls",
+        "org",
+        "outdated",
+        "owner",
+        "pack",
+        "ping",
+        "pkg",
+        "prefix",
+        "profile",
+        "prune",
+        "publish",
+        "query",
+        "rebuild",
+        "repo",
+        "root",
+        "search",
+        "set",
+        "shrinkwrap",
+        "star",
+        "stars",
+        "team",
+        "token",
+        "uninstall",
+        "unpublish",
+        "update",
+        "version",
+        "view",
+        "whoami",
+        "i",
+        "in",
+        "ins",
+        "inst",
+        "insta",
+        "instal",
+        "isnt",
+        "isnta",
+        "isntal",
+        "isntall",
+        "remove",
+        "rm",
+        "r",
+        "un",
+        "unlink",
+        "list",
+        "la",
+        "ll",
+        "info",
+        "show",
+        "v",
+        "up",
+        "upgrade",
+    }
+)
 OUTSIDE_CHECK_CUTOVER = dt.datetime(2026, 11, 30, 5, 30, tzinfo=dt.timezone.utc).timestamp()
 BRIEF_LINES_CUTOVER = dt.datetime(2026, 12, 5, 10, 6, tzinfo=dt.timezone.utc).timestamp()
 
@@ -118,11 +212,65 @@ def _child_step(name: str, ref: str | None) -> str:
     )
 
 
+def _package_scripts(path: Path) -> dict[str, str] | None:
+    repo = path.parent.parent.parent
+    package = repo / "package.json"
+    if not package.is_file():
+        return None
+    try:
+        data = json.loads(package.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    if not isinstance(scripts, dict):
+        return {}
+    return {str(name): str(command) for name, command in scripts.items()}
+
+
+def _backtick_segments(text: str) -> list[str]:
+    return [*_INLINE_BACKTICK.findall(text), *_FENCED_BACKTICK.findall(text)]
+
+
+def _npm_script_errors(path: Path, text: str) -> list[str]:
+    scripts = _package_scripts(path)
+    if scripts is None:
+        return []
+    missing: dict[str, str] = {}
+
+    def note(name: str, command: str) -> None:
+        if name not in scripts:
+            missing.setdefault(name, command)
+
+    for segment in _backtick_segments(text):
+        for match in _NPM_RUN.finditer(segment):
+            if "--if-present" in match.group(1):
+                continue
+            note(match.group(2), match.group(0))
+        for match in _NPM_BARE.finditer(segment):
+            name = match.group(1)
+            if name in {"run", "run-script"}:
+                continue
+            name = _SCRIPT_ALIASES.get(name, name)
+            if name in _SCRIPTLESS_NPM:
+                continue
+            note(name, match.group(0))
+    if not missing:
+        return []
+    repo = path.parent.parent.parent
+    hint = ", ".join(sorted(scripts)[:8]) or "none"
+    return [
+        f'Brief {path} runs npm run {name}, but {repo / "package.json"} has no "{name}" script. '
+        f"To fix it, use one of: {hint}, or npx vitest run for tests."
+        for name in sorted(missing)
+    ]
+
+
 def validate_message(message: str, directory: Path | None = None) -> None:
     pointers = pointer_paths(message, directory)
     errors: list[str] = []
     for path in pointers:
         text = _brief_text(path)
+        errors.extend(_npm_script_errors(path, text))
         if outside_check_required(path) and _OUTSIDE_CHECK_LINE.search(text) is None:
             errors.append(
                 f"Brief {path} names no Outside check. "

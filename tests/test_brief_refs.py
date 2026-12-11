@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import json
 import os
 import shutil
 from pathlib import Path
@@ -31,6 +32,12 @@ def _brief(
     body += extra
     path.write_text(body, encoding="utf-8")
     return path
+
+
+def _package(directory: Path, scripts: dict[str, str]) -> None:
+    (directory / "package.json").write_text(
+        json.dumps({"scripts": scripts}), encoding="utf-8"
+    )
 
 
 def test_a_unique_item_is_allowed(tmp_path: Path) -> None:
@@ -225,3 +232,104 @@ def test_a_real_past_brief_before_cutover_does_not_block_a_resend(tmp_path: Path
     _mtime(path, before)
 
     briefs.validate_message(f"Read {path}", path.parent)
+
+def test_the_real_q1591_npm_test_line_is_refused(tmp_path: Path) -> None:
+    _package(tmp_path, {"typecheck": "tsc --noEmit", "build": "vite build"})
+    path = _brief(
+        tmp_path,
+        "q1591.md",
+        "Jotarium: Q-600",
+        extra="Golden first: run `hx check -- npm test` before any edit.\n",
+    )
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"Read {path}", path.parent)
+
+    message = str(exc.value)
+    assert "runs npm run test" in message
+    assert 'has no "test" script' in message
+    assert "npx vitest run" in message
+    assert "typecheck" in message
+
+
+def test_a_named_run_script_that_exists_passes(tmp_path: Path) -> None:
+    _package(tmp_path, {"typecheck": "tsc --noEmit"})
+    path = _brief(
+        tmp_path,
+        "typecheck.md",
+        "Jotarium: Q-601",
+        extra="Run `npm run typecheck` before reporting.\n",
+    )
+
+    briefs.validate_message(f"Read {path}", path.parent)
+
+
+def test_npx_vitest_run_is_never_flagged(tmp_path: Path) -> None:
+    _package(tmp_path, {})
+    path = _brief(
+        tmp_path,
+        "vitest.md",
+        "Jotarium: Q-602",
+        extra="Run `npx vitest run` for the suite.\n",
+    )
+
+    briefs.validate_message(f"Read {path}", path.parent)
+
+
+def test_scriptless_npm_commands_are_not_errors(tmp_path: Path) -> None:
+    _package(tmp_path, {})
+    path = _brief(
+        tmp_path,
+        "builtins.md",
+        "Jotarium: Q-603",
+        extra=(
+            "Run `npm install`, `npm ci`, `npm exec -- vitest run`, "
+            "and `npm view jotarium`.\n"
+        ),
+    )
+
+    briefs.validate_message(f"Read {path}", path.parent)
+
+
+def test_a_brief_without_a_package_json_skips_the_script_check(tmp_path: Path) -> None:
+    path = _brief(
+        tmp_path,
+        "no-package.md",
+        "Jotarium: Q-604",
+        extra="Run `npm test` and `npm run missing`.\n",
+    )
+
+    briefs.validate_message(f"Read {path}", path.parent)
+
+
+def test_missing_run_and_bare_scripts_both_name_the_fix(tmp_path: Path) -> None:
+    _package(tmp_path, {"build": "vite build"})
+    path = _brief(
+        tmp_path,
+        "missing.md",
+        "Jotarium: Q-605",
+        extra="Run `npm run missing` and `npm deploy`.\n",
+    )
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"Read {path}", path.parent)
+
+    message = str(exc.value)
+    assert "runs npm run missing" in message
+    assert "runs npm run deploy" in message
+
+
+def test_the_scripts_hint_lists_at_most_eight(tmp_path: Path) -> None:
+    _package(tmp_path, {f"script{i}": "true" for i in range(12)})
+    path = _brief(
+        tmp_path,
+        "many.md",
+        "Jotarium: Q-606",
+        extra="Run `npm run missing`.\n",
+    )
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"Read {path}", path.parent)
+
+    hint = str(exc.value).split("use one of: ", 1)[1].split(", or npx vitest run", 1)[0]
+    assert len(hint.split(", ")) <= 8
