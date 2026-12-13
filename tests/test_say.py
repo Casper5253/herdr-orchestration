@@ -3,7 +3,9 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -597,3 +599,283 @@ def test_pending_list_shows_every_transition_with_its_reason(
     assert positions == sorted(positions), output
     assert "worker working; queued until idle" in output
     assert "pressure" in output
+
+
+def test_an_unconfirmed_report_to_the_lead_is_kept_pending_and_swept_once(
+    monkeypatch: pytest.MonkeyPatch, sent: list[list[str]], tmp_path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "claude"})
+    sends: list[tuple[str, str]] = []
+
+    def unconfirmed(self, name, text, **kwargs):
+        sends.append((name, text))
+        return {"started": None, "status": "working", "turn": None, "reason": None, "ended": False}
+
+    monkeypatch.setattr(host.HerdrHost, "send_checked", unconfirmed)
+
+    assert main(["say", "claude", "[team report from dev-codex] STATUS: done. WHY: fixture."]) == 0
+    said = capsys.readouterr().out
+    assert "kept for the lead, do not retry" in said
+    path = next((tmp_path / ".hx" / "outbox" / "dev__codex").glob("*.json"))
+    assert say._record_state(say._read_record(path)) == "accepted"
+    assert len(sends) == 1
+
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
+    capsys.readouterr()
+    assert main(["say", "--pending"]) == 0
+    swept = capsys.readouterr().out
+    assert "Pending report" in swept
+    assert "STATUS: done. WHY: fixture." in swept
+    assert say._record_state(say._read_record(path)) == "swept"
+    assert len(sends) == 1
+
+    assert main(["say", "--pending"]) == 0
+    again = capsys.readouterr().out
+    assert "STATUS: done. WHY: fixture." not in again
+    assert say._record_state(say._read_record(path)) == "swept"
+
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    assert main(["say", "--pending"]) == 0
+    assert "STATUS: done. WHY: fixture." not in capsys.readouterr().out
+    assert len(sends) == 1
+
+
+def _unconfirmed_transport(monkeypatch: pytest.MonkeyPatch, calls: list[tuple[str, str]]) -> None:
+    def send(self, name, text, **kwargs):
+        calls.append((name, text))
+        return {"started": None, "status": "working", "turn": None, "reason": None, "ended": False}
+    monkeypatch.setattr(host.HerdrHost, "send_checked", send)
+
+
+def _fixture_lead() -> host.Member:
+    return host.member({"name": "dev-claude", "team": "dev", "role": "claude", "pane_id": "w8:p1"})
+
+
+def _send_unconfirmed_report(monkeypatch, capsys, text: str = "STATUS: done. WHY: once") -> Path:
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "claude"})
+    calls: list[tuple[str, str]] = []
+    _unconfirmed_transport(monkeypatch, calls)
+    assert main(["say", "claude", f"[team report from dev-codex] {text}"]) == 0
+    capsys.readouterr()
+    path = next(p for p in Path(os.environ["HX_PROJECT_ROOT"]).glob(".hx/outbox/dev__codex/*.json")
+                if text in str(say._read_record(p)))
+    assert say._record_state(say._read_record(path)) == "accepted"
+    assert len(calls) == 1
+    return path
+
+
+def test_a_kept_report_is_transported_once_and_swept_once(monkeypatch, sent, tmp_path, capsys):
+    path = _send_unconfirmed_report(monkeypatch, capsys)
+    calls: list[tuple[str, str]] = []
+
+    def send(self, name, text, **kwargs):
+        calls.append((name, text))
+        return {"started": None, "status": "working", "turn": None, "reason": None, "ended": False}
+
+    monkeypatch.setattr(host.HerdrHost, "send_checked", send)
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    assert main(["say", "--pending"]) == 0
+    assert "not resending" in capsys.readouterr().out
+    assert calls == [] and say._record_state(say._read_record(path)) == "accepted"
+
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
+    assert main(["say", "--pending"]) == 0
+    assert capsys.readouterr().out.count("WHY: once") == 1
+    assert say._record_state(say._read_record(path)) == "swept"
+    assert calls == []
+
+    assert main(["say", "--pending"]) == 0
+    assert "WHY: once" not in capsys.readouterr().out
+    assert say._record_state(say._read_record(path)) == "swept"
+    assert calls == []
+
+
+def test_a_stale_sweep_claim_keeps_the_report_printable(monkeypatch, sent, tmp_path, capsys):
+    path = _send_unconfirmed_report(monkeypatch, capsys, "STATUS: done. WHY: stale")
+    assert say._claim(path) == "claimed"
+    past = time.time() - say.CLAIM_STALE_SECONDS - 5
+    os.utime(say._claim_path(path), (past, past))
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
+    assert main(["say", "--pending"]) == 0
+    assert "WHY: stale" in capsys.readouterr().out
+    assert say._record_state(say._read_record(path)) == "swept"
+
+
+def test_the_lead_sweep_flushes_before_marking_the_report(monkeypatch, sent, tmp_path, capsys):
+    path = _send_unconfirmed_report(monkeypatch, capsys, "STATUS: done. WHY: flushed")
+
+    class Recorder:
+        def __init__(self) -> None:
+            self.flushed = False
+            self.fail = False
+
+        def write(self, text: str) -> int:
+            return len(text)
+
+        def flush(self) -> None:
+            if self.fail:
+                raise OSError("stdout closed")
+            self.flushed = True
+
+    recorder = Recorder()
+    monkeypatch.setattr(sys, "stdout", recorder)
+    marks: list[tuple[str, bool]] = []
+    real_write_state = say._write_state
+
+    def spy(file: Path, state: str, **fields: object) -> None:
+        marks.append((state, recorder.flushed))
+        real_write_state(file, state, **fields)
+
+    monkeypatch.setattr(say, "_write_state", spy)
+    assert say._drain_reports_for_lead(host.HerdrHost(), _fixture_lead()) == 1
+    assert recorder.flushed
+    assert ("swept", True) in marks
+    assert say._record_state(say._read_record(path)) == "swept"
+
+    second = _send_unconfirmed_report(monkeypatch, capsys, "STATUS: done. WHY: broken")
+    recorder.fail = True
+    recorder.flushed = False
+    assert say._drain_reports_for_lead(host.HerdrHost(), _fixture_lead()) == 0
+    assert say._record_state(say._read_record(second)) == "accepted"
+
+
+def test_a_plain_lead_message_is_not_kept_for_lead(monkeypatch, sent, tmp_path, capsys):
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "claude"})
+    calls: list[tuple[str, str]] = []
+    _unconfirmed_transport(monkeypatch, calls)
+    assert main(["say", "claude", "plain question"]) == 1
+    said = capsys.readouterr().out
+    assert "kept for the lead" not in said
+    path = next((tmp_path / ".hx" / "outbox" / "dev__codex").glob("*.json"))
+    assert say._record_state(say._read_record(path)) == "uncertain"
+
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
+    assert main(["say", "--pending"]) == 0
+    assert "plain question" not in capsys.readouterr().out
+    assert say._record_state(say._read_record(path)) == "uncertain"
+
+
+def test_the_lead_sweep_ignores_another_team(monkeypatch, sent, tmp_path, capsys):
+    monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "claude"})
+    outbox = tmp_path / ".hx" / "outbox"
+    other = outbox / "other__codex"
+    other.mkdir(parents=True)
+    record = {
+        "id": "other-1", "sender": "other-codex", "sender_key": "other__codex",
+        "target": "claude", "body": "[team report from other-codex] OTHER TEAM",
+        "text": "[team report from other-codex] OTHER TEAM",
+        "created_at": "2026-12-13T00:00:00+00:00", "updated_at": "2026-12-13T00:00:00+00:00",
+        "state": "accepted", "delivered": False,
+    }
+    (other / "other-1.json").write_text(json.dumps(record), encoding="utf-8")
+    mine = outbox / "dev__codex"
+    mine.mkdir(parents=True, exist_ok=True)
+    record["id"] = "mine-1"
+    record["sender"] = "dev-codex"
+    record["sender_key"] = "dev__codex"
+    record["body"] = "[team report from dev-codex] OWN TEAM"
+    record["text"] = "[team report from dev-codex] OWN TEAM"
+    (mine / "mine-1.json").write_text(json.dumps(record), encoding="utf-8")
+
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
+    assert main(["say", "--pending"]) == 0
+    output = capsys.readouterr().out
+    assert "OWN TEAM" in output
+    assert "OTHER TEAM" not in output
+    assert say._record_state(say._read_record(other / "other-1.json")) == "accepted"
+    assert say._record_state(say._read_record(mine / "mine-1.json")) == "swept"
+
+def test_an_interrupted_report_is_still_sweepable(monkeypatch, sent, tmp_path, capsys):
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "claude"})
+    transport_called = False
+
+    def send(self, name, text, **kwargs):
+        nonlocal transport_called
+        transport_called = True
+        return {"started": None, "status": "working", "turn": None, "reason": None, "ended": False}
+
+    monkeypatch.setattr(host.HerdrHost, "send_checked", send)
+    real_write_state = say._write_state
+
+    def interrupted(path, state, **fields):
+        if state == "accepted" and transport_called:
+            raise KeyboardInterrupt
+        return real_write_state(path, state, **fields)
+
+    monkeypatch.setattr(say, "_write_state", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        main(["say", "claude", "[team report from dev-codex] STATUS: done. WHY: interrupted"])
+    record = next((tmp_path / ".hx" / "outbox" / "dev__codex").glob("*.json"))
+    assert transport_called
+    assert say._record_state(say._read_record(record)) == "accepted"
+
+    monkeypatch.setattr(say, "_write_state", real_write_state)
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
+    capsys.readouterr()
+    assert main(["say", "--pending"]) == 0
+    assert "WHY: interrupted" in capsys.readouterr().out
+
+    def not_attempted(self, name, text, **kwargs):
+        raise host.SendNotAttempted("terminal has no address")
+
+    monkeypatch.setattr(host.HerdrHost, "send_checked", not_attempted)
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    assert main(["say", "claude", "[team report from dev-codex] STATUS: done. WHY: unsent"]) == 1
+    second = next(p for p in (tmp_path / ".hx" / "outbox" / "dev__codex").glob("*.json")
+                  if "unsent" in str(say._read_record(p)))
+    assert say._record_state(say._read_record(second)) == "pending"
+
+
+def test_pending_list_shows_aged_inbound_accepted_reports(monkeypatch, sent, tmp_path, capsys):
+    path = _send_unconfirmed_report(monkeypatch, capsys, "STATUS: done. WHY: aged")
+    record = say._read_record(path)
+    old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=3)).isoformat()
+    record["created_at"] = old
+    record["updated_at"] = old
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
+    assert main(["say", "--pending", "--list"]) == 0
+    output = capsys.readouterr().out
+    assert path.stem in output
+    assert "dev-codex" in output
+    assert "3d" in output
+    assert "WHY: aged" not in output
+    assert "No pending messages" not in output
+    assert say._record_state(say._read_record(path)) == "accepted"
+
+
+def test_at_least_once_reporting_prints_a_maybe_posted_report_once(monkeypatch, sent, tmp_path, capsys):
+    path = _send_unconfirmed_report(monkeypatch, capsys, "STATUS: done. WHY: maybe posted")
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
+    assert main(["say", "--pending"]) == 0
+    output = capsys.readouterr().out
+    assert output.count("WHY: maybe posted") == 1
+    assert say._record_state(say._read_record(path)) == "swept"
+
+
+def test_at_least_once_reporting_prints_again_after_the_marker_write_fails(monkeypatch, sent, tmp_path, capsys):
+    path = _send_unconfirmed_report(monkeypatch, capsys, "STATUS: done. WHY: duplicate")
+    real_write_state = say._write_state
+
+    def fail_marker(file, state, **fields):
+        if state == "swept":
+            raise OSError("marker unavailable")
+        return real_write_state(file, state, **fields)
+
+    monkeypatch.setattr(say, "_write_state", fail_marker)
+    with pytest.raises(OSError):
+        say._drain_reports_for_lead(host.HerdrHost(), _fixture_lead())
+    assert say._record_state(say._read_record(path)) == "accepted"
+
+    monkeypatch.setattr(say, "_write_state", real_write_state)
+    assert say._drain_reports_for_lead(host.HerdrHost(), _fixture_lead()) == 1
+    output = capsys.readouterr().out
+    assert output.count("WHY: duplicate") == 2
+    assert say._record_state(say._read_record(path)) == "swept"
+

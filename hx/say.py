@@ -32,6 +32,7 @@ UNSENT_REASONS = frozenset({
 })
 
 RETRYABLE_STATES = frozenset({"pending", "queued-busy"})
+KEPT_FOR_LEAD = "kept for the lead, do not retry"
 
 def resolve(sender: host.Member, target: str) -> tuple[str, host.Member]:
     """Teammate name and Member for a role or full name, unless it is not on the sender's team.
@@ -392,8 +393,10 @@ def _resume_uncertain(
 
 _OUTCOME_WORDS = {
     "delivered": "submitted",
+    "swept": "delivered",
     "queued-busy": "queued-busy",
     "pending": "pending",
+    "accepted": "kept",
     "uncertain": "uncertain",
     "failed": "failed",
     "cancelled": "cancelled",
@@ -402,6 +405,8 @@ _OUTCOME_WORDS = {
 _HISTORY_WORDS = {
     "pending": "held",
     "queued-busy": "queued-busy",
+    "accepted": "accepted",
+    "swept": "submitted",
     "delivered": "submitted",
     "uncertain": "uncertain",
     "failed": "cancelled",
@@ -497,7 +502,8 @@ def _read_record(path: Path) -> dict | None:
 
 def _record_state(record: dict) -> str:
     state = record.get("state")
-    if state in ("pending", "queued-busy", "delivered", "uncertain", "failed", "cancelled", "expired"):
+    if state in ("pending", "queued-busy", "accepted", "swept", "delivered",
+                 "uncertain", "failed", "cancelled", "expired"):
         return state
     return "delivered" if record.get("delivered") else "pending"
 
@@ -578,7 +584,8 @@ def records_for(sender: str) -> list[tuple[str, Path, dict | None]]:
     directories = {_outbox_dir(sender), _outbox_dir(sender, legacy=True)}
     for path in (path for directory in directories for path in directory.glob("*.json")):
         record = _read_record(path)
-        if record is not None and _record_state(record) in ("delivered", "failed", "cancelled", "expired"):
+        if record is not None and _record_state(record) in (
+                "delivered", "swept", "failed", "cancelled", "expired"):
             continue
         stamp = str(record.get("created_at") or "") if record else ""
         try:
@@ -768,6 +775,12 @@ def _claim(path: Path) -> str:
             age = CLAIM_STALE_SECONDS + 1
         if age <= CLAIM_STALE_SECONDS:
             return "busy"
+        # An accepted lead report already saw its one transport attempt; a dead
+        # sweep claim must leave it acceptable to the next print sweep.
+        record = _read_record(path)
+        if record is not None and _record_state(record) == "accepted":
+            _release_claim(path)
+            return "stale"
         # The claimant may have delivered before dying; never replay it.
         _write_state(path, "uncertain", note="stale delivery claim")
         _release_claim(path)
@@ -858,6 +871,7 @@ def _deliver(
         return "uncertain", "stale delivery claim", (where, "uncertain")
     release = True
     transport_started = False
+    lead_report_intent = False
     delivery_agent: str | None = None
     delivery_holder: str | None = None
     try:
@@ -1006,13 +1020,19 @@ def _deliver(
             expired = _expire_pending(path, created, max_age_s, lead_report)
             if expired is not None:
                 return "expired", expired, (name, "expired")
+        # Q-1746: a report to the lead is at-least-once. Mark the intent to
+        # send before the transport, so an interruption after this point is
+        # sweepable; a transport that provably never started rewinds it below.
+        lead_report_intent = not work and body.startswith("[team report")
+        if lead_report_intent:
+            _write_state(path, "accepted", note=KEPT_FOR_LEAD)
         sent_ms = int(time.time() * 1000)
         transport_started = True
         try:
             result = detected.send_checked(name, text)
         except host.SendNotAttempted as exc:
             transport_started = False
-            # Provably never sent (vanished target, missing hc): pending, and
+            # Provably never sent (vanished target, missing hc): pending again.
             try:
                 _write_state(path, "pending", note=str(exc))
             except OSError:
@@ -1021,10 +1041,11 @@ def _deliver(
         except Exception:
             # The send may have happened. Keep the claim so a later retry sees
             release = False
-            try:
-                _write_state(path, "uncertain", note="send raised")
-            except OSError:
-                pass
+            if not lead_report_intent:
+                try:
+                    _write_state(path, "uncertain", note="send raised")
+                except OSError:
+                    pass
             raise
         state, reason = _delivery_state(result)
         outcome = _OUTCOME_WORDS.get(state, "uncertain")
@@ -1053,6 +1074,15 @@ def _deliver(
                 if outcome == "lost-unstarted":
                     print(f"lost-unstarted: {name} did not start a turn; "
                           f"run `hc read {where}`", file=sys.stderr)
+        # Q-1726/Q-1737: a lead report whose transport may have accepted the
+        # text is accepted once; only the lead print sweep may surface it. It
+        # is never sent again. A plain lead message keeps the prior uncertain
+        # behaviour because the sweep does not read plain messages.
+        if state == "uncertain" and not work and body.startswith("[team report"):
+            state = "accepted"
+            note = KEPT_FOR_LEAD
+            reason = KEPT_FOR_LEAD
+            outcome = "kept"
         # Keep the claim until the outcome is durable: releasing it first lets a
         try:
             _write_state(path, state, note=note, receipt=outcome,
@@ -1061,6 +1091,10 @@ def _deliver(
                          if state == "delivered" and result.get("started") is True
                          else None)
         except OSError:
+            if lead_report_intent:
+                # The intent write is already accepted; a failed outcome marker
+                # must not turn a maybe-delivered report into a lost one.
+                return "accepted", KEPT_FOR_LEAD, (where, "kept")
             try:
                 _write_state(path, "uncertain", note="outcome write failed")
             except OSError:
@@ -1071,11 +1105,14 @@ def _deliver(
         return state, reason, (where, outcome)
     except BaseException:
         if transport_started and release:
-            release = False
-            try:
-                _write_state(path, "uncertain", note="interrupted before durable receipt")
-            except OSError:
-                pass
+            if lead_report_intent:
+                release = True
+            else:
+                release = False
+                try:
+                    _write_state(path, "uncertain", note="interrupted before durable receipt")
+                except OSError:
+                    pass
         raise
     finally:
         if delivery_agent is not None and delivery_holder is not None:
@@ -1100,7 +1137,7 @@ def has_report_since_brief(worker: str, lead: str) -> bool:
             if record is None:
                 continue
             state = _record_state(record)
-            if state != "delivered":
+            if state not in ("delivered", "swept"):
                 continue
             stamp = context._timestamp(record.get("delivered_at") or record.get("updated_at"))
             if stamp is None:
@@ -1230,8 +1267,16 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> i
         if len(records) != 1:
             print(f"Expected one pending record {record_id} for {sender}, found {len(records)}.")
             return 1
+    is_lead = _is_lead(sender_member, _policy())
     if not records:
-        print(f"No pending messages for {sender}.")
+        inbound = 0
+        if is_lead:
+            if list_only:
+                inbound = _list_inbound_reports_for_lead(sender_member)
+            else:
+                inbound = _drain_reports_for_lead(detected, sender_member)
+        if inbound == 0:
+            print(f"No pending messages for {sender}.")
         return 0
     unresolved = 0
     kept_uncertain: list[tuple[str, str, dict]] = []
@@ -1261,6 +1306,9 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> i
             kept_uncertain.append((message_id, target, record))
             unresolved += 1
             continue
+        if state == "accepted":
+            print(f"Kept {message_id} -> {target}: the lead sweep reads it; not resending")
+            continue
         pending_line = f"Pending {message_id} -> {target}: {_state_line(record)}"
         if list_only:
             print(pending_line)
@@ -1284,7 +1332,113 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> i
                       f"uncertain delivery, reconcile before resend")
         print(f"{len(kept_uncertain)} older uncertain records kept; "
               f"hx say --pending --list to show them")
+    if is_lead:
+        if list_only:
+            _list_inbound_reports_for_lead(sender_member)
+        else:
+            _drain_reports_for_lead(detected, sender_member)
     return 0 if unresolved == 0 else 1
+
+
+def _lead_inbound_reports(lead_member: host.Member) -> list[tuple[Path, dict]]:
+    """List accepted reports addressed to this lead from its own team."""
+    lead_name = str(lead_member["name"])
+    lead_role = str(lead_member["role"])
+    lead_team = str(lead_member["team"])
+    base = (paths.hx_dir() / "outbox").resolve()
+    try:
+        directories = sorted(path for path in base.iterdir() if path.is_dir())
+    except OSError:
+        return []
+    reports: list[tuple[Path, dict]] = []
+    for directory in directories:
+        name = directory.name
+        if not (name.startswith(f"{lead_team}__") or name.startswith(f"{lead_team}-")):
+            continue
+        for path in sorted(directory.glob("*.json")):
+            record = _read_record(path)
+            if record is None or _record_state(record) != "accepted":
+                continue
+            sender = str(record.get("sender") or "")
+            target = str(record.get("target") or "")
+            if not sender or sender == lead_name or target not in (lead_name, lead_role):
+                continue
+            sender_key = record.get("sender_key")
+            if (isinstance(sender_key, str) and sender_key
+                    and sender_key.partition("__")[0] != lead_team):
+                continue
+            body = record.get("body", record.get("text"))
+            if not isinstance(body, str) or not body.startswith("[team report"):
+                continue
+            reports.append((path, record))
+    return reports
+
+
+def _format_age(record: dict) -> str:
+    at = context._timestamp(record.get("updated_at") or record.get("created_at"))
+    if at is None:
+        return "unknown age"
+    seconds = max(0, int(
+        (datetime.datetime.now(datetime.timezone.utc) - at).total_seconds()))
+    days, seconds = divmod(seconds, 86400)
+    hours, seconds = divmod(seconds, 3600)
+    minutes = seconds // 60
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes}m"
+    if minutes:
+        return f"{minutes}m"
+    return f"{seconds}s"
+
+
+def _list_inbound_reports_for_lead(lead_member: host.Member) -> int:
+    """Show accepted inbound reports without sweeping or printing their bodies."""
+    reports = _lead_inbound_reports(lead_member)
+    for path, record in reports:
+        message_id = str(record.get("id") or path.stem)
+        sender = str(record.get("sender") or "")
+        print(f"Inbound {message_id} from {sender}: accepted {_format_age(record)} ago")
+    return len(reports)
+
+
+def _drain_reports_for_lead(detected: host.Host, lead_member: host.Member) -> int:
+    """Print each accepted inbound report once, then resolve it.
+
+    A report whose transport may have accepted the text is held as ``accepted``
+    under the sender's key. Only the lead's own --pending sweep reads it: the
+    record is claimed, printed with a flush, and then marked ``swept``. An
+    accepted record is never sent again; a stale sweep claim leaves it accepted
+    so a later sweep can print it. A crash before the flush leaves it accepted
+    too, because the state only moves after the output is flushed.
+    """
+    delivered = 0
+    for path, _ in _lead_inbound_reports(lead_member):
+        claimed = "busy"
+        for _ in range(2):
+            claimed = _claim(path)
+            if claimed != "stale":
+                break
+        if claimed != "claimed":
+            continue
+        try:
+            record = _read_record(path)
+            if record is None or _record_state(record) != "accepted":
+                continue
+            message_id = str(record.get("id") or path.stem)
+            sender = str(record.get("sender") or "")
+            try:
+                print(f"Pending report {message_id} from {sender}:", flush=True)
+                print(str(record.get("body") or record.get("text")), flush=True)
+                sys.stdout.flush()
+            except (BrokenPipeError, OSError):
+                continue
+            _write_state(path, "swept", note="printed to the lead",
+                         receipt="delivered", history_extra="acknowledged")
+            delivered += 1
+        finally:
+            _release_claim(path)
+    return delivered
 
 
 def _worker_targets(sender_member: host.Member, record_target: str, worker: str) -> bool:
@@ -1448,4 +1602,5 @@ def say(target: str | None, message: str, *, force: bool = False,
         detected, sender_member, target, message, path, force=force, control=control)
     suffix = f" ({reason})" if reason and outcome != "delivered" else ""
     print(f"{path.stem} -> {where}: {word}{suffix}")
-    return 0 if outcome in ("delivered", "queued-busy") else 1
+    kept_for_lead = outcome == "accepted" and reason == KEPT_FOR_LEAD
+    return 0 if outcome in ("delivered", "queued-busy") or kept_for_lead else 1
