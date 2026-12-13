@@ -523,9 +523,23 @@ def _history_first_held(record: dict) -> str | None:
     return record.get("created_at") or record.get("updated_at")
 
 
+def _history_line(record: dict) -> str:
+    parts: list[str] = []
+    for entry in _history_entries(record):
+        if not isinstance(entry, dict) or not entry.get("state"):
+            continue
+        part = f"{entry['state']} {entry.get('at') or 'unknown time'}"
+        if entry.get("note"):
+            part += f" ({entry['note']})"
+        parts.append(part)
+    return ", ".join(parts)
+
+
 def _state_line(record: dict) -> str:
     last, at = _history_last(record)
-    return f"{last} since {at}; first held {_history_first_held(record)}"
+    line = f"{last} since {at}; first held {_history_first_held(record)}"
+    history = _history_line(record)
+    return f"{line}; history: {history}" if history else line
 
 
 def _write_state(path: Path, state: str, *, history_extra: str | None = None,
