@@ -567,3 +567,33 @@ def test_an_old_record_without_history_still_lists(
     assert "old-1 -> dev-opencode" in output
     assert "held since" in output
     assert f"first held {created}" in output
+
+
+def test_pending_list_shows_every_transition_with_its_reason(
+    monkeypatch: pytest.MonkeyPatch, sent: list[list[str]], tmp_path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    directory = tmp_path / ".hx" / "outbox" / "dev__codex"
+    directory.mkdir(parents=True)
+    history = [
+        {"state": "held", "at": "2026-11-13T00:00:00+00:00"},
+        {"state": "queued-busy", "at": "2026-11-13T00:05:00+00:00",
+         "note": "worker working; queued until idle"},
+        {"state": "pending", "at": "2026-11-13T00:40:00+00:00", "note": "pressure"},
+    ]
+    (directory / "long-wait.json").write_text(json.dumps({
+        "id": "long-wait", "sender": "dev-codex", "sender_key": "dev__codex",
+        "target": "dev-opencode", "body": "old message",
+        "text": "[team from dev-codex] old message",
+        "created_at": history[0]["at"], "updated_at": history[-1]["at"],
+        "state": "pending", "delivered": False, "history": history,
+    }), encoding="utf-8")
+
+    assert main(["say", "--pending", "--list"]) == 0
+    output = capsys.readouterr().out
+    positions = [output.find(f"{entry['state']} {entry['at']}") for entry in history]
+    assert all(position >= 0 for position in positions), output
+    assert positions == sorted(positions), output
+    assert "worker working; queued until idle" in output
+    assert "pressure" in output
