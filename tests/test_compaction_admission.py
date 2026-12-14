@@ -5,7 +5,6 @@ import copy
 import datetime
 import json
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -250,19 +249,52 @@ def test_quick_compaction_interrupt_leaves_unknown(
 
 
 def test_two_concurrent_sends_one_waits_then_retry(
-    fake: FakeHc, led: ledger.Ledger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fake: FakeHc, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(say, "DELIVERY_WAIT_SECONDS", .05)
     fake.block_once = True
     results: list[int] = []
-    first = threading.Thread(target=lambda: results.append(say.say("opencode", "first")))
-    first.start()
-    assert fake.entered.wait(2)
-    second = threading.Thread(target=lambda: results.append(say.say("opencode", "second")))
-    second.start()
-    second.join(5)
-    fake.release.set()
-    first.join(5)
+    errors: list[Exception] = []
+    second_started = threading.Event()
+    second_admission_done = threading.Event()
+    original_admit = ledger.Ledger.admit_delivery
+
+    def tracked_admit(self, agent, holder, *args, **kwargs):
+        if second_started.is_set():
+            try:
+                return original_admit(self, agent, holder, *args, **kwargs)
+            finally:
+                second_admission_done.set()
+        return original_admit(self, agent, holder, *args, **kwargs)
+
+    monkeypatch.setattr(ledger.Ledger, "admit_delivery", tracked_admit)
+
+    def run(body: str) -> None:
+        try:
+            results.append(say.say("opencode", body))
+        except Exception as exc:
+            errors.append(exc)
+
+    first = threading.Thread(target=run, args=("first",), daemon=True)
+    second = threading.Thread(target=run, args=("second",), daemon=True)
+    try:
+        first.start()
+        assert fake.entered.wait(30), "the first send never reached the transport"
+        second_started.set()
+        second.start()
+        assert second_admission_done.wait(30), "the second send never finished admission"
+        fake.release.set()
+        first.join(30)
+        second.join(30)
+        assert not first.is_alive(), "the first send thread leaked"
+        assert not second.is_alive(), "the second send thread leaked"
+    finally:
+        fake.release.set()
+        if first.ident is not None:
+            first.join(30)
+        if second.ident is not None:
+            second.join(30)
+    assert not errors, errors
     assert sorted(results) == [0, 1]
     assert len(fake.sent) == 1
 
@@ -328,6 +360,7 @@ def test_stale_delivery_reservation_is_reclaimed(
     }))
     assert say.say("opencode", "brief") == 0
     assert len(fake.sent) == 1
+    assert "brief" in fake.sent[0][1]
 
 
 def test_obsolete_session_operation_does_not_block_work(

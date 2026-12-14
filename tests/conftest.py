@@ -3,6 +3,7 @@ permission issues with the system temp root."""
 
 import os
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -19,22 +20,28 @@ TEMP_RETENTION_SECONDS = 24 * 60 * 60
 
 
 def _clean_stale_runs(current: Path) -> None:
-    cutoff = time.time() - TEMP_RETENTION_SECONDS
-    try:
-        entries = list(PYTEST_TEMP_ROOT.iterdir())
-    except OSError:
-        return
-    current = current.resolve()
-    for entry in entries:
-        if not entry.is_dir() or not entry.name.startswith("run-"):
-            continue
+    # A full-suite temp tree can be very large, and a synchronous rmtree of an
+    # old one blocks pytest_configure for minutes. Prune off the critical path;
+    # the janitor is a daemon and only touches run-* roots older than the cutoff.
+    def prune() -> None:
+        cutoff = time.time() - TEMP_RETENTION_SECONDS
         try:
-            if entry.resolve() == current:
-                continue
-            if entry.stat().st_mtime < cutoff:
-                shutil.rmtree(entry, ignore_errors=True)
+            entries = list(PYTEST_TEMP_ROOT.iterdir())
         except OSError:
-            continue
+            return
+        keep = current.resolve()
+        for entry in entries:
+            if not entry.is_dir() or not entry.name.startswith("run-"):
+                continue
+            try:
+                if entry.resolve() == keep:
+                    continue
+                if entry.stat().st_mtime < cutoff:
+                    shutil.rmtree(entry, ignore_errors=True)
+            except OSError:
+                continue
+
+    threading.Thread(target=prune, name="pytest-temp-janitor", daemon=True).start()
 
 
 def pytest_configure(config):
