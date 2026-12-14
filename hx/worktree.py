@@ -3,19 +3,26 @@
 A worktree path is never chosen by hand: ``add`` always computes
 ``~/.worktrees/<repo-folder>/<task>`` so parallel implementers cannot create
 siblings beside the project. ``remove`` unlinks every junction or symlink
-inside before deleting, because a forced recursive delete that follows a
-``node_modules`` junction would remove the main checkout's packages. Tracked
-edits become a WIP commit first, so removing a worktree never loses work, and
-nothing is archived.
+inside before moving the checkout aside, because a forced recursive delete that
+follows a ``node_modules`` junction would remove the main checkout's packages.
+Successful git unregistration after the move aside is the commit point: deletion
+starts only after it, an unregistration failure with intact Git metadata restores
+the checkout, and damaged metadata is reported with the staging path instead of
+being called a restore. Tracked edits become a WIP commit first, so removing a
+worktree never loses work, and nothing is archived.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import shutil
 import stat
+import subprocess
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +31,46 @@ from hx import fresh_check, spawn, usage
 
 class WorktreeError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class LinkSnapshot:
+    relative: Path
+    target: str
+    directory: bool
+    junction: bool
+
+
+@dataclass(frozen=True)
+class GitMetadataEntry:
+    relative: str
+    kind: str
+    fingerprint: str
+
+
+@dataclass(frozen=True)
+class PreparedRemoval:
+    path: Path
+    main: Path | None
+    git_dir: Path | None
+    git_dir_snapshot: frozenset[GitMetadataEntry] | None
+    links: tuple[LinkSnapshot, ...]
+    wip_branch: str | None
+
+
+@dataclass(frozen=True)
+class UnregisterOutcome:
+    error: str | None
+    metadata_exists: bool
+    metadata_intact: bool
+
+
+@dataclass(frozen=True)
+class CommittedRemoval:
+    path: Path
+    staging: Path
+    links: tuple[LinkSnapshot, ...]
+    wip_branch: str | None
 
 
 def worktrees_root() -> Path:
@@ -111,6 +158,89 @@ def _same_path(left: Path, right: Path) -> bool:
     return os.path.normcase(os.path.abspath(str(left))) == os.path.normcase(os.path.abspath(str(right)))
 
 
+def _norm_parts(path: Path) -> tuple[str, ...]:
+    return Path(os.path.normcase(os.path.normpath(os.path.abspath(str(path))))).parts
+
+
+def _within(candidate: Path, root: Path) -> bool:
+    child, parent = _norm_parts(candidate), _norm_parts(root)
+    return child[:len(parent)] == parent
+
+
+def _hc_terminals() -> list[dict[str, Any]]:
+    try:
+        completed = spawn.run(
+            ["hc", "ls", "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+    except FileNotFoundError as exc:
+        raise WorktreeError("cannot check terminals: hc was not found on PATH") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise WorktreeError("cannot check terminals: hc ls --json timed out") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise WorktreeError(f"cannot check terminals: hc ls --json failed ({exc})") from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        suffix = f": {detail}" if detail else ""
+        raise WorktreeError(
+            f"cannot check terminals: hc ls --json exited {completed.returncode}{suffix}")
+    try:
+        data = json.loads(completed.stdout)
+    except ValueError as exc:
+        raise WorktreeError("cannot check terminals: hc ls --json returned invalid JSON") from exc
+    terminals = data.get("terminals") if isinstance(data, dict) else None
+    if not isinstance(terminals, list):
+        raise WorktreeError("cannot check terminals: hc ls --json returned no terminal list")
+    checked: list[dict[str, Any]] = []
+    for index, terminal in enumerate(terminals):
+        if not isinstance(terminal, dict):
+            raise WorktreeError(
+                f"cannot check terminals: terminal row {index} is malformed: not an object")
+        address = terminal.get("address")
+        if not isinstance(address, str) or not address:
+            raise WorktreeError(
+                f"cannot check terminals: terminal row {index} is malformed: missing address")
+        state = terminal.get("state")
+        if state is not None and not isinstance(state, str):
+            raise WorktreeError(
+                f"cannot check terminals: terminal row {index} is malformed: invalid state")
+        if state in (None, "live"):
+            cwd = terminal.get("cwd")
+            if not isinstance(cwd, str) or not cwd.strip():
+                raise WorktreeError(
+                    f"cannot check terminals: terminal row {index} is malformed: missing cwd")
+        checked.append(terminal)
+    return checked
+
+
+def live_terminal_users(path: Path) -> list[dict[str, Any]]:
+    users: list[dict[str, Any]] = []
+    for terminal in _hc_terminals():
+        address = terminal.get("address")
+        if not isinstance(address, str) or not address:
+            continue
+        if terminal.get("state") not in (None, "live"):
+            continue
+        cwd = terminal.get("cwd")
+        if isinstance(cwd, str) and cwd.strip() and _within(Path(cwd), path):
+            users.append(terminal)
+    return users
+
+
+def _in_use_message(path: Path, users: list[dict[str, Any]]) -> str:
+    described = ", ".join(
+        f"{user.get('name')} ({user.get('address')})" if user.get("name")
+        else str(user.get("address"))
+        for user in users
+    )
+    stops = ", ".join(f"hc kill {user.get('address')}" for user in users)
+    return f"worktree {path} is in use by {described}; stop it first with: {stops}"
+
+
 def _is_link(path: Path) -> bool:
     try:
         info = path.lstat()
@@ -131,8 +261,8 @@ def _unlink(path: Path) -> None:
         pass
 
 
-def unlink_links(root: Path) -> list[Path]:
-    removed: list[Path] = []
+def _scan_links(root: Path) -> list[LinkSnapshot]:
+    links: list[LinkSnapshot] = []
     stack = [root]
     while stack:
         directory = stack.pop()
@@ -142,19 +272,244 @@ def unlink_links(root: Path) -> list[Path]:
                     path = Path(entry.path)
                     if entry.name == ".git":
                         continue
-                    if _is_link(path):
-                        _unlink(path)
-                        removed.append(path)
+                    try:
+                        info = path.lstat()
+                    except OSError as exc:
+                        raise WorktreeError(f"cannot inspect {path}: {exc}") from exc
+                    symlink = stat.S_ISLNK(info.st_mode)
+                    attributes = getattr(info, "st_file_attributes", 0)
+                    reparse = bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+                    if symlink or reparse:
+                        junction = reparse and not symlink
+                        is_directory = bool(attributes & stat.FILE_ATTRIBUTE_DIRECTORY)
+                        if junction and not is_directory:
+                            raise WorktreeError(f"cannot restore unsupported reparse point: {path}")
+                        try:
+                            target = os.readlink(path)
+                        except OSError as exc:
+                            raise WorktreeError(f"cannot read link target {path}: {exc}") from exc
+                        links.append(LinkSnapshot(path.relative_to(root), target, is_directory, junction))
                     elif entry.is_dir(follow_symlinks=False):
                         stack.append(path)
-        except OSError:
-            continue
+        except OSError as exc:
+            raise WorktreeError(f"cannot inspect links under {directory}: {exc}") from exc
+    return links
+
+
+def _unlink_inventory(root: Path, inventory: Iterable[LinkSnapshot],
+                      unlinked: list[LinkSnapshot]) -> None:
+    for link in inventory:
+        _unlink(root / link.relative)
+        unlinked.append(link)
+
+
+def unlink_links(root: Path) -> list[LinkSnapshot]:
+    inventory = _scan_links(root)
+    removed: list[LinkSnapshot] = []
+    _unlink_inventory(root, inventory, removed)
     return removed
 
 
 def _remove_tree(path: Path) -> None:
     if os.path.lexists(path):
         shutil.rmtree(path, onerror=fresh_check._remove_readonly_file)
+
+
+def _move_aside(path: Path) -> Path:
+    staging = path.with_name(f".{path.name}.removing")
+    counter = 2
+    while os.path.lexists(staging):
+        staging = path.with_name(f".{path.name}.removing-{counter}")
+        counter += 1
+    os.replace(path, staging)
+    return staging
+
+
+def _junction_create_target(target: str) -> str:
+    if os.name == "nt" and target.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + target[len("\\\\?\\UNC\\"):]
+    if os.name == "nt" and target.startswith("\\\\?\\"):
+        return target[len("\\\\?\\"):]
+    return target
+
+
+def _recreate_link(root: Path, link: LinkSnapshot) -> None:
+    path = root / link.relative
+    if link.junction:
+        fresh_check._link_directory(path, Path(_junction_create_target(link.target)))
+    else:
+        os.symlink(link.target, str(path), target_is_directory=link.directory)
+
+
+def _restore_links(root: Path, links: list[LinkSnapshot]) -> list[str]:
+    errors: list[str] = []
+    for link in links:
+        path = root / link.relative
+        if os.path.lexists(path):
+            errors.append(f"could not recreate {path}: already exists")
+            continue
+        try:
+            _recreate_link(root, link)
+        except OSError as exc:
+            errors.append(f"could not recreate {path}: {exc}")
+    return errors
+
+
+def _restore_original(path: Path, staging: Path | None,
+                      links: list[LinkSnapshot]) -> str | None:
+    if staging is not None:
+        if os.path.lexists(path):
+            return f"could not move {staging} back to {path}: {path} already exists"
+        try:
+            os.replace(staging, path)
+        except OSError as exc:
+            return f"could not move {staging} back to {path}: {exc}"
+    elif not os.path.lexists(path):
+        return f"the worktree path {path} is missing before a staging copy was made"
+    errors = _restore_links(path, links)
+    if errors:
+        return "; ".join(errors)
+    return None
+
+
+def _precommit_error(path: Path, staging: Path | None, links: list[LinkSnapshot],
+                     failure: Exception) -> WorktreeError:
+    restore_failure = _restore_original(path, staging, links)
+    staging_text = f"; staging path: {staging}" if staging is not None else ""
+    if restore_failure is not None:
+        return WorktreeError(
+            f"could not remove {path}: {failure}; restore failed: {restore_failure}{staging_text}")
+    if staging is None:
+        return WorktreeError(
+            f"could not remove {path}: {failure}; nothing was deleted and the worktree was restored")
+    return WorktreeError(
+        f"could not remove {path}: {failure}; nothing was deleted and the worktree was moved back")
+
+
+def _metadata_file_fingerprint(path: Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            while True:
+                chunk = handle.read(1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+    except OSError as exc:
+        raise WorktreeError(f"cannot inspect git metadata {path}: {exc}") from exc
+    return digest.hexdigest()
+
+
+def _git_metadata_snapshot(root: Path) -> frozenset[GitMetadataEntry]:
+    entries: list[GitMetadataEntry] = []
+    stack = [root]
+    while stack:
+        directory = stack.pop()
+        try:
+            with os.scandir(directory) as iterator:
+                for entry in iterator:
+                    path = Path(entry.path)
+                    relative = path.relative_to(root).as_posix()
+                    if entry.is_dir(follow_symlinks=False):
+                        entries.append(GitMetadataEntry(relative, "directory", ""))
+                        stack.append(path)
+                    elif entry.is_file(follow_symlinks=False):
+                        entries.append(GitMetadataEntry(
+                            relative, "file", _metadata_file_fingerprint(path)))
+                    elif entry.is_symlink():
+                        entries.append(GitMetadataEntry(relative, "link", os.readlink(path)))
+                    else:
+                        fingerprint = str(entry.stat(follow_symlinks=False).st_mode)
+                        entries.append(GitMetadataEntry(relative, "other", fingerprint))
+        except OSError as exc:
+            raise WorktreeError(f"cannot inspect git metadata {directory}: {exc}") from exc
+    return frozenset(entries)
+
+
+def _git_metadata_intact(root: Path, snapshot: frozenset[GitMetadataEntry]) -> bool:
+    try:
+        return _git_metadata_snapshot(root) == snapshot
+    except WorktreeError:
+        return False
+
+
+def _unregister_worktree(prepared: PreparedRemoval) -> UnregisterOutcome | None:
+    if prepared.main is None:
+        return None
+    error = None
+    try:
+        _git(prepared.main, "worktree", "prune")
+    except (OSError, subprocess.SubprocessError, WorktreeError) as exc:
+        error = str(exc)
+    if prepared.git_dir is None or prepared.git_dir_snapshot is None:
+        return UnregisterOutcome(error, False, False)
+    metadata_exists = os.path.lexists(prepared.git_dir)
+    metadata_intact = metadata_exists and _git_metadata_intact(
+        prepared.git_dir, prepared.git_dir_snapshot)
+    return UnregisterOutcome(error, metadata_exists, metadata_intact)
+
+
+def _git_holdings(prepared: PreparedRemoval, outcome: UnregisterOutcome) -> str:
+    if prepared.git_dir is None:
+        metadata = "git metadata location is unknown"
+    elif not outcome.metadata_exists:
+        metadata = f"git metadata is missing from {prepared.git_dir}"
+    elif outcome.metadata_intact:
+        metadata = f"git metadata is intact at {prepared.git_dir}"
+    else:
+        metadata = f"git metadata is partial or changed at {prepared.git_dir}"
+    try:
+        registered = prepared.main is not None and prepared.path in registered_worktrees(prepared.main)
+        listing = "git still lists the worktree" if registered else "git no longer lists the worktree"
+    except (OSError, subprocess.SubprocessError, WorktreeError) as exc:
+        listing = f"git worktree list could not be read: {exc}"
+    return f"{listing}; {metadata}"
+
+
+def _damaged_unregister_error(prepared: PreparedRemoval, staging: Path,
+                              outcome: UnregisterOutcome) -> WorktreeError:
+    cause = outcome.error or "git worktree prune did not finish unregistering"
+    return WorktreeError(
+        f"could not remove {prepared.path}: {cause}; checkout remains at staging path: {staging}; "
+        f"{_git_holdings(prepared, outcome)}")
+
+
+def _commit_removal(prepared: PreparedRemoval) -> CommittedRemoval:
+    links: list[LinkSnapshot] = []
+    try:
+        _unlink_inventory(prepared.path, prepared.links, links)
+        staging = _move_aside(prepared.path)
+    except (OSError, WorktreeError) as exc:
+        raise _precommit_error(prepared.path, None, links, exc) from exc
+    outcome = _unregister_worktree(prepared)
+    if outcome is not None and (outcome.error is not None or outcome.metadata_exists):
+        if outcome.metadata_intact:
+            detail = outcome.error or f"git worktree prune left {prepared.path} still registered"
+            raise _precommit_error(prepared.path, staging, links, WorktreeError(detail))
+        raise _damaged_unregister_error(prepared, staging, outcome)
+    return CommittedRemoval(
+        path=prepared.path,
+        staging=staging,
+        links=tuple(links),
+        wip_branch=prepared.wip_branch,
+    )
+
+
+def _cleanup_committed_removal(removal: CommittedRemoval) -> dict[str, Any]:
+    try:
+        _remove_tree(removal.staging)
+    except OSError as exc:
+        raise WorktreeError(
+            f"removed {removal.path}, but failed cleanup: {exc}; leftover files are at {removal.staging}"
+        ) from exc
+    if os.path.lexists(removal.staging):
+        raise WorktreeError(
+            f"removed {removal.path}, but failed cleanup: leftover files are at {removal.staging}")
+    return {
+        "path": str(removal.path),
+        "links_unlinked": [str(removal.path / link.relative) for link in removal.links],
+        "wip_branch": removal.wip_branch,
+    }
 
 
 def _branch_exists(path: Path, name: str) -> bool:
@@ -234,11 +589,7 @@ def resolve_worktree(path_or_task: str, repo: str | None = None) -> Path:
     raise WorktreeError(f"ambiguous worktree {path_or_task!r}: {listed}")
 
 
-def remove(path_or_task: str, repo: str | None = None) -> dict[str, Any]:
-    path = resolve_worktree(path_or_task, repo)
-    if _is_link(path):
-        _unlink(path)
-        return {"path": str(path), "links_unlinked": [str(path)], "wip_branch": None}
+def _prepare_removal(path: Path) -> PreparedRemoval:
     if (path / ".git").is_dir():
         raise WorktreeError(f"refusing to remove a main checkout: {path}")
     registered = (path / ".git").is_file()
@@ -253,24 +604,28 @@ def remove(path_or_task: str, repo: str | None = None) -> dict[str, Any]:
                 main = candidate
     if main is None and not is_managed(path):
         raise WorktreeError(f"not a registered git worktree: {path}")
-    task = path.name
-    links = unlink_links(path)
-    branch = _commit_wip(path, task) if registered else None
+    users = live_terminal_users(path)
+    if users:
+        raise WorktreeError(_in_use_message(path, users))
+    git_dir = None
     if main is not None:
-        completed = spawn.run(
-            ["git", "-C", str(main), "worktree", "remove", "--force", str(path)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            env=fresh_check._checkout_env(),
-        )
-        if completed.returncode != 0:
-            _remove_tree(path)
-        _git(main, "worktree", "prune", check=False)
-    else:
-        _remove_tree(path)
-    if os.path.lexists(path):
-        _remove_tree(path)
-    return {"path": str(path), "links_unlinked": [str(link) for link in links],
-            "wip_branch": branch}
+        git_dir = Path(_git(path, "rev-parse", "--absolute-git-dir")).resolve()
+    branch = _commit_wip(path, path.name) if registered else None
+    git_dir_snapshot = _git_metadata_snapshot(git_dir) if git_dir is not None else None
+    links = tuple(_scan_links(path))
+    return PreparedRemoval(
+        path=path, main=main, git_dir=git_dir, git_dir_snapshot=git_dir_snapshot,
+        links=links, wip_branch=branch)
+
+
+def remove(path_or_task: str, repo: str | None = None) -> dict[str, Any]:
+    path = resolve_worktree(path_or_task, repo)
+    if _is_link(path):
+        _unlink(path)
+        return {"path": str(path), "links_unlinked": [str(path)], "wip_branch": None}
+    prepared = _prepare_removal(path)
+    committed = _commit_removal(prepared)
+    return _cleanup_committed_removal(committed)
 
 
 def add_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -292,7 +647,7 @@ def add_parser(subparsers: argparse._SubParsersAction) -> None:
     add_parser.set_defaults(func=_command_add)
 
     remove_parser = sub.add_parser(
-        "remove", help="Unlink links, commit WIP edits, delete the folder and prune.")
+        "remove", help="Unlink links, commit WIP edits, unregister, then delete the folder.")
     remove_parser.add_argument("path_or_task")
     remove_parser.add_argument("--repo", help="repo name or path when passing a task")
     remove_parser.set_defaults(func=_command_remove)
