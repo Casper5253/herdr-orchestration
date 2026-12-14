@@ -18,7 +18,7 @@ POLICY = {
     },
 }
 RUNNER = r"""
-param($Project, $HomePath, $PolicyPath, $Launcher, $Recording, $HcLsFile, $AppLsFile, $CounterFile, $FaultFile, $ModelsFile, $HxStatusFile, [switch]$InHc, [switch]$Dry, $Team = 'dev', $Lead = '')
+param($Project, $HomePath, $PolicyPath, $Launcher, $Recording, $HcLsFile, $AppLsFile, $CounterFile, $FaultFile, $ModelsFile, $HxStatusFile, [switch]$InHc, [switch]$Dry, [switch]$Muse, $Team = 'dev', $Lead = '')
 # The stub launcher uses only built-in cmdlets. Skipping module discovery and
 # progress rendering cuts roughly a third off each per-test PowerShell start.
 $ProgressPreference = 'SilentlyContinue'
@@ -92,7 +92,7 @@ function devin {
     }
     Get-Content -Raw $ModelsFile
 }
-try { & $Launcher -Project $Project -Team $Team -DryRun:$Dry -Lead $Lead } catch { Write-Output $_.Exception.Message; exit 1 }
+try { & $Launcher -Project $Project -Team $Team -DryRun:$Dry -Muse:$Muse -Lead $Lead } catch { Write-Output $_.Exception.Message; exit 1 }
 """
 
 
@@ -185,7 +185,7 @@ class Stage:
             "credentials": credentials,
         }), encoding="utf-8")
 
-    def run(self, hc_roster, in_hc=True, dry=True, team="dev", lead=None):
+    def run(self, hc_roster, in_hc=True, dry=True, team="dev", lead=None, muse=True):
         for t in (hc_roster.get("terminals") or []) if isinstance(hc_roster, dict) else []:
             if t.get("state") == "live" and t.get("name"):
                 role = t["name"].rsplit("-", 1)[-1]
@@ -205,6 +205,8 @@ class Stage:
             args.append("-InHc")
         if dry:
             args.append("-Dry")
+        if muse:
+            args.append("-Muse")
         proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
         calls = (
             [json.loads(line) for line in self._recording.read_text().splitlines()]
@@ -264,6 +266,14 @@ def test_launcher_starts_one_muse_watcher_as_a_lead_child(stage):
     assert watcher[-1].endswith("runtime-one")
     label = next(c for c in calls if c[0] == "label")
     assert calls.index(label) < calls.index(watcher)
+
+
+def test_without_muse_switch_no_watcher_starts(stage):
+    stage.set_watcher_lock(False)
+    proc, calls = stage.run(_hc_ls(), dry=False, muse=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert not [c for c in calls if c[0] == "run" and "service=muse" in c]
+    assert "muse watcher off" in proc.stdout
 
 
 def test_a_held_muse_lock_reports_external_watcher_and_legacy_task(stage):
