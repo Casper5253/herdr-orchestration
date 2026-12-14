@@ -12,6 +12,7 @@ param(
     [ValidateSet('dev')][string]$Team = 'dev',
     [string]$DevinCwd,
     [string]$Lead,
+    [switch]$Muse,
     [switch]$DryRun
 )
 
@@ -330,6 +331,9 @@ Invoke-Planned @('hc', 'label', $lead, "team=$Team", "role=$leadRole") | Out-Nul
 # --outlive-parent: hc ends this child when the lead terminal ends.
 if ($museService) {
     Write-Output "muse watcher already live $museService"
+} elseif (-not $Muse) {
+    # Creator, 14 Dec: Muse is for reaching the phone while away; /afk starts the watcher with -Muse.
+    Write-Output 'muse watcher off (rerun with -Muse when the creator goes away)'
 } elseif ($museLockHeld) {
     $lockPid = if ($museStatus.watcher.pid) { $museStatus.watcher.pid } else { 'unknown' }
     Write-Output "muse watcher lock held outside this team (pid $lockPid). Muse mail handoff is off until that watcher stops."
