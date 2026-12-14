@@ -44,6 +44,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from hx import briefs
 from hx import capability
 from hx import devin as devin_mod
 from hx import paths
@@ -69,6 +70,7 @@ FINISH_ERROR_REASONS = {"error"}
 TERMINAL_FINISH_REASONS = {"stop", "end_turn"}
 PROCESS_TREE_DRAIN_TIMEOUT = 10.0
 PROCESS_TREE_POLL_TIMEOUT = 2.0
+PROGRESS_DEADLINE_S = 600.0
 
 ONE_OFF_IDENTITY_ENV = ("HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE", "HERDR_PANE_ID", "HERDR_ENV")
 
@@ -904,6 +906,20 @@ def _detect_failure(
     if terminal == "length":
         return {"kind": "capability", "reason": "incomplete event stream"}
     return {"kind": "tool", "reason": "incomplete event stream"}
+
+
+def _progress_warning(prompt: str, cwd: Path, latency: float) -> str | None:
+    """Warn when a long run finished without the PROGRESS.md its brief named."""
+    if latency < PROGRESS_DEADLINE_S or not briefs.long_run(prompt):
+        return None
+    declared = briefs.declared_progress_path(prompt)
+    if declared is None:
+        return None
+    candidate = Path(declared)
+    path = candidate if candidate.is_absolute() else Path(cwd) / candidate
+    if path.is_file():
+        return None
+    return f"long run of {latency:.0f}s named no PROGRESS.md at {declared}"
 
 
 def append_outcome(routing_log: Path, entry: dict[str, Any]) -> None:
@@ -1771,6 +1787,10 @@ def run(
     result.update(pane_meta or {})
     _save_report(result, parsed.get("final_message", ""), sender, run_dir)
 
+    progress_warning = _progress_warning(prompt, cwd, latency)
+    if progress_warning is not None:
+        result["progress_warning"] = progress_warning
+
     if timed_out and not terminated:
         result["retry_safe"] = False
 
@@ -1795,7 +1815,7 @@ def run(
         "session_id": result["session_id"],
         "permission_config": permission_config,
     }
-    for key in ("pane_check", "pane_unfit", "pane_check_reason"):
+    for key in ("pane_check", "pane_unfit", "pane_check_reason", "progress_warning"):
         if key in result:
             entry[key] = result[key]
     append_outcome(routing_log or default_routing_log(cwd), entry)

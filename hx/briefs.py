@@ -16,6 +16,8 @@ _OUTSIDE_CHECK_LINE = re.compile(r"(?im)^\s*Outside\s+check\s*:\s*\S")
 _INVARIANTS_LINE = re.compile(r"(?im)^\s*Invariants\s*:\s*\S")
 _BLAST_RADIUS_LINE = re.compile(r"(?im)^\s*Blast\s+radius\s*:\s*\S")
 _GOLDEN_FIRST_LINE = re.compile(r"(?im)^\s*Golden\s+first\s*:\s*\S")
+_LONG_RUN_LINE = re.compile(r"(?im)^\s*Long\s+run\s*:\s*\S")
+_PROGRESS_LINE = re.compile(r"(?im)^\s*Progress\s*:\s*(?P<value>[^\r\n]+)")
 _REFACTORING_PLAYBOOK = re.compile(r"(?i)\bRefactoring\s+playbook\b")
 _REF = re.compile(r"\b([PFQ]-\d+)\b", re.IGNORECASE)
 _INLINE_BACKTICK = re.compile(r"`([^`\n]+)`")
@@ -192,6 +194,23 @@ def brief_lines_required(path: Path) -> bool:
         raise BriefError(f"cannot stat brief {path}: {exc}") from exc
 
 
+def long_run(text: str) -> bool:
+    """Whether the text declares itself a long run (a ``Long run:`` line)."""
+    return _LONG_RUN_LINE.search(text) is not None
+
+
+def declared_progress_path(text: str) -> str | None:
+    """The PROGRESS.md path named on the first ``Progress:`` line, or None."""
+    match = _PROGRESS_LINE.search(text)
+    if match is None:
+        return None
+    for raw in re.split(r"[\s`'\"]+", match.group("value")):
+        token = raw.rstrip(".,;:)")
+        if token.lower().endswith("progress.md"):
+            return token
+    return None
+
+
 def _other_refs(directory: Path, current: Path) -> dict[str, list[str]]:
     used: dict[str, list[str]] = {}
     for path in sorted(directory.glob("*.md")):
@@ -286,6 +305,11 @@ def validate_message(message: str, directory: Path | None = None) -> None:
                 errors.append(
                     f"Brief {path} names no Blast radius line. "
                     "To fix it, add `Blast radius: <files or areas this may touch>` to the brief."
+                )
+            if long_run(text) and declared_progress_path(text) is None:
+                errors.append(
+                    f"Brief {path} declares a Long run but names no Progress line pointing at PROGRESS.md. "
+                    "To fix it, add `Progress: <path to PROGRESS.md>` to the brief so a killed run leaves a resume point."
                 )
             if _REFACTORING_PLAYBOOK.search(text) and _GOLDEN_FIRST_LINE.search(text) is None:
                 errors.append(

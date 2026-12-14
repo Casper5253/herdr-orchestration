@@ -172,6 +172,46 @@ def test_a_feature_brief_needs_no_golden_first(tmp_path: Path) -> None:
     briefs.validate_message(f"Read {path}", path.parent)
 
 
+def test_a_long_run_brief_without_a_progress_line_is_refused(tmp_path: Path) -> None:
+    path = _brief(
+        tmp_path,
+        "long.md",
+        "Jotarium: Q-700",
+        extra="Long run: this sweep may take hours.\n",
+    )
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"Read {path}", path.parent)
+
+    message = str(exc.value)
+    assert "declares a Long run but names no Progress line pointing at PROGRESS.md" in message
+    assert "add `Progress: <path to PROGRESS.md>`" in message
+
+
+def test_a_long_run_brief_with_a_progress_line_passes(tmp_path: Path) -> None:
+    path = _brief(
+        tmp_path,
+        "long-progress.md",
+        "Jotarium: Q-701",
+        extra="Long run: this sweep may take hours.\nProgress: docs/PROGRESS.md\n",
+    )
+
+    briefs.validate_message(f"Read {path}", path.parent)
+
+
+def test_a_brief_without_the_long_run_marker_needs_no_progress_line(tmp_path: Path) -> None:
+    path = _brief(tmp_path, "short.md", "Jotarium: Q-702")
+
+    briefs.validate_message(f"Read {path}", path.parent)
+
+
+def test_declared_progress_path_reads_the_first_progress_md_token() -> None:
+    assert briefs.declared_progress_path("Progress: `research/PROGRESS.md`") == "research/PROGRESS.md"
+    assert briefs.declared_progress_path("Progress: none yet") is None
+    assert briefs.long_run("Long run: a big sweep") is True
+    assert briefs.long_run("a normal brief") is False
+
+
 def test_an_old_brief_without_the_new_lines_passes(tmp_path: Path) -> None:
     path = _brief(
         tmp_path,

@@ -752,3 +752,55 @@ if sys.argv[1] == 'True':
     assert terminated
     if not worker_times_out:
         assert code == 0
+
+
+LONG_RUN_PROMPT = (
+    "Jotarium: Q-703\n"
+    "Long run: this sweep may take hours.\n"
+    "Progress: PROGRESS.md\n"
+    "Invariants: none.\n"
+    "Blast radius: nothing.\n"
+)
+
+
+def test_a_long_run_without_the_named_progress_file_records_a_warning(
+    repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ocrun, "execute", _fake_execute(SUCCESS_STREAM, 0))
+    monkeypatch.setattr(ocrun, "PROGRESS_DEADLINE_S", 0.0)
+    result = ocrun.run(LONG_RUN_PROMPT, "qwen3.8-flash", cwd=repo, routing_log=routing_log)
+
+    assert "progress_warning" in result
+    assert "PROGRESS.md" in result["progress_warning"]
+    entry = json.loads(routing_log.read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert entry["progress_warning"] == result["progress_warning"]
+
+
+def test_a_long_run_with_the_named_progress_file_records_no_warning(
+    repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (repo / "PROGRESS.md").write_text("step 1 done\n", encoding="utf-8")
+    monkeypatch.setattr(ocrun, "execute", _fake_execute(SUCCESS_STREAM, 0))
+    monkeypatch.setattr(ocrun, "PROGRESS_DEADLINE_S", 0.0)
+    result = ocrun.run(LONG_RUN_PROMPT, "qwen3.8-flash", cwd=repo, routing_log=routing_log)
+
+    assert "progress_warning" not in result
+
+
+def test_a_short_run_is_not_checked_for_progress(
+    repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ocrun, "execute", _fake_execute(SUCCESS_STREAM, 0))
+    result = ocrun.run(LONG_RUN_PROMPT, "qwen3.8-flash", cwd=repo, routing_log=routing_log)
+
+    assert "progress_warning" not in result
+
+
+def test_a_prompt_without_the_long_run_marker_is_not_checked(
+    repo: Path, routing_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ocrun, "execute", _fake_execute(SUCCESS_STREAM, 0))
+    monkeypatch.setattr(ocrun, "PROGRESS_DEADLINE_S", 0.0)
+    result = ocrun.run("fix stats.py", "qwen3.8-flash", cwd=repo, routing_log=routing_log)
+
+    assert "progress_warning" not in result
