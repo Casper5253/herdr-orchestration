@@ -1530,13 +1530,19 @@ def collect(
         role = agent_role(name, team_prefix)
         aliases = aliases_for(name)
         if worker is not None:
-            status_key = agent_status_key(worker.get("status"), present=True)
-            task = worker.get("task")
-            progress = worker.get("progress") if isinstance(worker.get("progress"), dict) else None
-            started_at = None
-            if isinstance(task, dict):
-                started_at = task.get("brief_at") or task.get("started_at")
-            if status_key == "working" and not isinstance(task, dict):
+            task = worker.get("task") if isinstance(worker.get("task"), dict) else None
+            last_task = worker.get("last_task") if isinstance(worker.get("last_task"), dict) else None
+            if task is not None:
+                status_key = "working"
+            elif last_task is not None:
+                status_key = "idle"
+            else:
+                status_key = agent_status_key(worker.get("status"), present=True)
+            progress = (
+                worker.get("progress") if task is not None and isinstance(worker.get("progress"), dict) else None
+            )
+            started_at = (task.get("brief_at") or task.get("started_at")) if task is not None else None
+            if status_key == "working" and task is None:
                 hc_title = one_line(worker.get("title"))
                 if hc_title:
                     task = {
@@ -1548,7 +1554,6 @@ def collect(
                     }
                     progress = None
                     started_at = (worker.get("last_signal") or {}).get("at")
-            last_task = worker.get("last_task") if isinstance(worker.get("last_task"), dict) else None
             agents.append(
                 agent_row(
                     key=name,

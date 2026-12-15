@@ -981,6 +981,54 @@ class Q1884RowFixtures(unittest.TestCase):
             self.assertFalse(any((row.get("task") or {}).get("ref") == "Q-1883" for row in board["agents"]))
 
 
+class Q1889WorkerStatusFixtures(unittest.TestCase):
+    def test_report_after_brief_shows_idle_with_last_then_new_brief_shows_working(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            worker = make_worker(
+                "dev-opencode", status="working", agent="opencode", status_at=at(1)
+            )
+            worker["title"] = "OC | Q-1837 brief implementation"
+            deliver_brief(
+                base,
+                hx,
+                "Q-1901",
+                worker="dev-opencode",
+                minutes_ago=30,
+                title="First task",
+            )
+            board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[worker])
+            row = next(a for a in board["agents"] if a["id"] == "dev-opencode")
+            self.assertEqual(row["status_word"], "Working")
+            self.assertEqual(row["task"]["ref"], "Q-1901")
+            self.assertEqual(row["task"]["title"], "First task")
+            self.assertIsNone(row["last_task"])
+
+            report(hx, "dev-opencode", minutes_ago=20, record_id="q1901-report")
+            board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[worker])
+            row = next(a for a in board["agents"] if a["id"] == "dev-opencode")
+            self.assertEqual(row["status_word"], "Idle")
+            self.assertIsNone(row["task"])
+            self.assertEqual(row["last_task"]["ref"], "Q-1901")
+            self.assertEqual(row["last_task"]["title"], "First task")
+
+            deliver_brief(
+                base,
+                hx,
+                "Q-1902",
+                worker="dev-opencode",
+                minutes_ago=5,
+                title="New task",
+            )
+            board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[worker])
+            row = next(a for a in board["agents"] if a["id"] == "dev-opencode")
+            self.assertEqual(row["status_word"], "Working")
+            self.assertEqual(row["task"]["ref"], "Q-1902")
+            self.assertEqual(row["task"]["title"], "New task")
+            self.assertIsNone(row["last_task"])
+
+
 class CollectorCliAndReadOnly(unittest.TestCase):
     def _snapshot(self, root: Path) -> dict[str, bytes]:
         return {
