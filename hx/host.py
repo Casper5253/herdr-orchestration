@@ -143,14 +143,26 @@ def _composer_working(screen: str, kind: str) -> bool:
     if kind == "opencode":
         for index in range(len(rows) - 2, -1, -1):
             if re.match(r"\s*╹▀+", rows[index]):
-                return re.match(r"\s*[•⬝]+\s+esc interrupt\b", rows[index + 1]) is not None
+                return re.search(r"\besc interrupt\b", rows[index + 1]) is not None
     if kind == "devin":
         for index in range(len(rows) - 2, 1, -1):
             if (_DEVIN_FOOTER_RULE.fullmatch(rows[index + 1].strip())
                     and rows[index].lstrip().startswith("❭")
                     and _DEVIN_COMPOSER_TOP.fullmatch(rows[index - 1].strip())):
-                return re.match(r"\s*[\u2800-\u28ff]+\s+Thinking\b", rows[index - 2]) is not None
+                return re.match(r"\s*[\u2800-\u28ff]*[\u2801-\u28ff][\u2800-\u28ff]*\s+\S", rows[index - 2]) is not None
     return False
+
+
+def pane_state(screen: str, kind: str) -> str:
+    if kind not in {"opencode", "devin"}:
+        return "unknown"
+    if _composer_working(screen, kind):
+        return "busy"
+    if kind == "opencode" and not any(re.match(r"\s*╹▀+", line) for line in screen.splitlines()):
+        return "unknown"
+    if _composer_text(screen, kind, allow_full_devin=True) is None:
+        return "unknown"
+    return "idle"
 
 
 # The key a staged paste still needs, by (provider kind, screen evidence), and
