@@ -50,6 +50,7 @@ def _run_hook(name: str, payload: dict | None, cwd: Path, env_extra: dict[str, s
         cwd=str(cwd),
         env=env,
         timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 
@@ -149,6 +150,7 @@ def test_statusline_never_fails_on_garbage_input(tmp_path: Path) -> None:
         cwd=str(tmp_path),
         env={**os.environ, "HX_STATE_DIR": str(state_dir)},
         timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     assert proc.returncode == 0
 
@@ -371,3 +373,36 @@ def test_statusline_refuses_a_binding_without_hc_terminal(tmp_path: Path) -> Non
     assert not (state_dir / "hc-bindings").exists()
     assert proc.stderr.count("\n") == 1
     assert "HC_TERMINAL_ID" in proc.stderr
+
+
+def test_repo_hooks_hide_console_for_child_processes(monkeypatch, tmp_path: Path) -> None:
+    import importlib.util
+
+    expected = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    class Done:
+        returncode = 0
+        stdout = "[]"
+        stderr = ""
+
+    for name in ("claude_precompact.py", "claude_session_compact.py"):
+        spec = importlib.util.spec_from_file_location(name.removesuffix(".py"), HOOKS_DIR / name)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        calls = []
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "run",
+                          lambda args, **kwargs: calls.append((args, kwargs)) or Done())
+            module._run_hx(["task", "list"], tmp_path)
+        assert calls and calls[0][1]["creationflags"] == expected
+
+    spec = importlib.util.spec_from_file_location("hc_binding_console", HOOKS_DIR / "hc_binding.py")
+    binding = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(binding)
+    calls = []
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run",
+                      lambda args, **kwargs: calls.append((args, kwargs)) or type(
+                          "R", (), {"returncode": 1, "stdout": "", "stderr": ""})())
+        assert binding._default_run_hc("t1") is None
+    assert calls and calls[0][1]["creationflags"] == expected

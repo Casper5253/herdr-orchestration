@@ -722,9 +722,10 @@ import subprocess
 import sys
 import time
 
+base_python = getattr(sys, '_base_executable', None) or sys.executable
 child = subprocess.Popen(
-    [sys.executable, '-c', 'import time; time.sleep(20)'],
-    creationflags=subprocess.DETACHED_PROCESS,
+    [base_python, '-c', 'import time; time.sleep(20)'],
+    creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW,
     stdout=sys.stdout,
     stderr=sys.stderr,
 )

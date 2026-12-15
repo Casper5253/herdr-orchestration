@@ -16,6 +16,8 @@ import pytest
 from hx import check
 
 
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 _GIT_ENV = {
     **os.environ,
     "GIT_AUTHOR_NAME": "Test",
@@ -27,7 +29,8 @@ _GIT_ENV = {
 
 def git(root, *args):
     return subprocess.run(
-        ["git", *args], cwd=root, check=True, text=True, capture_output=True, env=_GIT_ENV)
+        ["git", *args], cwd=root, check=True, text=True, capture_output=True, env=_GIT_ENV,
+        creationflags=_NO_WINDOW)
 
 
 def repo(tmp_path, *, ignore_hx=True):
@@ -224,6 +227,7 @@ def test_check_cli_writes_unicode_receipt_with_cp1252_stdout(tmp_path):
              "HX_POLICY_PATH": str(policy),
              "HX_HEAVY_LOCK_PATH": str(tmp_path / "heavy.lock")},
         capture_output=True, encoding="cp1252",
+        creationflags=_NO_WINDOW,
     )
 
     assert result.returncode == 0, result.stderr
@@ -372,7 +376,7 @@ def test_a_second_check_waits_while_the_first_holds_the_lock(tmp_path, capsys):
 
 def test_a_dead_holders_lock_is_taken_over(tmp_path):
     lock = tmp_path / "heavy.lock"
-    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=_NO_WINDOW)
     dead.wait()
     lock.write_text(json.dumps({
         "pid": dead.pid, "command": "dead run", "repo": str(tmp_path),
@@ -571,9 +575,11 @@ finally:
 """
     workers = []
     try:
-        workers.append(subprocess.Popen([sys.executable, "-c", script, str(tmp_path), "b"]))
+        workers.append(subprocess.Popen([sys.executable, "-c", script, str(tmp_path), "b"],
+                                        creationflags=_NO_WINDOW))
         b_state = _wait_for_marker(tmp_path / "b-before-delete", tmp_path / "b-owned")
-        workers.append(subprocess.Popen([sys.executable, "-c", script, str(tmp_path), "a"]))
+        workers.append(subprocess.Popen([sys.executable, "-c", script, str(tmp_path), "a"],
+                                        creationflags=_NO_WINDOW))
         a_state = _wait_for_marker(tmp_path / "a-waiting", tmp_path / "a-owned")
         if b_state.name == "b-before-delete":
             b_state = _wait_for_marker(tmp_path / "b-waiting", tmp_path / "b-owned")
@@ -625,10 +631,12 @@ try:
 finally:
     held.release()
 """
-    workers = [subprocess.Popen([sys.executable, "-c", first_script, str(root), workload])]
+    workers = [subprocess.Popen([sys.executable, "-c", first_script, str(root), workload],
+                                creationflags=_NO_WINDOW)]
     try:
         _wait_for_marker(root / "broken-output")
-        workers.append(subprocess.Popen([sys.executable, "-c", second_script, str(root)]))
+        workers.append(subprocess.Popen([sys.executable, "-c", second_script, str(root)],
+                                        creationflags=_NO_WINDOW))
         state = _wait_for_marker(root / "second-waiting", root / "second-overlap")
         assert state.name == "second-waiting"
         assert not (root / "error-propagated").exists()
@@ -649,7 +657,8 @@ def test_lock_path_is_shared_with_different_shell_temp_directories(tmp_path, mon
         temp.mkdir()
         env = {**os.environ, "TMPDIR": str(temp), "TMP": str(temp), "TEMP": str(temp)}
         paths.append(subprocess.check_output([sys.executable, "-c", script],
-                                             env=env, text=True).strip())
+                                             env=env, text=True,
+                                             creationflags=_NO_WINDOW).strip())
     assert paths[0] == paths[1]
 
 
