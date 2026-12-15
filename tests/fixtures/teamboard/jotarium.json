@@ -1,0 +1,79 @@
+{
+  "list_items_pages": [
+    {
+      "items": [
+        {
+          "ref": "Q-1843",
+          "title": "Team board, unit 1: the live data layer (layout-independent)",
+          "kind": "task",
+          "status": "todo",
+          "path": [
+            {"ref": "P-12", "kind": "project", "title": "Jotarium app: the app itself, its plumbing and upkeep"},
+            {"ref": "F-20", "kind": "feature", "title": "Agent plumbing"}
+          ]
+        },
+        {
+          "ref": "Q-1836",
+          "title": "XP: resize past items' duration, complexity and impact so their XP matches the real work?",
+          "kind": "task",
+          "status": "todo",
+          "path": [
+            {"ref": "P-12", "kind": "project", "title": "Jotarium app: the app itself, its plumbing and upkeep"},
+            {"ref": "F-22", "kind": "feature", "title": "Repo care"}
+          ]
+        }
+      ]
+    },
+    {
+      "items": [
+        {
+          "ref": "Q-1838",
+          "title": "Rename the Gilded rarity slot everywhere",
+          "kind": "task",
+          "status": "todo",
+          "path": [
+            {"ref": "P-20", "kind": "project", "title": "Lego MOCs with AI"},
+            {"ref": "Q-1817", "kind": "task", "title": "Pets v6: 10 full pets with six 3-stage forms each"}
+          ]
+        }
+      ]
+    }
+  ],
+  "get_items": {
+    "Q-1843": {
+      "item": {
+        "ref": "Q-1843",
+        "title": "Team board, unit 1: the live data layer (layout-independent)",
+        "blockers": {"open": null, "resolved": []}
+      },
+      "children": []
+    },
+    "Q-1836": {
+      "item": {
+        "ref": "Q-1836",
+        "title": "XP: resize past items' duration, complexity and impact so their XP matches the real work?",
+        "blockers": {"open": null, "resolved": []}
+      },
+      "children": []
+    },
+    "Q-1838": {
+      "item": {
+        "ref": "Q-1838",
+        "title": "Rename the Gilded rarity slot everywhere",
+        "blockers": {
+          "open": {
+            "request": {
+              "kind": "decide",
+              "question": "Which name should the Gilded slot get?"
+            },
+            "revision": 1,
+            "openedAt": "2026-12-15T01:25:26.285Z",
+            "openedBy": "agent:Claude"
+          },
+          "resolved": []
+        }
+      },
+      "children": []
+    }
+  }
+}
