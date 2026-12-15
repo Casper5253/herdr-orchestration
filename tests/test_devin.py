@@ -670,7 +670,10 @@ def test_acquire_slot_frees_a_slot_whose_hx_pid_is_dead(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
-    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead = subprocess.Popen(
+        [sys.executable, "-c", "pass"],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     dead.wait(timeout=10)
     dead_pid = dead.pid
     assert not devin.pid_alive(dead_pid)

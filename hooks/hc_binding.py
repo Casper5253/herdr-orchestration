@@ -128,6 +128,7 @@ def _default_run_hc(terminal: str) -> dict[str, Any] | None:
             errors="replace",
             timeout=10,
             shell=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError):
         return None
