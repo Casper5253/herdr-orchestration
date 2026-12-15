@@ -134,8 +134,8 @@ def sentence_with_stamp(core: str, tail: str, when: datetime) -> str:
     return f"{text}. {tail}, {format_stamp(when)}"
 
 
-def load_ledger_titles(roots: Sequence[Path]) -> dict[str, dict[str, str]]:
-    titles: dict[str, dict[str, str]] = {}
+def load_ledger_titles(roots: Sequence[Path]) -> dict[str, dict[str, Any]]:
+    titles: dict[str, dict[str, Any]] = {}
     for root in roots:
         path = root / "ledger.json"
         if not path.is_file():
@@ -158,6 +158,9 @@ def load_ledger_titles(roots: Sequence[Path]) -> dict[str, dict[str, str]]:
                 "title": one_line(task.get("title")),
                 "owner": one_line(task.get("owner")),
                 "status": one_line(task.get("status")).lower(),
+                "updated": str(task.get("updated") or ""),
+                "created": str(task.get("created") or ""),
+                "root": str(root),
             }
             existing = titles.get(ref)
             if existing is None or (
@@ -664,9 +667,59 @@ def collect(
             role = name.split("-", 1)[1] if "-" in name else name
         roles.setdefault(role, set()).add(name)
 
+    adapter_cache: dict[str, dict[str, Any] | None] = {}
+    card_cache: dict[str, dict[str, Any] | None] = {}
+    adapter_errors: list[str] = []
+    artifact_cache: dict[str, dict[str, Path]] = {}
+
+    def lookup_meta(ref: str) -> dict[str, Any] | None:
+        if jotarium.mode == "off":
+            return None
+        if ref in adapter_cache:
+            return adapter_cache[ref]
+        try:
+            meta = jotarium.lookup(ref)
+        except JotariumAdapterError as exc:
+            adapter_errors.append(f"{ref}: {exc}")
+            meta = None
+        adapter_cache[ref] = meta
+        return meta
+
+    def lookup_card(ref: str) -> dict[str, Any] | None:
+        if jotarium.mode == "off":
+            return None
+        if ref in card_cache:
+            return card_cache[ref]
+        try:
+            meta = jotarium.card(ref)
+        except JotariumAdapterError as exc:
+            adapter_errors.append(f"{ref}: {exc}")
+            meta = None
+        card_cache[ref] = meta
+        return meta
+
+    def ledger_touched_at(entry: dict[str, Any]) -> datetime | None:
+        return parse_time(entry.get("updated")) or parse_time(entry.get("created"))
+
+    def ledger_item_not_finished(ref: str) -> bool:
+        meta = lookup_meta(ref)
+        if isinstance(meta, dict):
+            status = str(meta.get("status") or "").lower()
+            if status in {"done", "cancelled", "canceled", "completed", "closed"}:
+                return False
+        return True
+
+    def ledger_task_is_current(ref: str, entry: dict[str, Any]) -> bool:
+        if entry.get("status") not in LEDGER_OPEN_STATUSES:
+            return False
+        touched = ledger_touched_at(entry)
+        if touched is None or touched < current - timedelta(hours=24) or touched > current + timedelta(minutes=5):
+            return False
+        return ledger_item_not_finished(ref)
+
     def resolve_ledger_owner(ref: str) -> str | None:
         entry = ledger_titles.get(ref)
-        if not isinstance(entry, dict) or entry.get("status") not in LEDGER_OPEN_STATUSES:
+        if not isinstance(entry, dict) or not ledger_task_is_current(ref, entry):
             return None
         owner = entry.get("owner") or ""
         if not owner:
@@ -675,6 +728,26 @@ def collect(
         if resolved:
             return resolved
         return resolve_person(owner.split("-", 1)[0], names, roles)
+
+    def current_ledger_task(worker_name: str) -> tuple[str, dict[str, Any], datetime] | None:
+        best: tuple[str, dict[str, Any], datetime] | None = None
+        for ref, entry in ledger_titles.items():
+            if not isinstance(entry, dict):
+                continue
+            owner = entry.get("owner") or ""
+            if not owner:
+                continue
+            owner_name = resolve_person(owner, names, roles) or resolve_person(owner.split("-", 1)[0], names, roles)
+            if owner_name != worker_name:
+                continue
+            if not ledger_task_is_current(ref, entry):
+                continue
+            touched = ledger_touched_at(entry)
+            if touched is None:
+                continue
+            if best is None or touched > best[2]:
+                best = (ref, entry, touched)
+        return best
 
     briefs: dict[str, list[BriefDelivery]] = {name: [] for name in names}
     reports: dict[str, list[ReportEvent]] = {name: [] for name in names}
@@ -699,7 +772,8 @@ def collect(
                 outbox_signals[sender].append((activity, "outbox"))
             if target is not None:
                 outbox_signals[target].append((activity, "outbox"))
-        found = _brief_from_record(root, body) if _BRIEF_POINTER_MARK.search(body) else None
+        is_report = body.lstrip().lower().startswith("[team report")
+        found = _brief_from_record(root, body) if (not is_report and _BRIEF_POINTER_MARK.search(body)) else None
         if found is not None:
             ref, brief_path, title, declared = found
             recipient = resolve_ledger_owner(ref) or target
@@ -774,37 +848,6 @@ def collect(
                 failure=failure,
             )
             routing_outcomes.append((outcome, root))
-
-    adapter_cache: dict[str, dict[str, Any] | None] = {}
-    card_cache: dict[str, dict[str, Any] | None] = {}
-    adapter_errors: list[str] = []
-    artifact_cache: dict[str, dict[str, Path]] = {}
-
-    def lookup_meta(ref: str) -> dict[str, Any] | None:
-        if jotarium.mode == "off":
-            return None
-        if ref in adapter_cache:
-            return adapter_cache[ref]
-        try:
-            meta = jotarium.lookup(ref)
-        except JotariumAdapterError as exc:
-            adapter_errors.append(f"{ref}: {exc}")
-            meta = None
-        adapter_cache[ref] = meta
-        return meta
-
-    def lookup_card(ref: str) -> dict[str, Any] | None:
-        if jotarium.mode == "off":
-            return None
-        if ref in card_cache:
-            return card_cache[ref]
-        try:
-            meta = jotarium.card(ref)
-        except JotariumAdapterError as exc:
-            adapter_errors.append(f"{ref}: {exc}")
-            meta = None
-        card_cache[ref] = meta
-        return meta
 
     def title_for(
         ref: str | None, fallback: str | None = None, *, card: bool = False
@@ -1054,81 +1097,23 @@ def collect(
                 signals.append((checkpoint_at, "checkpoint"))
             signals.extend(outcomes_for(last_brief.ref, project_path, name, agent))
             worker_out["last_signal"] = _signal_payload(signals, current)
+        if active_brief is None and worker_out.get("task") is None:
+            ledger_task = current_ledger_task(name)
+            if ledger_task is not None:
+                ledger_ref, ledger_entry, ledger_touched = ledger_task
+                ledger_root = Path(str(ledger_entry.get("root") or ""))
+                project_name, project_path = project_from_path(ledger_root.parent if ledger_root.name == ".hx" else ledger_root)
+                worker_out["project"] = project_name or None
+                worker_out["project_path"] = project_path or None
+                worker_out["project_source"] = "ledger"
+                worker_out["task"] = enrich_task(ledger_ref, ledger_entry.get("title") or None, None, ledger_touched)
+                worker_out["progress"] = None
+                signals = list(outbox_signals.get(name, []))
+                if hc_at is not None:
+                    signals.append((hc_at, "hc"))
+                signals.append((ledger_touched, "ledger"))
+                worker_out["last_signal"] = _signal_payload(signals, current)
         workers_out.append(worker_out)
-
-    headless_candidates: list[dict[str, Any]] = []
-    for root, rows in routing_by_root:
-        decisions: dict[str, dict[str, Any]] = {}
-        outcome_ids: set[str] = set()
-        outcomes_by_task: list[tuple[str, datetime, str]] = []
-        for row in rows:
-            if row.get("kind") == "decision":
-                decision_id = row.get("decision_id")
-                if isinstance(decision_id, str) and decision_id and decision_id not in decisions:
-                    decisions[decision_id] = row
-            elif row.get("kind") == "outcome":
-                decision_id = row.get("decision_id")
-                if isinstance(decision_id, str) and decision_id:
-                    outcome_ids.add(decision_id)
-                ts = parse_time(row.get("ts"))
-                ref = canonical_ref(row.get("task_id")) if row.get("task_id") else None
-                if ts is not None and ref:
-                    outcomes_by_task.append((ref, ts, str(row.get("worker") or "")))
-        for decision_id, row in decisions.items():
-            if decision_id in outcome_ids:
-                continue
-            ref = canonical_ref(row.get("task_id")) if row.get("task_id") else None
-            started = parse_time(row.get("ts"))
-            if ref is None or started is None:
-                continue
-            if any(other_ref == ref and other_ts >= started for other_ref, other_ts, _ in outcomes_by_task):
-                continue
-            result = row.get("result") if isinstance(row.get("result"), dict) else {}
-            worker = str(result.get("worker") or "")
-            project_root = root.parent
-            brief_path = root / "briefs" / f"{ref}.md"
-            meta = read_brief(brief_path if brief_path.is_file() else None)
-            progress_file = find_progress_file(
-                project_root, ref, meta.get("progress_declared"), artifact_cache
-            )
-            reported = read_reported_progress(progress_file)
-            if reported is not None:
-                progress = reported
-            else:
-                progress = {
-                    "percent": 50,
-                    "source": "inferred",
-                    "stage": "started",
-                    "note": "headless run started (no Progress line)",
-                }
-            signals = [(started, "routing")]
-            progress_at = _mtime(progress_file)
-            if progress_at is not None:
-                signals.append((progress_at, "progress"))
-            last_signal = _signal_payload(signals, current)
-            project_name, project_path = project_from_path(project_root)
-            headless_candidates.append(
-                {
-                    "run": f"decision-{decision_id[:8]}",
-                    "worker": worker,
-                    "model": result.get("model"),
-                    "method": result.get("method"),
-                    "decision_id": decision_id,
-                    "started_at": iso(started),
-                    "project": project_name,
-                    "project_path": project_path,
-                    "task": enrich_task(
-                        ref,
-                        meta.get("title"),
-                        brief_path if brief_path.is_file() else None,
-                        started,
-                    ),
-                    "progress": progress,
-                    "last_signal": last_signal,
-                    "source": "routing",
-                    "state": "running",
-                }
-            )
 
     run_task_keys: set[tuple[str, str]] = set()
     run_entries: list[dict[str, Any]] = []
@@ -1280,87 +1265,7 @@ def collect(
                 }
             )
 
-    for outcome, root in routing_outcomes:
-        if outcome.ok is not False or not outcome.ref:
-            continue
-        if (str(root), outcome.ref) in run_task_keys:
-            continue
-        decision_start = None
-        decision_id = outcome.decision_id
-        for root_key, rows in routing_by_root:
-            if root_key != root:
-                continue
-            for row in rows:
-                if row.get("kind") != "decision":
-                    continue
-                row_ref = canonical_ref(row.get("task_id")) if row.get("task_id") else None
-                if row_ref != outcome.ref:
-                    continue
-                result = row.get("result") if isinstance(row.get("result"), dict) else {}
-                if str(result.get("worker") or "").lower() != outcome.worker.lower():
-                    continue
-                row_at = parse_time(row.get("ts"))
-                if row_at is None or row_at > outcome.at:
-                    continue
-                if decision_start is None or row_at > decision_start:
-                    decision_start = row_at
-                    if isinstance(row.get("decision_id"), str):
-                        decision_id = row["decision_id"]
-        if decision_start is None:
-            continue
-        project_root = root.parent
-        brief_path = root / "briefs" / f"{outcome.ref}.md"
-        meta = read_brief(brief_path if brief_path.is_file() else None)
-        project_name, project_path = project_from_path(project_root)
-        failure = outcome.failure or {"kind": "tool", "reason": "failed"}
-        reason = failure.get("reason", "failed")
-        entry = {
-            "run": f"decision-{str(decision_id or '')[:8]}",
-            "worker": outcome.worker or "headless",
-            "model": None,
-            "method": None,
-            "decision_id": decision_id,
-            "started_at": iso(decision_start),
-            "project": project_name,
-            "project_path": project_path,
-            "task": enrich_task(
-                outcome.ref,
-                meta.get("title") or outcome.title,
-                brief_path if brief_path.is_file() else None,
-                decision_start,
-            ),
-            "progress": {
-                "percent": 100,
-                "source": "inferred",
-                "stage": "failed",
-                "note": f"failed: {reason}",
-            },
-            "last_signal": _signal_payload([(decision_start, "routing"), (outcome.at, "outcome")], current),
-            "source": "routing",
-            "state": "failed",
-            "ok": False,
-            "failure": failure,
-            "ended_at": iso(outcome.at),
-        }
-        run_task_keys.add((str(root), outcome.ref))
-        run_entries.append(entry)
-
     headless_out: list[dict[str, Any]] = []
-    for entry in headless_candidates:
-        root_key = None
-        for root in root_list:
-            if str(root) == str(Path(entry["project_path"]) / ".hx"):
-                root_key = str(root)
-                break
-        if root_key is not None and (root_key, entry["task"]["ref"]) in run_task_keys:
-            continue
-        last = entry["last_signal"]
-        if last.get("at") is None:
-            continue
-        age = int(last.get("age_seconds") or 0)
-        if age > window_hours * 3600:
-            continue
-        headless_out.append(entry)
     for entry in run_entries:
         last = entry["last_signal"]
         if last.get("at") is None:

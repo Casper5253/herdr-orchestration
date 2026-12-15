@@ -344,11 +344,8 @@ class HeadlessAndStaleRules(unittest.TestCase):
 
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[make_worker("dev-a")])
             refs = {entry["task"]["ref"]: entry for entry in board["headless_runs"]}
-            self.assertEqual(set(refs), {"Q-501", "Q-504", "Q-506"})
-            self.assertEqual(refs["Q-501"]["worker"], "opencode")
-            self.assertEqual(refs["Q-501"]["source"], "routing")
-            self.assertEqual(refs["Q-501"]["progress"]["source"], "inferred")
-            self.assertEqual(refs["Q-501"]["progress"]["stage"], "started")
+            self.assertEqual(set(refs), {"Q-504", "Q-506"})
+            self.assertNotIn("Q-501", refs, "a route decision alone is not a headless run")
             self.assertEqual(refs["Q-504"]["worker"], "devin")
             self.assertEqual(refs["Q-504"]["source"], "run-dir")
             self.assertEqual(refs["Q-504"]["state"], "running")
@@ -727,6 +724,7 @@ class Q1880ReplayAndHistoryDetail(unittest.TestCase):
                                 "title": "Owned by opencode",
                                 "owner": "dev-opencode",
                                 "status": "open",
+                                "updated": iso(at(1)),
                             }
                         },
                     }
@@ -752,7 +750,7 @@ class Q1880ReplayAndHistoryDetail(unittest.TestCase):
             self.assertEqual(by_id["dev-opencode"]["task"]["ref"], "Q-1888")
             self.assertIsNone(by_id["dev-codex"]["task"])
 
-    def test_failed_routing_outcome_without_run_dir_becomes_offline_failed_row(self) -> None:
+    def test_failed_routing_outcome_without_run_dir_is_not_a_headless_row(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             base, hx = make_root(tmp)
@@ -781,12 +779,7 @@ class Q1880ReplayAndHistoryDetail(unittest.TestCase):
             board = collect_mod.collect(
                 now=NOW, roots=[hx], hc_workers=[make_worker("dev-opencode", status="idle")]
             )
-            rows = [a for a in board["agents"] if a["kind"] == "headless"]
-            self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0]["status_word"], "Offline")
-            self.assertEqual(rows[0]["last_task"]["ref"], "Q-1890")
-            self.assertEqual(rows[0]["last_task"]["title"], "A failed headless task")
-            self.assertTrue(rows[0]["last_task"]["failed"])
+            self.assertEqual([a for a in board["agents"] if a["kind"] == "headless"], [])
 
     def test_history_entry_keeps_summary_and_adds_short_detail_sentence(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -817,6 +810,175 @@ class Q1880ReplayAndHistoryDetail(unittest.TestCase):
             self.assertTrue(
                 entry["detail"].startswith("hx reads the screen before queueing. Done, ")
             )
+
+
+class Q1884RowFixtures(unittest.TestCase):
+    def _adapter(self, titles: dict[str, str], statuses: dict[str, str]):
+        calls: list[tuple[str, dict]] = []
+
+        def query(name: str, payload: dict) -> dict:
+            calls.append((name, dict(payload)))
+            if name == "listItems":
+                return {
+                    "items": [
+                        {"ref": ref, "title": title, "path": []}
+                        for ref, title in titles.items()
+                    ],
+                    "nextCursor": None,
+                }
+            if name == "getItem":
+                ref = str(payload.get("ref") or "")
+                return {
+                    "item": {
+                        "ref": ref,
+                        "title": titles.get(ref),
+                        "status": statuses.get(ref, "in_progress"),
+                    }
+                }
+            raise AssertionError("unexpected query " + name)
+
+        return JotariumAdapter(query, "live"), calls
+
+    def test_lead_row_ignores_report_pointer_and_stale_or_done_ledger_tasks(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            write_brief(base, hx, "Q-1591", "Prune Jotarium tests")
+            brief_path = hx / "briefs" / "Q-1591.md"
+            (hx / "ledger.json").write_text(
+                json.dumps(
+                    {
+                        "rev": 1,
+                        "tasks": {
+                            "Q-1591": {
+                                "id": "Q-1591",
+                                "title": "Prune Jotarium tests that protect nothing",
+                                "owner": "dev-lead",
+                                "status": "open",
+                                "updated": iso(at(120)),
+                            },
+                            "Q-1592": {
+                                "id": "Q-1592",
+                                "title": "Old ledger task",
+                                "owner": "dev-lead",
+                                "status": "open",
+                                "updated": iso(at(4 * 24 * 60)),
+                            },
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            write_outbox(
+                hx,
+                "dev-opencode",
+                "dev-lead",
+                f"[team report from dev-opencode] STATUS: blocked. WHY: outside check uses {brief_path} as an example.",
+                state="uncertain",
+                created_at=at(4 * 24 * 60),
+                record_id="q1591-report-pointer",
+            )
+            lead = make_worker("dev-lead", status="working", agent="claude-code", status_at=at(1))
+            lead["title"] = "Kickoff session: live run and team dashboard"
+            adapter, _calls = self._adapter(
+                {
+                    "Q-1591": "Prune Jotarium tests that protect nothing",
+                    "Q-1592": "Old ledger task",
+                },
+                {"Q-1591": "done", "Q-1592": "in_progress"},
+            )
+            board = collect_mod.collect(
+                now=NOW, roots=[hx], hc_workers=[lead], adapter=adapter
+            )
+            workers = {row["name"]: row for row in board["workers"]}
+            self.assertIsNone(workers["dev-lead"]["task"])
+            agents = {row["id"]: row for row in board["agents"]}
+            lead_row = agents["dev-lead"]
+            self.assertEqual(lead_row["status_word"], "Working")
+            self.assertIsNone(lead_row["task"]["ref"])
+            self.assertEqual(lead_row["task"]["title"], "Kickoff session: live run and team dashboard")
+            self.assertEqual(lead_row["task"]["title_source"], "terminal")
+            self.assertFalse(any((row.get("task") or {}).get("ref") in {"Q-1591", "Q-1592"} for row in board["agents"]))
+
+    def test_recent_open_ledger_task_with_unfinished_item_can_be_current_lead_work(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            (hx / "ledger.json").write_text(
+                json.dumps(
+                    {
+                        "rev": 1,
+                        "tasks": {
+                            "Q-1884": {
+                                "id": "Q-1884",
+                                "title": "Board fix ledger task",
+                                "owner": "dev-lead",
+                                "status": "open",
+                                "updated": iso(at(2)),
+                                "created": iso(at(3)),
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            lead = make_worker("dev-lead", status="working", agent="claude-code", status_at=at(1))
+            lead["title"] = "Kickoff session: live run and team dashboard"
+            adapter, _calls = self._adapter(
+                {"Q-1884": "Board fix 2: ledger task current"},
+                {"Q-1884": "in_progress"},
+            )
+            board = collect_mod.collect(
+                now=NOW, roots=[hx], hc_workers=[lead], adapter=adapter
+            )
+            worker = next(row for row in board["workers"] if row["name"] == "dev-lead")
+            self.assertEqual(worker["task"]["ref"], "Q-1884")
+            self.assertEqual(worker["task"]["title"], "Board fix 2: ledger task current")
+            self.assertEqual(worker["task"]["brief_at"], iso(at(2)))
+            self.assertEqual(worker["project_source"], "ledger")
+            lead_row = next(row for row in board["agents"] if row["id"] == "dev-lead")
+            self.assertEqual(lead_row["task"]["ref"], "Q-1884")
+            self.assertEqual(lead_row["project"], "projA")
+
+    def test_route_decision_alone_is_not_a_headless_row_but_run_dir_is(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            write_brief(base, hx, "Q-1883", "Living World research digest")
+            write_brief(base, hx, "Q-1879", "Living World research run")
+            routing = [
+                {
+                    "kind": "decision",
+                    "decision_id": "8296cd1f-e644-489e-9353-826af1a1859f",
+                    "task_id": "Q-1883",
+                    "ts": iso(at(10)),
+                    "result": {
+                        "worker": "opencode",
+                        "model": "deepseek-v4.1-flash",
+                        "method": "ocrun",
+                    },
+                }
+            ]
+            (hx / "routing.jsonl").write_text(
+                "\n".join(json.dumps(row) for row in routing) + "\n", encoding="utf-8"
+            )
+            run_dir = hx / "runs" / "hx-20261215-013000"
+            run_dir.mkdir(parents=True)
+            prompt = run_dir / "prompt.md"
+            prompt.write_text(
+                "You are ocrun-devin-hx-20261215-013000, a one-off worker.\n\nJotarium: Q-1879\n",
+                encoding="utf-8",
+            )
+            os.utime(prompt, (at(5).timestamp(), at(5).timestamp()))
+            board = collect_mod.collect(
+                now=NOW,
+                roots=[hx],
+                hc_workers=[make_worker("dev-opencode", status="idle")],
+            )
+            refs = [(entry["task"]["ref"], entry["run"]) for entry in board["headless_runs"]]
+            self.assertEqual(refs, [("Q-1879", "ocrun-devin-hx-20261215-013000")])
+            self.assertFalse(any("8296cd1f" in str(row.get("id", "")) for row in board["agents"]))
+            self.assertFalse(any((row.get("task") or {}).get("ref") == "Q-1883" for row in board["agents"]))
 
 
 class CollectorCliAndReadOnly(unittest.TestCase):
