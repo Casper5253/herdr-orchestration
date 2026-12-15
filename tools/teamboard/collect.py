@@ -27,10 +27,18 @@ from jotarium_adapter import JotariumAdapter, JotariumAdapterError
 DEFAULT_PROJECTS_ROOT = "C:/Users/caspe/Documents/Projects"
 DEFAULT_WORKTREES_ROOT = "C:/Users/caspe/.worktrees"
 WINDOW_HOURS = 24.0
+HEADLESS_ACTIVE_SECONDS = 900
+WORKING_STATES = frozenset({"working", "busy", "running", "active"})
+EXPECTED_ROLES = ("lead", "opencode", "devin", "codex")
+REPORT_STATUS = re.compile(r"(?i)\bSTATUS\s*:\s*(done|blocked|discarded|failed|cancelled)\b")
+REPORT_WHY = re.compile(
+    r"(?is)\bWHY\s*:\s*(.*?)(?=\s+(?:CHANGED|TESTS|NOTES|STATUS|GOAL|PLAYBOOK|PRINCIPLES|NOTES|NEXT)\s*:|\r?\n\r?\n|$)"
+)
 
 BRIEF_POINTER = re.compile(r"([^\s`\"']*?\.hx[\\/]briefs[\\/]([A-Za-z0-9._-]+)\.md)")
 REF_TEXT = re.compile(r"\b([PFQ])[-\s]?(\d+)\b", re.IGNORECASE)
 JOTARIUM_LINE = re.compile(r"(?im)^\s*Jotarium\s*:\s*([^\r\n]+)")
+_BRIEF_POINTER_MARK = re.compile(r"\.hx[\\/]briefs[\\/]", re.IGNORECASE)
 PROGRESS_LINE = re.compile(r"(?m)^Progress:\s*(\d{1,3})\s*%\s*(.*?)\s*$")
 H1_LINE = re.compile(r"(?m)^#\s+(.+?)\s*$")
 GENERIC_HEADINGS = frozenset(
@@ -38,6 +46,8 @@ GENERIC_HEADINGS = frozenset(
 )
 ACTIVE_STATES = frozenset({"delivered", "swept"})
 REPORT_STATES = frozenset({"accepted", "delivered", "swept"})
+POINTER_SKIP_STATES = frozenset({"pending", "queued-busy", "cancelled", "expired", "failed"})
+LEDGER_OPEN_STATUSES = frozenset({"open", "assigned", "in_progress", "review"})
 MAX_RUN_PROMPT_CHARS = 20000
 
 
@@ -67,6 +77,8 @@ class RoutingOutcome:
     cwd: str
     ok: bool | None = None
     title: str | None = None
+    decision_id: str | None = None
+    failure: dict[str, str] | None = None
 
 
 def parse_time(value: object) -> datetime | None:
@@ -92,6 +104,90 @@ def canonical_ref(value: object) -> str | None:
     if match is None:
         return None
     return f"{match.group(1).upper()}-{int(match.group(2))}"
+
+
+def one_line(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def extract_report_why(body: str) -> str:
+    match = REPORT_WHY.search(body or "")
+    return one_line(match.group(1)) if match else ""
+
+
+def extract_report_status(body: str) -> str:
+    match = REPORT_STATUS.search(body or "")
+    return match.group(1).strip().lower() if match else "done"
+
+
+def format_stamp(value: datetime) -> str:
+    local = value.astimezone()
+    return f"{local.day} {local.strftime('%b')} {local.strftime('%H:%M')}"
+
+
+def sentence_with_stamp(core: str, tail: str, when: datetime) -> str:
+    text = one_line(core).rstrip(". ")
+    if not text:
+        text = "Work update"
+    return f"{text}. {tail}, {format_stamp(when)}"
+
+
+def load_ledger_titles(roots: Sequence[Path]) -> dict[str, dict[str, str]]:
+    titles: dict[str, dict[str, str]] = {}
+    for root in roots:
+        path = root / "ledger.json"
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        tasks = data.get("tasks") if isinstance(data, dict) else None
+        if not isinstance(tasks, dict):
+            continue
+        for raw_id, task in tasks.items():
+            if not isinstance(task, dict):
+                continue
+            raw = task.get("id") if isinstance(task.get("id"), str) else str(raw_id)
+            ref = canonical_ref(raw) if REF_TEXT.search(raw) else None
+            if ref is None:
+                continue
+            entry = {
+                "title": one_line(task.get("title")),
+                "owner": one_line(task.get("owner")),
+                "status": one_line(task.get("status")).lower(),
+            }
+            existing = titles.get(ref)
+            if existing is None or (
+                entry["status"] in LEDGER_OPEN_STATUSES
+                and existing.get("status") not in LEDGER_OPEN_STATUSES
+            ):
+                titles[ref] = entry
+    return titles
+
+
+def agent_role(name: str, team: str) -> str:
+    if team and name.startswith(team + "-"):
+        return name[len(team) + 1 :]
+    if name.startswith("dev-"):
+        return name.split("-", 1)[1]
+    return name
+
+
+def agent_status_key(raw_status: object, *, present: bool = True) -> str:
+    if not present:
+        return "offline"
+    value = str(raw_status or "").strip().lower()
+    if value in WORKING_STATES:
+        return "working"
+    if value in {"", "offline", "closed", "exited", "missing", "unknown"}:
+        return "offline"
+    return "idle"
+
+
+STATUS_WORD = {"working": "Working", "idle": "Idle", "offline": "Offline"}
 
 
 def _safe_label(value: object) -> str:
@@ -462,6 +558,11 @@ def project_from_path(value: str | Path) -> tuple[str, str]:
         index = lowered.index("projects")
         if index + 1 < len(parts):
             return parts[index + 1], str(path)
+    try:
+        if path.resolve() == Path.home().resolve():
+            return "", str(path)
+    except OSError:
+        pass
     return (path.name or str(path)), str(path)
 
 
@@ -550,6 +651,7 @@ def collect(
     jotarium = adapter or JotariumAdapter.off()
     window = timedelta(hours=window_hours)
     cutoff = current - window
+    ledger_titles = load_ledger_titles(root_list)
 
     names = {str(w.get("name")) for w in workers_raw if w.get("name")}
     roles: dict[str, set[str]] = {}
@@ -562,11 +664,24 @@ def collect(
             role = name.split("-", 1)[1] if "-" in name else name
         roles.setdefault(role, set()).add(name)
 
+    def resolve_ledger_owner(ref: str) -> str | None:
+        entry = ledger_titles.get(ref)
+        if not isinstance(entry, dict) or entry.get("status") not in LEDGER_OPEN_STATUSES:
+            return None
+        owner = entry.get("owner") or ""
+        if not owner:
+            return None
+        resolved = resolve_person(owner, names, roles)
+        if resolved:
+            return resolved
+        return resolve_person(owner.split("-", 1)[0], names, roles)
+
     briefs: dict[str, list[BriefDelivery]] = {name: [] for name in names}
     reports: dict[str, list[ReportEvent]] = {name: [] for name in names}
     outbox_signals: dict[str, list[tuple[datetime, str]]] = {name: [] for name in names}
     brief_log: list[tuple[str, str, str | None, Path, datetime]] = []
     report_log: list[tuple[datetime, str, Path, str]] = []
+    seen_people: set[str] = set(names)
 
     for root, path, record in iter_outbox_records(root_list):
         state = _record_state(record)
@@ -575,20 +690,27 @@ def collect(
         target = resolve_person(record.get("target"), names, roles)
         raw_sender = str(record.get("sender") or "")
         raw_target = str(record.get("target") or "")
+        for raw_person in (raw_sender, raw_target):
+            if _safe_label(raw_person):
+                seen_people.add(raw_person)
         activity = _activity_time(record)
         if activity is not None and state in ACTIVE_STATES | REPORT_STATES:
             if sender is not None:
                 outbox_signals[sender].append((activity, "outbox"))
             if target is not None:
                 outbox_signals[target].append((activity, "outbox"))
-        if (target is not None or raw_target) and state in ACTIVE_STATES:
-            found = _brief_from_record(root, body)
+        found = _brief_from_record(root, body) if _BRIEF_POINTER_MARK.search(body) else None
+        if found is not None:
+            ref, brief_path, title, declared = found
+            recipient = resolve_ledger_owner(ref) or target
             delivered = _delivery_time(record)
-            if found is not None and delivered is not None:
-                ref, brief_path, title, declared = found
-                brief_log.append((target or raw_target, ref, title, root, delivered))
-                if target is not None:
-                    briefs[target].append(
+            brief_record_id = str(record.get("id") or path.stem)
+            if state in ACTIVE_STATES and delivered is not None and (
+                recipient is not None or target is not None or raw_target
+            ):
+                brief_log.append((recipient or target or raw_target, ref, title, root, delivered))
+                if recipient is not None:
+                    briefs[recipient].append(
                         BriefDelivery(
                             ref=ref,
                             root=root,
@@ -596,7 +718,22 @@ def collect(
                             title=title,
                             delivered_at=delivered,
                             progress_declared=declared,
-                            record_id=str(record.get("id") or path.stem),
+                            record_id=brief_record_id,
+                        )
+                    )
+            elif state not in POINTER_SKIP_STATES and recipient is not None:
+                sent_at = activity or delivered
+                if sent_at is not None:
+                    brief_log.append((recipient, ref, title, root, sent_at))
+                    briefs[recipient].append(
+                        BriefDelivery(
+                            ref=ref,
+                            root=root,
+                            brief_path=brief_path,
+                            title=title,
+                            delivered_at=sent_at,
+                            progress_declared=declared,
+                            record_id=brief_record_id,
                         )
                     )
         if state in REPORT_STATES and body.lstrip().lower().startswith("[team report"):
@@ -619,6 +756,13 @@ def collect(
             if at is None:
                 continue
             raw_ok = row.get("ok")
+            raw_failure = row.get("failure") if isinstance(row.get("failure"), dict) else None
+            failure = None
+            if raw_failure is not None:
+                failure = {
+                    "kind": str(raw_failure.get("kind") or "tool"),
+                    "reason": str(raw_failure.get("reason") or "failed"),
+                }
             outcome = RoutingOutcome(
                 at=at,
                 ref=canonical_ref(row.get("task_id")) if row.get("task_id") else None,
@@ -626,12 +770,53 @@ def collect(
                 cwd=str(row.get("cwd") or ""),
                 ok=raw_ok if isinstance(raw_ok, bool) else None,
                 title=str(row.get("title")) if isinstance(row.get("title"), str) else None,
+                decision_id=str(row.get("decision_id") or "") or None,
+                failure=failure,
             )
             routing_outcomes.append((outcome, root))
 
     adapter_cache: dict[str, dict[str, Any] | None] = {}
+    card_cache: dict[str, dict[str, Any] | None] = {}
     adapter_errors: list[str] = []
     artifact_cache: dict[str, dict[str, Path]] = {}
+
+    def lookup_meta(ref: str) -> dict[str, Any] | None:
+        if jotarium.mode == "off":
+            return None
+        if ref in adapter_cache:
+            return adapter_cache[ref]
+        try:
+            meta = jotarium.lookup(ref)
+        except JotariumAdapterError as exc:
+            adapter_errors.append(f"{ref}: {exc}")
+            meta = None
+        adapter_cache[ref] = meta
+        return meta
+
+    def lookup_card(ref: str) -> dict[str, Any] | None:
+        if jotarium.mode == "off":
+            return None
+        if ref in card_cache:
+            return card_cache[ref]
+        try:
+            meta = jotarium.card(ref)
+        except JotariumAdapterError as exc:
+            adapter_errors.append(f"{ref}: {exc}")
+            meta = None
+        card_cache[ref] = meta
+        return meta
+
+    def title_for(
+        ref: str | None, fallback: str | None = None, *, card: bool = False
+    ) -> tuple[str | None, str | None]:
+        meta = (lookup_card(ref) if card else lookup_meta(ref)) if ref else None
+        if meta and meta.get("title"):
+            return str(meta["title"]), "jotarium"
+        if fallback:
+            return one_line(fallback), "brief"
+        if ref and ref in ledger_titles and ledger_titles[ref].get("title"):
+            return ledger_titles[ref]["title"], "ledger"
+        return None, None
 
     def enrich_task(
         ref: str,
@@ -639,26 +824,8 @@ def collect(
         brief_path: Path | None = None,
         brief_at: datetime | None = None,
     ) -> dict[str, Any]:
-        meta: dict[str, Any] | None = None
-        if jotarium.mode != "off":
-            if ref in adapter_cache:
-                meta = adapter_cache[ref]
-            else:
-                try:
-                    meta = jotarium.lookup(ref)
-                except JotariumAdapterError as exc:
-                    adapter_errors.append(f"{ref}: {exc}")
-                    meta = None
-                adapter_cache[ref] = meta
-        if meta and meta.get("title"):
-            chosen_title = str(meta["title"])
-            title_source = "jotarium"
-        elif title:
-            chosen_title = title
-            title_source = "brief"
-        else:
-            chosen_title = None
-            title_source = None
+        meta = lookup_meta(ref)
+        chosen_title, title_source = title_for(ref, title)
         task: dict[str, Any] = {
             "ref": ref,
             "title": chosen_title,
@@ -1022,19 +1189,43 @@ def collect(
             started = _run_started_at(run_dir, prompt_at)
             project_name, project_path = project_from_path(project_root)
             if final_at is not None:
-                progress = {
-                    "percent": 100,
-                    "source": "inferred",
-                    "stage": "reported",
-                    "note": "run finished",
-                }
+                failed_outcome = None
+                for outcome, outcome_root in routing_outcomes:
+                    if outcome_root != root or outcome.ref != ref or outcome.ok is not False:
+                        continue
+                    if outcome.worker and worker and outcome.worker.lower() != worker.lower():
+                        continue
+                    if outcome.at < started - timedelta(minutes=10) or outcome.at > final_at + timedelta(minutes=10):
+                        continue
+                    if failed_outcome is None or outcome.at > failed_outcome.at:
+                        failed_outcome = outcome
+                failure = failed_outcome.failure if failed_outcome is not None else None
+                if failed_outcome is not None:
+                    reason = (failure or {}).get("reason", "failed")
+                    progress = {
+                        "percent": 100,
+                        "source": "inferred",
+                        "stage": "failed",
+                        "note": f"failed: {reason}",
+                    }
+                    state = "failed"
+                    ok = False
+                else:
+                    progress = {
+                        "percent": 100,
+                        "source": "inferred",
+                        "stage": "reported",
+                        "note": "run finished",
+                    }
+                    state = "finished"
+                    ok = True
                 signals.append((final_at, "outcome"))
                 entry = {
                     "run": sender,
                     "worker": worker,
                     "model": None,
                     "method": None,
-                    "decision_id": None,
+                    "decision_id": failed_outcome.decision_id if failed_outcome is not None else None,
                     "started_at": iso(started),
                     "project": project_name,
                     "project_path": project_path,
@@ -1047,7 +1238,9 @@ def collect(
                     "progress": progress,
                     "last_signal": _signal_payload(signals, current),
                     "source": "run-dir",
-                    "state": "finished",
+                    "state": state,
+                    "ok": ok,
+                    "failure": failure if failed_outcome is not None else None,
                     "ended_at": iso(final_at),
                 }
                 run_task_keys.add((str(root), ref))
@@ -1086,6 +1279,71 @@ def collect(
                     "state": "running",
                 }
             )
+
+    for outcome, root in routing_outcomes:
+        if outcome.ok is not False or not outcome.ref:
+            continue
+        if (str(root), outcome.ref) in run_task_keys:
+            continue
+        decision_start = None
+        decision_id = outcome.decision_id
+        for root_key, rows in routing_by_root:
+            if root_key != root:
+                continue
+            for row in rows:
+                if row.get("kind") != "decision":
+                    continue
+                row_ref = canonical_ref(row.get("task_id")) if row.get("task_id") else None
+                if row_ref != outcome.ref:
+                    continue
+                result = row.get("result") if isinstance(row.get("result"), dict) else {}
+                if str(result.get("worker") or "").lower() != outcome.worker.lower():
+                    continue
+                row_at = parse_time(row.get("ts"))
+                if row_at is None or row_at > outcome.at:
+                    continue
+                if decision_start is None or row_at > decision_start:
+                    decision_start = row_at
+                    if isinstance(row.get("decision_id"), str):
+                        decision_id = row["decision_id"]
+        if decision_start is None:
+            continue
+        project_root = root.parent
+        brief_path = root / "briefs" / f"{outcome.ref}.md"
+        meta = read_brief(brief_path if brief_path.is_file() else None)
+        project_name, project_path = project_from_path(project_root)
+        failure = outcome.failure or {"kind": "tool", "reason": "failed"}
+        reason = failure.get("reason", "failed")
+        entry = {
+            "run": f"decision-{str(decision_id or '')[:8]}",
+            "worker": outcome.worker or "headless",
+            "model": None,
+            "method": None,
+            "decision_id": decision_id,
+            "started_at": iso(decision_start),
+            "project": project_name,
+            "project_path": project_path,
+            "task": enrich_task(
+                outcome.ref,
+                meta.get("title") or outcome.title,
+                brief_path if brief_path.is_file() else None,
+                decision_start,
+            ),
+            "progress": {
+                "percent": 100,
+                "source": "inferred",
+                "stage": "failed",
+                "note": f"failed: {reason}",
+            },
+            "last_signal": _signal_payload([(decision_start, "routing"), (outcome.at, "outcome")], current),
+            "source": "routing",
+            "state": "failed",
+            "ok": False,
+            "failure": failure,
+            "ended_at": iso(outcome.at),
+        }
+        run_task_keys.add((str(root), outcome.ref))
+        run_entries.append(entry)
 
     headless_out: list[dict[str, Any]] = []
     for entry in headless_candidates:
@@ -1127,6 +1385,9 @@ def collect(
         summary: str,
         source: str,
         ok: bool | None = True,
+        event: str | None = None,
+        why: str | None = None,
+        detail: str | None = None,
     ) -> None:
         if at < history_cutoff or at > current + timedelta(minutes=5):
             return
@@ -1138,8 +1399,11 @@ def collect(
                 "ref": ref,
                 "title": title,
                 "summary": summary,
+                "detail": detail or summary,
                 "source": source,
                 "ok": ok,
+                "event": event or source,
+                "why": why,
             }
         )
 
@@ -1168,43 +1432,80 @@ def collect(
             brief_path = root / "briefs" / f"{ref}.md"
             meta = read_brief(brief_path if brief_path.is_file() else None)
             project_name, _project_path = project_from_path(root.parent)
-            summary = "checkpoint written"
-            if objective_match and objective_match.group(1).strip():
-                summary = f"finished: {objective_match.group(1).strip()[:90]}"
+            title, _title_source = title_for(ref, meta.get("title"), card=True)
+            detail_text = one_line(objective_match.group(1)) if objective_match else ""
+            if not detail_text:
+                jmeta = lookup_meta(ref)
+                closing = jmeta.get("closing_comment") if isinstance(jmeta, dict) else None
+                if isinstance(closing, dict):
+                    detail_text = one_line(closing.get("body"))
+            core = f"{title}: {detail_text}" if title and detail_text else (title or detail_text or "Checkpoint saved")
             add_history(
                 when,
                 worker=owner or "unknown",
                 project=project_name,
                 ref=ref,
-                title=meta.get("title"),
-                summary=summary,
+                title=title,
+                summary=sentence_with_stamp(core, "Checkpoint", when),
+                detail=sentence_with_stamp(detail_text or "Checkpoint saved", "Checkpoint", when),
                 source="checkpoint",
+                event="checkpoint",
             )
 
     for at, worker, root, body in report_log:
-        project_name, _project_path = project_from_path(root.parent)
-        ref_match = REF_TEXT.search(body)
-        ref = f"{ref_match.group(1).upper()}-{int(ref_match.group(2))}" if ref_match else None
-        title = None
-        matched = None
-        for target, brief_ref, brief_title, brief_root, delivered in brief_log:
-            if target == worker and delivered <= at and (matched is None or delivered >= matched[0]):
-                matched = (delivered, brief_ref, brief_title, brief_root)
-        if matched is not None and (ref is None or ref == matched[1]):
-            ref = ref or matched[1]
-            title = matched[2]
+        candidates = [
+            (delivered, brief_ref, brief_title, brief_root)
+            for target, brief_ref, brief_title, brief_root, delivered in brief_log
+            if target == worker and delivered <= at
+        ]
+        matched = max(candidates, key=lambda item: item[0]) if candidates else None
+        body_ref = None
+        for match in REF_TEXT.finditer(body or ""):
+            body_ref = f"{match.group(1).upper()}-{int(match.group(2))}"
+            break
+        ref = matched[1] if matched is not None else body_ref
+        fallback_title = matched[2] if matched is not None else None
+        if matched is not None:
             project_name, _ = project_from_path(matched[3].parent)
-        status_match = re.search(r"(?i)\bSTATUS:\s*([A-Za-z]+)", body)
-        status_word = status_match.group(1).lower() if status_match else "done"
+        else:
+            project_name, _ = project_from_path(root.parent)
+        title, _title_source = title_for(ref, fallback_title, card=True)
+        why = extract_report_why(body)
+        detail_text = why
+        if not detail_text and ref:
+            jmeta = lookup_meta(ref)
+            closing = jmeta.get("closing_comment") if isinstance(jmeta, dict) else None
+            if isinstance(closing, dict):
+                detail_text = one_line(closing.get("body"))
+        status_word_raw = extract_report_status(body)
+        status_word = {
+            "done": "Done",
+            "blocked": "Blocked",
+            "discarded": "Discarded",
+            "failed": "Failed",
+            "cancelled": "Cancelled",
+        }.get(status_word_raw, status_word_raw.capitalize())
+        if title and detail_text:
+            core = f"{title}: {detail_text}"
+        elif title:
+            core = title
+        elif detail_text:
+            core = detail_text
+        else:
+            core = f"Work on {ref}" if ref else "Work update"
+        detail_core = detail_text or (f"Work on {ref}" if ref else "Work update")
         add_history(
             at,
             worker=worker,
             project=project_name,
             ref=ref,
             title=title,
-            summary=f"reported {status_word}",
+            summary=sentence_with_stamp(core, status_word, at),
+            detail=sentence_with_stamp(detail_core, status_word, at),
             source="report",
-            ok=status_word not in {"blocked", "failed", "discarded"},
+            ok=status_word_raw not in {"blocked", "failed", "discarded", "cancelled"},
+            event=f"reported {status_word_raw}",
+            why=why or None,
         )
 
     for outcome, root in routing_outcomes:
@@ -1214,24 +1515,234 @@ def collect(
             project_name, _ = project_from_path(outcome.cwd)
         else:
             project_name, _ = project_from_path(root.parent)
+        title, _title_source = title_for(outcome.ref, meta.get("title") or outcome.title, card=True)
         if outcome.ok is True:
-            summary = "headless run finished"
+            detail_text = "headless run finished"
+            tail = "Done"
         elif outcome.ok is False:
-            summary = "headless run failed"
+            detail_text = "headless run failed"
+            tail = "Failed"
         else:
-            summary = "headless run outcome"
+            detail_text = "headless run outcome"
+            tail = "Finished"
+        core = f"{title}: {detail_text}" if title else detail_text
         add_history(
             outcome.at,
             worker=outcome.worker or "headless",
             project=project_name,
             ref=outcome.ref,
-            title=meta.get("title") or outcome.title,
-            summary=summary,
+            title=title,
+            summary=sentence_with_stamp(core, tail, outcome.at),
+            detail=sentence_with_stamp(detail_text, tail, outcome.at),
             source="routing",
             ok=outcome.ok,
+            event=detail_text,
         )
 
     history.sort(key=lambda item: item.get("at") or "", reverse=True)
+
+    team_counts: dict[str, int] = {}
+    for worker in workers_raw:
+        team = worker.get("team")
+        if isinstance(team, str) and team:
+            team_counts[team] = team_counts.get(team, 0) + 1
+    team_prefix = max(team_counts, key=team_counts.get) if team_counts else "dev"
+    for worker in workers_out:
+        name = str(worker.get("name") or "")
+        if "-" in name:
+            team_prefix = name.split("-", 1)[0]
+            break
+
+    def aliases_for(name: str) -> list[str]:
+        role = agent_role(name, team_prefix)
+        aliases = {name, role}
+        if role == "lead":
+            aliases.update({f"{team_prefix}-claude", "claude", "claude-code"})
+        return sorted(aliases)
+
+    live_by_name = {str(worker.get("name") or ""): worker for worker in workers_out}
+    roster: list[str] = []
+    for role in EXPECTED_ROLES:
+        candidate = f"{team_prefix}-{role}"
+        if candidate not in roster:
+            roster.append(candidate)
+    for worker in workers_out:
+        name = str(worker.get("name") or "")
+        if name and name not in roster:
+            roster.append(name)
+    for entry in history:
+        worker = str(entry.get("worker") or "")
+        if worker.startswith(team_prefix + "-") and worker not in roster:
+            roster.append(worker)
+
+    def last_history_for(aliases: Sequence[str]) -> dict[str, Any] | None:
+        wanted = set(aliases)
+        for entry in history:
+            if str(entry.get("worker") or "") in wanted:
+                return entry
+        return None
+
+    def agent_row(
+        *,
+        key: str,
+        name: str,
+        label: str,
+        role: str,
+        kind: str,
+        status_key: str,
+        task: dict[str, Any] | None,
+        last_task: dict[str, Any] | None,
+        project: str | None,
+        progress: dict[str, Any] | None,
+        started_at: str | None,
+        last_signal: dict[str, Any] | None,
+        agent_type: str | None,
+        aliases: Sequence[str],
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "id": key,
+            "name": name,
+            "label": label,
+            "role": role,
+            "kind": kind,
+            "agent_type": agent_type or "",
+            "status": status_key,
+            "status_word": STATUS_WORD[status_key],
+            "task": task,
+            "last_task": last_task,
+            "project": project or None,
+            "progress": progress,
+            "started_at": started_at,
+            "last_signal": last_signal or {"at": None, "source": None, "age_seconds": None, "age_minutes": None},
+            "aliases": sorted(set(aliases)),
+            "run_id": run_id,
+        }
+
+    agents: list[dict[str, Any]] = []
+    for name in roster:
+        worker = live_by_name.get(name)
+        role = agent_role(name, team_prefix)
+        aliases = aliases_for(name)
+        if worker is not None:
+            status_key = agent_status_key(worker.get("status"), present=True)
+            task = worker.get("task")
+            progress = worker.get("progress") if isinstance(worker.get("progress"), dict) else None
+            started_at = None
+            if isinstance(task, dict):
+                started_at = task.get("brief_at") or task.get("started_at")
+            if status_key == "working" and not isinstance(task, dict):
+                hc_title = one_line(worker.get("title"))
+                if hc_title:
+                    task = {
+                        "ref": None,
+                        "title": hc_title,
+                        "title_source": "terminal",
+                        "parent_chain": [],
+                        "blockers_waiting_on_creator": [],
+                    }
+                    progress = None
+                    started_at = (worker.get("last_signal") or {}).get("at")
+            last_task = worker.get("last_task") if isinstance(worker.get("last_task"), dict) else None
+            agents.append(
+                agent_row(
+                    key=name,
+                    name=name,
+                    label=role,
+                    role=role,
+                    kind="agent",
+                    status_key=status_key,
+                    task=task if isinstance(task, dict) else None,
+                    last_task=last_task,
+                    project=worker.get("project") if isinstance(worker.get("project"), str) else None,
+                    progress=progress,
+                    started_at=started_at,
+                    last_signal=worker.get("last_signal") if isinstance(worker.get("last_signal"), dict) else None,
+                    agent_type=worker.get("agent") if isinstance(worker.get("agent"), str) else "",
+                    aliases=aliases,
+                )
+            )
+        else:
+            previous = last_history_for(aliases)
+            last_task = None
+            project = None
+            last_signal = {"at": None, "source": None, "age_seconds": None, "age_minutes": None}
+            if previous is not None:
+                last_task = {
+                    "ref": previous.get("ref"),
+                    "title": previous.get("title"),
+                    "brief_at": None,
+                    "ended_at": previous.get("at"),
+                    "progress": None,
+                }
+                project = previous.get("project")
+                last_signal = {"at": previous.get("at"), "source": previous.get("source"), "age_seconds": None, "age_minutes": None}
+            agents.append(
+                agent_row(
+                    key=name,
+                    name=name,
+                    label=role,
+                    role=role,
+                    kind="agent",
+                    status_key="offline",
+                    task=None,
+                    last_task=last_task,
+                    project=project,
+                    progress=None,
+                    started_at=None,
+                    last_signal=last_signal,
+                    agent_type="",
+                    aliases=aliases,
+                )
+            )
+
+    for run in headless_out:
+        last = run.get("last_signal") if isinstance(run.get("last_signal"), dict) else {}
+        age_seconds = last.get("age_seconds")
+        active = run.get("state") == "running" and isinstance(age_seconds, (int, float)) and age_seconds <= HEADLESS_ACTIVE_SECONDS
+        status_key = "working" if active else "offline"
+        run_id = str(run.get("run") or "")
+        worker = str(run.get("worker") or "headless")
+        task = run.get("task") if isinstance(run.get("task"), dict) else {}
+        key = f"headless:{run_id}"
+        started_at = run.get("started_at") or task.get("brief_at")
+        if active:
+            current_task = task
+            last_task = None
+            progress = run.get("progress") if isinstance(run.get("progress"), dict) else None
+        else:
+            current_task = None
+            last_task = {
+                **task,
+                "brief_at": started_at,
+                "ended_at": run.get("ended_at") or last.get("at"),
+                "progress": run.get("progress") if isinstance(run.get("progress"), dict) else None,
+                "state": run.get("state"),
+                "ok": run.get("ok"),
+                "failure": run.get("failure"),
+                "failed": run.get("state") == "failed" or run.get("ok") is False,
+            }
+            progress = None
+        agents.append(
+            agent_row(
+                key=key,
+                name=run_id,
+                label=f"{worker} (headless)",
+                role=worker,
+                kind="headless",
+                status_key=status_key,
+                task=current_task,
+                last_task=last_task,
+                project=run.get("project") if isinstance(run.get("project"), str) else None,
+                progress=progress,
+                started_at=started_at if active else None,
+                last_signal=last,
+                agent_type=worker,
+                aliases=[worker, run_id, key, f"{worker} (headless)"],
+                run_id=run_id,
+            )
+        )
+
     return {
         "generated_at": iso(current),
         "window_hours": window_hours,
@@ -1243,6 +1754,7 @@ def collect(
         },
         "workers": workers_out,
         "headless_runs": headless_out,
+        "agents": agents,
         "history": history[:200],
     }
 

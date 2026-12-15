@@ -389,6 +389,436 @@ class HeadlessAndStaleRules(unittest.TestCase):
             self.assertEqual(by_name["dev-c"]["last_task"]["ref"], "Q-603")
 
 
+class AgentRowsAndPlainHistory(unittest.TestCase):
+    def test_agents_first_rows_working_idle_offline_and_details(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            deliver_brief(
+                base,
+                hx,
+                "Q-1843",
+                worker="dev-opencode",
+                minutes_ago=30,
+                title="Brief title",
+                progress_line="Progress: .artifacts/Q-1843/PROGRESS.md",
+            )
+            progress = base / ".artifacts" / "Q-1843" / "PROGRESS.md"
+            progress.parent.mkdir(parents=True)
+            progress.write_text("# Q-1843 progress\n\nProgress: 40% halfway\n", encoding="utf-8")
+            os.utime(progress, (at(5).timestamp(), at(5).timestamp()))
+
+            active_dir = hx / "runs" / "hx-20261215-013000"
+            active_dir.mkdir(parents=True)
+            active_prompt = active_dir / "prompt.md"
+            active_prompt.write_text(
+                "You are ocrun-devin-hx-20261215-013000, a one-off worker.\n\nJotarium: Q-1838\n",
+                encoding="utf-8",
+            )
+            os.utime(active_prompt, (at(10).timestamp(), at(10).timestamp()))
+
+            finished_dir = hx / "runs" / "hx-20261215-013100"
+            finished_dir.mkdir(parents=True)
+            finished_prompt = finished_dir / "prompt.md"
+            finished_prompt.write_text(
+                "You are ocrun-devin-hx-20261215-013100, a one-off worker.\n\nJotarium: Q-1836\n",
+                encoding="utf-8",
+            )
+            os.utime(finished_prompt, (at(20).timestamp(), at(20).timestamp()))
+            final = finished_dir / "final.md"
+            final.write_text("done\n", encoding="utf-8")
+            os.utime(final, (at(12).timestamp(), at(12).timestamp()))
+
+            workers = [
+                make_worker("dev-opencode", status="working", status_at=at(2)),
+                make_worker("dev-codex", status="idle", status_at=at(120)),
+            ]
+            board = collect_mod.collect(
+                now=NOW,
+                roots=[hx],
+                hc_workers=workers,
+                adapter=JotariumAdapter.fixture(FIXTURE_JOTARIUM),
+            )
+            by_id = {agent["id"]: agent for agent in board["agents"]}
+            opencode = by_id["dev-opencode"]
+            self.assertEqual(opencode["label"], "opencode")
+            self.assertEqual(opencode["status"], "working")
+            self.assertEqual(opencode["status_word"], "Working")
+            self.assertEqual(opencode["project"], "projA")
+            self.assertEqual(opencode["task"]["ref"], "Q-1843")
+            self.assertEqual(opencode["task"]["title"], "Team board, unit 1: the live data layer (layout-independent)")
+            self.assertEqual(opencode["task"]["title_source"], "jotarium")
+            self.assertEqual(opencode["started_at"], iso(at(30)))
+            self.assertEqual(opencode["progress"]["percent"], 40)
+            self.assertIn("dev-opencode", opencode["aliases"])
+
+            codex = by_id["dev-codex"]
+            self.assertEqual(codex["status"], "idle")
+            self.assertEqual(codex["status_word"], "Idle")
+            self.assertIsNone(codex["task"])
+            for name in ("dev-lead", "dev-devin"):
+                self.assertEqual(by_id[name]["status"], "offline")
+                self.assertEqual(by_id[name]["status_word"], "Offline")
+
+            headless = [agent for agent in board["agents"] if agent["kind"] == "headless"]
+            self.assertEqual(len(headless), 2)
+            running = next(agent for agent in headless if agent["run_id"] == "ocrun-devin-hx-20261215-013000")
+            finished = next(agent for agent in headless if agent["run_id"] == "ocrun-devin-hx-20261215-013100")
+            self.assertEqual(running["status_word"], "Working")
+            self.assertEqual(running["task"]["ref"], "Q-1838")
+            self.assertTrue(running["task"]["title"])
+            self.assertEqual(finished["status_word"], "Offline")
+            self.assertEqual(finished["last_task"]["ref"], "Q-1836")
+            self.assertTrue(finished["label"].endswith("(headless)"))
+
+    def test_report_sentence_uses_jotarium_title_and_why_line(self) -> None:
+        def query(name: str, payload: dict) -> dict:
+            if name == "listItems":
+                return {
+                    "items": [
+                        {
+                            "ref": "Q-910",
+                            "title": "Fixed hx holding briefs for idle workers",
+                            "path": [],
+                        }
+                    ],
+                    "nextCursor": None,
+                }
+            if name == "getItem":
+                return {
+                    "item": {
+                        "ref": "Q-910",
+                        "title": "Fixed hx holding briefs for idle workers",
+                        "status": "done",
+                    }
+                }
+            raise AssertionError("unexpected query " + name)
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            deliver_brief(
+                base,
+                hx,
+                "Q-910",
+                worker="dev-opencode",
+                minutes_ago=90,
+                title="Brief title",
+            )
+            write_outbox(
+                hx,
+                "dev-opencode",
+                "dev-lead",
+                "[team report from dev-opencode] GOAL: x. STATUS: done. WHY: hx now reads the screen before queueing. CHANGED: hx/say.py. TESTS: 3 passed. NOTES: none.",
+                state="accepted",
+                created_at=at(60),
+            )
+            board = collect_mod.collect(
+                now=NOW,
+                roots=[hx],
+                hc_workers=[make_worker("dev-opencode")],
+                adapter=JotariumAdapter(query, "live"),
+            )
+            entry = next(item for item in board["history"] if item["source"] == "report")
+            self.assertEqual(entry["ref"], "Q-910")
+            self.assertEqual(entry["title"], "Fixed hx holding briefs for idle workers")
+            self.assertEqual(entry["why"], "hx now reads the screen before queueing.")
+            self.assertTrue(
+                entry["summary"].startswith(
+                    "Fixed hx holding briefs for idle workers: hx now reads the screen before queueing. Done, "
+                )
+            )
+            self.assertNotIn("reported done", entry["summary"])
+
+    def test_report_matches_latest_brief_even_when_body_mentions_older_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            deliver_brief(base, hx, "Q-920", worker="dev-opencode", minutes_ago=120, title="Older task")
+            deliver_brief(base, hx, "Q-921", worker="dev-opencode", minutes_ago=90, title="Newer task")
+            write_outbox(
+                hx,
+                "dev-opencode",
+                "dev-lead",
+                "[team report from dev-opencode] STATUS: done. WHY: mentions Q-920 as history.",
+                state="accepted",
+                created_at=at(60),
+            )
+            board = collect_mod.collect(
+                now=NOW, roots=[hx], hc_workers=[make_worker("dev-opencode")]
+            )
+            entry = next(item for item in board["history"] if item["source"] == "report")
+            self.assertEqual(entry["ref"], "Q-921")
+            self.assertEqual(entry["title"], "Newer task")
+            self.assertTrue(entry["summary"].startswith("Newer task: mentions Q-920 as history. Done, "))
+
+    def test_report_without_why_uses_jotarium_closing_comment(self) -> None:
+        calls: list[tuple[str, dict]] = []
+
+        def query(name: str, payload: dict) -> dict:
+            calls.append((name, dict(payload)))
+            if name == "listItems":
+                return {
+                    "items": [{"ref": "Q-930", "title": "Closed by comment task", "path": []}],
+                    "nextCursor": None,
+                }
+            if name == "getItem":
+                return {
+                    "item": {"ref": "Q-930", "title": "Closed by comment task", "status": "done"},
+                    "comments": [
+                        {
+                            "author": "agent:OpenCode",
+                            "kind": "note",
+                            "body": "Closing comment explains the fix.",
+                            "createdAt": "2026-12-15T01:00:00Z",
+                        },
+                        {
+                            "author": "human",
+                            "kind": "decision",
+                            "body": "Creator later comment.",
+                            "createdAt": "2026-12-15T01:30:00Z",
+                        },
+                    ],
+                }
+            raise AssertionError("unexpected query " + name)
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            deliver_brief(base, hx, "Q-930", worker="dev-opencode", minutes_ago=90, title="Brief title")
+            write_outbox(
+                hx,
+                "dev-opencode",
+                "dev-lead",
+                "[team report from dev-opencode] STATUS: done. CHANGED: x.",
+                state="accepted",
+                created_at=at(60),
+            )
+            board = collect_mod.collect(
+                now=NOW,
+                roots=[hx],
+                hc_workers=[make_worker("dev-opencode")],
+                adapter=JotariumAdapter(query, "live"),
+            )
+            entry = next(item for item in board["history"] if item["source"] == "report")
+            self.assertTrue(
+                entry["summary"].startswith("Closed by comment task: Closing comment explains the fix. Done, ")
+            )
+            get_item = next(payload for name, payload in calls if name == "getItem")
+            self.assertEqual(get_item.get("include"), ["comments"])
+
+
+class Q1880ReplayAndHistoryDetail(unittest.TestCase):
+    def test_replay_failed_devin_then_forced_opencode_pointer_shows_opencode_on_q1871(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            write_brief(base, hx, "Q-1846", "Background runs stop only when stuck")
+            q1871_title = "Team board round 2: agents first"
+            write_brief(base, hx, "Q-1871", q1871_title)
+            (hx / "ledger.json").write_text(
+                json.dumps(
+                    {
+                        "rev": 1,
+                        "tasks": {
+                            "Q-1871": {
+                                "id": "Q-1871",
+                                "title": q1871_title,
+                                "owner": "dev-opencode",
+                                "status": "open",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            write_outbox(
+                hx,
+                "dev-lead",
+                "dev-opencode",
+                f"New brief: read {hx / 'briefs' / 'Q-1846.md'} and do exactly that.",
+                state="delivered",
+                created_at=at(30),
+                delivered_at=at(20),
+                record_id="stale-1846",
+            )
+            write_outbox(
+                hx,
+                "dev-lead",
+                "dev-opencode",
+                f"New brief: read {hx / 'briefs' / 'Q-1871.md'} and do exactly that.",
+                state="uncertain",
+                created_at=at(4),
+                record_id="forced-1871",
+            )
+            run_dir = hx / "runs" / "hx-20261215-013000"
+            run_dir.mkdir(parents=True)
+            prompt = run_dir / "prompt.md"
+            prompt.write_text(
+                "You are ocrun-devin-hx-20261215-013000, a one-off worker.\n\nJotarium: Q-1871\n",
+                encoding="utf-8",
+            )
+            os.utime(prompt, (at(30).timestamp(), at(30).timestamp()))
+            final = run_dir / "final.md"
+            final.write_text("", encoding="utf-8")
+            os.utime(final, (at(10).timestamp(), at(10).timestamp()))
+            routing = [
+                {
+                    "kind": "decision",
+                    "decision_id": "d1871",
+                    "task_id": "Q-1871",
+                    "ts": iso(at(31)),
+                    "result": {"worker": "devin", "model": "m", "method": "ocrun-devin"},
+                },
+                {
+                    "kind": "outcome",
+                    "decision_id": "d1871",
+                    "task_id": "Q-1871",
+                    "ts": iso(at(10)),
+                    "ok": False,
+                    "worker": "devin",
+                    "failure": {"kind": "tool", "reason": "idle-timeout"},
+                },
+            ]
+            (hx / "routing.jsonl").write_text(
+                "\n".join(json.dumps(row) for row in routing) + "\n", encoding="utf-8"
+            )
+            workers = [
+                make_worker("dev-opencode", status="working", status_at=at(1)),
+                make_worker("dev-codex", status="idle", status_at=at(60)),
+            ]
+            board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=workers)
+            by_id = {agent["id"]: agent for agent in board["agents"]}
+            opencode = by_id["dev-opencode"]
+            self.assertEqual(opencode["status"], "working")
+            self.assertEqual(opencode["status_word"], "Working")
+            self.assertEqual(opencode["task"]["ref"], "Q-1871")
+            self.assertEqual(opencode["task"]["title"], q1871_title)
+            self.assertEqual(opencode["started_at"], iso(at(4)))
+
+            failed = [
+                agent for agent in board["agents"]
+                if agent["kind"] == "headless" and agent["run_id"] == "ocrun-devin-hx-20261215-013000"
+            ]
+            self.assertEqual(len(failed), 1)
+            row = failed[0]
+            self.assertEqual(row["label"], "devin (headless)")
+            self.assertEqual(row["status"], "offline")
+            self.assertEqual(row["status_word"], "Offline")
+            self.assertEqual(row["last_task"]["ref"], "Q-1871")
+            self.assertEqual(row["last_task"]["title"], q1871_title)
+            self.assertTrue(row["last_task"]["failed"])
+            self.assertEqual(row["last_task"]["state"], "failed")
+            self.assertEqual(row["last_task"]["failure"]["reason"], "idle-timeout")
+            self.assertIn("failed: idle-timeout", row["last_task"]["progress"]["note"])
+
+    def test_open_ledger_owner_wins_over_pointer_sent_to_another_agent(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            write_brief(base, hx, "Q-1888", "Owned by opencode")
+            (hx / "ledger.json").write_text(
+                json.dumps(
+                    {
+                        "rev": 1,
+                        "tasks": {
+                            "Q-1888": {
+                                "id": "Q-1888",
+                                "title": "Owned by opencode",
+                                "owner": "dev-opencode",
+                                "status": "open",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            write_outbox(
+                hx,
+                "dev-lead",
+                "dev-codex",
+                f"New brief: read {hx / 'briefs' / 'Q-1888.md'} and do exactly that.",
+                state="delivered",
+                created_at=at(5),
+                delivered_at=at(4),
+                record_id="owner-test",
+            )
+            workers = [
+                make_worker("dev-opencode", status="working", status_at=at(1)),
+                make_worker("dev-codex", status="working", status_at=at(1)),
+            ]
+            board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=workers)
+            by_id = {agent["id"]: agent for agent in board["agents"]}
+            self.assertEqual(by_id["dev-opencode"]["task"]["ref"], "Q-1888")
+            self.assertIsNone(by_id["dev-codex"]["task"])
+
+    def test_failed_routing_outcome_without_run_dir_becomes_offline_failed_row(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            write_brief(base, hx, "Q-1890", "A failed headless task")
+            routing = [
+                {
+                    "kind": "decision",
+                    "decision_id": "d-failed",
+                    "task_id": "Q-1890",
+                    "ts": iso(at(20)),
+                    "result": {"worker": "devin"},
+                },
+                {
+                    "kind": "outcome",
+                    "decision_id": "d-failed",
+                    "task_id": "Q-1890",
+                    "ts": iso(at(6)),
+                    "ok": False,
+                    "worker": "devin",
+                    "failure": {"kind": "tool", "reason": "idle-timeout"},
+                },
+            ]
+            (hx / "routing.jsonl").write_text(
+                "\n".join(json.dumps(row) for row in routing) + "\n", encoding="utf-8"
+            )
+            board = collect_mod.collect(
+                now=NOW, roots=[hx], hc_workers=[make_worker("dev-opencode", status="idle")]
+            )
+            rows = [a for a in board["agents"] if a["kind"] == "headless"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["status_word"], "Offline")
+            self.assertEqual(rows[0]["last_task"]["ref"], "Q-1890")
+            self.assertEqual(rows[0]["last_task"]["title"], "A failed headless task")
+            self.assertTrue(rows[0]["last_task"]["failed"])
+
+    def test_history_entry_keeps_summary_and_adds_short_detail_sentence(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            deliver_brief(
+                base, hx, "Q-1891", worker="dev-opencode", minutes_ago=30, title="Short history task"
+            )
+            write_outbox(
+                hx,
+                "dev-opencode",
+                "dev-lead",
+                "[team report from dev-opencode] STATUS: done. WHY: hx reads the screen before queueing.",
+                state="accepted",
+                created_at=at(10),
+                record_id="detail-test",
+            )
+            board = collect_mod.collect(
+                now=NOW, roots=[hx], hc_workers=[make_worker("dev-opencode")]
+            )
+            entry = next(item for item in board["history"] if item["source"] == "report")
+            self.assertEqual(entry["title"], "Short history task")
+            self.assertTrue(
+                entry["summary"].startswith(
+                    "Short history task: hx reads the screen before queueing. Done, "
+                )
+            )
+            self.assertTrue(
+                entry["detail"].startswith("hx reads the screen before queueing. Done, ")
+            )
+
+
 class CollectorCliAndReadOnly(unittest.TestCase):
     def _snapshot(self, root: Path) -> dict[str, bytes]:
         return {
@@ -521,13 +951,18 @@ class CollectorCliAndReadOnly(unittest.TestCase):
             self.assertEqual(by_source["report"]["worker"], "dev-a")
             self.assertEqual(by_source["report"]["ref"], "Q-801")
             self.assertEqual(by_source["report"]["title"], "Finished task")
-            self.assertEqual(by_source["report"]["summary"], "reported done")
+            self.assertIn("Finished task: test.", by_source["report"]["summary"])
+            self.assertIn("Done,", by_source["report"]["summary"])
+            self.assertEqual(by_source["report"]["event"], "reported done")
             self.assertEqual(by_source["checkpoint"]["worker"], "dev-a")
-            self.assertIn("ship it", by_source["checkpoint"]["summary"])
+            self.assertIn("Finished task: ship it.", by_source["checkpoint"]["summary"])
+            self.assertIn("Checkpoint,", by_source["checkpoint"]["summary"])
             self.assertEqual(by_source["checkpoint"]["project"], "projA")
             self.assertEqual(by_source["routing"]["worker"], "devin")
             self.assertEqual(by_source["routing"]["ref"], "Q-802")
-            self.assertEqual(by_source["routing"]["summary"], "headless run finished")
+            self.assertEqual(by_source["routing"]["title"], "headless job")
+            self.assertIn("headless job: headless run finished.", by_source["routing"]["summary"])
+            self.assertIn("Done,", by_source["routing"]["summary"])
 
     def test_adapter_error_falls_back_to_brief_title(self) -> None:
         def broken(name: str, payload: dict) -> dict:

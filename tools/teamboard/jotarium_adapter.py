@@ -180,11 +180,34 @@ class JotariumAdapter:
         if ref in self._details:
             return self._details[ref]
         assert self._query is not None
-        data = self._query("getItem", {"ref": ref})
+        data = self._query("getItem", {"ref": ref, "include": ["comments"]})
         if not isinstance(data, dict):
             raise JotariumAdapterError(f"Jotarium getItem {ref} returned no data")
         self._details[ref] = data
         return data
+
+    def card(self, ref: str) -> dict[str, Any] | None:
+        if self._query is None:
+            return None
+        key = ref.strip().upper()
+        if not key:
+            return None
+        summaries = self._load_summaries()
+        summary = summaries.get(key)
+        if not isinstance(summary, dict):
+            return None
+        title = summary.get("title") if isinstance(summary.get("title"), str) else None
+        path = summary.get("path") if isinstance(summary.get("path"), list) else []
+        parent_chain = []
+        for entry in path:
+            if not isinstance(entry, dict) or not isinstance(entry.get("ref"), str):
+                continue
+            parent_chain.append({
+                "ref": entry["ref"],
+                "kind": str(entry.get("kind") or ""),
+                "title": str(entry.get("title") or ""),
+            })
+        return {"ref": key, "title": title, "parent_chain": parent_chain}
 
     def lookup(self, ref: str) -> dict[str, Any] | None:
         if self._query is None:
@@ -231,9 +254,30 @@ class JotariumAdapter:
                 "revision": open_blocker.get("revision"),
                 "opened_at": open_blocker.get("openedAt"),
             })
+        comments: list[dict[str, Any]] = []
+        for raw_comment in detail.get("comments") or []:
+            if not isinstance(raw_comment, dict) or not isinstance(raw_comment.get("body"), str):
+                continue
+            comments.append({
+                "author": str(raw_comment.get("author") or ""),
+                "kind": str(raw_comment.get("kind") or "note"),
+                "body": raw_comment["body"],
+                "created_at": raw_comment.get("createdAt") or raw_comment.get("created_at"),
+            })
+        closing = None
+        if comments:
+            agent_comments = [c for c in comments if c["author"].startswith("agent:")]
+            pool = agent_comments or comments
+            closing = max(pool, key=lambda c: str(c.get("created_at") or ""))
+        completion = item.get("completion") if isinstance(item.get("completion"), dict) else {}
         return {
             "ref": key,
             "title": title,
             "parent_chain": parent_chain,
             "blockers_waiting_on_creator": waiting,
+            "status": item.get("status") if isinstance(item.get("status"), str) else None,
+            "updated_at": item.get("updatedAt") or item.get("updated_at"),
+            "completed_at": completion.get("completedAt") if isinstance(completion, dict) else None,
+            "comments": comments,
+            "closing_comment": closing,
         }

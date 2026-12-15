@@ -289,6 +289,27 @@ def test_a_submitted_send_prints_one_receipt_line(fake, capsys):
     assert fake.keys == []
 
 
+def test_say_records_task_ref_from_a_brief_pointer(fake, capsys, tmp_path):
+    brief = tmp_path / ".hx" / "briefs" / "Q-379.md"
+    brief.parent.mkdir(parents=True, exist_ok=True)
+    brief.write_text(
+        "Jotarium: Q-379\n"
+        "\nOutside check: focused tests pass.\n"
+        "\nInvariants: existing tests pass.\n"
+        "\nBlast radius: hx/say.py.\n",
+        encoding="utf-8",
+    )
+    assert say.say("opencode", f"Read {brief}", force=True) == 0
+    records = list((tmp_path / ".hx" / "outbox").rglob("*.json"))
+    record = next(
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in records
+        if "Q-379.md" in json.loads(path.read_text(encoding="utf-8")).get("body", "")
+    )
+    assert record["task_id"] == "Q-379"
+    assert record["target"] == "dev-opencode"
+
+
 def test_a_busy_receiver_is_reported_queued(fake, capsys):
     fake.members["dev-lead"]["status"] = "working"
     assert say.say("lead", "queued note") == 0
