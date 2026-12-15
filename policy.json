@@ -3,7 +3,9 @@
   "lead_role": "lead",
   "check_min_free_memory_gb": 4.0,
   "ocrun": {
-    "require_idle_pane_check": true
+    "require_idle_pane_check": true,
+    "idle_timeout_s": 900,
+    "max_runtime_s": 14400
   },
   "stall_minutes": 30,
   "active_plan": "go",

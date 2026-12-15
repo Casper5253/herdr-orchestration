@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import codecs
+import datetime
 import json
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -450,6 +452,76 @@ def test_devin_final_message_file_holds_full_text(
     final_file = Path(result["final_message_file"])
     assert final_file.exists()
     assert final_file.read_text(encoding="utf-8") == "[team report from ocrun-devin-dv-final]\n" + message.strip()
+
+
+def test_devin_headless_watches_its_export_file_as_activity(
+    devin_run: tuple[dict, list], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy, _ = devin_run
+    seen: dict = {}
+
+    def fake_execute(cmd, cwd, timeout, env=None, activity=None, stop_state=None):
+        seen["extra_files"] = tuple(getattr(activity, "extra_files", ()))
+        seen["export"] = Path(cmd[cmd.index("--export") + 1])
+        model = cmd[cmd.index("--model") + 1]
+        seen["export"].write_text(json.dumps(_export_doc(model)), encoding="utf-8")
+        return 0, "", "", False, True
+
+    monkeypatch.setattr(ocrun, "execute", fake_execute)
+    result = ocrun.run_devin(
+        "review only",
+        MODEL,
+        cwd=tmp_path,
+        timeout=None,
+        title="dv-export",
+        mode="headless",
+        policy=policy,
+        models_lister=_free_lister,
+    )
+    assert result["ok"] is True, result["failure"]
+    assert seen["export"] in seen["extra_files"]
+
+
+def test_devin_run_renews_slot_while_active(
+    devin_run: tuple[dict, list], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    policy, _ = devin_run
+    policy = {**policy, "ocrun": {"idle_timeout_s": 0.3, "max_runtime_s": 10.0}}
+    monkeypatch.setattr(devin_mod, "SLOT_GRACE_S", 0.2)
+    observed: list[dict] = []
+
+    def fake_execute(cmd, cwd, timeout, env=None, activity=None, stop_state=None):
+        slots = list(devin_mod.slots_dir().glob("slot-*.json"))
+        assert len(slots) == 1
+        payload = json.loads(slots[0].read_text(encoding="utf-8"))
+        before = datetime.datetime.fromisoformat(payload["expires_at"])
+        taken = datetime.datetime.fromisoformat(payload["taken_at"])
+        assert (before - taken).total_seconds() == pytest.approx(0.5, abs=0.05)
+        for _ in range(8):
+            time.sleep(0.05)
+            if activity is not None and activity.on_tick is not None:
+                activity.on_tick()
+        payload_after = json.loads(slots[0].read_text(encoding="utf-8"))
+        after = datetime.datetime.fromisoformat(payload_after["expires_at"])
+        observed.append({"before": before, "after": after})
+        model = cmd[cmd.index("--model") + 1]
+        Path(cmd[cmd.index("--export") + 1]).write_text(json.dumps(_export_doc(model)), encoding="utf-8")
+        return 0, "", "", False, True
+
+    monkeypatch.setattr(ocrun, "execute", fake_execute)
+    result = ocrun.run_devin(
+        "keep working",
+        MODEL,
+        cwd=tmp_path,
+        timeout=None,
+        title="dv-renew",
+        mode="headless",
+        policy=policy,
+        models_lister=_free_lister,
+    )
+    assert result["ok"] is True, result["failure"]
+    assert observed[0]["after"] > observed[0]["before"]
+    assert devin_mod.active_slots() == []
 
 
 def test_devin_same_title_gets_distinct_run_dirs(devin_run: tuple[dict, list], tmp_path: Path) -> None:

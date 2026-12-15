@@ -5,6 +5,7 @@ import datetime
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -526,6 +527,17 @@ def test_detect_failure_timeout_terminated_vs_unconfirmed() -> None:
     assert unconfirmed == {"kind": "tool", "reason": "termination-unconfirmed"}
 
 
+def test_detect_failure_reports_idle_and_max_runtime_reasons() -> None:
+    assert devin.detect_failure(None, MODEL, None, True, True, stop_reason="idle-timeout") == {
+        "kind": "tool",
+        "reason": "idle-timeout",
+    }
+    assert devin.detect_failure(None, MODEL, None, True, True, stop_reason="max-runtime") == {
+        "kind": "tool",
+        "reason": "max-runtime",
+    }
+
+
 def test_detect_failure_429_output_promotes_parsed_failures(tmp_path: Path) -> None:
     """A 429 on the process output upgrades tool/exit failures to quota even
     when the export parsed; a clean run mentioning 429 stays ok."""
@@ -625,6 +637,49 @@ def test_slots_expired_slot_is_reclaimed(tmp_path: Path, monkeypatch: pytest.Mon
     assert reclaimed == slot
     payload = json.loads(reclaimed.read_text(encoding="utf-8"))
     assert payload["id"] == "b"
+
+
+def test_renew_slot_extends_lease_and_respects_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
+    t0 = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+    slot = devin.acquire_slot(1, 10.0, {"id": "a"}, now=t0)
+    assert slot is not None
+    payload = json.loads(slot.read_text(encoding="utf-8"))
+    assert datetime.datetime.fromisoformat(payload["expires_at"]) == t0 + datetime.timedelta(
+        seconds=10 + devin.SLOT_GRACE_S
+    )
+    renew_at = t0 + datetime.timedelta(seconds=5)
+    assert devin.renew_slot(slot, "someone-else", 10.0, now=renew_at) is False
+    assert devin.renew_slot(slot, "a", 30.0, now=renew_at) is True
+    renewed = json.loads(slot.read_text(encoding="utf-8"))
+    assert renewed["id"] == "a"
+    assert renewed["taken_at"] == payload["taken_at"]
+    assert datetime.datetime.fromisoformat(renewed["expires_at"]) == renew_at + datetime.timedelta(
+        seconds=30 + devin.SLOT_GRACE_S
+    )
+    later = renew_at + datetime.timedelta(seconds=30 + devin.SLOT_GRACE_S + 1)
+    assert devin.active_slots(now=later) == []
+    reclaimed = devin.acquire_slot(1, 10.0, {"id": "b"}, now=later)
+    assert reclaimed == slot
+    assert json.loads(reclaimed.read_text(encoding="utf-8"))["id"] == "b"
+
+
+def test_acquire_slot_frees_a_slot_whose_hx_pid_is_dead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
+    dead = subprocess.Popen([sys.executable, "-c", "pass"])
+    dead.wait(timeout=10)
+    dead_pid = dead.pid
+    assert not devin.pid_alive(dead_pid)
+    slot = devin.acquire_slot(1, 600.0, {"id": "dead", "hx_pid": dead_pid})
+    assert slot is not None
+    reclaimed = devin.acquire_slot(1, 600.0, {"id": "new", "hx_pid": os.getpid()})
+    assert reclaimed == slot
+    payload = json.loads(reclaimed.read_text(encoding="utf-8"))
+    assert payload["id"] == "new"
 
 
 def test_release_slot_with_foreign_id_keeps_slot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
