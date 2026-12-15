@@ -26,186 +26,318 @@ REFRESH_SECONDS = 15
 
 BOARD_HTML = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Team board</title>
+<title>Team board</title><link rel="icon" href="data:,">
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#f4f1e9;--panel:#fbf9f4;--panelalt:#f7f3eb;--ink:#1b2530;--soft:#4b5563;--muted:#746d60;--line:#ded8cb;--line2:#e9e4d8;--working:#15803d;--working-bg:#eaf5ee;--working-line:#b8dfc5;--idle:#1d4ed8;--idle-bg:#eaf0fe;--idle-line:#bfd0fb;--offline:#6b7280;--offline-bg:#f0efeb;--offline-line:#d6d3cc;--bar:#475569;--stale:#92400e;--stale-bg:#fdf1df;--stale-line:#f0c68a}
 html,body{min-height:100%}
-body{background:#f4f1e9;color:#1b2530;font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;padding:18px 26px 26px}
-header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:12px}
-.brand{display:flex;align-items:baseline;gap:12px}
+body{background:var(--bg);color:var(--ink);font-family:"Segoe UI Variable","Segoe UI",system-ui,sans-serif;padding:18px 26px 26px}
+.wrap{max-width:1392px;margin:0 auto}
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:10px;flex-wrap:wrap}
+.brand{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
 h1{font-size:22px;font-weight:700;letter-spacing:-.015em}
-.sublabel{font-size:12px;color:#746d60}
-.statusline{display:flex;align-items:center;gap:8px;font-size:12px;color:#5c574d}
-.dot{width:8px;height:8px;border-radius:50%;flex:none}
-.dot.live{background:#15803d;box-shadow:0 0 0 3px rgba(21,128,61,.13)}
-.dot.stale{background:#d97706;box-shadow:0 0 0 3px rgba(217,119,6,.16)}
-.dot.idle{background:#98a2ad}
-.dot.working{background:#15803d}
-.badge{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;border-radius:99px;padding:4px 9px;border:1px solid #d8d2c5;background:#fbf9f4;color:#4f4a41}
-.badge.stale{background:#fdf1df;border-color:#f0c68a;color:#a14b07}
+.sublabel{font-size:12px;color:var(--muted)}
+.statusline{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--soft)}
+.dot{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
+.dot.live{background:var(--working);box-shadow:0 0 0 3px rgba(21,128,61,.13)}
+.dot.stale{background:var(--stale);box-shadow:0 0 0 3px rgba(146,64,14,.14)}
+.dot.working{background:var(--working)}
+.dot.idle{background:var(--idle)}
+.dot.offline{background:var(--offline)}
+.badge{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:700;border-radius:99px;padding:4px 9px;border:1px solid var(--line);background:var(--panel);color:var(--soft)}
+.badge.stale{background:var(--stale-bg);border-color:var(--stale-line);color:var(--stale)}
 .tabs{display:flex;gap:4px;background:#e9e4d8;border-radius:9px;padding:3px}
-.tab{border:none;background:transparent;font:inherit;font-size:12.5px;font-weight:650;color:#655f55;padding:6px 13px;border-radius:7px;cursor:pointer}
-.tab.active{background:#fbf9f4;color:#17202b;box-shadow:0 1px 2px rgba(0,0,0,.08)}
-.strip{display:flex;gap:8px;overflow:hidden;padding-bottom:2px;margin-bottom:14px;flex-wrap:wrap}
-.chip{display:flex;align-items:center;gap:8px;background:#fbf9f4;border:1px solid #dcd6c9;border-radius:10px;padding:7px 10px;min-width:0;box-shadow:0 1px 2px rgba(20,20,20,.03)}
-.chip.warn{border-color:#e5be80;background:#fdf5e7}
-.chip .who{font-weight:700;font-size:12.5px;white-space:nowrap}
-.chip .ref{font-family:Consolas,"Cascadia Mono",monospace;font-size:10.5px;font-weight:700;color:#1d4ed8;background:#e7eefc;border:1px solid #cfdcf7;border-radius:4px;padding:1px 4px;white-space:nowrap}
-.chip .pct{font-size:11px;font-weight:700;color:#0f665f;font-variant-numeric:tabular-nums;white-space:nowrap}
-.chip .age{font-size:10.5px;color:#7a7366;white-space:nowrap}
-.chip .state{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:#6b7580}
-.chip.isworking .state{color:#15803d}
-.mini{width:44px;height:4px;background:#e7e1d5;border-radius:99px;overflow:hidden;flex:none}
-.mini i{display:block;height:100%;background:#0f766e;border-radius:99px}
-.panel{background:#fbf9f4;border:1px solid #dcd6c9;border-radius:13px;overflow:hidden;box-shadow:0 1px 3px rgba(30,25,15,.04)}
-.panelhead{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;border-bottom:1px solid #e6e0d4;background:#f7f3eb}
-.kicker{font-size:10px;letter-spacing:.13em;text-transform:uppercase;color:#7a7366;font-weight:700}
-.sub{font-size:11.5px;color:#7a7366}
-.proj{display:grid;grid-template-columns:230px 1fr;gap:18px;padding:13px 16px;border-bottom:1px solid #e6e0d4}
-.proj:last-child{border-bottom:none}
-.pname{font-size:17px;font-weight:700;line-height:1.2;color:#16202b}
-.pmeta{font-size:11.5px;color:#746d60;margin-top:4px}
-.rows{display:flex;flex-direction:column;gap:8px;min-width:0}
-.row{display:grid;grid-template-columns:112px 1fr 104px 40px 74px;gap:10px;align-items:center;min-width:0;font-size:12px}
-.row.headless{grid-template-columns:112px 1fr 104px 40px 74px}
-.row.idle{opacity:.72}
-.agent{display:flex;align-items:center;gap:6px;font-weight:700;color:#1f2937;white-space:nowrap;min-width:0}
-.agent span{overflow:hidden;text-overflow:ellipsis}
-.taskwrap{min-width:0}
+.tab{border:none;background:transparent;font:inherit;font-size:12.5px;font-weight:650;color:#655f55;padding:6px 13px;border-radius:7px;cursor:pointer;text-decoration:none}
+.tab.active{background:var(--panel);color:#17202b;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.legend{display:flex;align-items:center;gap:14px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:8px 13px;margin:0 0 12px;font-size:12px;color:var(--soft)}
+.legend strong{font-size:10px;letter-spacing:.11em;text-transform:uppercase;color:var(--muted)}
+.legend-item{display:inline-flex;align-items:center;gap:6px}
+.legend-item .dot{width:9px;height:9px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:13px;overflow:hidden;box-shadow:0 1px 3px rgba(30,25,15,.04);margin-bottom:14px}
+.panelhead{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line2);background:var(--panelalt)}
+.kicker{font-size:10px;letter-spacing:.13em;text-transform:uppercase;color:var(--muted);font-weight:700}
+.sub{font-size:11.5px;color:var(--muted)}
+.agent-table{display:flex;flex-direction:column}
+.table-head,.agent-row{display:grid;grid-template-columns:190px 118px minmax(250px,1fr) 150px 86px 150px;gap:12px;align-items:center}
+.table-head{padding:8px 16px;border-bottom:1px solid var(--line2);font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);font-weight:700;background:#fcfaf6}
+.agent-row{padding:12px 16px;border-bottom:1px solid var(--line2);text-decoration:none;color:inherit;transition:background .12s ease}
+.agent-row:last-child{border-bottom:none}
+.agent-row:hover,.agent-row:focus-visible{background:#f7f3eb;outline:none}
+.agent-row.offline{background:#faf8f3}
+.agent-cell{min-width:0;display:flex;flex-direction:column;gap:3px}
+.agent-name{font-size:13.5px;font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent-sub{font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.status-chip{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;border-radius:99px;padding:4px 8px;border:1px solid transparent;white-space:nowrap}
+.status-chip.working{color:var(--working);background:var(--working-bg);border-color:var(--working-line)}
+.status-chip.idle{color:var(--idle);background:var(--idle-bg);border-color:var(--idle-line)}
+.status-chip.offline{color:var(--offline);background:var(--offline-bg);border-color:var(--offline-line)}
+.now-cell{min-width:0}
 .tmain{display:flex;align-items:center;gap:7px;min-width:0}
-.tref{font-family:Consolas,"Cascadia Mono",monospace;font-size:10.5px;font-weight:700;color:#1d4ed8;background:#e7eefc;border:1px solid #cfdcf7;border-radius:4px;padding:1px 5px;white-space:nowrap;flex:none}
-.ttitle{color:#2e3945;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.tmeta{font-size:10.5px;color:#8a8375;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.waiting{display:inline-block;margin-left:6px;font-size:10px;font-weight:700;color:#a14b07;background:#fdf1df;border:1px solid #f0c68a;border-radius:4px;padding:0 4px}
-.bar{height:7px;background:#e9e4d8;border-radius:99px;overflow:hidden}
-.bar i{display:block;height:100%;border-radius:99px;background:#0f766e}
-.row.idle .bar i{background:#9aa3ad}
-.pct{font-size:11px;font-weight:700;color:#35404d;text-align:right;font-variant-numeric:tabular-nums}
-.age{font-size:10.5px;color:#7a7366;text-align:right;white-space:nowrap}
-.age.warn{color:#b45309;font-weight:700}
-.nothing{padding:26px 16px;color:#7a7366;font-size:13px}
-.hist{padding:4px 0}
-.hrow{display:grid;grid-template-columns:120px 118px 1fr 96px;gap:12px;align-items:baseline;padding:9px 16px;border-bottom:1px solid #ece7dc;font-size:12px}
+.tref{font-family:Consolas,"Cascadia Mono",monospace;font-size:10.5px;font-weight:700;color:#334155;background:#eceff3;border:1px solid #d7dde6;border-radius:4px;padding:1px 5px;white-space:nowrap;flex:none}
+.ttitle{color:var(--ink);font-size:12.5px;line-height:1.3;overflow-wrap:anywhere}
+.agent-row .ttitle{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lastline{font-size:12px;color:var(--soft);line-height:1.3;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.lastlabel{color:var(--muted);font-weight:600}
+.muted{color:var(--muted);font-size:12px}
+.waiting{display:inline-block;margin-left:4px;font-size:10px;font-weight:700;color:var(--soft);background:#eef0f3;border:1px solid #d8dde5;border-radius:4px;padding:0 4px}
+.proj-cell{font-size:12px;color:var(--soft);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.time-cell{font-size:12px;color:var(--soft);font-variant-numeric:tabular-nums;white-space:nowrap}
+.prog-cell{min-width:0}
+.pwrap{display:flex;flex-direction:column;gap:4px}
+.bar{height:6px;background:#e7e1d5;border-radius:99px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:99px;background:var(--bar)}
+.prow{display:flex;align-items:baseline;gap:6px;min-width:0}
+.pct{font-size:11px;font-weight:700;color:var(--soft);font-variant-numeric:tabular-nums;white-space:nowrap}
+.pnote{font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nothing{padding:26px 16px;color:var(--muted);font-size:13px}
+.hist{padding:2px 0}
+.hrow{display:grid;grid-template-columns:165px 1fr;gap:14px;align-items:start;padding:11px 16px;border-bottom:1px solid #ece7dc}
 .hrow:last-child{border-bottom:none}
-.hat{color:#7a7366;font-size:11px;white-space:nowrap}
-.hworker{font-weight:700;color:#25313d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.hmain{min-width:0;color:#2e3945}
-.hmain .ttitle{display:inline;white-space:normal}
-.hsum{color:#6b6559;font-size:11px;margin-left:5px}
-.hsrc{font-size:10px;color:#8a8375;text-align:right;white-space:nowrap}
-.hrow.fail .hsum{color:#b91c1c}
+.hwho{display:flex;flex-direction:column;gap:3px;min-width:0}
+.hworker{font-size:12px;font-weight:700;color:var(--ink);text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+a.hworker:hover{text-decoration:underline}
+.hproj{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hmain{min-width:0;font-size:12.5px;line-height:1.45;color:var(--soft);overflow-wrap:anywhere}
+.hmain .tref{margin-right:6px;vertical-align:1px}
+.htitle{color:var(--ink);font-weight:600}
+.hsentence{color:var(--soft)}
+.backlink{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:650;color:var(--soft);text-decoration:none;margin-bottom:10px}
+.backlink:hover{text-decoration:underline}
+.agent-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px}
+.agent-head h2{font-size:20px;font-weight:700;letter-spacing:-.01em}
+.agent-head .agent-sub{font-size:11.5px}
+.agent-meta{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));gap:12px;padding:14px 16px}
+.meta-item{min-width:0}
+.meta-label{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);font-weight:700;margin-bottom:4px}
+.meta-value{font-size:12.5px;color:var(--ink);overflow-wrap:anywhere}
+.current-task{padding:14px 16px}
+.current-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px}
+.current-title .ttitle{font-size:15px;font-weight:650}
+.current-sub{font-size:12px;color:var(--muted);margin-bottom:10px}
+.current-progress{max-width:420px}
 .hidden{display:none}
-footer{margin-top:10px;font-size:11px;color:#8a8375;display:flex;justify-content:space-between}
-@media (max-width:900px){.proj{grid-template-columns:1fr}.row{grid-template-columns:96px 1fr 80px 34px 60px}}
+footer{margin-top:10px;font-size:11px;color:var(--muted);display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+@media (max-width:1100px){.table-head,.agent-row{grid-template-columns:160px 104px minmax(180px,1fr) 120px 72px 120px}}
+@media (max-width:900px){.table-head{display:none}.agent-row{grid-template-columns:1fr 1fr;gap:7px 12px}.agent-cell{grid-column:1}.status-wrap{grid-column:2;justify-self:end}.now-cell,.proj-cell,.time-cell,.prog-cell{grid-column:1 / -1}.agent-meta{grid-template-columns:1fr 1fr}.hrow{grid-template-columns:1fr;gap:4px}}
 </style></head>
 <body>
+<div class="wrap">
 <header>
- <div class="brand"><h1>Team board</h1><span class="sublabel">project &gt; feature &gt; task, with history</span></div>
+ <div class="brand"><h1>Team board</h1><span class="sublabel">who is doing what now · auto refresh 15s</span></div>
  <div class="statusline" id="statusline"></div>
- <div class="tabs" role="tablist">
-  <button class="tab active" data-tab="main" id="tab-main">Main</button>
-  <button class="tab" data-tab="history" id="tab-history">History</button>
- </div>
+ <nav class="tabs" aria-label="Board views">
+  <a class="tab active" href="/" data-tab="agents">Agents</a>
+  <a class="tab" href="/#history" data-tab="history">History</a>
+ </nav>
 </header>
-<div class="strip" id="strip"></div>
-<section id="view-main">
- <div class="panel"><div class="panelhead"><span class="kicker" id="tree-title">Projects</span><span class="sub" id="tree-sub"></span></div><div id="tree"></div></div>
+<div class="legend" aria-label="Status legend">
+ <strong>Status</strong>
+ <span class="legend-item"><i class="dot working"></i><b>Working</b> doing a task now</span>
+ <span class="legend-item"><i class="dot idle"></i><b>Idle</b> online, no task right now</span>
+ <span class="legend-item"><i class="dot offline"></i><b>Offline</b> not connected or run ended</span>
+</div>
+<section id="view-agents">
+ <div class="panel">
+  <div class="panelhead"><span class="kicker">Agents first · click an agent for its page and history</span><span class="sub" id="agents-sub"></span></div>
+  <div class="agent-table">
+   <div class="table-head"><span>Agent</span><span>Status</span><span>What they are doing now</span><span>Project</span><span>On it</span><span>Progress</span></div>
+   <div id="agents"></div>
+  </div>
+ </div>
 </section>
 <section id="view-history" class="hidden">
  <div class="panel"><div class="panelhead"><span class="kicker">Last 7 days · newest first</span><span class="sub" id="hist-sub"></span></div><div class="hist" id="history"></div></div>
 </section>
-<footer><span id="foot-left">Reads only what the team already writes: briefs, reports, routing, PROGRESS.md, Jotarium.</span><span id="foot-right">auto refresh 15s · no reload</span></footer>
+<section id="view-agent" class="hidden">
+ <a class="backlink" href="/">&larr; All agents</a>
+ <div id="agent-head"></div>
+ <div class="panel"><div class="panelhead"><span class="kicker">Current task</span></div><div id="agent-current"></div></div>
+ <div class="panel"><div class="panelhead"><span class="kicker">History · last 7 days · newest first</span><span class="sub" id="agent-hist-sub"></span></div><div class="hist" id="agent-history"></div></div>
+</section>
+<footer><span id="foot-left">Reads only what the team already writes: briefs, reports, routing, PROGRESS.md, ledger, Jotarium.</span><span id="foot-right">auto refresh 15s · no reload · scroll kept</span></footer>
+</div>
 <script>
 const INITIAL_BOARD = __INITIAL_BOARD__;
 const REFRESH_MS = 15000;
 let lastBoard = null;
 let lastGoodAt = null;
 let staleSince = null;
-let activeTab = 'main';
+let activeTab = 'agents';
 const $ = (id) => document.getElementById(id);
 function esc(v){return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function setHtml(el, html){ if (!el) return; if (el.dataset.html === html) return; el.innerHTML = html; el.dataset.html = html; }
 function ageText(min){ if(min == null) return ''; min = Math.max(0, Math.round(min)); if(min < 1) return 'just now'; if(min < 60) return min + 'm ago'; const h = Math.floor(min/60); if(h < 24) return h + 'h ago'; return Math.floor(h/24) + 'd ago'; }
-function fmtDate(iso){ if(!iso) return ''; const d = new Date(iso); if(isNaN(d)) return iso; return d.toLocaleDateString([], {weekday:'short', day:'2-digit', month:'short'}) + ', ' + d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}); }
-function setHtml(el, html){ if (el.dataset.html === html) return; el.innerHTML = html; el.dataset.html = html; }
-function signalWarn(status, age){ return (status === 'idle' && age != null && age >= 120) || (status === 'working' && age != null && age >= 30); }
-function taskLabel(task){ if(!task) return ''; return (task.ref || '') + ' ' + (task.title || ''); }
-function featureOf(task){ const pc = (task && task.parent_chain) || []; const feats = pc.filter(p => p.kind === 'feature').map(p => p.title); if(feats.length) return feats.join(' · '); return pc.map(p => p.title).join(' · '); }
-function blockersOf(task){ return (task && task.blockers_waiting_on_creator) || []; }
-function renderStrip(board){
- const workers = board.workers || [];
- return workers.map(w => {
-   const active = w.task;
-   const last = w.last_task;
-   const ref = active ? active.ref : (last ? last.ref : '—');
-   const prog = active ? w.progress : (last ? w.last_task ? w.last_task.progress : null : null);
-   const percent = prog && prog.percent != null ? prog.percent : null;
-   const age = w.last_signal ? w.last_signal.age_minutes : null;
-   const warn = signalWarn(w.status === 'done' ? 'idle' : w.status, age);
-   const state = w.status === 'working' ? 'working' : (w.status === 'blocked' ? 'blocked' : 'idle');
-   const cls = 'chip' + (warn ? ' warn' : '') + (state === 'working' ? ' isworking' : '');
-   return '<div class="' + cls + '"><i class="dot ' + (state === 'working' ? 'working' : 'idle') + '"></i>'
-     + '<span class="who">' + esc(w.name) + '</span><span class="state">' + esc(state) + '</span>'
-     + '<span class="ref">' + esc(ref) + '</span>'
-     + (percent != null ? '<span class="mini"><i style="width:' + percent + '%"></i></span><span class="pct">' + percent + '%</span>' : '')
-     + '<span class="age">' + esc(ageText(age)) + '</span></div>';
- }).join('');
-}
-function groupedRows(board){
- const groups = new Map();
- function add(project, item){ const key = project || 'unassigned'; if(!groups.has(key)) groups.set(key, []); groups.get(key).push(item); }
+function elapsedText(iso, nowMs){ if(!iso) return ''; const t = Date.parse(iso); if(isNaN(t) || !nowMs) return ''; let s = Math.max(0, Math.floor((nowMs - t) / 1000)); if(s < 60) return 'just now'; const m = Math.floor(s/60); if(m < 60) return m + 'm'; const h = Math.floor(m/60); if(h < 24) return h + 'h ' + String(m%60).padStart(2,'0') + 'm'; const d = Math.floor(h/24); return d + 'd ' + (h%24) + 'h'; }
+function statusKey(raw){ const v = String(raw || '').toLowerCase(); if(v === 'working' || v === 'busy' || v === 'running' || v === 'active') return 'working'; if(v === 'offline' || v === 'closed' || v === 'exited' || v === 'missing') return 'offline'; return 'idle'; }
+function statusWord(k){ return k === 'working' ? 'Working' : (k === 'offline' ? 'Offline' : 'Idle'); }
+function deriveAgents(board){
+ const out = [];
  (board.workers || []).forEach(w => {
-   const project = w.project || 'unassigned';
-   if (w.task) {
-     add(project, {sort: w.status === 'working' ? 0 : 1, html: rowHtml(w.name, w.status, w.task, w.progress, w.last_signal, false)});
-   } else if (w.last_task) {
-     add(project, {sort: 3, html: rowHtml(w.name, 'idle', w.last_task, w.last_task.progress, {age_minutes: ageMinutes(w.last_task.ended_at)}, true)});
-   } else {
-     add(project, {sort: 4, html: '<div class="row idle"><span class="agent"><i class="dot idle"></i><span>' + esc(w.name) + '</span></span><div class="taskwrap"><div class="tmeta">idle, no task held · ' + esc(w.status || '') + '</div></div><span></span><span></span><span class="age">' + esc(ageText(w.last_signal && w.last_signal.age_minutes)) + '</span></div>'});
-   }
+   const name = String(w.name || 'agent');
+   const role = name.startsWith('dev-') ? name.slice(4) : name;
+   const key = statusKey(w.status);
+   const task = w.task || null;
+   const last = w.last_task || null;
+   let current = task;
+   if (key === 'working' && !current && w.title) current = {ref: null, title: w.title, parent_chain: [], blockers_waiting_on_creator: []};
+   out.push({id: name, name: name, label: role, role: role, kind: 'agent', agent_type: w.agent || '', status: key, status_word: statusWord(key), task: current, last_task: last, project: w.project || null, progress: w.progress || null, started_at: (current && (current.brief_at || current.started_at)) || (w.last_signal && w.last_signal.at) || null, last_signal: w.last_signal || {}, aliases: [name, role]});
  });
  (board.headless_runs || []).forEach(r => {
-   const project = r.project || 'unassigned';
-   const finished = r.state === 'finished';
-   add(project, {sort: finished ? 3 : 0, html: rowHtml(r.worker + ' (headless)', finished ? 'idle' : 'working', r.task, r.progress, r.last_signal, finished, r.run)});
+   const run = String(r.run || '');
+   const worker = String(r.worker || 'headless');
+   const active = r.state === 'running';
+   const key = active ? 'working' : 'offline';
+   const task = r.task || {};
+   out.push({id: 'headless:' + run, name: run, label: worker + ' (headless)', role: worker, kind: 'headless', agent_type: worker, status: key, status_word: statusWord(key), task: active ? task : null, last_task: active ? null : Object.assign({}, task, {ended_at: r.ended_at || (r.last_signal && r.last_signal.at)}), project: r.project || null, progress: active ? (r.progress || null) : null, started_at: active ? (r.started_at || task.brief_at) : null, last_signal: r.last_signal || {}, aliases: [worker, run, 'headless:' + run], run_id: run});
  });
- const keys = Array.from(groups.keys()).sort((a,b) => a.localeCompare(b));
- return keys.map(project => {
-   const items = groups.get(project).sort((a,b) => a.sort - b.sort).map(x => x.html).join('');
-   const count = groups.get(project).filter(x => x.sort < 3).length;
-   return '<div class="proj"><div><div class="pname">' + esc(project) + '</div><div class="pmeta">' + count + ' active · ' + groups.get(project).length + ' row' + (groups.get(project).length === 1 ? '' : 's') + '</div></div><div class="rows">' + items + '</div></div>';
- }).join('');
+ return out;
 }
-function ageMinutes(iso){ if(!iso) return null; const m = (Date.now() - new Date(iso).getTime()) / 60000; return isNaN(m) ? null : Math.max(0, m); }
-function rowHtml(who, status, task, progress, signal, idle, runId){
- const ref = task && task.ref ? task.ref : '';
- const title = task && task.title ? task.title : (ref ? '' : (task && task.summary) || 'task');
- const feature = featureOf(task);
- const waits = blockersOf(task);
- const percent = progress && progress.percent != null ? progress.percent : null;
- const source = progress && progress.source ? progress.source : '';
- const age = signal ? signal.age_minutes : null;
- const warn = signalWarn(status, age);
- const meta = feature ? 'feature · ' + esc(feature) + (progress && progress.note ? ' · ' + esc(progress.note) : '') : (progress && progress.note ? esc(progress.note) : (runId ? esc(runId) : ''));
- return '<div class="row' + (idle ? ' idle' : '') + (runId ? ' headless' : '') + '">'
-  + '<span class="agent"><i class="dot ' + (status === 'working' ? 'working' : 'idle') + '"></i><span>' + esc(who) + '</span></span>'
-  + '<div class="taskwrap"><div class="tmain">' + (ref ? '<span class="tref">' + esc(ref) + '</span>' : '') + '<span class="ttitle" title="' + esc(title) + '">' + esc(title) + '</span>'
-  + waits.map(b => '<span class="waiting">waiting on creator: ' + esc(b.kind || 'card') + '</span>').join('') + '</div>'
-  + '<div class="tmeta">' + meta + '</div></div>'
-  + '<span class="bar"><i style="width:' + (percent == null ? 0 : percent) + '%"></i></span>'
-  + '<span class="pct">' + (percent == null ? '' : percent + '%') + '</span>'
-  + '<span class="age' + (warn ? ' warn' : '') + '">' + esc(ageText(age)) + (source ? ' · ' + esc(source) : '') + '</span></div>';
+function normAgents(board){ const list = Array.isArray(board.agents) && board.agents.length ? board.agents : deriveAgents(board); return list.map(a => { const key = statusKey(a.status); return Object.assign({}, a, {status: key, status_word: a.status_word || statusWord(key)}); }); }
+function featureOf(task){ const pc = (task && task.parent_chain) || []; const feats = pc.filter(p => p.kind === 'feature').map(p => p.title); if(feats.length) return feats.join(' · '); return pc.map(p => p.title).join(' · '); }
+function blockersOf(task){ return (task && task.blockers_waiting_on_creator) || []; }
+function progressHtml(progress){
+ if(!progress || progress.percent == null) return '<span class="muted">unknown</span>';
+ const pct = Math.max(0, Math.min(100, Math.round(progress.percent)));
+ return '<div class="pwrap"><div class="bar"><i style="width:' + pct + '%"></i></div><div class="prow"><span class="pct">' + pct + '%</span>' + (progress.note ? '<span class="pnote">' + esc(progress.note) + '</span>' : '') + '</div></div>';
 }
-function renderHistory(board){
- const entries = board.history || [];
- $('hist-sub').textContent = entries.length + ' finished events';
+function taskBlock(task, opts){
+ const t = task || {};
+ const ref = t.ref ? '<span class="tref">' + esc(t.ref) + '</span>' : '';
+ const title = t.title ? esc(t.title) : '<span class="muted">Title unavailable</span>';
+ const waits = blockersOf(t).map(b => '<span class="waiting">waiting on creator: ' + esc(b.kind || 'card') + '</span>').join('');
+ return '<div class="tmain">' + ref + '<span class="ttitle" title="' + esc(t.title || '') + '">' + title + '</span>' + waits + '</div>';
+}
+function nowCell(a){
+ if (a.task && (a.task.title || a.task.ref)) {
+   return taskBlock(a.task);
+ }
+  if (a.last_task && (a.last_task.title || a.last_task.ref)) {
+    const ref = a.last_task.ref ? '<span class="tref">' + esc(a.last_task.ref) + '</span>' : '';
+    const failed = a.last_task.failed === true || a.last_task.state === 'failed' || a.last_task.ok === false;
+    return '<div class="lastline"><span class="lastlabel">Last:</span> ' + ref + ' ' + esc(a.last_task.title || '') + (failed ? ' (failed)' : '') + '</div>';
+  }
+ if (a.status === 'offline' && a.kind === 'headless') return '<span class="muted">Run ended</span>';
+ if (a.status === 'offline') return '<span class="muted">No live session</span>';
+ return '<span class="muted">No task right now</span>';
+}
+function agentHref(id){ return '/agent/' + encodeURIComponent(id); }
+function agentRow(a, nowMs){
+ const s = a.status;
+ const sub = a.kind === 'headless' ? (a.run_id || a.name) : [a.name, a.agent_type].filter(Boolean).join(' · ');
+ const time = s === 'working' && a.started_at ? elapsedText(a.started_at, nowMs) : '—';
+ return '<a class="agent-row ' + s + '" href="' + agentHref(a.id) + '" data-agent="' + esc(a.id) + '">'
+  + '<span class="agent-cell"><span class="agent-name">' + esc(a.label || a.name) + '</span><span class="agent-sub">' + esc(sub) + '</span></span>'
+  + '<span class="status-wrap"><span class="status-chip ' + s + '"><i class="dot ' + s + '"></i>' + esc(a.status_word || statusWord(s)) + '</span></span>'
+  + '<span class="now-cell">' + nowCell(a) + '</span>'
+  + '<span class="proj-cell">' + esc(a.project || '—') + '</span>'
+  + '<span class="time-cell">' + esc(time) + '</span>'
+  + '<span class="prog-cell">' + (s === 'working' ? progressHtml(a.progress) : '<span class="muted">—</span>') + '</span></a>';
+}
+function renderAgents(board){
+ const agents = normAgents(board);
+ const nowMs = Date.parse(board.generated_at || '') || Date.now();
+ setHtml($('agents'), agents.length ? agents.map(a => agentRow(a, nowMs)).join('') : '<div class="nothing">No agents or runs yet.</div>');
+ $('agents-sub').textContent = agents.length + ' rows · ' + agents.filter(a => a.status === 'working').length + ' working';
+ return agents;
+}
+function agentForWorker(worker, agents){
+ const value = String(worker || '');
+ return agents.find(a => (a.aliases || []).includes(value)) || agents.find(a => a.name === value) || null;
+}
+function shortSentence(text, limit){
+ const full = String(text || '').replace(/\s+/g, ' ').trim();
+ if (full.length <= limit) return full;
+ const slice = full.slice(0, limit - 1);
+ let cut = slice.lastIndexOf(' ');
+ if (cut < Math.floor(limit * 0.6)) cut = slice.length;
+ const trimmed = slice.slice(0, cut).replace(/[\s.,;:!?-]+$/, '');
+ return trimmed + '…';
+}
+function historyList(entries, agents){
  if (!entries.length) return '<div class="nothing">No finished work in the last 7 days yet.</div>';
  return entries.map(e => {
-   const heading = (e.ref ? '<span class="tref">' + esc(e.ref) + '</span> ' : '') + (e.title ? '<span class="ttitle">' + esc(e.title) + '</span>' : '');
-   return '<div class="hrow' + (e.ok === false ? ' fail' : '') + '"><span class="hat">' + esc(fmtDate(e.at)) + '</span>'
-     + '<span class="hworker">' + esc(e.worker || 'unknown') + '</span>'
-     + '<div class="hmain">' + heading + '<span class="hsum">' + esc(e.summary || '') + (e.project ? ' · ' + esc(e.project) : '') + '</span></div>'
-     + '<span class="hsrc">' + esc(e.source || '') + '</span></div>';
+   const worker = String(e.worker || 'unknown');
+   const label = worker.startsWith('dev-') ? worker.slice(4) : worker;
+   const target = agentForWorker(worker, agents);
+   const who = target ? '<a class="hworker" href="' + agentHref(target.id) + '">' + esc(label) + '</a>' : '<span class="hworker">' + esc(label) + '</span>';
+   const ref = e.ref ? '<span class="tref">' + esc(e.ref) + '</span>' : '';
+   const full = String(e.summary || e.sentence || '');
+   const detailFull = String(e.detail || full);
+   const short = shortSentence(detailFull, 160);
+   const itemTitle = String(e.title || '');
+   return '<div class="hrow" title="' + esc(full) + '"><div class="hwho">' + who + (e.project ? '<span class="hproj">' + esc(e.project) + '</span>' : '') + '</div><div class="hmain" title="' + esc(full) + '">' + ref + (itemTitle ? '<span class="htitle">' + esc(itemTitle) + '</span> ' : '') + '<span class="hsentence" title="' + esc(full) + '">' + esc(short) + '</span></div></div>';
  }).join('');
+}
+function renderHistory(board, agents){
+ const entries = board.history || [];
+ $('hist-sub').textContent = entries.length + ' events';
+ setHtml($('history'), historyList(entries, agents));
+}
+function renderAgentPage(agentId, board, agents){
+ const rawId = decodeURIComponent(agentId);
+ const agent = agents.find(a => a.id === rawId) || agents.find(a => (a.aliases || []).includes(rawId));
+ if (!agent) {
+   setHtml($('agent-head'), '<div class="agent-head"><h2>' + esc(rawId) + '</h2><span class="status-chip offline"><i class="dot offline"></i>Offline</span></div>');
+   setHtml($('agent-current'), '<div class="current-task"><span class="muted">No data for this agent in the last 7 days.</span></div>');
+   setHtml($('agent-history'), '<div class="nothing">No history for this agent in the last 7 days.</div>');
+   $('agent-hist-sub').textContent = '0 events';
+   return;
+ }
+ const s = agent.status;
+ const sub = agent.kind === 'headless' ? ('headless run · ' + (agent.run_id || agent.name)) : [agent.name, agent.agent_type].filter(Boolean).join(' · ');
+ setHtml($('agent-head'), '<div class="agent-head"><h2>' + esc(agent.label || agent.name) + '</h2><span class="status-chip ' + s + '"><i class="dot ' + s + '"></i>' + esc(agent.status_word || statusWord(s)) + '</span><span class="agent-sub">' + esc(sub) + '</span></div>');
+ const nowMs = Date.parse(board.generated_at || '') || Date.now();
+ let current = '';
+ if (s === 'working' && agent.task && (agent.task.title || agent.task.ref)) {
+   const t = agent.task;
+   const feature = featureOf(t);
+   const time = agent.started_at ? elapsedText(agent.started_at, nowMs) : '';
+   const blockers = blockersOf(t).map(b => '<span class="waiting">waiting on creator: ' + esc(b.kind || 'card') + '</span>').join('');
+   current = '<div class="current-task"><div class="current-title">' + (t.ref ? '<span class="tref">' + esc(t.ref) + '</span>' : '') + '<span class="ttitle">' + esc(t.title || 'Title unavailable') + '</span>' + blockers + '</div>'
+    + '<div class="current-sub">' + esc(agent.project || '—') + (feature ? ' · feature: ' + esc(feature) : '') + (time ? ' · on it ' + esc(time) : '') + '</div>'
+    + '<div class="current-progress">' + progressHtml(agent.progress) + '</div></div>';
+ } else if (agent.last_task && (agent.last_task.title || agent.last_task.ref)) {
+   const lt = agent.last_task;
+   const failed = lt.failed === true || lt.state === 'failed' || lt.ok === false;
+   current = '<div class="current-task"><div class="current-title"><span class="muted">No current task.</span> <span class="lastlabel">Last:</span> ' + (lt.ref ? '<span class="tref">' + esc(lt.ref) + '</span>' : '') + '<span class="ttitle">' + esc(lt.title || 'Title unavailable') + (failed ? ' (failed)' : '') + '</span></div>'
+    + '<div class="current-sub">' + esc(agent.project || '—') + (lt.ended_at ? ' · ended ' + esc(elapsedText(lt.ended_at, nowMs)) + ' ago' : '') + '</div></div>';
+ } else {
+   current = '<div class="current-task"><span class="muted">' + (s === 'idle' ? 'Idle, no current task.' : 'No current task.') + '</span></div>';
+ }
+ setHtml($('agent-current'), current);
+ const aliases = new Set(agent.aliases || [agent.id, agent.name, agent.role].filter(Boolean));
+ const entries = (board.history || []).filter(e => aliases.has(String(e.worker || '')));
+ $('agent-hist-sub').textContent = entries.length + ' events';
+ setHtml($('agent-history'), historyList(entries, agents));
+}
+function currentAgentId(){ const m = location.pathname.match(/^\/agent\/(.+?)\/?$/); return m ? m[1] : null; }
+function syncFromLocation(){
+ const agentId = currentAgentId();
+ if (!agentId) {
+   activeTab = (location.hash === '#history' || new URLSearchParams(location.search).get('tab') === 'history') ? 'history' : 'agents';
+ }
+}
+function applyVisibility(){
+ const onAgent = !!currentAgentId();
+ $('view-agent').classList.toggle('hidden', !onAgent);
+ $('view-agents').classList.toggle('hidden', onAgent || activeTab !== 'agents');
+ $('view-history').classList.toggle('hidden', onAgent || activeTab !== 'history');
+ document.querySelectorAll('.tab').forEach(b => {
+   if (b.dataset.tab === 'agents') b.classList.toggle('active', !onAgent && activeTab === 'agents');
+   if (b.dataset.tab === 'history') b.classList.toggle('active', !onAgent && activeTab === 'history');
+ });
+}
+function renderCurrent(){
+ const board = lastBoard || {generated_at: '', agents: [], workers: [], headless_runs: [], history: []};
+ const agents = normAgents(board);
+ applyVisibility();
+ const agentId = currentAgentId();
+ if (agentId) {
+   renderAgentPage(agentId, board, agents);
+ } else {
+   renderAgents(board);
+   renderHistory(board, agents);
+ }
 }
 function renderStatus(stale, message){
  const el = $('statusline');
@@ -216,13 +348,8 @@ function renderStatus(stale, message){
 }
 function render(board, stale, message){
  lastBoard = board;
- lastGoodAt = lastGoodAt || Date.now();
- setHtml($('strip'), renderStrip(board));
- const tree = groupedRows(board);
- setHtml($('tree'), tree || '<div class="nothing">No live workers or runs yet.</div>');
- $('tree-sub').textContent = (board.workers || []).length + ' workers · ' + (board.headless_runs || []).length + ' headless';
- setHtml($('history'), renderHistory(board));
  renderStatus(stale, message);
+ renderCurrent();
 }
 async function refresh(){
  try {
@@ -235,26 +362,30 @@ async function refresh(){
  } catch (error) {
    staleSince = staleSince || Date.now();
    if (lastBoard) render(lastBoard, true, error && error.message ? error.message : 'collector unavailable');
-   else $('statusline').innerHTML = '<span class="badge stale"><i class="dot stale"></i>STALE · collector unavailable</span>';
+   else $('statusline').innerHTML = '<span class="badge stale"><i class="dot stale"></i>STALE ? collector unavailable</span>';
  }
 }
-function selectTab(name){
- activeTab = name;
- document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
- $('view-main').classList.toggle('hidden', name !== 'main');
- $('view-history').classList.toggle('hidden', name !== 'history');
-}
-document.querySelectorAll('.tab').forEach(b => b.addEventListener('click', () => selectTab(b.dataset.tab)));
-if (location.hash === '#history' || new URLSearchParams(location.search).get('tab') === 'history') {
-  selectTab('history');
-  setTimeout(() => window.scrollTo(0, 0), 0);
-}
-if (INITIAL_BOARD && INITIAL_BOARD.workers) {
-  lastBoard = INITIAL_BOARD;
-  lastGoodAt = Date.now();
-  render(INITIAL_BOARD, INITIAL_BOARD.stale === true, INITIAL_BOARD.stale_reason || '');
+document.addEventListener('click', (ev) => {
+ if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+ const link = ev.target && ev.target.closest ? ev.target.closest('a.agent-row, a.tab, a.hworker, a.backlink') : null;
+ if (!link || !link.getAttribute) return;
+ const href = link.getAttribute('href');
+ if (!href || href.startsWith('http') || href.startsWith('#')) return;
+ ev.preventDefault();
+ history.pushState({}, '', href);
+ syncFromLocation();
+ renderCurrent();
+ window.scrollTo(0, 0);
+});
+window.addEventListener('popstate', () => { syncFromLocation(); renderCurrent(); });
+syncFromLocation();
+if (INITIAL_BOARD && (INITIAL_BOARD.workers || INITIAL_BOARD.agents)) {
+ lastBoard = INITIAL_BOARD;
+ lastGoodAt = Date.now();
+ render(INITIAL_BOARD, INITIAL_BOARD.stale === true, INITIAL_BOARD.stale_reason || '');
 } else {
-  render({workers:[], headless_runs:[], history:[]}, false, '');
+ lastBoard = {generated_at: '', agents: [], workers: [], headless_runs: [], history: []};
+ render(lastBoard, false, '');
 }
 refresh();
 setInterval(refresh, REFRESH_MS);
@@ -296,7 +427,7 @@ def make_handler(
 
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
-            if path in ("/", "/index.html"):
+            if path in ("/", "/index.html") or path.startswith("/agent/"):
                 with lock:
                     initial = cache["board"]
                 initial_json = (

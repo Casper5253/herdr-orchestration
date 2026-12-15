@@ -458,6 +458,26 @@ def _atomic_write(path: Path, text: str) -> None:
             pass
 
 
+def _task_from_brief_pointer(body: str) -> str | None:
+    if not _BRIEF_POINTER.search(body or ""):
+        return None
+    try:
+        pointers = briefs.pointer_paths(body)
+    except (OSError, ValueError):
+        return None
+    for path in reversed(pointers):
+        try:
+            refs = briefs.refs_for(path)
+        except (OSError, ValueError):
+            refs = []
+        if refs:
+            return refs[-1]
+        match = re.fullmatch(r"([PFQ])[-_](\d+)", path.stem, re.IGNORECASE)
+        if match:
+            return f"{match.group(1).upper()}-{int(match.group(2))}"
+    return None
+
+
 def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: str,
                   *, task_id: str | None = None, session_id: str | None = None,
                   expires_at: str | None = None, supersedes: str | None = None,
@@ -467,6 +487,8 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
     directory.mkdir(parents=True, exist_ok=True)
     message_id = message_id or uuid.uuid4().hex
     created_at = _now()
+    if task_id is None:
+        task_id = _task_from_brief_pointer(body)
     record = {
         "id": message_id,
         "sender": sender,

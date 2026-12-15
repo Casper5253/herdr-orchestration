@@ -14,6 +14,7 @@ import datetime
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -197,6 +198,57 @@ def _items(board: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+def _status_key(value: object) -> str:
+    if not isinstance(value, str):
+        return "idle"
+    v = value.strip().lower()
+    if v in {"working", "busy", "running", "active"}:
+        return "working"
+    if v in {"offline", "finished", "closed", "exited", "missing"}:
+        return "offline"
+    return "idle"
+
+
+def _status_word(key: str) -> str:
+    if key == "working":
+        return "Working"
+    if key == "offline":
+        return "Offline"
+    return "Idle"
+
+
+def _agent_rows(board: dict[str, Any]) -> list[dict[str, Any]]:
+    agents = board.get("agents")
+    if isinstance(agents, list) and agents:
+        rows: list[dict[str, Any]] = []
+        generated = board.get("generated_at")
+        for agent in agents:
+            if not isinstance(agent, dict):
+                continue
+            task = agent.get("task") if isinstance(agent.get("task"), dict) else None
+            last = agent.get("last_task") if isinstance(agent.get("last_task"), dict) else None
+            shown = task or last or {}
+            progress = agent.get("progress") if isinstance(agent.get("progress"), dict) else (shown.get("progress") if isinstance(shown.get("progress"), dict) else {})
+            age = _minutes_between(generated, agent.get("started_at")) if agent.get("status") == "working" else None
+            if age is None and isinstance(agent.get("last_signal"), dict):
+                age = agent["last_signal"].get("age_minutes")
+            rows.append(
+                {
+                    "who": str(agent.get("label") or agent.get("name") or "?"),
+                    "status": _status_key(agent.get("status")),
+                    "project": str(agent.get("project") or "unassigned"),
+                    "task": shown,
+                    "progress": progress,
+                    "age": age,
+                }
+            )
+        return rows
+    rows = _items(board)
+    for row in rows:
+        row["status"] = _status_key(row.get("status"))
+    return rows
+
+
 def render_tui(
     board: dict[str, Any],
     *,
@@ -223,42 +275,34 @@ def render_tui(
     else:
         head = f"{GREEN}{BOLD}TEAM BOARD{RESET} {DIM}live {stamp}{RESET}"
     lines.append(head)
-    items = _items(board)
-    chips: list[str] = []
-    for item in items:
-        task = item["task"]
-        ref = str(task.get("ref") or "-")
-        pct = item["progress"].get("percent") if isinstance(item["progress"], dict) else None
-        dot = f"{GREEN}*{RESET}" if item["status"] == "working" else f"{DIM}o{RESET}"
-        chip = f"{dot} {BOLD}{item['who']}{RESET} {CYAN}{ref}{RESET}"
-        if isinstance(pct, (int, float)):
-            chip += f" {pct}%"
-        chip += f" {item['status']} {_age(item['age'])}"
-        chips.append(chip)
-    lines.append(" | ".join(chips) if chips else f"{DIM}no live workers{RESET}")
-    projects: dict[str, list[dict[str, Any]]] = {}
-    for item in items:
-        projects.setdefault(item["project"], []).append(item)
-    if not projects:
-        lines.append(f"{DIM}no active tasks or recent runs{RESET}")
-    else:
-        for project in sorted(projects):
-            rows = sorted(projects[project], key=lambda r: (0 if r["status"] == "working" else 1, r["who"]))
-            lines.append(f"{BOLD}{project}{RESET} {DIM}{len(rows)} row{'s' if len(rows) != 1 else ''}{RESET}")
-            for row in rows:
-                task = row["task"]
-                ref = str(task.get("ref") or "")
-                title = str(task.get("title") or task.get("summary") or "")
-                pct = row["progress"].get("percent") if isinstance(row["progress"], dict) else None
-                source = str(row["progress"].get("source") or "") if isinstance(row["progress"], dict) else ""
-                colour = GREEN if row["status"] == "working" else (DIM if row["status"] == "idle" else CYAN)
-                bar = _bar(pct) if isinstance(pct, (int, float)) else " " * 12
-                pct_text = f"{int(pct):3d}%" if isinstance(pct, (int, float)) else "    "
-                age_text = _age(row["age"])
-                prefix = f"  {colour}{row['status']:<8}{RESET} {row['who']:<24} {CYAN}{ref:<8}{RESET} "
-                suffix = f" {bar} {pct_text} {DIM}{source} {age_text}{RESET}"
-                room = max(10, width - len(prefix.replace("\x1b[0m", "")) - len(suffix.replace("\x1b[0m", "")) + 4)
-                lines.append(prefix + _cut(title, room) + suffix)
+    lines.append(
+        f"{DIM}Status:{RESET} {GREEN}Working{RESET} doing a task now | "
+        f"{CYAN}Idle{RESET} online, no task right now | {DIM}Offline{RESET} not connected or run ended"
+    )
+    items = _agent_rows(board)
+    if not items:
+        lines.append(f"{DIM}no live workers or runs{RESET}")
+        return "\n".join(lines)
+    for row in items:
+        key = row["status"]
+        word = _status_word(key)
+        colour = GREEN if key == "working" else (CYAN if key == "idle" else DIM)
+        task = row.get("task") if isinstance(row.get("task"), dict) else {}
+        ref = str(task.get("ref") or "")
+        title = str(task.get("title") or task.get("summary") or "")
+        project = str(row.get("project") or "unassigned")
+        progress = row.get("progress") if isinstance(row.get("progress"), dict) else {}
+        pct = progress.get("percent")
+        source = str(progress.get("source") or "")
+        bar = _bar(pct) if isinstance(pct, (int, float)) else " " * 12
+        pct_text = f"{int(pct):3d}%" if isinstance(pct, (int, float)) else "    "
+        age_text = _age(row.get("age"))
+        prefix = f"{colour}{word:<8}{RESET} {BOLD}{row['who']:<24}{RESET} {project:<16} {CYAN}{ref:<8}{RESET} "
+        suffix = f" {bar} {pct_text} {DIM}{source} {age_text}{RESET}"
+        visible_prefix = re.sub(r"\x1b\[[0-9;]*m", "", prefix)
+        visible_suffix = re.sub(r"\x1b\[[0-9;]*m", "", suffix)
+        room = max(10, width - len(visible_prefix) - len(visible_suffix))
+        lines.append(prefix + _cut(title, room) + suffix)
     return "\n".join(lines)
 
 

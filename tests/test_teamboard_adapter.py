@@ -115,5 +115,65 @@ class LiveAdapterGuards(unittest.TestCase):
         self.assertEqual([name for name, _ in calls], ["listItems", "listItems", "getItem", "getItem"])
 
 
+class CommentsAndCard(unittest.TestCase):
+    def test_lookup_requests_comments_and_picks_latest_agent_closing_comment(self) -> None:
+        calls: list[tuple[str, dict]] = []
+
+        def query(name: str, payload: dict) -> dict:
+            calls.append((name, dict(payload)))
+            if name == "listItems":
+                return {
+                    "items": [{"ref": "Q-9", "title": "Summary title", "path": []}],
+                    "nextCursor": None,
+                }
+            if name == "getItem":
+                return {
+                    "item": {
+                        "ref": "Q-9",
+                        "title": "Detail title",
+                        "status": "done",
+                        "updatedAt": "2026-12-15T02:00:00Z",
+                        "completion": {"completedAt": "2026-12-15T01:59:00Z"},
+                    },
+                    "comments": [
+                        {
+                            "author": "agent:OpenCode",
+                            "kind": "note",
+                            "body": "First update",
+                            "createdAt": "2026-12-15T01:00:00Z",
+                        },
+                        {
+                            "author": "agent:Claude",
+                            "kind": "note",
+                            "body": "Closing comment",
+                            "createdAt": "2026-12-15T01:30:00Z",
+                        },
+                        {
+                            "author": "human",
+                            "kind": "decision",
+                            "body": "Creator answer",
+                            "createdAt": "2026-12-15T01:45:00Z",
+                        },
+                    ],
+                }
+            raise AssertionError("unexpected query " + name)
+
+        adapter = ja.JotariumAdapter(query, "live")
+        card = adapter.card("Q-9")
+        assert card is not None
+        self.assertEqual(card["title"], "Summary title")
+        self.assertEqual([name for name, _ in calls], ["listItems"])
+        result = adapter.lookup("Q-9")
+        assert result is not None
+        self.assertEqual(result["title"], "Detail title")
+        self.assertEqual(result["status"], "done")
+        self.assertEqual(result["completed_at"], "2026-12-15T01:59:00Z")
+        self.assertEqual(len(result["comments"]), 3)
+        self.assertEqual(result["closing_comment"]["body"], "Closing comment")
+        self.assertEqual(result["closing_comment"]["author"], "agent:Claude")
+        get_item = [payload for name, payload in calls if name == "getItem"]
+        self.assertEqual(get_item, [{"ref": "Q-9", "include": ["comments"]}])
+
+
 if __name__ == "__main__":
     unittest.main()
