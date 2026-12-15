@@ -223,9 +223,9 @@ def test_pending_prints_an_expired_lead_report(fake, tmp_path, capsys, target, o
 
     assert main(["say", "--pending"]) == 0
     assert fake.sent == []
-    (notice, *report) = capsys.readouterr().out.splitlines()
-    assert path.stem in notice and "dev-lead" in notice and "18000" in notice
-    assert "\n".join(report) == body
+    output = capsys.readouterr().out
+    assert path.stem in output and "lead report older than 2h" in output
+    assert body not in output
     assert _state(path) == "expired"
 
 

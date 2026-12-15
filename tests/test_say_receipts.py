@@ -725,10 +725,10 @@ def test_busy_opencode_unchanged_transcript_stays_uncertain(fake, capsys):
     assert fake.keys == []
 
 
-def test_opencode_paste_summary_chip_going_busy_is_submitted(fake, capsys):
+def test_opencode_paste_summary_chip_going_busy_is_not_delivery(fake, capsys):
     """Q-1321, 1 Dec: a >150-char brief is pasted, so OpenCode shows a
-    `[Pasted ~N lines]` chip instead of the words. The send still starts a turn
-    (idle to working, no turn counter bump); the chip is never a foreign draft."""
+    `[Pasted ~N lines]` chip instead of the words. Busy can be unrelated work;
+    without a fresh transcript row or ack the staged chip is not a receipt."""
     fake.members["dev-lead"].update(kind="opencode", status="idle")
     fake.views["dev-lead"] = _OPENCODE_EMPTY
     fake.advance = False
@@ -737,8 +737,9 @@ def test_opencode_paste_summary_chip_going_busy_is_submitted(fake, capsys):
         fake.members[name]["status"] = "working"
         fake.views[name] = _OPENCODE_CHIP_WORKING
     fake.on_send = send
-    assert say.say("lead", _Q1321_BODY) == 0
-    assert capsys.readouterr().out.endswith("submitted\n")
+    assert say.say("lead", _Q1321_BODY) == 1
+    assert capsys.readouterr().out.endswith(
+        "pending (paste still staged; busy is not submission evidence)\n")
     assert fake.keys == []
     assert fake.sent == [("dev-lead", _Q1321_TEXT)]
 
@@ -761,7 +762,7 @@ def test_unsubmitted_opencode_paste_summary_chip_is_not_submitted(fake, capsys):
     fake.on_send = lambda name: fake.views.update(
         {name: _OPENCODE_CHIP_IDLE + _OPENCODE_PASTE_CHIP})
     assert say.say("lead", _Q1321_BODY) == 1
-    assert " -> t24: uncertain" in capsys.readouterr().out
+    assert " -> t24: pending" in capsys.readouterr().out
     assert fake.keys == []
 
 

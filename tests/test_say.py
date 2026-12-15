@@ -764,11 +764,12 @@ def test_the_lead_sweep_ignores_another_team(monkeypatch, sent, tmp_path, capsys
     outbox = tmp_path / ".hx" / "outbox"
     other = outbox / "other__codex"
     other.mkdir(parents=True)
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     record = {
         "id": "other-1", "sender": "other-codex", "sender_key": "other__codex",
         "target": "claude", "body": "[team report from other-codex] OTHER TEAM",
         "text": "[team report from other-codex] OTHER TEAM",
-        "created_at": "2026-12-13T00:00:00+00:00", "updated_at": "2026-12-13T00:00:00+00:00",
+        "created_at": now, "updated_at": now,
         "state": "accepted", "delivered": False,
     }
     (other / "other-1.json").write_text(json.dumps(record), encoding="utf-8")
