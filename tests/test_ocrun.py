@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -804,3 +806,280 @@ def test_a_prompt_without_the_long_run_marker_is_not_checked(
     result = ocrun.run("fix stats.py", "qwen3.8-flash", cwd=repo, routing_log=routing_log)
 
     assert "progress_warning" not in result
+
+
+ACTIVE_WORKER = """
+import json
+import pathlib
+import sys
+import time
+
+cwd = pathlib.Path(sys.argv[1])
+for index in range(16):
+    (cwd / "worker.txt").write_text(str(index), encoding="utf-8")
+    time.sleep(0.10)
+session = "ses_activity000000000000000000"
+print(json.dumps({"type": "step_start", "sessionID": session, "part": {"id": "p1", "sessionID": session, "type": "step_start"}}), flush=True)
+print(json.dumps({"type": "text", "sessionID": session, "part": {"text": "done", "sessionID": session, "type": "text"}}), flush=True)
+print(json.dumps({"type": "step_finish", "sessionID": session, "part": {"reason": "stop", "sessionID": session, "type": "step-finish", "tokens": {"total": 10, "input": 1, "output": 9, "reasoning": 0, "cache": {"write": 0, "read": 0}}, "cost": 0.001}}), flush=True)
+"""
+
+FOREGROUND_LOOP = """
+import pathlib
+import sys
+import time
+
+cwd = pathlib.Path(sys.argv[1])
+for index in range(100):
+    (cwd / "worker.txt").write_text(str(index), encoding="utf-8")
+    time.sleep(0.05)
+"""
+
+
+def test_activity_limits_defaults_and_timeout_override() -> None:
+    assert ocrun.activity_limits({}, None) == (900.0, 14400.0)
+    assert ocrun.activity_limits({"ocrun": {"idle_timeout_s": 12, "max_runtime_s": 30}}, None) == (12.0, 30.0)
+    assert ocrun.activity_limits({"ocrun": {"idle_timeout_s": 12, "max_runtime_s": 30}}, 5.0) == (12.0, 5.0)
+    policy = json.loads((Path(__file__).resolve().parent.parent / "policy.json").read_text(encoding="utf-8"))
+    assert policy["ocrun"]["idle_timeout_s"] == 900
+    assert policy["ocrun"]["max_runtime_s"] == 14400
+
+
+def test_working_run_past_idle_limit_finishes_ok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    monkeypatch.setattr(ocrun, "build_command", lambda *a, **k: [sys.executable, "-c", ACTIVE_WORKER, str(cwd)])
+    monkeypatch.setattr(ocrun, "ACTIVITY_PATH_REFRESH_S", 0.05)
+    policy = {"ocrun": {"require_idle_pane_check": False, "idle_timeout_s": 0.6, "max_runtime_s": 10.0}}
+    started = time.monotonic()
+    result = ocrun.run(
+        "work steadily", "test-model", cwd=cwd, policy=policy, routing_log=tmp_path / "routing.jsonl"
+    )
+    elapsed = time.monotonic() - started
+    assert result["ok"] is True, result["failure"]
+    assert result["failure"] is None
+    assert elapsed > 1.2, "run must outlive the idle limit while files keep changing"
+    assert result["session_id"] == "ses_activity000000000000000000"
+
+
+def test_silent_run_stops_with_idle_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    monkeypatch.setattr(
+        ocrun, "build_command", lambda *a, **k: [sys.executable, "-c", "import time; time.sleep(5)"]
+    )
+    policy = {"ocrun": {"require_idle_pane_check": False, "idle_timeout_s": 0.25, "max_runtime_s": 10.0}}
+    started = time.monotonic()
+    result = ocrun.run(
+        "go silent", "test-model", cwd=cwd, policy=policy, routing_log=tmp_path / "routing.jsonl"
+    )
+    elapsed = time.monotonic() - started
+    assert result["ok"] is False
+    assert result["failure"] == {"kind": "tool", "reason": "idle-timeout"}
+    assert elapsed < 2.0
+    assert "retry_safe" not in result
+
+
+@pytest.mark.parametrize("use_timeout_override", [False, True])
+def test_max_runtime_ceiling_stops_an_active_run_with_its_own_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_timeout_override: bool
+) -> None:
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    monkeypatch.setattr(ocrun, "build_command", lambda *a, **k: [sys.executable, "-c", FOREGROUND_LOOP, str(cwd)])
+    policy = {
+        "ocrun": {
+            "require_idle_pane_check": False,
+            "idle_timeout_s": 5.0,
+            "max_runtime_s": 0.35 if not use_timeout_override else 100.0,
+        }
+    }
+    kwargs = {"timeout": 0.35} if use_timeout_override else {}
+    started = time.monotonic()
+    result = ocrun.run(
+        "keep writing", "test-model", cwd=cwd, policy=policy,
+        routing_log=tmp_path / "routing.jsonl", **kwargs,
+    )
+    elapsed = time.monotonic() - started
+    assert result["ok"] is False
+    assert result["failure"] == {"kind": "tool", "reason": "max-runtime"}
+    assert elapsed < 2.0
+
+
+def _git_repo(root: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True, capture_output=True)
+
+
+def test_activity_tracker_rebases_git_paths_onto_a_subfolder_cwd(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    sub = repo / "sub"
+    sub.mkdir(parents=True)
+    _git_repo(repo)
+    worker = sub / "worker.txt"
+    worker.write_text("one", encoding="utf-8")
+    other = repo / "other.txt"
+    other.write_text("outside", encoding="utf-8")
+    tracker = ocrun._ActivityTracker(sub)
+    assert tracker._git is True
+    assert tracker.poll() is False
+    other.write_text("outside changed", encoding="utf-8")
+    assert tracker.poll() is False, "paths outside cwd are ignored"
+    worker.write_text("two changed", encoding="utf-8")
+    assert tracker.poll() is True
+
+
+def test_activity_tracker_reads_non_ascii_git_paths(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git_repo(repo)
+    target = repo / "café-文件.txt"
+    target.write_text("one", encoding="utf-8")
+    tracker = ocrun._ActivityTracker(repo)
+    assert tracker._git is True
+    assert tracker.poll() is False
+    target.write_text("two much longer", encoding="utf-8")
+    assert tracker.poll() is True
+
+
+def test_activity_tracker_git_poll_has_no_optional_locks_and_excludes_hx(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git_repo(repo)
+    (repo / ".hx").mkdir()
+    seen: list[list[str]] = []
+    original = ocrun.spawn.run
+
+    def recorded(argv, **kwargs):
+        seen.append(list(argv))
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(ocrun.spawn, "run", recorded)
+    ocrun._ActivityTracker(repo)
+    status_calls = [argv for argv in seen if "status" in argv]
+    assert status_calls, "tracker never queried git status"
+    argv = status_calls[-1]
+    assert "--no-optional-locks" in argv
+    assert "-z" in argv
+    assert ":(exclude).hx" in argv
+    assert any("**/.hx/**" in part for part in argv)
+
+
+def test_activity_tracker_scans_changed_paths_on_a_slow_cadence(
+    tmp_path: Path,
+) -> None:
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    target = cwd / "worker.txt"
+    target.write_text("one", encoding="utf-8")
+    tracker = ocrun._ActivityTracker(cwd)
+    calls: list[int] = []
+    original = tracker._changed_paths
+
+    def counted() -> set[str]:
+        calls.append(1)
+        return original()
+
+    tracker._changed_paths = counted
+    assert tracker.poll() is False
+    assert tracker.poll() is False
+    assert calls == [], "cheap polls must not scan changed paths"
+    target.write_text("two changed", encoding="utf-8")
+    assert tracker.poll() is True, "known changed paths are fingerprinted every poll"
+    assert calls == []
+    tracker._last_scan = time.monotonic() - (ocrun.ACTIVITY_PATH_REFRESH_S + 1)
+    tracker.poll()
+    assert len(calls) == 1
+
+
+def test_fallback_scan_does_not_follow_junctions_or_symlinks(tmp_path: Path) -> None:
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_file = outside / "secret.txt"
+    outside_file.write_text("one", encoding="utf-8")
+    link = cwd / "link"
+    try:
+        os.symlink(outside, link, target_is_directory=True)
+    except OSError:
+        if sys.platform == "win32":
+            completed = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+                capture_output=True,
+                text=True,
+            )
+            if completed.returncode != 0:
+                pytest.skip("cannot create a symlink or junction")
+        else:
+            pytest.skip("cannot create a symlink")
+    tracker = ocrun._ActivityTracker(cwd)
+    assert not any("secret" in rel for rel in tracker._files)
+    outside_file.write_text("two much longer", encoding="utf-8")
+    assert tracker.poll() is False
+
+
+def test_extra_watched_file_growth_counts_as_activity(tmp_path: Path) -> None:
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    transcript = tmp_path / "export.jsonl"
+    transcript.write_text("line one\n", encoding="utf-8")
+    tracker = ocrun._ActivityTracker(cwd, extra_files=(transcript,))
+    assert tracker.poll() is False
+    transcript.write_text("line one\nline two grew the transcript\n", encoding="utf-8")
+    assert tracker.poll() is True
+
+
+@pytest.mark.parametrize("worker", ["opencode", "codex"])
+def test_visible_runs_keep_the_old_1800_second_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, worker: str
+) -> None:
+    captured: dict[str, float] = {}
+    monkeypatch.setattr(ocrun, "launch_visible", lambda script: True)
+
+    def fake_wait(done: Path, timeout: float) -> bool:
+        captured["timeout"] = timeout
+        return False
+
+    monkeypatch.setattr(ocrun, "wait_for_done", fake_wait)
+    monkeypatch.setattr(ocrun, "find_codex_rollout", lambda *a, **k: (None, None))
+    monkeypatch.setattr(ocrun, "find_session_by_title", lambda *a, **k: None)
+    policy = {"ocrun": {"require_idle_pane_check": False, "max_runtime_s": 14400.0}}
+    ocrun.run(
+        "x",
+        "glm-5.3-flash",
+        cwd=tmp_path,
+        timeout=None,
+        mode="visible",
+        worker=worker,
+        policy=policy,
+        routing_log=tmp_path / "routing.jsonl",
+    )
+    assert captured["timeout"] == 1800.0
+
+
+def test_progress_file_changes_count_as_activity(tmp_path: Path) -> None:
+    cwd = tmp_path / "work"
+    cwd.mkdir()
+    tracker = ocrun._ActivityTracker(cwd, "Jotarium: Q-9")
+    assert tracker.poll() is False
+    progress = cwd / ".artifacts" / "Q-9" / "PROGRESS.md"
+    progress.parent.mkdir(parents=True)
+    progress.write_text("Progress: 10% started\n", encoding="utf-8")
+    assert tracker.poll() is True
+    assert tracker.poll() is False
+    progress.write_text("Progress: 20% a longer step note\n", encoding="utf-8")
+    assert tracker.poll() is True
+    declared = tmp_path / "declared-progress.md"
+    declared.write_text("first", encoding="utf-8")
+    declared_tracker = ocrun._ActivityTracker(
+        cwd, f"Progress: {declared}\nLong run: yes\n"
+    )
+    assert declared_tracker.poll() is False
+    declared.write_text("second write", encoding="utf-8")
+    assert declared_tracker.poll() is True

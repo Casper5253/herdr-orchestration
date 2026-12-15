@@ -31,15 +31,19 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+from dataclasses import dataclass
 import datetime
 import hashlib
+import inspect
 import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -71,6 +75,14 @@ TERMINAL_FINISH_REASONS = {"stop", "end_turn"}
 PROCESS_TREE_DRAIN_TIMEOUT = 10.0
 PROCESS_TREE_POLL_TIMEOUT = 2.0
 PROGRESS_DEADLINE_S = 600.0
+DEFAULT_IDLE_TIMEOUT_S = 900.0
+DEFAULT_MAX_RUNTIME_S = 14400.0
+ACTIVITY_SKIP_DIRS = frozenset(
+    {".git", ".hx", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", ".pytest_cache", ".mypy_cache"}
+)
+ACTIVITY_MAX_FILES = 5000
+ACTIVITY_PATH_REFRESH_S = 20.0
+_MISSING = object()
 
 ONE_OFF_IDENTITY_ENV = ("HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE", "HERDR_PANE_ID", "HERDR_ENV")
 
@@ -816,11 +828,427 @@ def _detect_codex_failure(
     return None
 
 
+def _positive_seconds(value: Any, default: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return float(value) if value > 0 else default
+
+
+def activity_limits(
+    policy: dict[str, Any] | None, timeout: float | None = None
+) -> tuple[float, float]:
+    raw = policy.get("ocrun") if isinstance(policy, dict) else None
+    conf = raw if isinstance(raw, dict) else {}
+    idle = _positive_seconds(conf.get("idle_timeout_s"), DEFAULT_IDLE_TIMEOUT_S)
+    ceiling = _positive_seconds(conf.get("max_runtime_s"), DEFAULT_MAX_RUNTIME_S)
+    if timeout is not None and not isinstance(timeout, bool) and isinstance(timeout, (int, float)):
+        ceiling = max(0.001, float(timeout))
+    return idle, ceiling
+
+
+@dataclass
+class ActivityWatch:
+    idle_timeout: float
+    max_runtime: float
+    prompt: str = ""
+    on_tick: Callable[[], None] | None = None
+    extra_files: tuple[Path, ...] = ()
+
+
+def _fingerprint(path: Path) -> tuple[int, int] | None:
+    try:
+        stat_result = path.stat()
+    except OSError:
+        return None
+    return (stat_result.st_mtime_ns, stat_result.st_size)
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    attributes = getattr(st, "st_file_attributes", 0)
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+    return bool(attributes & reparse)
+
+
+class _ActivityTracker:
+    def __init__(
+        self, cwd: Path, prompt: str = "", extra_files: tuple[Path, ...] | list[Path] = ()
+    ) -> None:
+        self.cwd = Path(cwd).resolve()
+        self.declared = briefs.declared_progress_path(prompt) if prompt else None
+        refs: list[str] = []
+        if prompt:
+            for match in re.finditer(r"\b[PFQ]-\d+\b", prompt):
+                ref = match.group(0).upper()
+                if ref not in refs:
+                    refs.append(ref)
+                if len(refs) >= 8:
+                    break
+        self.refs = refs
+        self.extra_files = [Path(path) for path in extra_files]
+        self._git_root = self._find_git_root()
+        self._rel_cwd = (
+            os.path.relpath(self.cwd, self._git_root).replace("\\", "/")
+            if self._git_root is not None
+            else "."
+        )
+        self._git = self._git_visible()
+        self._refresh_s = ACTIVITY_PATH_REFRESH_S
+        self._last_scan = time.monotonic()
+        self._files: dict[str, tuple[int, int]] = {}
+        self._progress: dict[Path, tuple[int, int]] = {}
+        self._extra: dict[Path, tuple[int, int]] = {}
+        self.baseline()
+
+    def _find_git_root(self) -> Path | None:
+        for parent in (self.cwd, *self.cwd.parents):
+            try:
+                if (parent / ".git").exists():
+                    return parent
+            except OSError:
+                continue
+        return None
+
+    def _git_visible(self) -> bool:
+        if self._git_root is None:
+            return False
+        if self._rel_cwd == ".":
+            return True
+        try:
+            completed = spawn.run(
+                [
+                    "git",
+                    "--no-optional-locks",
+                    "-C",
+                    str(self._git_root),
+                    "check-ignore",
+                    "-q",
+                    "--",
+                    self._rel_cwd,
+                ],
+                cwd=str(self._git_root),
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            if completed.returncode == 0:
+                return False
+            return completed.returncode == 1
+        except Exception:
+            return True
+
+    def _git_paths(self) -> set[str] | None:
+        if self._git_root is None:
+            return None
+        try:
+            completed = spawn.run(
+                [
+                    "git",
+                    "--no-optional-locks",
+                    "-C",
+                    str(self._git_root),
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "--untracked-files=all",
+                    "--",
+                    ".",
+                    ":(exclude).hx",
+                    ":(exclude,glob)**/.hx/**",
+                ],
+                cwd=str(self.cwd),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=False,
+            )
+        except Exception:
+            return None
+        if completed.returncode != 0:
+            return None
+        paths: set[str] = set()
+        tokens = completed.stdout.split("\0")
+        index = 0
+        while index < len(tokens):
+            entry = tokens[index]
+            index += 1
+            if len(entry) <= 3:
+                continue
+            status = entry[:2]
+            rel = entry[3:]
+            if "R" in status or "C" in status:
+                index += 1
+            rel = rel.replace("\\", "/")
+            if not rel or rel.startswith(".hx/") or rel == ".hx":
+                continue
+            prefix = "" if self._rel_cwd == "." else self._rel_cwd.rstrip("/")
+            if prefix:
+                if not rel.startswith(prefix + "/"):
+                    continue
+                rel = rel[len(prefix) + 1:]
+            if rel:
+                paths.add(rel)
+        return paths
+
+    def _scan_paths(self) -> set[str]:
+        paths: set[str] = set()
+        count = 0
+        try:
+            for dirpath, dirnames, filenames in os.walk(self.cwd, followlinks=False):
+                kept: list[str] = []
+                for name in dirnames:
+                    if name in ACTIVITY_SKIP_DIRS:
+                        continue
+                    if _is_link_or_junction(Path(dirpath) / name):
+                        continue
+                    kept.append(name)
+                dirnames[:] = kept
+                for name in filenames:
+                    full = Path(dirpath) / name
+                    if _is_link_or_junction(full):
+                        continue
+                    try:
+                        rel = os.path.relpath(full, self.cwd)
+                    except ValueError:
+                        continue
+                    paths.add(rel)
+                    count += 1
+                    if count >= ACTIVITY_MAX_FILES:
+                        return paths
+        except OSError:
+            return paths
+        return paths
+
+    def _changed_paths(self) -> set[str]:
+        if self._git:
+            paths = self._git_paths()
+            if paths is not None:
+                return paths
+        return self._scan_paths()
+
+    def _progress_files(self) -> set[Path]:
+        candidates: list[Path] = [self.cwd / "PROGRESS.md"]
+        if self.declared:
+            declared_path = Path(self.declared)
+            candidates.append(declared_path if declared_path.is_absolute() else self.cwd / declared_path)
+        artifacts = self.cwd / ".artifacts"
+        for ref in self.refs:
+            candidates.append(artifacts / ref / "PROGRESS.md")
+        try:
+            if artifacts.is_dir():
+                with os.scandir(artifacts) as entries:
+                    for entry in entries:
+                        try:
+                            if entry.is_dir():
+                                candidates.append(Path(entry.path) / "PROGRESS.md")
+                        except OSError:
+                            continue
+        except OSError:
+            pass
+        found: set[Path] = set()
+        for candidate in candidates:
+            try:
+                if candidate.is_file():
+                    found.add(candidate)
+            except OSError:
+                continue
+        return found
+
+    def baseline(self) -> None:
+        self._last_scan = time.monotonic()
+        self._files = {}
+        for rel in self._changed_paths():
+            fp = _fingerprint(self.cwd / rel)
+            if fp is not None:
+                self._files[rel] = fp
+        self._progress = {}
+        for path in self._progress_files():
+            fp = _fingerprint(path)
+            if fp is not None:
+                self._progress[path] = fp
+        self._extra = {}
+        for path in self.extra_files:
+            fp = _fingerprint(path)
+            if fp is not None:
+                self._extra[path] = fp
+
+    def poll(self) -> bool:
+        changed = False
+        now = time.monotonic()
+        if now - self._last_scan >= self._refresh_s:
+            current_paths = self._changed_paths()
+            self._last_scan = now
+        else:
+            current_paths = set(self._files)
+        keys = set(self._files) | set(current_paths)
+        new_files: dict[str, tuple[int, int]] = {}
+        for rel in keys:
+            fp = _fingerprint(self.cwd / rel)
+            previous = self._files.get(rel, _MISSING)
+            if previous is _MISSING:
+                if fp is not None:
+                    changed = True
+            elif fp != previous:
+                changed = True
+            if fp is not None:
+                new_files[rel] = fp
+        self._files = new_files
+        current_progress: dict[Path, tuple[int, int]] = {}
+        for path in self._progress_files():
+            fp = _fingerprint(path)
+            if fp is not None:
+                current_progress[path] = fp
+        for path in set(self._progress) | set(current_progress):
+            fp = current_progress.get(path)
+            previous = self._progress.get(path, _MISSING)
+            if previous is _MISSING:
+                if fp is not None:
+                    changed = True
+            elif fp != previous:
+                changed = True
+        self._progress = current_progress
+        current_extra: dict[Path, tuple[int, int]] = {}
+        for path in self.extra_files:
+            fp = _fingerprint(path)
+            if fp is not None:
+                current_extra[path] = fp
+        for path in set(self._extra) | set(current_extra):
+            fp = current_extra.get(path)
+            previous = self._extra.get(path, _MISSING)
+            if previous is _MISSING:
+                if fp is not None:
+                    changed = True
+            elif fp != previous:
+                changed = True
+        self._extra = current_extra
+        return changed
+
+
+def _pump_stream(stream: Any, sink: list[str], last_output: list[float]) -> None:
+    try:
+        while True:
+            line = stream.readline()
+            if not line:
+                break
+            sink.append(line)
+            last_output[0] = time.monotonic()
+    except Exception:
+        return
+
+
+def _join_readers(threads: list[threading.Thread], timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    for thread in threads:
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+
+
+def _capture_watched(
+    proc: subprocess.Popen[str],
+    watch: ActivityWatch,
+    close_job: Callable[[], None] | None,
+    tracker: _ActivityTracker,
+    stop_state: dict[str, Any] | None,
+) -> tuple[int | None, str, str, bool, bool]:
+    out_chunks: list[str] = []
+    err_chunks: list[str] = []
+    output_at = [0.0]
+    threads: list[threading.Thread] = []
+    for stream, sink in ((proc.stdout, out_chunks), (proc.stderr, err_chunks)):
+        if stream is not None:
+            thread = threading.Thread(
+                target=_pump_stream, args=(stream, sink, output_at), daemon=True
+            )
+            thread.start()
+            threads.append(thread)
+    started = time.monotonic()
+    last_activity = started
+    seen_output = started
+    poll = max(0.01, min(POLL_INTERVAL_S, watch.idle_timeout / 10.0))
+    reason: str | None = None
+    while True:
+        code = proc.poll()
+        if code is not None:
+            _join_readers(threads)
+            return proc.returncode, "".join(out_chunks), "".join(err_chunks), False, True
+        now = time.monotonic()
+        if output_at[0] > seen_output:
+            seen_output = output_at[0]
+            last_activity = max(last_activity, seen_output)
+        if tracker.poll():
+            last_activity = now
+        if watch.on_tick is not None:
+            try:
+                watch.on_tick()
+            except Exception:
+                pass
+        if now - started >= watch.max_runtime:
+            reason = "max-runtime"
+            break
+        if now - last_activity >= watch.idle_timeout:
+            reason = "idle-timeout"
+            break
+        time.sleep(min(poll, max(0.001, watch.max_runtime - (time.monotonic() - started))))
+    if close_job is None:
+        terminated = _kill_process_tree(proc)
+    else:
+        try:
+            close_job()
+            proc.wait(timeout=PROCESS_TREE_POLL_TIMEOUT)
+            terminated = True
+        except (OSError, subprocess.TimeoutExpired):
+            terminated = False
+    _join_readers(threads, 1.0)
+    if any(thread.is_alive() for thread in threads):
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+    if stop_state is not None:
+        stop_state["reason"] = reason
+        stop_state["idle_timeout_s"] = watch.idle_timeout
+        stop_state["max_runtime_s"] = watch.max_runtime
+    return proc.returncode, "".join(out_chunks), "".join(err_chunks), True, terminated
+
+
+def _execute_with_activity(
+    cmd: list[str],
+    cwd: Path,
+    max_runtime: float,
+    env: dict[str, str] | None,
+    watch: ActivityWatch | None,
+    stop_state: dict[str, Any] | None,
+) -> tuple[int | None, str, str, bool, bool]:
+    if watch is None:
+        return execute(cmd, cwd, max_runtime, env=env)
+    try:
+        parameters = inspect.signature(execute).parameters
+        accepts = "activity" in parameters or any(
+            parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+        )
+    except (TypeError, ValueError):
+        accepts = False
+    if accepts:
+        return execute(cmd, cwd, max_runtime, env=env, activity=watch, stop_state=stop_state)
+    return execute(cmd, cwd, max_runtime, env=env)
+
+
 def execute(
     cmd: list[str],
     cwd: Path,
     timeout: float,
     env: dict[str, str] | None = None,
+    *,
+    activity: ActivityWatch | None = None,
+    stop_state: dict[str, Any] | None = None,
 ) -> tuple[int | None, str, str, bool, bool]:
     popen_kwargs: dict[str, Any] = {
         "cwd": str(cwd),
@@ -831,15 +1259,24 @@ def execute(
         "errors": "replace",
         "env": env,
     }
+    tracker = (
+        _ActivityTracker(cwd, activity.prompt, activity.extra_files)
+        if activity is not None
+        else None
+    )
     try:
         if sys.platform == "win32":
             from hx import windows_job
 
             with windows_job.launch(cmd, **popen_kwargs) as (proc, job):
+                if activity is not None and tracker is not None:
+                    return _capture_watched(proc, activity, job.close, tracker, stop_state)
                 return _capture_worker(proc, timeout, job.close)
         proc = spawn.Popen(cmd, start_new_session=True, **popen_kwargs)
     except OSError as exc:
         return 1, "", str(exc), False, True
+    if activity is not None and tracker is not None:
+        return _capture_watched(proc, activity, None, tracker, stop_state)
     return _capture_worker(proc, timeout)
 
 
@@ -884,6 +1321,7 @@ def _detect_failure(
     exit_code: int | None,
     timed_out: bool,
     terminated: bool,
+    stop_reason: str | None = None,
 ) -> dict[str, Any] | None:
     for reason in parsed["error_reasons"]:
         return {"kind": classify_error_text(reason), "reason": reason[:300]}
@@ -894,7 +1332,7 @@ def _detect_failure(
         }
     if timed_out:
         if terminated:
-            return {"kind": "tool", "reason": "timeout"}
+            return {"kind": "tool", "reason": stop_reason or "timeout"}
         return {"kind": "tool", "reason": "termination-unconfirmed"}
     if exit_code not in (None, 0):
         return {"kind": "exit", "reason": f"opencode run exited {exit_code}"}
@@ -1064,7 +1502,6 @@ def run_visible(args_kw: dict[str, Any]) -> dict[str, Any]:
     model = args_kw["model"]
     variant = args_kw.get("variant")
     cwd: Path = Path(args_kw["cwd"]).resolve()
-    timeout = args_kw.get("timeout", 1800.0)
     title = args_kw.get("title")
     task_id = args_kw.get("task_id")
     decision_id = args_kw.get("decision_id")
@@ -1077,6 +1514,13 @@ def run_visible(args_kw: dict[str, Any]) -> dict[str, Any]:
     prompt = _report_prompt(prompt, sender)
     profile_name = args_kw.get("profile")
     policy = args_kw.get("policy")
+    timeout_override = args_kw.get("timeout")
+    if timeout_override is None or isinstance(timeout_override, bool):
+        timeout = 1800.0
+    elif isinstance(timeout_override, (int, float)):
+        timeout = max(0.001, float(timeout_override))
+    else:
+        timeout = 1800.0
     permission_config: dict[str, Any] | None = None
     if worker == "codex":
         started_utc = _utcnow()
@@ -1355,16 +1799,36 @@ DEVIN_START_TIMEOUT_S = 60.0
 
 
 def _wait_devin_visible(
-    done_path: Path, pid_path: Path, timeout: float, start_timeout: float = DEVIN_START_TIMEOUT_S
+    done_path: Path,
+    pid_path: Path,
+    timeout: float,
+    start_timeout: float = DEVIN_START_TIMEOUT_S,
+    *,
+    cwd: Path | None = None,
+    prompt: str = "",
+    idle_timeout: float | None = None,
+    max_runtime: float | None = None,
+    on_tick: Callable[[], None] | None = None,
+    stop_state: dict[str, Any] | None = None,
 ) -> tuple[bool, bool, bool]:
     """Wait for done.json. Returns (finished, timed_out, terminated).
 
     Closing the window cancels the run: its PowerShell pid disappears before
     done.json is written. On timeout the window's process tree is killed. A
     window that never writes its pid within ``start_timeout`` did not start.
+    With cwd, idle_timeout and max_runtime it watches cwd files, PROGRESS.md
+    and calls on_tick while the run is alive.
     """
     started = time.monotonic()
-    deadline = started + timeout
+    watched = cwd is not None and idle_timeout is not None and max_runtime is not None
+    tracker = _ActivityTracker(cwd, prompt) if watched and cwd is not None else None
+    deadline = started + (float(max_runtime) if watched and max_runtime is not None else timeout)
+    last_activity = started
+    poll = (
+        max(0.01, min(POLL_INTERVAL_S, float(idle_timeout) / 10.0))
+        if watched and idle_timeout is not None
+        else POLL_INTERVAL_S
+    )
     while True:
         if done_path.exists():
             return True, False, True
@@ -1373,11 +1837,26 @@ def _wait_devin_visible(
             return False, False, True
         if pid is not None and not devin_mod.pid_alive(pid):
             return done_path.exists(), False, True
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        if tracker is not None and tracker.poll():
+            last_activity = now
+        if on_tick is not None:
+            try:
+                on_tick()
+            except Exception:
+                pass
+        reason: str | None = None
+        if now >= deadline:
+            reason = "max-runtime" if watched else None
+        elif watched and idle_timeout is not None and now - last_activity >= float(idle_timeout):
+            reason = "idle-timeout"
+        if reason is not None:
+            if stop_state is not None:
+                stop_state["reason"] = reason
             if pid is None:
                 return False, True, False
             return False, True, devin_mod.kill_tree(pid)
-        time.sleep(POLL_INTERVAL_S)
+        time.sleep(poll)
 
 
 def _read_pid(pid_path: Path) -> int | None:
@@ -1428,7 +1907,7 @@ def run_devin(
     prompt: str,
     model: str,
     cwd: Path,
-    timeout: float = 1800.0,
+    timeout: float | None = None,
     title: str | None = None,
     routing_log: Path | None = None,
     task_id: str | None = None,
@@ -1444,6 +1923,7 @@ def run_devin(
     policy = policy if policy is not None else load_policy()
     cwd = Path(cwd).resolve()
     started = time.monotonic()
+    idle_timeout_s, max_runtime_s = activity_limits(policy, timeout)
     run_dir = _claim_run_dir(cwd, title)
     run_title = run_dir.name
     sender = _sender("devin", run_title)
@@ -1491,7 +1971,7 @@ def run_devin(
     conf = devin_mod.settings(policy)
     permission_mode = conf.get("permission_mode", "accept-edits")
     slot_info = devin_mod.new_slot_info(cwd, run_title, model)
-    slot = devin_mod.acquire_slot(int(conf.get("max_concurrent", 1)), timeout, slot_info)
+    slot = devin_mod.acquire_slot(int(conf.get("max_concurrent", 1)), idle_timeout_s, slot_info)
     if slot is None:
         busy = {"kind": "busy", "reason": f"all {conf.get('max_concurrent', 1)} devin run slots are in use"}
         return _finish(busy)
@@ -1501,6 +1981,16 @@ def run_devin(
     output = ""
     exit_code: int | None = None
     timed_out, terminated = False, True
+    stop_state: dict[str, Any] = {}
+    renew_interval = max(0.01, min(60.0, idle_timeout_s / 3.0))
+    last_renew = [time.monotonic()]
+
+    def renew_lease() -> None:
+        now = time.monotonic()
+        if now - last_renew[0] >= renew_interval:
+            if devin_mod.renew_slot(slot, slot_info["id"], idle_timeout_s):
+                last_renew[0] = now
+
     try:
         files = devin_mod.prepare_run(run_dir, DEVIN_PREAMBLE.format(cwd=cwd, background_rule=BACKGROUND_RULE) + prompt, policy, profile=profile)
         cmd = devin_mod.build_command(
@@ -1512,7 +2002,17 @@ def run_devin(
             if not launch_visible(script):
                 return _finish({"kind": "tool", "reason": "failed to launch visible window"})
             done_path = run_dir / VISIBLE_DONE_FILE
-            finished, timed_out, terminated = _wait_devin_visible(done_path, files["pid"], timeout)
+            finished, timed_out, terminated = _wait_devin_visible(
+                done_path,
+                files["pid"],
+                max_runtime_s,
+                cwd=cwd,
+                prompt=prompt,
+                idle_timeout=idle_timeout_s,
+                max_runtime=max_runtime_s,
+                on_tick=renew_lease,
+                stop_state=stop_state,
+            )
             if finished:
                 try:
                     done = json.loads(done_path.read_text(encoding="utf-8-sig"))
@@ -1527,8 +2027,20 @@ def run_devin(
                 )
                 return _finish({"kind": "cancelled" if _read_pid(files["pid"]) else "tool", "reason": reason})
         else:
-            exit_code, out, err, timed_out, terminated = execute(
-                cmd, cwd, timeout, env=_one_off_env(sender, devin_mod.run_env())
+            watch = ActivityWatch(
+                idle_timeout=idle_timeout_s,
+                max_runtime=max_runtime_s,
+                prompt=prompt,
+                on_tick=renew_lease,
+                extra_files=(files["export"],),
+            )
+            exit_code, out, err, timed_out, terminated = _execute_with_activity(
+                cmd,
+                cwd,
+                max_runtime_s,
+                env=_one_off_env(sender, devin_mod.run_env()),
+                watch=watch,
+                stop_state=stop_state,
             )
             output = (out or "") + "\n" + (err or "")
     except Exception as exc:
@@ -1548,6 +2060,7 @@ def run_devin(
         output_text=output,
         classify=classify_error_text,
         expected_mode=permission_mode,
+        stop_reason=stop_state.get("reason"),
     )
     devin_mod.record_error(failure or {}, model)
     final_message = _report_text((parsed or {}).get("final_message") or "", sender)
@@ -1639,7 +2152,7 @@ def run(
     model: str,
     variant: str | None = None,
     cwd: Path | None = None,
-    timeout: float = 1800.0,
+    timeout: float | None = None,
     title: str | None = None,
     routing_log: Path | None = None,
     task_id: str | None = None,
@@ -1758,7 +2271,21 @@ def run(
     prompt = _report_prompt(prompt, sender)
     cmd = build_command(prompt, model, variant, cwd, title)
     env, permission_config = _permission_env(worker, profile, cwd, policy)
-    execute_result = execute(cmd, cwd, timeout, env=_one_off_env(sender, env))
+    idle_timeout_s, max_runtime_s = activity_limits(policy, timeout)
+    watch = ActivityWatch(
+        idle_timeout=idle_timeout_s,
+        max_runtime=max_runtime_s,
+        prompt=prompt,
+    )
+    stop_state: dict[str, Any] = {}
+    execute_result = _execute_with_activity(
+        cmd,
+        cwd,
+        max_runtime_s,
+        env=_one_off_env(sender, env),
+        watch=watch,
+        stop_state=stop_state,
+    )
     if len(execute_result) == 4:
         exit_code, out, _err, timed_out = execute_result
         terminated = True
@@ -1767,7 +2294,9 @@ def run(
     latency = time.monotonic() - started
 
     parsed = parse_events(out)
-    failure = _detect_failure(parsed, exit_code, timed_out, terminated)
+    failure = _detect_failure(
+        parsed, exit_code, timed_out, terminated, stop_reason=stop_state.get("reason")
+    )
 
     result: dict[str, Any] = {
         "ok": failure is None,
@@ -1843,7 +2372,12 @@ def main(argv: list[str] | None = None) -> int:
         help="which worker runs the task (codex requires visible mode; devin runs SWE-2.1 only)",
     )
     parser.add_argument("--cwd", default=None, help="directory to run in")
-    parser.add_argument("--timeout", type=float, default=1800.0)
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=None,
+        help="explicit override of the max_runtime ceiling in seconds (default policy ocrun.max_runtime_s)",
+    )
     parser.add_argument("--title", default=None, help="title for the session")
     parser.add_argument("--task-id", default=None, help="correlation id for the task")
     parser.add_argument("--decision-id", default=None, help="correlation id from route.decide")

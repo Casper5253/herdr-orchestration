@@ -569,7 +569,7 @@ def acquire_slot(
             free: Path | None = None
             for index in range(int(max_concurrent)):
                 slot = directory / f"slot-{index}.json"
-                if slot.exists() and not _slot_expired(slot, now):
+                if slot.exists() and not _slot_reclaimable(slot, now):
                     held += 1
                 elif free is None:
                     free = slot
@@ -581,6 +581,26 @@ def acquire_slot(
     return None
 
 
+def _slot_reclaimable(slot: Path, now: datetime.datetime) -> bool:
+    if _slot_expired(slot, now):
+        return True
+    try:
+        data = json.loads(slot.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return True
+    if not isinstance(data, dict):
+        return True
+    hx_pid = data.get("hx_pid")
+    if (
+        isinstance(hx_pid, int)
+        and not isinstance(hx_pid, bool)
+        and hx_pid > 0
+        and not pid_alive(hx_pid)
+    ):
+        return True
+    return False
+
+
 def _slot_expired(slot: Path, now: datetime.datetime) -> bool:
     try:
         data = json.loads(slot.read_text(encoding="utf-8"))
@@ -588,6 +608,37 @@ def _slot_expired(slot: Path, now: datetime.datetime) -> bool:
         return True
     expires = _parse_ts(data.get("expires_at")) if isinstance(data, dict) else None
     return expires is None or now >= expires
+
+
+def renew_slot(
+    slot: Path | None,
+    slot_id: str | None,
+    lease_seconds: float,
+    now: datetime.datetime | None = None,
+) -> bool:
+    if slot is None:
+        return False
+    if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float)) or lease_seconds < 0:
+        return False
+    now = now or _utcnow()
+    expires = now + datetime.timedelta(seconds=float(lease_seconds) + SLOT_GRACE_S)
+    try:
+        with _slots_lock():
+            try:
+                data = json.loads(slot.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return False
+            if not isinstance(data, dict):
+                return False
+            if slot_id is not None and data.get("id") != slot_id:
+                return False
+            data["expires_at"] = expires.isoformat()
+            tmp = slot.with_name(slot.name + f".{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            os.replace(tmp, slot)
+            return True
+    except (TimeoutError, OSError):
+        return False
 
 
 def release_slot(slot: Path | None, slot_id: str | None = None) -> None:
@@ -796,8 +847,11 @@ def detect_failure(
     output_text: str = "",
     classify=None,
     expected_mode: str | None = None,
+    stop_reason: str | None = None,
 ) -> dict[str, Any] | None:
-    failure = _detect_failure(parsed, expected_model, exit_code, timed_out, terminated, expected_mode)
+    failure = _detect_failure(
+        parsed, expected_model, exit_code, timed_out, terminated, expected_mode, stop_reason
+    )
     text = (output_text or "").strip()
     if failure and failure["kind"] in ("tool", "exit") and text and classify is not None and classify(text) == "quota":
         return {"kind": "quota", "reason": text[:300]}
@@ -811,9 +865,12 @@ def _detect_failure(
     timed_out: bool,
     terminated: bool,
     expected_mode: str | None,
+    stop_reason: str | None = None,
 ) -> dict[str, Any] | None:
     if timed_out:
-        return {"kind": "tool", "reason": "timeout" if terminated else "termination-unconfirmed"}
+        if terminated:
+            return {"kind": "tool", "reason": stop_reason or "timeout"}
+        return {"kind": "tool", "reason": "termination-unconfirmed"}
     if parsed is None:
         if exit_code not in (None, 0):
             return {"kind": "exit", "reason": f"devin exited {exit_code}"}
@@ -838,15 +895,20 @@ def _detect_failure(
 
 
 def pid_alive(pid: int) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
     if sys.platform == "win32":
         import ctypes
 
         kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(0x00100000, False, pid)
+        handle = kernel32.OpenProcess(0x1000, False, pid)
         if not handle:
-            return False
+            return bool(ctypes.GetLastError() == 5)
         try:
-            return kernel32.WaitForSingleObject(handle, 0) == 0x00000102
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return True
+            return exit_code.value == 259
         finally:
             kernel32.CloseHandle(handle)
     try:
