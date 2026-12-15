@@ -946,9 +946,19 @@ def _deliver(
         if work and not force and not current.get("control") and _over_pace(name, body):
             _write_state(path, "failed", note="refused: pool ahead of pace")
             return "failed", "refused: pool ahead of pace", (where, "failed")
+        composer_kind = None
+        screen = ""
+        staged = None
+        if (not isinstance(detected, host.HerdrHost)
+                and destination["kind"] in host._COMPOSER_KINDS):
+            composer_kind = str(destination["kind"])
+            screen, staged = _read_composer(detected, name, composer_kind)
+        screen_state = host.pane_state(screen, composer_kind) if composer_kind else "unknown"
         if work and not force and not current.get("control"):
             worker_status = str(destination["status"])
-            if worker_status == "working":
+            busy = (screen_state == "busy"
+                    or (worker_status == "working" and screen_state != "idle"))
+            if busy:
                 hold = "worker working; queued until idle"
                 _write_state(path, "queued-busy", note=hold, body=body, target=name,
                              text=text, session_id=destination.get("session_id"),
@@ -999,12 +1009,9 @@ def _deliver(
         if admitted:
             delivery_agent, delivery_holder = name, holder
         status_before = "unknown"
-        before_screen = ""
-        if (not isinstance(detected, host.HerdrHost)
-                and destination["kind"] in host._COMPOSER_KINDS):
-            kind = destination["kind"]
-            screen, staged = _read_composer(detected, name, kind)
-            before_screen = screen
+        before_screen = screen
+        if composer_kind is not None:
+            kind = composer_kind
             if staged is None:
                 _write_state(path, "uncertain", note="no composer identified")
                 return "uncertain", "no composer identified", (where, "uncertain")
@@ -1014,6 +1021,8 @@ def _deliver(
                 return held, "composer not empty", (where, _OUTCOME_WORDS.get(held, "pending"))
             if kind in _SAME_TURN_COMPOSERS or kind == "codex":
                 status_before = _host_status(detected, name)
+                if kind in _SAME_TURN_COMPOSERS and screen_state == "idle":
+                    status_before = "idle"
                 if kind in _SAME_TURN_COMPOSERS and host._composer_working(screen, kind):
                     status_before = "working"
         if created is not None and current_state != "queued-busy":

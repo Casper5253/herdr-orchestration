@@ -37,6 +37,25 @@ def test_opencode_rotating_placeholder_is_an_empty_composer(example):
     assert not host._composer_empty("Fix broken tests", "opencode")
 
 
+@pytest.mark.parametrize("filename,kind,expected", [
+    ("q1858-opencode-idle.txt", "opencode", "idle"),
+    ("q1858-opencode-busy.txt", "opencode", "busy"),
+    ("q1858-devin-idle.txt", "devin", "idle"),
+    ("q1858-devin-busy.txt", "devin", "busy"),
+])
+def test_q1858_recorded_screen_pane_states(filename, kind, expected):
+    screen = (Path(__file__).parent / "fixtures" / filename).read_text(encoding="utf-8")
+    assert host.pane_state(screen, kind) == expected
+
+
+def test_devin_guide_placeholder_can_be_idle():
+    screen = (Path(__file__).parent / "fixtures" / "q1858-devin-idle.txt").read_text(encoding="utf-8")
+    screen = screen.replace(
+        "Ask Devin to build features, fix bugs, or work on your code",
+        "Guide Devin while it works")
+    assert host.pane_state(screen, "devin") == "idle"
+
+
 def test_opencode_sidebar_does_not_hide_an_existing_draft(fake, capsys):
     screen = (_Q572 / "opencode-home.txt").read_text(encoding="utf-8")
     screen = screen.replace('Ask anything… "What is the tech stack of this project?"', "my existing draft")
@@ -623,7 +642,7 @@ def _opencode_ack(tmp_path: Path, address: str, text: str, received_ms: int) -> 
 
 
 def _busy_opencode_sidebar() -> str:
-    screen = (_Q572 / "opencode-home.txt").read_text(encoding="utf-8")
+    screen = (Path(__file__).parent / "fixtures" / "q1858-opencode-busy.txt").read_text(encoding="utf-8")
     rows = screen.splitlines()
     width = max(len(row) for row in rows)
     return "\n".join(row.ljust(width + 2) + "│ Todo: finish report" for row in rows)
@@ -918,6 +937,37 @@ def test_resubmit_wait_seconds_come_from_policy():
     assert say._resubmit_wait_seconds({}) == say.RESUBMIT_WAIT_SECONDS
 
 
+@pytest.mark.parametrize("role", ["opencode", "devin"])
+def test_cli_pending_delivers_queued_busy_when_the_screen_is_idle(fake, capsys, tmp_path, role):
+    from hx.__main__ import main
+
+    name = f"dev-{role}"
+    worker = fake.members[name]
+    worker["status"] = "working"
+    fake.views[name] = (Path(__file__).parent / "fixtures" / f"q1858-{role}-busy.txt").read_text(encoding="utf-8")
+    assert say.say(role, "brief ends here") == 0
+    assert fake.sent == []
+    assert _record_for(tmp_path)["state"] == "queued-busy"
+
+    fake.views[name] = (Path(__file__).parent / "fixtures" / f"q1858-{role}-idle.txt").read_text(encoding="utf-8")
+    capsys.readouterr()
+    assert main(["say", "--pending"]) == 0
+    assert len(fake.sent) == 1
+    assert fake.keys == []
+    assert _record_for(tmp_path)["state"] == "delivered"
+
+
+@pytest.mark.parametrize("role", ["opencode", "devin"])
+def test_a_busy_screen_stays_queued_even_when_the_host_reports_idle(fake, capsys, tmp_path, role):
+    name = f"dev-{role}"
+    fake.views[name] = (Path(__file__).parent / "fixtures" / f"q1858-{role}-busy.txt").read_text(encoding="utf-8")
+
+    assert say.say(role, "brief ends here") == 0
+    assert fake.sent == []
+    assert fake.keys == []
+    assert _record_for(tmp_path)["state"] == "queued-busy"
+
+
 def test_busy_worker_is_queued_then_delivered_on_idle(fake, capsys, tmp_path):
     worker = fake.members["dev-opencode"]
     worker["status"] = "working"
@@ -1049,12 +1099,16 @@ def test_cli_pending_drains_every_idle_queued_busy_worker(fake, capsys, tmp_path
 
     for name in ("dev-opencode", "dev-devin"):
         fake.members[name]["status"] = "working"
+        role = name.rsplit("-", 1)[-1]
+        fake.views[name] = (Path(__file__).parent / "fixtures" / f"q1858-{role}-busy.txt").read_text(encoding="utf-8")
     assert say.say("opencode", "first queue") == 0
     assert say.say("devin", "second queue") == 0
     assert fake.sent == []
 
     for name in ("dev-opencode", "dev-devin"):
         fake.members[name]["status"] = "idle"
+        role = name.rsplit("-", 1)[-1]
+        fake.views[name] = (Path(__file__).parent / "fixtures" / f"q1858-{role}-idle.txt").read_text(encoding="utf-8")
     capsys.readouterr()
     assert main(["say", "--pending"]) == 0
 

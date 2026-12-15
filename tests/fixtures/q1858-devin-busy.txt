@@ -1,0 +1,6 @@
+⠀⣠ Running tools · 17m 59s (esc twice to interrupt)
+─────────────────────────────────────── Run an `hx say` status probe to the tea… ─
+❭ Guide Devin while it works
+──────────────────────────────────────────────────────────────────────────────────
+SWE-2 High · bypass · 1 shell ↓                  Context: 141k / 262k tokens (53%)
+Update v3000.12.57 available!
