@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, boundary, check, checkpoint, context, doctor, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, check, checkpoint, context, doctor, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -256,6 +256,17 @@ def _build_parser() -> argparse.ArgumentParser:
     background = subparsers.add_parser("bg", help="Start a background command and print its PID.")
     background.add_argument("argv", nargs=argparse.REMAINDER, metavar="COMMAND")
     background.set_defaults(func=lambda args: bg.command(args.argv))
+    board_parser = subparsers.add_parser("board", help="Team board URL and compact terminal view.")
+    board_parser.add_argument("--tui", action="store_true", help="compact worker strip and task tree, redraw every 15s")
+    board_parser.add_argument("--once", action="store_true", help=argparse.SUPPRESS)
+    board_parser.add_argument("--port", type=int, default=board.PORT)
+    board_parser.set_defaults(
+        func=lambda args: board.main(
+            (["--tui"] if args.tui else [])
+            + (["--once"] if args.once else [])
+            + ["--port", str(args.port)]
+        )
+    )
     subparsers.add_parser(
         "next",
         help="Print the next unit of work that does not need the creator.",
