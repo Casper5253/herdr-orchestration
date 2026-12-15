@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-from hx import briefs, context, devin, host, ledger, pace, paths, report_coverage, usage
+from hx import briefs, context, devin, host, jotarium, ledger, pace, paths, report_coverage, usage
 
 CLAIM_STALE_SECONDS = 120
 DELIVERY_WAIT_SECONDS = 2.0
@@ -33,6 +33,9 @@ UNSENT_REASONS = frozenset({
 
 RETRYABLE_STATES = frozenset({"pending", "queued-busy"})
 KEPT_FOR_LEAD = "kept for the lead, do not retry"
+BRIEF_POINTER_MAX_AGE_S = 24 * 3600.0
+LEAD_REPORT_MAX_AGE_S = 2 * 3600.0
+JOTARIUM_DONE_STATUSES = frozenset({"done", "cancelled", "canceled"})
 
 def resolve(sender: host.Member, target: str) -> tuple[str, host.Member]:
     """Teammate name and Member for a role or full name, unless it is not on the sender's team.
@@ -93,6 +96,10 @@ def _under_pressure(name: str) -> bool:
 
 
 _BRIEF_POINTER = re.compile(r"\.hx[\\/]briefs[\\/]", re.IGNORECASE)
+_BRIEF_POINTER_FILE = re.compile(
+    r"[\\/]?\.hx[\\/]briefs[\\/][A-Za-z0-9._-]+\.md(?![A-Za-z0-9._-])",
+    re.IGNORECASE,
+)
 
 
 def _over_pace(name: str, body: str) -> bool:
@@ -216,6 +223,98 @@ def _read_composer(detected: host.Host, name: str, kind: str) -> tuple[str, str 
     return str(screen), host._composer_text(str(screen), kind, allow_full_devin=True)
 
 
+def _history_region(screen: str, kind: str) -> str:
+    if kind == "opencode":
+        lines = (screen or "").splitlines()
+        status = next((index for index in range(len(lines) - 1, -1, -1)
+                       if lines[index].strip().lstrip("\u2503").strip().startswith("Build")),
+                      None)
+        if status is None:
+            return ""
+        top = status - 1
+        while top >= 0 and lines[top].lstrip().startswith("\u2503"):
+            top -= 1
+        region = "\n".join(lines[:top + 1])
+        blocks = re.split(r"\n\s*\n", region)
+        kept = [block for block in blocks
+                if not re.search(r"(?<!\w)QUEUED(?!\w)", block)]
+        return "\n\n".join(kept)
+    if kind == "devin":
+        lines = (screen or "").splitlines()
+        if not lines:
+            return ""
+        rule = next((index for index in range(len(lines) - 1, -1, -1)
+                     if host._DEVIN_FOOTER_RULE.fullmatch(lines[index].strip())), None)
+        if rule is None:
+            return screen or ""
+        bottom = lines[rule].strip()
+        top = None
+        if len(bottom) >= 3 and len(set(bottom)) == 1:
+            for index in range(rule - 1, -1, -1):
+                line = lines[index].strip()
+                if len(line) == len(bottom) and host._DEVIN_COMPOSER_TOP.fullmatch(line):
+                    top = index
+                    break
+        if top is None:
+            return ""
+        region = lines[:top]
+        for index in range(len(region) - 1, -1, -1):
+            if host._DEVIN_QUEUE_BANNER.match(region[index].strip()):
+                region = region[:index]
+                break
+        return "\n".join(region)
+    return ""
+
+
+def _history_message_count(region: str, sent: str) -> int:
+    """Visible user-message occurrences of exactly this send in a history region.
+
+    The comparison is deliberately structural. A bare block whose whole text is
+    the send counts, and so does the host envelope around that same text. A
+    longer assistant block that quotes the send does not count, nor does the
+    body without its sender header. Wrapping whitespace is ignored because the
+    terminal rewraps user rows.
+    """
+    target = re.sub(r"\s+", "", sent or "")
+    if len(target) < 16:
+        return 0
+    count = 0
+    for block in re.split(r"\n\s*\n", region or ""):
+        compact = re.sub(r"\s+", "", block)
+        if compact == target:
+            count += 1
+            continue
+        envelope = re.fullmatch(r'<hcfrom="[^"]+">(.*)</hc>', compact)
+        if envelope is not None and envelope.group(1) == target:
+            count += 1
+    return count
+
+
+def _screen_history_shows_message(screen: str, kind: str, sent: str, before: str = "") -> bool:
+    """A new user-message occurrence after this send, never pre-send history.
+
+    Codex has no provider-specific history check here: without a record-specific
+    timestamped source, a visible old prompt cannot prove this record arrived.
+    """
+    if kind not in ("opencode", "devin") or not before:
+        return False
+    after = _history_message_count(_history_region(screen, kind), sent)
+    prior = _history_message_count(_history_region(before, kind), sent)
+    return after > prior
+
+
+def _post_send_confirmed(
+    screen: str,
+    before_screen: str,
+    kind: str,
+    text: str,
+    observed: host.Member | None,
+    status_before: str,
+    result: host.SendResult | None,
+) -> bool:
+    return _screen_history_shows_message(screen, kind, text, before_screen)
+
+
 def _flush_queued_send(
     detected: host.Host,
     member: host.Member,
@@ -278,6 +377,7 @@ def _submission_evidence(
     deadline = time.monotonic() + SUBMIT_POLL_SECONDS
     while True:
         screen, staged = _read_composer(detected, name, kind)
+        paste_summary = False
         observed = _host_member(detected, name)
         sample = {"at_ms": int(time.time() * 1000), "session_id": observed.get("session_id") if observed else None,
                   "turn": observed.get("turn") if observed else None,
@@ -301,6 +401,8 @@ def _submission_evidence(
                     provider = {"devin": "Devin", "opencode": "OpenCode"}[kind]
                     return "uncertain", f"staged {provider} text differs from send"
             if not paste_summary:
+                if _post_send_confirmed(screen, before_screen, kind, text, observed, status_before, result):
+                    return "submitted", None
                 break
         if observed is None or observed["address"] != member["address"]:
             return "uncertain", "receiver changed during submission check"
@@ -308,32 +410,43 @@ def _submission_evidence(
             return ("queued" if queued_before else "submitted"), None
         if host._queue_holds(screen, kind, text):
             return _flush_queued_send(detected, observed, name, kind, text, screen)
-        # A message folded into a running OpenCode turn never advances the
-        if host._transcript_shows_new_message(screen, kind, text, before_screen):
+        # A message folded into a running turn never advances the turn.
+        if _screen_history_shows_message(screen, kind, text, before_screen):
             return "submitted", None
         # The host saw this send start, and the worker changed from settled to
         if ((same_turn or kind == "codex") and status_before in host.SETTLED
+                and not paste_summary
                 and result["started"] is True
                 and observed["status"] not in ("blocked", "error")
                 and (observed["status"] == "working" or host._composer_working(screen, kind))):
             return "submitted", None
         if time.monotonic() >= deadline:
+            if paste_summary:
+                return "pending", "paste still staged; busy is not submission evidence"
             return "uncertain", "empty composer without submission evidence"
         time.sleep(POLL_INTERVAL_SECONDS)
     key, word = host._submit_key(screen, kind)
+    observed = _host_member(detected, name)
     if member["status"] not in ("idle", "done", "working"):
+        if _post_send_confirmed(screen, before_screen, kind, text, observed, status_before, result):
+            return "submitted", None
         return "pending", f"paste staged; receiver {member['status']}"
     try:
         pressed = detected.press(member, key)
     except Exception:
         pressed = False
     if not pressed:
+        if _post_send_confirmed(screen, before_screen, kind, text, observed, status_before, result):
+            return "submitted", None
         return "pending", f"paste staged; {key} press failed"
     time.sleep(KEY_SETTLE_SECONDS)
     screen, staged = _read_composer(detected, name, kind)
+    observed = _host_member(detected, name)
     if staged is None:
         return "uncertain", f"no composer identified after {key}"
     if not host._composer_empty(staged, kind):
+        if _post_send_confirmed(screen, before_screen, kind, text, observed, status_before, result):
+            return "submitted", None
         return "pending", f"paste still staged after {key}"
     if same_turn and (queued_before or host._queue_holds(screen, kind, text)):
         return "queued", None
@@ -458,11 +571,12 @@ def _atomic_write(path: Path, text: str) -> None:
             pass
 
 
-def _task_from_brief_pointer(body: str) -> str | None:
+def _task_from_brief_pointer(body: str, project_root: Path | None = None) -> str | None:
     if not _BRIEF_POINTER.search(body or ""):
         return None
+    directory = (project_root / ".hx" / "briefs") if project_root is not None else None
     try:
-        pointers = briefs.pointer_paths(body)
+        pointers = briefs.pointer_paths(body, directory)
     except (OSError, ValueError):
         return None
     for path in reversed(pointers):
@@ -475,6 +589,99 @@ def _task_from_brief_pointer(body: str) -> str | None:
         match = re.fullmatch(r"([PFQ])[-_](\d+)", path.stem, re.IGNORECASE)
         if match:
             return f"{match.group(1).upper()}-{int(match.group(2))}"
+    return None
+
+
+def _record_project_root(path: Path) -> Path | None:
+    try:
+        parents = path.resolve().parents
+    except OSError:
+        return None
+    for index in range(len(parents) - 2):
+        if parents[index].name.lower() == "outbox" and parents[index + 1].name.lower() == ".hx":
+            return parents[index + 2]
+    return None
+
+
+def _record_targets_lead(record: dict, *, team: str = "", policy: dict | None = None) -> bool:
+    target = str(record.get("target") or "")
+    if not target:
+        return False
+    lead_role = str((policy or _policy()).get("lead_role", "lead"))
+    if not team:
+        sender_key = str(record.get("sender_key") or "")
+        if "__" in sender_key:
+            team = sender_key.partition("__")[0]
+        else:
+            sender = str(record.get("sender") or "")
+            team = sender.rsplit("-", 1)[0] if "-" in sender else ""
+    return target in (lead_role, f"{team}-{lead_role}") if team else target == lead_role
+
+
+def _is_brief_pointer_message(body: str) -> bool:
+    if not isinstance(body, str) or not _BRIEF_POINTER_FILE.search(body):
+        return False
+    return not body.lstrip().lower().startswith("[team report")
+
+
+def _jotarium_status(ref: str) -> str | None:
+    try:
+        data = jotarium.JotariumClient().query("getItem", {"ref": ref})
+        item = data.get("item") if isinstance(data, dict) else None
+        status = item.get("status") if isinstance(item, dict) else None
+    except Exception:
+        return None
+    if isinstance(status, str) and status.strip():
+        return status.strip().lower()
+    return None
+
+
+def _cached_status_lookup():
+    cache: dict[str, str | None] = {}
+
+    def lookup(ref: str) -> str | None:
+        if ref not in cache:
+            cache[ref] = _jotarium_status(ref)
+        return cache[ref]
+
+    return lookup
+
+
+def _jotarium_ref(record: dict, body: str, project_root: Path | None) -> str | None:
+    raw = record.get("task_id")
+    if isinstance(raw, str) and re.fullmatch(r"[PFQ]-\d+", raw.strip(), re.IGNORECASE):
+        return raw.strip().upper()
+    return _task_from_brief_pointer(body, project_root)
+
+
+def _retry_expiry_reason(
+    path: Path,
+    record: dict,
+    *,
+    lead_target: bool | None = None,
+    team: str = "",
+    policy: dict | None = None,
+    now: datetime.datetime | None = None,
+    status_lookup=None,
+) -> str | None:
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    body = record.get("body", record.get("text"))
+    if not isinstance(body, str) or not body:
+        return None
+    if lead_target is None:
+        lead_target = _record_targets_lead(record, team=team, policy=policy)
+    created = context._timestamp(record.get("created_at"))
+    if lead_target and body.lstrip().lower().startswith("[team report"):
+        if created is not None and (current - created).total_seconds() > LEAD_REPORT_MAX_AGE_S:
+            return "lead report older than 2h"
+    if _is_brief_pointer_message(body):
+        if created is not None and (current - created).total_seconds() > BRIEF_POINTER_MAX_AGE_S:
+            return "brief pointer older than 24h"
+        ref = _jotarium_ref(record, body, _record_project_root(path))
+        if ref:
+            status = (status_lookup or _jotarium_status)(ref)
+            if status in JOTARIUM_DONE_STATUSES:
+                return f"Jotarium {ref} is {status}"
     return None
 
 
@@ -715,14 +922,50 @@ def _pending_max_age_s(policy: dict) -> float:
     return DEFAULT_PENDING_MAX_AGE_S
 
 
-def _expire_pending(path: Path, created: datetime.datetime, max_age_s: float,
-                    lead_report: str | None) -> str | None:
-    age_s = (datetime.datetime.now(datetime.timezone.utc) - created).total_seconds()
-    if age_s < max_age_s:
+def _pending_age_expiry_reason(
+    record: dict,
+    policy: dict,
+    *,
+    now: datetime.datetime | None = None,
+) -> str | None:
+    created = context._timestamp(record.get("created_at"))
+    if created is None:
         return None
-    note = f"age {int(age_s)}s"
-    _write_state(path, "expired", note=note)
-    return f"{note}\n{lead_report}" if lead_report is not None else note
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    age_s = (current - created).total_seconds()
+    if age_s < _pending_max_age_s(policy):
+        return None
+    return f"age {int(age_s)}s"
+
+
+def _classify_sweep(
+    path: Path,
+    record: dict,
+    state: str,
+    *,
+    lead_target: bool | None = None,
+    team: str = "",
+    policy: dict | None = None,
+    now: datetime.datetime | None = None,
+    status_lookup=None,
+) -> tuple[str, str]:
+    """The read-only sweep decision for one unresolved outbox record."""
+    reason = _retry_expiry_reason(
+        path, record, lead_target=lead_target, team=team, policy=policy,
+        now=now, status_lookup=status_lookup)
+    if reason is None and state in RETRYABLE_STATES and state != "queued-busy":
+        reason = _pending_age_expiry_reason(record, policy or {}, now=now)
+    if reason is not None:
+        return "expire", reason
+    if state in RETRYABLE_STATES:
+        return "resend", state
+    return "keep", state
+
+
+def _expiry_output(reason: str, lead_report: str | None) -> str:
+    if lead_report is not None and reason.startswith("age "):
+        return f"{reason}\n{lead_report}"
+    return reason
 
 
 def _obsolete_state(
@@ -816,6 +1059,34 @@ def _claim(path: Path) -> str:
         _release_claim(path)
         raise
     return "claimed"
+
+
+def _expire_record_under_claim(
+    path: Path,
+    *,
+    team: str,
+    policy: dict,
+    status_lookup=None,
+) -> tuple[str, str | None]:
+    """Expire one record only after re-reading it under the delivery claim."""
+    claimed = _claim(path)
+    if claimed != "claimed":
+        return claimed, None
+    try:
+        record = _read_record(path)
+        if record is None:
+            return "unreadable", None
+        state = _record_state(record)
+        if state in ("delivered", "swept", "failed", "cancelled", "expired"):
+            return "terminal", None
+        action, reason = _classify_sweep(
+            path, record, state, team=team, policy=policy, status_lookup=status_lookup)
+        if action != "expire":
+            return "kept", None
+        _write_state(path, "expired", note=reason)
+        return "expired", reason
+    finally:
+        _release_claim(path)
 
 
 def _delivery_state(result: host.SendResult) -> tuple[str, str | None]:
@@ -923,13 +1194,17 @@ def _deliver(
             name = lead_name if target == lead_role else target
             work = name != lead_name
         created = context._timestamp(current.get("created_at")) if retry else None
-        max_age_s = _pending_max_age_s(policy)
         lead_report = None if work else (f"{marker} {text}" if marker else text)
+        status_lookup = _cached_status_lookup()
+        if retry:
+            action, expiry_reason = _classify_sweep(
+                path, current, current_state, lead_target=not work,
+                policy=policy, status_lookup=status_lookup)
+            if action == "expire":
+                _write_state(path, "expired", note=expiry_reason)
+                output = _expiry_output(expiry_reason, lead_report)
+                return "expired", output, (name, "expired")
         if retry and current_state != "queued-busy":
-            if created is not None:
-                expired = _expire_pending(path, created, max_age_s, lead_report)
-                if expired is not None:
-                    return "expired", expired, (name, "expired")
             if work and (created is None or created > datetime.datetime.now(datetime.timezone.utc)):
                 note = "missing or invalid created_at; reconcile before resend"
                 _write_state(path, "uncertain", note=note)
@@ -1047,16 +1322,29 @@ def _deliver(
                     status_before = "idle"
                 if kind in _SAME_TURN_COMPOSERS and host._composer_working(screen, kind):
                     status_before = "working"
-        if created is not None and current_state != "queued-busy":
-            expired = _expire_pending(path, created, max_age_s, lead_report)
-            if expired is not None:
-                return "expired", expired, (name, "expired")
+        if retry and current_state != "queued-busy":
+            action, expiry_reason = _classify_sweep(
+                path, current, current_state, lead_target=not work,
+                policy=policy, status_lookup=status_lookup)
+            if action == "expire":
+                _write_state(path, "expired", note=expiry_reason)
+                output = _expiry_output(expiry_reason, lead_report)
+                return "expired", output, (name, "expired")
         # Q-1746: a report to the lead is at-least-once. Mark the intent to
         # send before the transport, so an interruption after this point is
         # sweepable; a transport that provably never started rewinds it below.
         lead_report_intent = not work and body.startswith("[team report")
         if lead_report_intent:
             _write_state(path, "accepted", note=KEPT_FOR_LEAD)
+        if composer_kind in ("opencode", "devin"):
+            before_screen, before_staged = _read_composer(detected, name, composer_kind)
+            if before_staged is None:
+                _write_state(path, "uncertain", note="no composer identified")
+                return "uncertain", "no composer identified", (where, "uncertain")
+            if not host._composer_empty(before_staged, composer_kind):
+                held = "queued-busy" if current_state == "queued-busy" else "pending"
+                _write_state(path, held, note="composer not empty")
+                return held, "composer not empty", (where, _OUTCOME_WORDS.get(held, "pending"))
         sent_ms = int(time.time() * 1000)
         transport_started = True
         try:
@@ -1280,7 +1568,7 @@ def cancel(message_id: str) -> int:
     return 0
 
 
-def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> int:
+def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_run: bool = False) -> int:
     if os.environ.get("HX_OCRUN_SENDER"):
         raise ValueError("one-off workers report through their final message; hx say cannot use the caller identity")
     detected = host.detect()
@@ -1298,16 +1586,22 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> i
         if len(records) != 1:
             print(f"Expected one pending record {record_id} for {sender}, found {len(records)}.")
             return 1
-    is_lead = _is_lead(sender_member, _policy())
+    policy = _policy()
+    is_lead = _is_lead(sender_member, policy)
+    counts = {"expire": 0, "keep": 0, "resend": 0}
+    status_lookup = _cached_status_lookup()
     if not records:
         inbound = 0
         if is_lead:
-            if list_only:
-                inbound = _list_inbound_reports_for_lead(sender_member)
+            if list_only or dry_run:
+                inbound = _list_inbound_reports_for_lead(
+                    sender_member, dry_run=dry_run, counts=counts if dry_run else None)
             else:
                 inbound = _drain_reports_for_lead(detected, sender_member)
-        if inbound == 0:
+        if inbound == 0 and not dry_run:
             print(f"No pending messages for {sender}.")
+        if dry_run:
+            print(f"Dry run: expire {counts['expire']} keep {counts['keep']} resend {counts['resend']}")
         return 0
     unresolved = 0
     kept_uncertain: list[tuple[str, str, dict]] = []
@@ -1333,14 +1627,49 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> i
             print(f"Unresolved {message_id}: record has no sender-validated target and body")
             unresolved += 1
             continue
+        lead_target = _record_targets_lead(
+            record, team=str(sender_member.get("team") or ""), policy=policy)
+        action, detail = _classify_sweep(
+            path, record, state, lead_target=lead_target, policy=policy,
+            status_lookup=status_lookup)
+        if action == "expire" and dry_run:
+            print(f"Would expire {message_id} -> {target}: {detail}")
+            counts["expire"] += 1
+            continue
         if state == "uncertain":
+            if dry_run:
+                print(f"Would keep {message_id} -> {target}: uncertain delivery, reconcile before resend")
+                counts["keep"] += 1
+                continue
+            if not list_only:
+                expired, expiry_reason = _expire_record_under_claim(
+                    path, team=str(sender_member.get("team") or ""), policy=policy,
+                    status_lookup=status_lookup)
+                if expired == "expired":
+                    print(f"Expired {message_id} -> {target}: {expiry_reason}")
+                    continue
             kept_uncertain.append((message_id, target, record))
             unresolved += 1
             continue
         if state == "accepted":
+            if dry_run:
+                print(f"Would keep {message_id} -> {target}: accepted; the lead sweep reads it")
+                counts["keep"] += 1
+                continue
+            if not list_only:
+                expired, expiry_reason = _expire_record_under_claim(
+                    path, team=str(sender_member.get("team") or ""), policy=policy,
+                    status_lookup=status_lookup)
+                if expired == "expired":
+                    print(f"Expired {message_id} -> {target}: {expiry_reason}")
+                    continue
             print(f"Kept {message_id} -> {target}: the lead sweep reads it; not resending")
             continue
         pending_line = f"Pending {message_id} -> {target}: {_state_line(record)}"
+        if dry_run:
+            print(f"Would resend {message_id} -> {target}: {_state_line(record)}")
+            counts["resend"] += 1
+            continue
         if list_only:
             print(pending_line)
             continue
@@ -1364,12 +1693,144 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False) -> i
         print(f"{len(kept_uncertain)} older uncertain records kept; "
               f"hx say --pending --list to show them")
     if is_lead:
-        if list_only:
-            _list_inbound_reports_for_lead(sender_member)
+        if list_only or dry_run:
+            _list_inbound_reports_for_lead(
+                sender_member, dry_run=dry_run, counts=counts if dry_run else None)
         else:
             _drain_reports_for_lead(detected, sender_member)
+    if dry_run:
+        print(f"Dry run: expire {counts['expire']} keep {counts['keep']} resend {counts['resend']}")
+        return 0 if unresolved == 0 else 1
     return 0 if unresolved == 0 else 1
 
+
+
+def dry_run_outbox(
+    outbox_root: Path | str | None = None,
+    *,
+    now: datetime.datetime | None = None,
+    output=None,
+) -> dict[str, int]:
+    """Classify every unresolved record in an outbox without changing anything."""
+    base = Path(outbox_root) if outbox_root is not None else (paths.hx_dir() / "outbox")
+    base = base.resolve()
+    counts = {"expire": 0, "keep": 0, "resend": 0}
+    policy = _policy()
+    status_lookup = _cached_status_lookup()
+    stream = output if output is not None else sys.stdout
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    try:
+        paths_list = sorted(base.glob("*/*.json"))
+    except OSError:
+        paths_list = []
+    for path in paths_list:
+        record = _read_record(path)
+        if record is None:
+            counts["keep"] += 1
+            continue
+        state = _record_state(record)
+        if state in ("delivered", "swept", "failed", "cancelled", "expired"):
+            continue
+        body = record.get("body", record.get("text"))
+        target = str(record.get("target") or "")
+        sender = str(record.get("sender") or "")
+        if not isinstance(body, str) or not body or not target or not sender:
+            counts["keep"] += 1
+            continue
+        sender_key = str(record.get("sender_key") or "")
+        team = sender_key.partition("__")[0] if "__" in sender_key else (
+            sender.rsplit("-", 1)[0] if "-" in sender else "")
+        lead_target = _record_targets_lead(record, team=team, policy=policy)
+        action, detail = _classify_sweep(
+            path, record, state, lead_target=lead_target, policy=policy,
+            now=current, status_lookup=status_lookup)
+        if action == "expire":
+            counts["expire"] += 1
+        elif action == "resend":
+            counts["resend"] += 1
+        else:
+            counts["keep"] += 1
+        print(f"{action} {path.stem} -> {target}: {detail}", file=stream)
+    print(f"Summary: expire {counts['expire']} keep {counts['keep']} resend {counts['resend']}", file=stream)
+    return counts
+
+def _lead_report_expiry_reason(record: dict, *, now: datetime.datetime | None = None) -> str | None:
+    body = record.get("body", record.get("text"))
+    if not isinstance(body, str) or not body.lstrip().lower().startswith("[team report"):
+        return None
+    created = context._timestamp(record.get("created_at"))
+    if created is None:
+        return None
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    if (current - created).total_seconds() > LEAD_REPORT_MAX_AGE_S:
+        return "lead report older than 2h"
+    return None
+
+
+def _list_inbound_reports_for_lead(
+    lead_member: host.Member,
+    *,
+    dry_run: bool = False,
+    counts: dict[str, int] | None = None,
+) -> int:
+    """Show accepted inbound reports without sweeping or printing their bodies."""
+    reports = _lead_inbound_reports(lead_member)
+    for path, record in reports:
+        message_id = str(record.get("id") or path.stem)
+        sender = str(record.get("sender") or "")
+        reason = _lead_report_expiry_reason(record)
+        if reason is not None:
+            print(f"Inbound {message_id} from {sender}: accepted {_format_age(record)} ago; would expire: {reason}")
+            if counts is not None:
+                counts["expire"] += 1
+        else:
+            print(f"Inbound {message_id} from {sender}: accepted {_format_age(record)} ago")
+            if counts is not None:
+                counts["keep"] += 1
+    return len(reports)
+
+
+def _drain_reports_for_lead(detected: host.Host, lead_member: host.Member) -> int:
+    """Print each accepted inbound report once, then resolve it.
+
+    A report whose transport may have accepted the text is held as ``accepted``
+    under the sender's key. Only the lead's own --pending sweep reads it: the
+    record is claimed, printed with a flush, and then marked ``swept``. An
+    accepted report older than two hours is expired instead of being printed
+    again. A stale sweep claim leaves an accepted fresh record printable.
+    """
+    delivered = 0
+    for path, _ in _lead_inbound_reports(lead_member):
+        claimed = "busy"
+        for _ in range(2):
+            claimed = _claim(path)
+            if claimed != "stale":
+                break
+        if claimed != "claimed":
+            continue
+        try:
+            record = _read_record(path)
+            if record is None or _record_state(record) != "accepted":
+                continue
+            message_id = str(record.get("id") or path.stem)
+            sender = str(record.get("sender") or "")
+            expiry_reason = _lead_report_expiry_reason(record)
+            if expiry_reason is not None:
+                _write_state(path, "expired", note=expiry_reason)
+                print(f"Expired {message_id} -> {lead_member['name']}: {expiry_reason}", flush=True)
+                continue
+            try:
+                print(f"Pending report {message_id} from {sender}:", flush=True)
+                print(str(record.get("body") or record.get("text")), flush=True)
+                sys.stdout.flush()
+            except (BrokenPipeError, OSError):
+                continue
+            _write_state(path, "swept", note="printed to the lead",
+                         receipt="delivered", history_extra="acknowledged")
+            delivered += 1
+        finally:
+            _release_claim(path)
+    return delivered
 
 def _lead_inbound_reports(lead_member: host.Member) -> list[tuple[Path, dict]]:
     """List accepted reports addressed to this lead from its own team."""
@@ -1421,55 +1882,6 @@ def _format_age(record: dict) -> str:
     if minutes:
         return f"{minutes}m"
     return f"{seconds}s"
-
-
-def _list_inbound_reports_for_lead(lead_member: host.Member) -> int:
-    """Show accepted inbound reports without sweeping or printing their bodies."""
-    reports = _lead_inbound_reports(lead_member)
-    for path, record in reports:
-        message_id = str(record.get("id") or path.stem)
-        sender = str(record.get("sender") or "")
-        print(f"Inbound {message_id} from {sender}: accepted {_format_age(record)} ago")
-    return len(reports)
-
-
-def _drain_reports_for_lead(detected: host.Host, lead_member: host.Member) -> int:
-    """Print each accepted inbound report once, then resolve it.
-
-    A report whose transport may have accepted the text is held as ``accepted``
-    under the sender's key. Only the lead's own --pending sweep reads it: the
-    record is claimed, printed with a flush, and then marked ``swept``. An
-    accepted record is never sent again; a stale sweep claim leaves it accepted
-    so a later sweep can print it. A crash before the flush leaves it accepted
-    too, because the state only moves after the output is flushed.
-    """
-    delivered = 0
-    for path, _ in _lead_inbound_reports(lead_member):
-        claimed = "busy"
-        for _ in range(2):
-            claimed = _claim(path)
-            if claimed != "stale":
-                break
-        if claimed != "claimed":
-            continue
-        try:
-            record = _read_record(path)
-            if record is None or _record_state(record) != "accepted":
-                continue
-            message_id = str(record.get("id") or path.stem)
-            sender = str(record.get("sender") or "")
-            try:
-                print(f"Pending report {message_id} from {sender}:", flush=True)
-                print(str(record.get("body") or record.get("text")), flush=True)
-                sys.stdout.flush()
-            except (BrokenPipeError, OSError):
-                continue
-            _write_state(path, "swept", note="printed to the lead",
-                         receipt="delivered", history_extra="acknowledged")
-            delivered += 1
-        finally:
-            _release_claim(path)
-    return delivered
 
 
 def _worker_targets(sender_member: host.Member, record_target: str, worker: str) -> bool:

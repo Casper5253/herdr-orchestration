@@ -40,15 +40,36 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
                         help="Cancel one held pending or queued-busy outbox record.")
     parser.add_argument("--list", action="store_true", dest="list_only",
                         help="List pending and uncertain records without sending or changing them.")
+    parser.add_argument("--dry-run", action="store_true", dest="dry_run",
+                        help="Classify retryable records without sending or changing them; prints expire, keep and resend counts.")
+    parser.add_argument("--outbox-root", metavar="PATH",
+                        help="With --dry-run, scan this outbox root read-only.")
     parser.add_argument("--task", help="Ledger task this worker brief belongs to; a closed task cancels delivery. Reports to the lead are never cancelled.")
     parser.add_argument("--ttl", type=float, help="Worker brief lifetime in seconds (default from policy say.work_ttl_seconds). Pending retries also have a separate age limit.")
     parser.add_argument("--supersedes", help="Id of the outbox record this message replaces.")
 
     def run(args: argparse.Namespace) -> int:
         if args.cancel is not None:
+            if args.dry_run or args.outbox_root is not None:
+                parser.error("--cancel cannot be combined with --dry-run or --outbox-root")
             if args.target is not None or args.message or args.pending is not None or args.list_only:
                 parser.error("--cancel accepts only the outbox ID")
             return say.cancel(args.cancel)
+        if args.dry_run:
+            if args.outbox_root is not None:
+                if (args.target is not None or args.message or args.pending is not None
+                        or args.list_only):
+                    parser.error("--outbox-root with --dry-run scans the whole root without other targets")
+                say.dry_run_outbox(args.outbox_root)
+                return 0
+            if args.target is not None:
+                parser.error("pending retries accept at most one ID after --pending")
+            if args.pending is None and not args.list_only:
+                parser.error("--dry-run needs --pending, --list or --outbox-root")
+            record_id = None if args.pending in (None, True) else args.pending
+            return say.retry_pending(record_id=record_id, list_only=args.list_only, dry_run=True)
+        if args.outbox_root is not None:
+            parser.error("--outbox-root is used only with --dry-run")
         if args.pending is not None or args.list_only:
             if args.target is not None:
                 parser.error("pending retries accept at most one ID after --pending")
