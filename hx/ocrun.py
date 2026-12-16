@@ -2085,15 +2085,6 @@ def run_devin(
     return _finish(failure, parsed, exit_code, timed_out, terminated, extra)
 
 
-def _chain_cloud_fill(cwd: Path, policy: dict[str, Any], now: datetime.datetime) -> None:
-    try:
-        from hx import cloud as cloud_mod
-
-        cloud_mod.fill(root=cwd, policy=policy, now=now)
-    except Exception:
-        pass
-
-
 def run_devin_cloud(
     prompt: str,
     model: str,
@@ -2108,11 +2099,13 @@ def run_devin_cloud(
     pane_meta: dict[str, Any] | None = None,
     now: datetime.datetime | None = None,
     dry_run: bool = False,
+    queued_job: tuple[Path, str] | None = None,
 ) -> dict[str, Any]:
+    from hx import cloud as queue
     from hx.usage import load_policy
 
     policy = policy if policy is not None else load_policy()
-    now_arg = now
+    fixed_time = now
     now = now or _utcnow()
     cwd = Path(cwd).resolve()
     started = time.monotonic()
@@ -2163,63 +2156,96 @@ def run_devin_cloud(
     metadata["sender"] = sender
     slot_info = devin_mod.new_slot_info(cwd, run_dir.name, model)
     slot_id = slot_info["id"]
-    slot = devin_mod.acquire_cloud_slot(cap, max_runtime, slot_info, now=now)
+    reservation = None
+    if queued_job:
+        cap, _ = queue.targets(policy)
+        path, reservation = queued_job
+        slot_info["queued"] = str(path)
+    try:
+        slot = devin_mod.acquire_cloud_slot(cap, max_runtime, slot_info, now=now, reservation=reservation)
+    except OSError as exc:
+        return finish({"kind": "busy", "reason": f"cannot reserve cloud slot: {exc}"})
     if slot is None:
         return finish({"kind": "busy", "reason": f"all {cap} devin cloud run slots are in use"})
 
+    should_refill = False
     release = True
     try:
-        try:
-            with devin_mod.cloud_metering(slot.parent, slot_id, cloud.get("allow_metered") is True) as record:
-                command = devin_mod.build_cloud_command(bin_path, model, prompt, repo, f"cloud/{slug}")
-                (run_dir / "prompt.md").write_text(command[-1], encoding="utf-8")
-                release = False
-                exit_code, out, err, timed_out, terminated = execute(
-                    command, cwd, max_runtime, env=_one_off_env(sender, devin_mod.run_env()),
+        with devin_mod.cloud_metering(slot.parent, slot_id, cloud.get("allow_metered") is True) as record:
+            command = devin_mod.build_cloud_command(bin_path, model, prompt, repo, f"cloud/{slug}")
+            (run_dir / "prompt.md").write_text(command[-1], encoding="utf-8")
+            if queued_job:
+                archive = path.parent / "started" / path.name
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                if archive.exists():
+                    return finish({"kind": "policy", "reason": f"{path.name} already started"})
+            reason = devin_mod.cloud_refusal(policy, model, fixed_time or _utcnow())
+            if reason:
+                return finish({"kind": "policy", "reason": reason})
+            should_refill = True
+            release = False
+            exit_code, out, err, timed_out, terminated = execute(
+                command, cwd, max_runtime, env=_one_off_env(sender, devin_mod.run_env()),
+            )
+            output = "\n".join(filter(None, (out, err)))
+            parsed = devin_mod.parse_cloud_result(output)
+            acus = (parsed or {}).get("acus")
+            if acus is not None and acus > 0:
+                record(acus)
+                details["warning"] = (
+                    f"Devin Cloud reported metered usage ({acus} ACUs). "
+                    "New cloud runs require policy.devin.cloud.allow_metered."
                 )
-                output = "\n".join(filter(None, (out, err)))
-                parsed = devin_mod.parse_cloud_result(output)
+            diagnostics = output if exit_code != 0 or parsed is None else err or ""
+            quota = re.search(r"\b(out_of_quota|billing_restricted)\b", diagnostics, re.IGNORECASE)
+            if quota:
+                should_refill = False
+                devin_mod.record_cloud_quota(policy, quota[0].lower(), fixed_time or _utcnow())
+                release = terminated and not timed_out
+            else:
+                if queued_job:
+                    path.rename(archive)
                 release = terminated and not timed_out and exit_code == 0 and parsed is not None
-                acus = (parsed or {}).get("acus")
-                if acus is not None and acus > 0:
-                    record(acus)
-                    details["warning"] = (
-                        f"Devin Cloud reported metered usage ({acus} ACUs). "
-                        "New cloud runs require policy.devin.cloud.allow_metered."
-                    )
-        except devin_mod.CloudMeteringBlocked as exc:
-            return finish({"kind": "policy", "reason": str(exc)})
-        except Exception as exc:
-            if not release:
-                details["retry_safe"] = False
-            return finish({"kind": "tool", "reason": f"Devin Cloud run failed: {exc}"})
-        finally:
-            if release:
-                devin_mod.release_slot(slot, slot_id)
-
+    except devin_mod.CloudMeteringBlocked as exc:
+        return finish({"kind": "policy", "reason": str(exc)})
+    except Exception as exc:
         if not release:
             details["retry_safe"] = False
-        if timed_out:
-            failure = {"kind": "tool", "reason": "timeout" if terminated else "termination-unconfirmed"}
-        elif exit_code != 0:
-            reason = output.strip()
-            failure = ({"kind": "quota", "reason": reason[:300]} if classify_error_text(reason) == "quota"
-                       else {"kind": "exit", "reason": f"devin exited {exit_code}"})
-        elif parsed is None:
-            failure = {"kind": "tool", "reason": "missing CLOUD-RESULT block in output"}
-        else:
-            failure = None
-
-        final_message = _report_text((out or output).strip(), sender)
-        final_path = run_dir / "final.md"
-        try:
-            final_path.write_text(final_message, encoding="utf-8")
-        except OSError:
-            pass
-        details.update(final_message=final_message[:4000], final_message_file=str(final_path))
-        return finish(failure)
+        return finish({"kind": "tool", "reason": f"Devin Cloud run failed: {exc}"})
     finally:
-        _chain_cloud_fill(cwd, policy, _utcnow() if now_arg is None else now_arg)
+        if release:
+            devin_mod.release_slot(slot, slot_id)
+        if should_refill:
+            try:
+                refill = queue.fill(root=cwd, now=fixed_time or _utcnow())
+                if refill["refusal"]:
+                    details["refill_refusal"] = refill["refusal"]
+            except Exception as exc:
+                details["refill_refusal"] = str(exc)
+
+    if not release:
+        details["retry_safe"] = False
+    if timed_out:
+        failure = {"kind": "tool", "reason": "timeout" if terminated else "termination-unconfirmed"}
+    elif quota:
+        failure = {"kind": "quota", "reason": quota[0].lower()}
+    elif exit_code != 0:
+        reason = output.strip()
+        failure = ({"kind": "quota", "reason": reason[:300]} if classify_error_text(reason) == "quota"
+                   else {"kind": "exit", "reason": f"devin exited {exit_code}"})
+    elif parsed is None:
+        failure = {"kind": "tool", "reason": "missing CLOUD-RESULT block in output"}
+    else:
+        failure = None
+
+    final_message = _report_text((out or output).strip(), sender)
+    final_path = run_dir / "final.md"
+    try:
+        final_path.write_text(final_message, encoding="utf-8")
+    except OSError:
+        pass
+    details.update(final_message=final_message[:4000], final_message_file=str(final_path))
+    return finish(failure)
 
 
 def resolve_mode(visible: bool, worker: str = "opencode") -> str:
