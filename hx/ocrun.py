@@ -1736,7 +1736,8 @@ def _append_outcome_entry(
         "effort": result.get("effort"),
     }
     for key in ("provider", "models_seen", "permission_config",
-                "pane_check", "pane_unfit", "pane_check_reason"):
+                "pane_check", "pane_unfit", "pane_check_reason",
+                "route", "repo", "branch", "commit", "acus", "warning", "test_summary"):
         if key in result:
             entry[key] = result[key]
     append_outcome(routing_log or default_routing_log(cwd), entry)
@@ -2084,6 +2085,182 @@ def run_devin(
     return _finish(failure, parsed, exit_code, timed_out, terminated, extra)
 
 
+def _cloud_branch(task_id: str | None, title: str | None, fallback: str) -> str:
+    slug = (
+        _sanitize_title(task_id or "")
+        or _sanitize_title(title or "")
+        or _sanitize_title(fallback)
+        or _utcnow().strftime("%Y%m%d-%H%M%S")
+    )
+    return f"cloud/{slug}"
+
+
+def run_devin_cloud(
+    prompt: str,
+    model: str,
+    repo: str,
+    cwd: Path,
+    timeout: float | None = None,
+    title: str | None = None,
+    routing_log: Path | None = None,
+    task_id: str | None = None,
+    decision_id: str | None = None,
+    policy: dict[str, Any] | None = None,
+    pane_meta: dict[str, Any] | None = None,
+    now: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    from hx.usage import load_policy
+
+    policy = policy if policy is not None else load_policy()
+    cwd = Path(cwd).resolve()
+    started = time.monotonic()
+    idle_timeout_s, max_runtime_s = activity_limits(policy, timeout)
+    run_dir = _claim_run_dir(cwd, title)
+    run_title = run_dir.name
+    sender = _sender("devin-cloud", run_title)
+    effort = model.rsplit("-", 1)[-1]
+    branch = _cloud_branch(task_id, title, run_title)
+
+    def _finish(failure, parsed=None, exit_code=None, timed_out=False, terminated=True, extra=None):
+        stats = {
+            "cost": 0.0,
+            "tokens": _blank_parsed()["tokens"],
+            "tool_calls": 0,
+            "tool_errors": 0,
+        }
+        result = _outcome_result(
+            failure,
+            (parsed or {}).get("session_id"),
+            stats,
+            time.monotonic() - started,
+            exit_code,
+            timed_out,
+            terminated,
+            "cloud",
+            run_dir,
+        )
+        result.update(
+            {
+                "worker": "devin",
+                "sender": sender,
+                "provider": devin_mod.PROVIDER,
+                "route": devin_mod.CLOUD_ROUTE,
+                "repo": repo,
+                "model": model,
+                "effort": effort,
+                "branch": (parsed or {}).get("branch"),
+                "commit": (parsed or {}).get("commit"),
+                "acus": (parsed or {}).get("acus"),
+                "test_summary": (parsed or {}).get("test_summary", ""),
+            }
+        )
+        result.update(extra or {})
+        result.update(pane_meta or {})
+        _append_outcome_entry(result, run_title, model, None, cwd, task_id, decision_id, routing_log)
+        return result
+
+    failure = devin_mod.cloud_preflight(policy, model, now=now)
+    if failure:
+        return _finish(failure)
+
+    max_concurrent = devin_mod.cloud_max_concurrent(policy)
+    slot_info = devin_mod.new_slot_info(cwd, run_title, model)
+    slot = devin_mod.acquire_cloud_slot(max_concurrent, idle_timeout_s, slot_info, now=now)
+    if slot is None:
+        busy = {"kind": "busy", "reason": f"all {max_concurrent} devin cloud run slots are in use"}
+        return _finish(busy)
+
+    wrapped_prompt = devin_mod.wrap_cloud_prompt(prompt, repo, branch)
+    output = ""
+    out = ""
+    err = ""
+    exit_code: int | None = None
+    timed_out, terminated = False, True
+    stop_state: dict[str, Any] = {}
+    renew_interval = max(0.01, min(60.0, idle_timeout_s / 3.0))
+    last_renew = [time.monotonic()]
+
+    def renew_lease() -> None:
+        now_mono = time.monotonic()
+        if now_mono - last_renew[0] >= renew_interval:
+            if devin_mod.renew_slot(slot, slot_info["id"], idle_timeout_s):
+                last_renew[0] = now_mono
+
+    try:
+        (run_dir / "prompt.md").write_text(wrapped_prompt, encoding="utf-8")
+        cmd = devin_mod.build_cloud_command(devin_mod.devin_bin(policy), model, wrapped_prompt)
+        watch = ActivityWatch(
+            idle_timeout=max_runtime_s,
+            max_runtime=max_runtime_s,
+            prompt=wrapped_prompt,
+            on_tick=renew_lease,
+        )
+        exit_code, out, err, timed_out, terminated = _execute_with_activity(
+            cmd,
+            cwd,
+            max_runtime_s,
+            env=_one_off_env(sender, devin_mod.run_env()),
+            watch=watch,
+            stop_state=stop_state,
+        )
+        output = (out or "") + ("\n" + err if err else "")
+    except Exception as exc:
+        return _finish({"kind": "tool", "reason": f"devin cloud run failed: {exc}"})
+    finally:
+        if terminated:
+            devin_mod.release_slot(slot, slot_info["id"])
+
+    parsed = devin_mod.parse_cloud_result(out or "")
+    if parsed is None and err:
+        parsed = devin_mod.parse_cloud_result(output)
+
+    if timed_out:
+        if terminated:
+            failure = {"kind": "tool", "reason": stop_state.get("reason") or "timeout"}
+        else:
+            failure = {"kind": "tool", "reason": "termination-unconfirmed"}
+    elif exit_code not in (None, 0):
+        text = output.strip()
+        if text and classify_error_text(text) == "quota":
+            failure = {"kind": "quota", "reason": text[:300]}
+        else:
+            failure = {"kind": "exit", "reason": f"devin exited {exit_code}"}
+    elif parsed is None:
+        failure = {"kind": "tool", "reason": "missing CLOUD-RESULT block in output"}
+    else:
+        failure = None
+
+    final_message = _report_text((out or output).strip(), sender)
+    final_path = run_dir / "final.md"
+    try:
+        final_path.write_text(final_message, encoding="utf-8")
+    except OSError:
+        pass
+
+    extra: dict[str, Any] = {
+        "final_message": final_message[:4000],
+        "final_message_file": str(final_path),
+        "preview_ends_at": devin_mod.cloud_preview_status(policy, now=now)["ends_at"],
+    }
+    if parsed is not None and parsed["acus"] is not None and parsed["acus"] > 0:
+        devin_mod.record_cloud_metered(
+            parsed["acus"],
+            {
+                "session_id": parsed["session_id"],
+                "branch": parsed["branch"],
+                "commit": parsed["commit"],
+                "model": model,
+                "repo": repo,
+            },
+            now=now,
+        )
+        extra["warning"] = (
+            f"Devin Cloud reported metered usage ({parsed['acus']} ACUs); "
+            "new cloud runs are blocked until policy.devin.cloud.allow_metered is true"
+        )
+    return _finish(failure, parsed, exit_code, timed_out, terminated, extra)
+
+
 def resolve_mode(visible: bool, worker: str = "opencode") -> str:
     """CLI-level mode choice: headless unless asked (creator, 21 Nov 2026: the
     visible windows were popping up "every once in a while"). Codex exec has no
@@ -2166,7 +2343,14 @@ def run(
     pane_unfit: str | None = None,
     brief_path: str | None = None,
     dry_run: bool = False,
+    cloud: bool = False,
+    repo: str | None = None,
 ) -> dict[str, Any]:
+    if cloud:
+        if worker != "devin":
+            raise ValueError("--cloud requires worker='devin'")
+        if not repo or not str(repo).strip():
+            raise ValueError("--cloud requires repo")
     if cwd is None:
         cwd = _repo_root()
     if policy is None:
@@ -2176,7 +2360,7 @@ def run(
     refusal, pane_meta = _pane_check(policy, pane_unfit, brief_path)
     if refusal is not None:
         result = _outcome_result(
-            refusal, None, None, 0.0, None, False, True, mode or "headless", None)
+            refusal, None, None, 0.0, None, False, True, "cloud" if cloud else (mode or "headless"), None)
         result.update(pane_meta)
         result["worker"] = worker
         result["effort"] = effort
@@ -2188,12 +2372,26 @@ def run(
             "ok": True,
             "failure": None,
             "dry_run": True,
-            "mode": mode or "headless",
+            "mode": "cloud" if cloud else (mode or "headless"),
             "worker": worker,
             "effort": effort,
         }
         result.update(pane_meta)
         return result
+    if worker == "devin" and cloud:
+        return run_devin_cloud(
+            prompt,
+            model,
+            repo=str(repo).strip(),
+            cwd=Path(cwd),
+            timeout=timeout,
+            title=title,
+            routing_log=routing_log,
+            task_id=task_id,
+            decision_id=decision_id,
+            policy=policy,
+            pane_meta=pane_meta,
+        )
     findings: list[dict[str, Any]] = []
     if profile is not None:
         from hx import profile as profile_mod
@@ -2371,6 +2569,16 @@ def main(argv: list[str] | None = None) -> int:
         choices=["opencode", "codex", "devin"],
         help="which worker runs the task (codex requires visible mode; devin runs SWE-2.1 only)",
     )
+    parser.add_argument(
+        "--cloud",
+        action="store_true",
+        help="run Devin in a Devin Cloud session (requires --worker devin and --repo)",
+    )
+    parser.add_argument(
+        "--repo",
+        default=None,
+        help="GitHub repository name for --cloud (worked on under ~/repos/<repo>)",
+    )
     parser.add_argument("--cwd", default=None, help="directory to run in")
     parser.add_argument(
         "--timeout",
@@ -2428,6 +2636,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.worker == "codex" and args.headless:
         parser.error("codex worker supports visible mode only (drop --headless)")
+    if args.cloud and args.worker != "devin":
+        parser.error("--cloud requires --worker devin")
+    if args.cloud and (not args.repo or not args.repo.strip()):
+        parser.error("--cloud requires --repo <github repo name>")
+    if args.repo and not args.cloud:
+        parser.error("--repo requires --cloud")
     if args.pane_unfit is not None and not args.pane_unfit.strip():
         parser.error("--pane-unfit requires a non-empty reason")
     mode = resolve_mode(args.visible, args.worker)
@@ -2452,6 +2666,8 @@ def main(argv: list[str] | None = None) -> int:
         pane_unfit=args.pane_unfit,
         brief_path=args.prompt_file,
         dry_run=args.dry_run,
+        cloud=args.cloud,
+        repo=args.repo,
     )
     payload = json.dumps(result, indent=2)
     print(payload)
