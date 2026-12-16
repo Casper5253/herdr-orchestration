@@ -28,7 +28,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from hx import capability, context, host, paths, runtime, usage, worktree
+from hx import capability, cloud_worker, context, host, paths, runtime, usage, worktree
 from hx import devin as devin_mod
 
 REQUIRED_SKILLS = ("herdr-team", "hx-router", "poteto-mode")
@@ -398,6 +398,22 @@ def _check_members(policy: dict[str, Any], roots: dict[str, Path],
     return {"status": "ok", "reason": None, "members": out}
 
 
+def _cloud_worker_replacement_messages() -> list[str]:
+    try:
+        registry = cloud_worker.load_registry()
+    except (OSError, ValueError):
+        return []
+    messages = []
+    for entry in registry["slots"]:
+        if entry.get("status") != "unavailable":
+            continue
+        slot = str(entry.get("slot") or "unknown")
+        session_id = str(entry.get("session_id") or "unknown")
+        reason = str(entry.get("unavailable_reason") or "unavailable without a recorded reason")
+        messages.append(cloud_worker.replacement_request(slot, session_id, reason))
+    return messages
+
+
 def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = None,
           detected: Any = None, now: dt.datetime | None = None) -> dict[str, Any]:
     if policy is None:
@@ -407,9 +423,10 @@ def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = 
             policy = {}
     roots = roots or _roots()
     detected = detected if detected is not None else host.detect()
+    worker_replacements = _cloud_worker_replacement_messages()
     missing: list[str] = []
     if detected is None:
-        return {"ready": False, "missing": ["team host: no hc or herdr host detected"]}
+        return {"ready": False, "missing": ["team host: no hc or herdr host detected", *worker_replacements]}
     if not isinstance(detected, host.HerdrHost):
         try:
             host.tool_path("hc")
@@ -468,6 +485,7 @@ def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = 
         elif model["observed"] != want:
             missing.append(
                 f"worker {name}: live model {model['observed']} does not match policy {want}")
+    missing.extend(worker_replacements)
     return {"ready": not missing, "missing": missing}
 
 

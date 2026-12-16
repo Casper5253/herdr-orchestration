@@ -71,6 +71,7 @@ def _hermetic_env(monkeypatch: pytest.MonkeyPatch, tmp_path, request):
     # Other tests must never spawn Git ps.exe and mix real pids into fake tables.
     monkeypatch.setattr(_host, "_msys_process_parents", lambda: {})
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("HX_DEVIN_CLOUD_WORKERS", str(tmp_path / "devin-cloud-workers.json"))
     monkeypatch.setenv("HX_OPENCODE_DB", str(tmp_path / "missing-opencode.db"))
     monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(tmp_path / "missing-codex-sessions"))
     monkeypatch.setenv("HX_CLAUDE_STATUS", str(tmp_path / "missing-claude-status.json"))

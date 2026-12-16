@@ -200,19 +200,31 @@ def _first_line(text: str) -> str:
     return "no diagnostic output"
 
 
+def cli_error_text(stdout: str, stderr: str) -> str:
+    """Devin CLI diagnostics, excluding the cloud session transcript on stdout."""
+    lines = [stderr.strip()] if stderr.strip() else []
+    for line in stdout.splitlines():
+        if re.match(r"^\s*(?:agent\s+)?(?:error|fatal)(?:\s*:|\b)", line, re.IGNORECASE):
+            lines.append(line.strip())
+    return "\n".join(line for line in lines if line)
+
+
 def unusable_reason(text: str) -> str | None:
     lowered = text.lower()
     session_markers = (
         "session not found", "no such session", "unknown session", "invalid session",
-        "session expired", "session has expired", "expired session", "expired",
+        "session expired", "session is expired", "session has expired", "expired session",
+        "session no longer exists",
     )
     billing_markers = (
-        "out_of_quota", "billing_restricted", "billing error", "insufficient credits",
-        "quota exceeded", "usage limit", "payment required", "billing", "quota",
+        "out_of_quota", "out of quota", "billing_restricted", "billing restricted",
+        "billing error", "billing refusal", "insufficient credits", "quota exceeded",
+        "quota refusal", "usage limit", "payment required",
     )
     auth_markers = (
-        "not logged in", "login required", "authentication failed", "authentication error",
-        "unauthorized", "invalid token", "forbidden", "auth error", "auth failed", "401", "403",
+        "not logged in", "login required", "authentication required", "not authenticated",
+        "authentication failed", "authentication error",
+        "unauthorized", "invalid token", "auth error", "auth failed", "http 401", "http 403",
     )
     for label, markers in (
         ("session not found or expired", session_markers),
@@ -259,6 +271,24 @@ def _finish_slot(
     mutate_registry(finish, path)
 
 
+def record_replacement_request(root: Path, slot: str, session_id: str, reason: str) -> dict[str, Any]:
+    target = Path(root) / ".hx" / "cloud-worker-requests.jsonl"
+    record = {
+        "slot": slot,
+        "session_id": session_id,
+        "reason": reason,
+        "at": _utcnow().isoformat(),
+    }
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock = target.with_name(target.name + ".lock")
+    with ledger.LeaseLock(lock):
+        with target.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+    return record
+
+
 def send(
     slot: str,
     prompt_file: Path | str,
@@ -290,35 +320,27 @@ def send(
     cwd = Path(cwd or Path.cwd()).resolve()
     _idle, max_runtime = ocrun.activity_limits(policy, timeout)
     command = build_worker_command(bin_path, session_id, prompt)
-    attempts = 0
-    exit_code: int | None = None
-    output = ""
-    parsed = None
-    timed_out = terminated = False
-    while attempts < 2:
-        attempts += 1
-        exit_code, out, err, timed_out, terminated = ocrun.execute(
-            command,
-            cwd,
-            max_runtime,
-            env=ocrun._one_off_env(f"cloud-worker-{slot}", devin.run_env()),
-        )
-        output = "\n".join(part for part in (out, err) if part)
-        parsed = parse_worker_result(output)
-        reason = unusable_reason(output)
-        if reason and (exit_code != 0 or parsed is None):
-            _finish_slot(slot, session_id, "unavailable", reason=reason, path=path)
-            request = replacement_request(slot, session_id, reason)
-            return {
-                "ok": False, "slot": slot, "session_id": session_id, "task_id": task_id,
-                "attempts": attempts, "command": command, "failure": {"kind": "unusable", "reason": reason},
-                "replacement_request": request,
-            }
-        if exit_code == 0 and parsed is not None:
-            break
-        if attempts == 1 and not timed_out and transient_network_error(output):
-            continue
-        break
+    attempts = 1
+    exit_code, out, err, timed_out, terminated = ocrun.execute(
+        command,
+        cwd,
+        max_runtime,
+        env=ocrun._one_off_env(f"cloud-worker-{slot}", devin.run_env()),
+    )
+    output = "\n".join(part for part in (out, err) if part)
+    error_output = cli_error_text(out, err)
+    diagnostic = error_output or output
+    parsed = parse_worker_result(output)
+    reason = unusable_reason(error_output)
+    if reason and (exit_code != 0 or parsed is None):
+        _finish_slot(slot, session_id, "unavailable", reason=reason, path=path)
+        record_replacement_request(cwd, slot, session_id, reason)
+        request = replacement_request(slot, session_id, reason)
+        return {
+            "ok": False, "slot": slot, "session_id": session_id, "task_id": task_id,
+            "attempts": attempts, "command": command, "failure": {"kind": "unusable", "reason": reason},
+            "replacement_request": request,
+        }
 
     if exit_code == 0 and parsed is not None:
         _finish_slot(slot, session_id, "available", path=path)
@@ -331,13 +353,15 @@ def send(
         reason = "termination-unconfirmed; slot left busy" if not terminated else "timeout; slot left busy"
         failure = {"kind": "tool", "reason": reason}
     elif exit_code not in (None, 0):
-        if transient_network_error(output):
-            failure = {"kind": "network", "reason": f"network failure after one retry; slot left busy: {_first_line(output)}"}
+        if transient_network_error(error_output):
+            # No prompt is ever resent: a re-send can start the same task twice.
+            # No non-prompt reattach support is established here, so the lead owns recovery.
+            failure = {"kind": "disconnected", "reason": f"disconnected; slot left busy: {_first_line(diagnostic)}"}
         else:
-            failure = {"kind": "exit", "reason": f"devin exited {exit_code}: {_first_line(output)}"}
+            failure = {"kind": "exit", "reason": f"devin exited {exit_code}: {_first_line(diagnostic)}"}
             _finish_slot(slot, session_id, "available", path=path)
     else:
-        failure = {"kind": "tool", "reason": "missing CLOUD-RESULT line in output"}
+        failure = {"kind": "no-result", "reason": "missing CLOUD-RESULT line in output"}
         _finish_slot(slot, session_id, "available", path=path)
     return {
         "ok": False, "slot": slot, "session_id": session_id, "task_id": task_id,
