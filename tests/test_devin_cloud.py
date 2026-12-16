@@ -26,7 +26,7 @@ def cloud(tmp_path, monkeypatch):
             "bin": str(binary),
             "allowed_models": [MODEL],
             "cloud": {
-                "enabled": True, "max_concurrent": 4,
+                "enabled": True, "target_running": 2, "max_concurrent": 4,
                 "preview_ends_at": PREVIEW_END.isoformat(), "allow_metered": False,
             },
             "promo": {"ends_at": "2027-12-31T00:00:00Z"},

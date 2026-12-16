@@ -319,6 +319,7 @@
     "max_concurrent": 2,
     "cloud": {
       "enabled": true,
+      "target_running": 2,
       "max_concurrent": 4,
       "preview_ends_at": "2027-01-04T00:00:00+00:00",
       "allow_metered": false
