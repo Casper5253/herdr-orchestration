@@ -341,6 +341,7 @@ def _codex_rollout_observation(session_id: str,
             continue
         meta: dict[str, Any] | None = None
         sample: dict[str, Any] | None = None
+        awaiting_compaction_count = False
         applied: dict[str, Any] | None = None
         fallback: dict[str, Any] | None = None
         for line in lines:
@@ -357,15 +358,29 @@ def _codex_rollout_observation(session_id: str,
             if etype == "session_meta":
                 meta = payload
                 continue
+            if etype == "compacted":
+                # The nested usage is for the summarization call. The old
+                # window is gone, and the new one has not been measured yet.
+                awaiting_compaction_count = True
+                sample = _sample(session_id, None, None, event.get("timestamp"))
+                continue
             if etype == "event_msg" and payload.get("type") == "token_count":
                 info = payload.get("info")
                 if isinstance(info, dict):
                     last = info.get("last_token_usage")
-                    sample = _sample(
-                        session_id,
-                        last.get("input_tokens") if isinstance(last, dict) else None,
-                        info.get("model_context_window"),
+                    tokens = None
+                    if isinstance(last, dict):
+                        tokens = last.get("input_tokens")
+                        if (awaiting_compaction_count and tokens == 0
+                                and last.get("output_tokens") == 0):
+                            # Codex publishes the new window estimate as a total only.
+                            tokens = last.get("total_tokens", tokens)
+                    count = _sample(
+                        session_id, tokens, info.get("model_context_window"),
                         event.get("timestamp"))
+                    if not awaiting_compaction_count or count["utilisation"] is not None:
+                        sample = count
+                        awaiting_compaction_count = False
                 continue
             model = record = None
             if (etype == "event_msg"
@@ -402,10 +417,15 @@ def _codex_sample(agent: host.Member, session_id: str,
     sample = _ObservedSample(
         session_id=session_id, utilisation=None, sampled_at=None)
     agent_cwd = ledger._canonical_path(str(agent.get("cwd") or ""))
+    newest_at = None
     for entry in observation["files"]:
-        if ledger._canonical_path(str(entry.get("cwd") or "")) == agent_cwd:
-            sample.update(entry["sample"] or {})
-            break
+        candidate = entry["sample"]
+        if not candidate or ledger._canonical_path(str(entry.get("cwd") or "")) != agent_cwd:
+            continue
+        sampled_at = _timestamp(candidate["sampled_at"])
+        if newest_at is None or (sampled_at is not None and sampled_at > newest_at):
+            sample.update(candidate)
+            newest_at = sampled_at
     sample.rollout = observation
     return sample
 
