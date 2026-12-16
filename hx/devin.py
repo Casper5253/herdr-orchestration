@@ -23,6 +23,7 @@ and hx routes to the other pools.
 from __future__ import annotations
 
 import datetime
+import errno
 import fnmatch
 import json
 import math
@@ -33,17 +34,14 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from hx import host, paths, spawn
 
 PROVIDER = "devin"
 CLOUD_ROUTE = "ocrun-devin-cloud"
-CLOUD_SLOTS_DIRNAME = "devin-cloud-slots"
-CLOUD_METERED_FILE = "devin-cloud-metered.json"
-DEFAULT_CLOUD_MAX_CONCURRENT = 4
 FREE_TIER = "Free"
 DEFAULT_KINDS = ("routine", "investigate", "feature", "debug", "refactor", "test")
 DEFAULT_MODELS = {"low": "swe-2-1-xhigh", "medium": "swe-2-1-xhigh", "high": "swe-2-1-xhigh", "max": "swe-2-1-max"}
@@ -83,11 +81,6 @@ def settings(policy: dict[str, Any]) -> dict[str, Any]:
 def cloud_settings(policy: dict[str, Any]) -> dict[str, Any]:
     cloud = settings(policy).get("cloud")
     return cloud if isinstance(cloud, dict) else {}
-
-
-def cloud_max_concurrent(policy: dict[str, Any]) -> int:
-    raw = cloud_settings(policy).get("max_concurrent")
-    return int(DEFAULT_CLOUD_MAX_CONCURRENT if raw is None else raw)
 
 
 def state_dir() -> Path:
@@ -290,17 +283,6 @@ def build_command(
     ]
 
 
-def build_cloud_command(bin_path: Path, model: str, prompt: str) -> list[str]:
-    return [
-        str(bin_path),
-        "--cloud",
-        "--model",
-        model,
-        "-p",
-        prompt,
-    ]
-
-
 CLOUD_PROMPT_SUFFIX = """
 
 Cloud execution instructions:
@@ -314,140 +296,127 @@ followed by the test summary lines.
 """
 
 
-def wrap_cloud_prompt(brief: str, repo: str, branch: str) -> str:
-    return brief.rstrip() + CLOUD_PROMPT_SUFFIX.format(repo=repo, branch=branch)
+def build_cloud_command(bin_path: Path, model: str, brief: str, repo: str, branch: str) -> list[str]:
+    prompt = brief.rstrip() + CLOUD_PROMPT_SUFFIX.format(repo=repo, branch=branch)
+    return [str(bin_path), "--cloud", "--model", model, "-p", prompt]
 
 
-def cloud_preview_status(policy: dict[str, Any], now: datetime.datetime | None = None) -> dict[str, Any]:
-    now = now or _utcnow()
-    cloud = cloud_settings(policy)
-    ends_at = _parse_ts(cloud.get("preview_ends_at"))
-    if ends_at is None:
-        return {"active": False, "ends_at": None, "reason": "no valid policy.devin.cloud.preview_ends_at"}
-    if now >= ends_at:
-        return {
-            "active": False,
-            "ends_at": ends_at.isoformat(),
-            "reason": f"Devin Cloud SWE-2.1 preview ended at {ends_at.isoformat()}; refusing cloud run",
-        }
-    return {
-        "active": True,
-        "ends_at": ends_at.isoformat(),
-        "hours_left": round((ends_at - now).total_seconds() / 3600, 1),
-        "reason": "cloud preview active",
-    }
-
-
-def cloud_metered_path() -> Path:
-    return state_dir() / CLOUD_METERED_FILE
-
-
-def record_cloud_metered(
-    acus: float,
-    info: dict[str, Any] | None = None,
-    now: datetime.datetime | None = None,
-) -> None:
-    now = now or _utcnow()
-    payload = {"at": now.isoformat(), "acus": acus, **(info or {})}
-    try:
-        state_dir().mkdir(parents=True, exist_ok=True)
-        cloud_metered_path().write_text(json.dumps(payload), encoding="utf-8")
-    except OSError:
-        pass
-
-
-def read_cloud_metered() -> dict[str, Any] | None:
-    try:
-        data = json.loads(cloud_metered_path().read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    acus = data.get("acus")
-    if isinstance(acus, bool) or not isinstance(acus, (int, float)) or acus <= 0:
-        return None
-    return data
-
-
-def cloud_preflight(
-    policy: dict[str, Any],
-    model: str,
-    now: datetime.datetime | None = None,
-) -> dict[str, Any] | None:
+def cloud_refusal(policy: dict[str, Any], model: str, now: datetime.datetime) -> str | None:
     if not settings(policy).get("enabled"):
-        return {"kind": "policy", "reason": "policy.devin.enabled is false"}
+        return "policy.devin.enabled is false"
     cloud = cloud_settings(policy)
     if not cloud.get("enabled"):
-        return {"kind": "policy", "reason": "policy.devin.cloud.enabled is false"}
-    preview = cloud_preview_status(policy, now)
-    if not preview["active"]:
-        return {"kind": "policy", "reason": preview["reason"]}
-    if not cloud.get("allow_metered", False):
-        metered = read_cloud_metered()
-        if metered is not None:
-            return {
-                "kind": "policy",
-                "reason": (
-                    f"Devin Cloud metered usage detected ({metered['acus']} ACUs); "
-                    "refusing cloud run until policy.devin.cloud.allow_metered is true"
-                ),
-            }
+        return "policy.devin.cloud.enabled is false"
+    ends_at = _parse_ts(cloud.get("preview_ends_at"))
+    if ends_at is None:
+        return "no valid policy.devin.cloud.preview_ends_at"
+    if now >= ends_at:
+        return f"Devin Cloud SWE-2.1 preview ended at {ends_at.isoformat()}; refusing cloud run"
     if model not in allowed_models(policy):
-        return {"kind": "policy", "reason": f"model {model} is not in policy.devin.allowed_models"}
-    if devin_bin(policy) is None:
-        return {"kind": "tool", "reason": "devin CLI not found (policy.devin.bin)"}
+        return f"model {model} is not in policy.devin.allowed_models"
     return None
 
 
-_CLOUD_RESULT_LINE_RE = re.compile(r"^\s*CLOUD-RESULT\s+(?P<body>.+?)\s*$")
+class CloudMeteringBlocked(RuntimeError):
+    pass
+
+
+def _try_metering_lock(handle: BinaryIO) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            raise
+        return False
+    return True
+
+
+def _write_cloud_metering(handle: BinaryIO, acus: float) -> None:
+    handle.write(f"{acus}\n".encode("ascii"))
+    handle.flush()
+    os.fsync(handle.fileno())
+
+
+@contextmanager
+def cloud_metering(directory: Path, slot_id: str, allow_metered: bool):
+    # A locked receipt is in flight. An unlocked receipt blocks even when its write failed.
+    receipt = directory / f"metering-{slot_id}.json"
+    with ExitStack() as stack:
+        with _slots_lock(directory):
+            if not allow_metered:
+                for path in directory.iterdir():
+                    if not path.match("metering-*.json"):
+                        continue
+                    with path.open("r+b") as other:
+                        if _try_metering_lock(other):
+                            raise CloudMeteringBlocked(
+                                "Devin Cloud metered usage or an unresolved metering receipt; "
+                                "refusing cloud run until policy.devin.cloud.allow_metered is true"
+                            )
+            handle = stack.enter_context(receipt.open("x+b"))
+            if not _try_metering_lock(handle):
+                raise OSError("could not lock new cloud metering receipt")
+            os.fsync(handle.fileno())
+
+        acus = None
+
+        def record(value: float) -> None:
+            nonlocal acus
+            acus = value
+
+        try:
+            yield record
+        finally:
+            with _slots_lock(directory):
+                try:
+                    if acus is not None:
+                        _write_cloud_metering(handle, acus)
+                finally:
+                    handle.close()
+                if acus is None:
+                    receipt.unlink()
 
 
 def parse_cloud_result(text: str) -> dict[str, Any] | None:
-    lines = (text or "").splitlines()
-    matched_idx: int | None = None
-    matched_fields: dict[str, str] | None = None
-    for idx, line in enumerate(lines):
-        m = _CLOUD_RESULT_LINE_RE.match(line)
-        if not m:
+    result = None
+    highest_acus = None
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        parts = line.split()
+        if not parts or parts[0] != "CLOUD-RESULT":
             continue
-        fields: dict[str, str] = {}
-        ok = True
-        for token in m.group("body").split():
-            if "=" not in token:
-                ok = False
-                break
-            k, v = token.split("=", 1)
-            if not k or not v or (v.startswith("<") and v.endswith(">")):
-                ok = False
-                break
-            fields[k] = v
-        if not ok or not {"branch", "commit", "acus", "session"}.issubset(fields):
+        fields = [part.partition("=") for part in parts[1:]]
+        if any(not key or not sep or not value or value.startswith("<") for key, sep, value in fields):
             continue
-        acus_raw = fields["acus"]
-        if acus_raw.lower() != "unknown":
-            try:
-                acus_val = float(acus_raw)
-            except ValueError:
-                continue
-            if not math.isfinite(acus_val) or acus_val < 0:
-                continue
-        matched_idx = idx
-        matched_fields = fields
-    if matched_idx is None or matched_fields is None:
-        return None
-    acus_raw = matched_fields["acus"]
-    acus = None if acus_raw.lower() == "unknown" else float(acus_raw)
-    session_raw = matched_fields["session"]
-    session_id = None if session_raw.lower() == "unknown" else session_raw
-    test_summary = "\n".join(lines[matched_idx + 1 :]).strip()
-    return {
-        "branch": matched_fields["branch"],
-        "commit": matched_fields["commit"],
-        "acus": acus,
-        "acus_raw": acus_raw,
-        "session_id": session_id,
-        "test_summary": test_summary,
-    }
+        values = {key: value for key, _, value in fields}
+        if not {"branch", "commit", "acus", "session"} <= values.keys():
+            continue
+        try:
+            amounts = [
+                float(value) for key, _, value in fields
+                if key == "acus" and value.lower() != "unknown"
+            ]
+        except ValueError:
+            continue
+        if any(not math.isfinite(amount) or amount < 0 for amount in amounts):
+            continue
+        if amounts:
+            highest_acus = max(max(amounts), highest_acus or 0.0)
+        result = {
+            "branch": values["branch"],
+            "commit": values["commit"],
+            "acus": highest_acus,
+            "session_id": None if values["session"].lower() == "unknown" else values["session"],
+            "test_summary": "\n".join(lines[index + 1:]).strip(),
+        }
+    return result
 
 
 def _strip_json_comments(text: str) -> str:
@@ -645,7 +614,7 @@ def slots_dir() -> Path:
 
 
 def cloud_slots_dir() -> Path:
-    return state_dir() / CLOUD_SLOTS_DIRNAME
+    return state_dir() / "devin-cloud-slots"
 
 
 def live_sessions(agents: list[host.Member] | None) -> list[dict[str, Any]] | None:
@@ -733,19 +702,22 @@ def _acquire_slot_in(
     info: dict[str, Any],
     base_held: int,
     now: datetime.datetime,
+    *,
+    expires_only: bool = False,
 ) -> Path | None:
     if max_concurrent < 1:
         return None
     directory.mkdir(parents=True, exist_ok=True)
     expires = now + datetime.timedelta(seconds=timeout + SLOT_GRACE_S)
     payload = json.dumps({**info, "taken_at": now.isoformat(), "expires_at": expires.isoformat()})
+    reclaimable = _slot_expired if expires_only else _slot_reclaimable
     try:
         with _slots_lock(directory):
             held = base_held
             free: Path | None = None
             for index in range(int(max_concurrent)):
                 slot = directory / f"slot-{index}.json"
-                if slot.exists() and not _slot_reclaimable(slot, now):
+                if slot.exists() and not reclaimable(slot, now):
                     held += 1
                 elif free is None:
                     free = slot
@@ -779,7 +751,7 @@ def acquire_cloud_slot(
     now: datetime.datetime | None = None,
 ) -> Path | None:
     now = now or _utcnow()
-    return _acquire_slot_in(cloud_slots_dir(), max_concurrent, timeout, info, 0, now)
+    return _acquire_slot_in(cloud_slots_dir(), max_concurrent, timeout, info, 0, now, expires_only=True)
 
 
 def _slot_reclaimable(slot: Path, now: datetime.datetime) -> bool:
@@ -824,7 +796,7 @@ def renew_slot(
     now = now or _utcnow()
     expires = now + datetime.timedelta(seconds=float(lease_seconds) + SLOT_GRACE_S)
     try:
-        with _slots_lock(slot.parent):
+        with _slots_lock():
             try:
                 data = json.loads(slot.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
@@ -859,7 +831,9 @@ def release_slot(slot: Path | None, slot_id: str | None = None) -> None:
         pass
 
 
-def _active_slots_in(directory: Path, now: datetime.datetime) -> list[dict[str, Any]]:
+def active_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
+    now = now or _utcnow()
+    directory = slots_dir()
     if not directory.exists():
         return []
     active = []
@@ -871,14 +845,6 @@ def _active_slots_in(directory: Path, now: datetime.datetime) -> list[dict[str, 
         except (OSError, json.JSONDecodeError):
             continue
     return active
-
-
-def active_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
-    return _active_slots_in(slots_dir(), now or _utcnow())
-
-
-def active_cloud_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
-    return _active_slots_in(cloud_slots_dir(), now or _utcnow())
 
 
 def record_error(failure: dict[str, Any], model: str, now: datetime.datetime | None = None) -> None:
