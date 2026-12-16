@@ -434,6 +434,22 @@ def _parse_iso_timestamp(ts: str) -> datetime.datetime | None:
         return None
 
 
+CODEX_WEEKLY_MINUTES = 7 * 24 * 60
+
+
+def codex_weekly_window(limits: dict[str, Any]) -> dict[str, Any] | None:
+    primary, secondary = limits.get("primary"), limits.get("secondary")
+    if primary is None:
+        window = secondary
+    elif secondary is None:
+        window = primary
+    else:
+        return None
+    if isinstance(window, dict) and window.get("window_minutes") == CODEX_WEEKLY_MINUTES:
+        return window
+    return None
+
+
 def codex_usage(
     policy: dict[str, Any],
     sessions_dir: Path | None = None,
@@ -526,6 +542,7 @@ def codex_usage(
     rate_limits = last_token_count.get("rate_limits", {})
     if not isinstance(rate_limits, dict):
         rate_limits = {}
+    weekly = codex_weekly_window(rate_limits)
     for name in ("primary", "secondary"):
         if not isinstance(rate_limits.get(name), dict):
             rate_limits[name] = None
@@ -537,13 +554,13 @@ def codex_usage(
     }
 
     soft_limit = policy.get("thresholds", {}).get("pool_soft_limit", 0.85)
-    primary_pct = (rate_limits["primary"] or {}).get("used_percent")
-    secondary_pct = (rate_limits["secondary"] or {}).get("used_percent")
-    known = isinstance(primary_pct, (int, float)) and isinstance(secondary_pct, (int, float))
-    available = (
-        primary_pct < soft_limit * 100 and secondary_pct < soft_limit * 100
-        if known else "unknown"
+    windows = (weekly,) if weekly is not None else (rate_limits["primary"], rate_limits["secondary"])
+    percents = [(window or {}).get("used_percent") for window in windows]
+    known = all(
+        isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 100
+        for value in percents
     )
+    available = max(percents) < soft_limit * 100 if known else "unknown"
 
     return {
         "tag": "measured" if known else "unknown",

@@ -1,3 +1,6 @@
+import datetime as dt
+import json
+
 import pytest
 
 from hx import pace, say, usage
@@ -49,3 +52,36 @@ def test_unknown_usage_fails_open(monkeypatch):
         raise OSError("usage unavailable")
     monkeypatch.setattr(usage, "usage_snapshot", boom)
     assert not say._over_pace("dev-codex", BRIEF)
+
+
+@pytest.mark.parametrize("worker", ["dev-codex", "dev-astra"])
+@pytest.mark.parametrize("slot", ["primary", "secondary"])
+def test_weekly_only_rollout_paces_briefs_on_weekly_reset(tmp_path, monkeypatch, capsys, slot, worker):
+    now = dt.datetime(2026, 12, 16, 10, tzinfo=dt.timezone.utc)
+    rollout = tmp_path / "rollout.jsonl"
+    monkeypatch.setattr(usage, "load_policy", lambda: {})
+    monkeypatch.setattr(usage, "usage_snapshot", lambda policy: {
+        "codex": usage.codex_usage(policy, sessions_dir=tmp_path, now=now),
+    })
+    monkeypatch.setattr(pace, "_utcnow", lambda: now)
+
+    for used_percent, held in [(0.0, False), (40.0, True)]:
+        limits = dict.fromkeys(("primary", "secondary"))
+        limits[slot] = {
+            "used_percent": used_percent,
+            "window_minutes": 10080,
+            "resets_at": int((now + dt.timedelta(days=6)).timestamp()),
+        }
+        event = {
+            "timestamp": now.isoformat(),
+            "type": "event_msg",
+            "payload": {"type": "token_count", "rate_limits": limits},
+        }
+        rollout.write_text(json.dumps(event), encoding="utf-8")
+
+        assert pace.command() == 0
+        assert f"codex {'ahead' if held else 'on_pace'} (7d" in capsys.readouterr().out
+        assert say._over_pace(worker, BRIEF) is held
+        stderr = capsys.readouterr().err
+        assert ("ahead on 7d" in stderr) is held
+        assert "5h" not in stderr
