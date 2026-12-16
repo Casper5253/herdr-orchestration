@@ -25,7 +25,7 @@ WINDOW_SECONDS = {
     "codex": {"5h": FIVE_HOURS, "7d": SEVEN_DAYS},
     "opencode": {"5h": FIVE_HOURS, "7d": SEVEN_DAYS, "30d": THIRTY_DAYS},
 }
-CODEX_WINDOWS = (("primary", "5h", 300), ("secondary", "7d", 10080))
+CODEX_WINDOWS = (("primary", "5h", 300), ("secondary", "7d", usage.CODEX_WEEKLY_MINUTES))
 CLAUDE_WINDOWS = (("five_hour", "5h"), ("seven_day", "7d"))
 OPENCODE_WINDOWS = ("5h", "7d", "30d")
 UNTRUSTED_TAGS = ("unknown", "stale", "partial")
@@ -149,6 +149,7 @@ def _windows(
     trusted = sample.get("tag") not in UNTRUSTED_TAGS
     if pool == "codex":
         limits = sample.get("rate_limits") or {}
+        weekly = usage.codex_weekly_window(limits)
         rows = []
         for key, name, minutes in CODEX_WINDOWS:
             win = limits.get(key)
@@ -156,7 +157,7 @@ def _windows(
                 continue
             rows.append(
                 _window(
-                    name,
+                    "7d" if win is weekly else name,
                     _percent(win.get("used_percent")),
                     win.get("resets_at"),
                     _minutes_seconds(win.get("window_minutes"), minutes),
@@ -231,7 +232,7 @@ def _reason(status: str, windows: list[dict[str, Any]]) -> str:
 
 
 def hold_windows(policy: dict[str, Any] | None) -> tuple[str, ...]:
-    """Windows whose lead holds a pool; the creator counts only the 5h window (3 Nov)."""
+    """Windows whose lead holds a pool; the default short window is 5h."""
     value = ((policy or {}).get("pace") or {}).get("hold_windows", DEFAULT_HOLD_WINDOWS)
     if isinstance(value, list) and all(isinstance(v, str) for v in value):
         return tuple(value)
@@ -352,11 +353,15 @@ def build(
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     now = now or _utcnow()
     thresholds = knobs(policy)
+    holds = hold_windows(policy)
     pools = {}
     for name in ("claude", "codex", "opencode"):
         windows = _windows(snapshot, name, now, thresholds)
         source = (snapshot.get(name) or {}).get("tag")
-        pools[name] = _pool(name, windows, source, hold_windows(policy))
+        pool_holds = holds
+        if name == "codex" and [w["name"] for w in windows] == ["7d"] and "5h" in holds:
+            pool_holds = (*holds, "7d")
+        pools[name] = _pool(name, windows, source, pool_holds)
     pools["devin"] = _devin(snapshot, policy or {}, now)
     report = {
         "generated_at": now.isoformat(),
@@ -373,7 +378,7 @@ def pool_for_worker(worker: Any, kind: str | None = None) -> str | None:
     role = str(worker or "").rsplit("-", 1)[-1].lower()
     if role.startswith("devin"):
         return "devin"
-    if role == "luna":
+    if role in ("astra", "luna"):
         return "codex"
     return role if role in ("claude", "codex", "opencode") else None
 

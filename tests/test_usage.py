@@ -287,8 +287,12 @@ def test_codex_usage_unknown_window(tmp_path, policy, now, window, value):
 
     result = codex_usage(policy, sessions_dir=tmp_path, now=now)
 
-    assert result["tag"] == "unknown"
-    assert result["available"] == "unknown"
+    if window == "primary" and value is None:
+        assert result["tag"] == "measured"
+        assert result["available"] is True
+    else:
+        assert result["tag"] == "unknown"
+        assert result["available"] == "unknown"
     assert result["rate_limits"][window] in (None, {})
     other = "secondary" if window == "primary" else "primary"
     assert result["rate_limits"][other] == event["payload"]["rate_limits"][other]

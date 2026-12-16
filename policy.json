@@ -141,7 +141,7 @@
     "under": 0.10,
     "over": 0.10,
     "reset_soon": 0.50,
-    "note": "2026-11-26 creator: always watch token windows and use them proactively. A pool 10 points under its elapsed window with the reset near is underused and gets suitable work first; 10 points over is ahead and is held. reset_soon is the share of the window left when an under-pace window counts as near its reset. Unknown stays unknown, never exhausted; an active Devin promotion is free."
+    "note": "2026-11-26 creator: always watch token windows and use them proactively. A pool 10 points under its elapsed window with the reset near is underused and gets suitable work first. By default, 10 points over the 5h window holds briefs. Codex and Astra use the 7d window for holds when it is the only reported Codex window. reset_soon is the share of the window left when an under-pace window counts as near its reset. Unknown stays unknown, never exhausted; an active Devin promotion is free."
   },
   "next": {
     "heavy_cap": 1,
