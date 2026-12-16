@@ -7,9 +7,11 @@ from pathlib import Path
 
 from hx import paths
 
+_BRIEFS_SEGMENT = re.compile(r"(?i)\.hx[\\/]briefs")
 _BRIEF_MARKER = re.compile(
-    r"(?i)[\\/]?\.hx[\\/]briefs[\\/][A-Za-z0-9._-]+\.md(?![A-Za-z0-9._-])"
+    r"(?i)[\\/]?\.hx[\\/]briefs(?:[\\/][^\s`'\"<>()\[\]{}]+|[^\s`'\"<>()\[\]{}\\/]*\.md)"
 )
+_WINDOWS_ABS = re.compile(r"^[A-Za-z]:[\\/]|^\\\\")
 _DELIMITERS = frozenset(" \t\r\n`'\"<>()[]{}")
 _JOTARIUM_LINE = re.compile(r"(?im)Jotarium\s*:\s*(?P<line>[^\r\n]+)")
 _OUTSIDE_CHECK_LINE = re.compile(r"(?im)^\s*Outside\s+check\s*:\s*\S")
@@ -125,22 +127,71 @@ def briefs_dir() -> Path:
     return paths.hx_dir() / "briefs"
 
 
+def _is_abs_path(raw: str) -> bool:
+    return Path(raw).is_absolute() or _WINDOWS_ABS.match(raw) is not None
+
+
+def _briefs_folder_for(raw: str, directory: Path) -> Path:
+    match = _BRIEFS_SEGMENT.search(raw)
+    if match is not None:
+        prefix = raw[: match.end()]
+        if _is_abs_path(prefix):
+            folder = Path(prefix)
+            if folder.is_dir():
+                return folder
+        else:
+            folder = (directory.parent.parent / Path(prefix.replace("\\", "/"))).resolve()
+            if folder.is_dir():
+                return folder
+    return directory
+
+
+def _newest_briefs(folder: Path, limit: int = 3) -> str:
+    if not folder.is_dir():
+        return "none"
+    entries: list[tuple[float, str]] = []
+    try:
+        for entry in folder.glob("*.md"):
+            if entry.suffix.lower() != ".md" or not entry.is_file():
+                continue
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue
+            entries.append((mtime, entry.name))
+    except OSError:
+        return "none"
+    if not entries:
+        return "none"
+    entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return ", ".join(name for _, name in entries[:limit])
+
+
 def _resolved_pointer(raw: str, directory: Path) -> Path:
-    candidate = Path(raw)
-    if candidate.is_absolute():
-        candidates = [candidate]
+    if _is_abs_path(raw):
+        native = Path(raw)
+        candidates = [native] if native.is_absolute() else []
     else:
-        candidates = [directory.parent.parent / candidate, directory / candidate.name]
+        rel = Path(raw.replace("\\", "/"))
+        candidates = [directory.parent.parent / rel]
+        if rel.parent.name.lower() == "briefs" and rel.parent.parent.name.lower() == ".hx":
+            candidates.append(directory / rel.name)
     for candidate in candidates:
-        candidate = candidate.resolve()
-        if candidate.parent.name != "briefs" or candidate.parent.parent.name != ".hx":
+        resolved = candidate.resolve()
+        if (
+            resolved.parent.name.lower() != "briefs"
+            or resolved.parent.parent.name.lower() != ".hx"
+        ):
             continue
-        if candidate.is_file():
-            return candidate
-    if any((candidate.parent.name == "briefs"
-            and candidate.parent.parent.name == ".hx") for candidate in candidates):
-        raise BriefError(f"brief file not found: {raw}")
-    raise BriefError(f"{raw} is not a .hx/briefs file")
+        if resolved.suffix.lower() != ".md":
+            continue
+        if resolved.is_file():
+            return resolved
+    newest = _newest_briefs(_briefs_folder_for(raw, directory))
+    raise BriefError(
+        f"brief file not found: {raw}. "
+        f"To fix it, check the path; the newest briefs are: {newest}"
+    )
 
 
 def _pointer_token(message: str, start: int, end: int) -> str:
@@ -155,6 +206,8 @@ def pointer_paths(message: str, directory: Path | None = None) -> list[Path]:
     found: list[Path] = []
     for match in _BRIEF_MARKER.finditer(message):
         raw = _pointer_token(message, match.start(), match.end())
+        if not raw or raw.endswith(("/", "\\")):
+            continue
         path = _resolved_pointer(raw, base)
         if path not in found:
             found.append(path)

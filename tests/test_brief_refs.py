@@ -373,3 +373,68 @@ def test_the_scripts_hint_lists_at_most_eight(tmp_path: Path) -> None:
 
     hint = str(exc.value).split("use one of: ", 1)[1].split(", or npx vitest run", 1)[0]
     assert len(hint.split(", ")) <= 8
+
+
+def test_garbled_brief_pointer_is_refused_with_newest_briefs(tmp_path: Path) -> None:
+    for idx, name in enumerate(["oldest.md", "third.md", "second.md", "newest.md"]):
+        p = _brief(tmp_path, name, f"Jotarium: Q-{800 + idx}")
+        _mtime(p, 1_700_000_000 + idx * 10)
+    raw = r"C:\Users\x\repo\.hx\briefs$2.md"
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(
+            f"New brief: read {raw} and do exactly that.",
+            tmp_path / ".hx" / "briefs",
+        )
+
+    message = str(exc.value)
+    assert raw in message
+    assert "To fix it, check the path; the newest briefs are: newest.md, second.md, third.md" in message
+    assert "oldest.md" not in message
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        r"C:\Users\x\repo\.hx\briefs\.md",
+        ".hx/briefs/.md",
+        ".hx/briefs/absent.md",
+        r".hx\briefs\absent.md",
+    ],
+)
+def test_missing_or_empty_stem_brief_pointers_are_refused(tmp_path: Path, raw: str) -> None:
+    _brief(tmp_path, "latest.md", "Jotarium: Q-810")
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"New brief: read {raw} and do exactly that.", tmp_path / ".hx" / "briefs")
+
+    message = str(exc.value)
+    assert raw in message
+    assert "To fix it, check the path; the newest briefs are: latest.md" in message
+
+
+def test_missing_brief_in_another_repo_lists_that_folders_newest(tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    _brief(other, "other-latest.md", "Jotarium: Q-820")
+    _brief(tmp_path, "local.md", "Jotarium: Q-821")
+    missing = other / ".hx" / "briefs" / "gone.md"
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"Read {missing}", tmp_path / ".hx" / "briefs")
+
+    message = str(exc.value)
+    assert str(missing) in message
+    assert "To fix it, check the path; the newest briefs are: other-latest.md" in message
+
+
+def test_valid_relative_forward_and_backslash_pointers_pass(tmp_path: Path) -> None:
+    _brief(tmp_path, "ok.md", "Jotarium: Q-830")
+    directory = tmp_path / ".hx" / "briefs"
+    briefs.validate_message("Read .hx/briefs/ok.md and do that.", directory)
+    briefs.validate_message(r"Read .hx\briefs\ok.md and do that.", directory)
+
+
+def test_mentioning_briefs_directory_without_a_file_is_ignored(tmp_path: Path) -> None:
+    directory = tmp_path / ".hx" / "briefs"
+    briefs.validate_message("Before the next dispatch, leave the .hx/briefs/ directory alone.", directory)
+    briefs.validate_message("Check .hx/briefs/.", directory)
