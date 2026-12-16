@@ -18,10 +18,10 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import errno
 import json
 import os
 import subprocess
-import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -231,59 +231,29 @@ def _load_json(path: Path) -> Any:
         return json.load(fh)
 
 
-_RECOVERY_LOCKS: dict[str, threading.Lock] = {}
-_RECOVERY_LOCKS_GUARD = threading.Lock()
-
-
-def _recovery_thread_lock(lock_path: Path) -> threading.Lock:
-    key = _canonical_path(lock_path)
-    with _RECOVERY_LOCKS_GUARD:
-        lock = _RECOVERY_LOCKS.get(key)
-        if lock is None:
-            lock = threading.Lock()
-            _RECOVERY_LOCKS[key] = lock
-        return lock
-
-
 @contextlib.contextmanager
-def _recovery_guard(lock_path: Path) -> Iterator[None]:
-    """Serialize dead-owner lock recovery across threads and processes via a kernel lock."""
+def _recovery_guard(lock_path: Path) -> Iterator[bool]:
+    """Try the stable kernel lock without extending the caller's deadline."""
     guard_path = lock_path.with_name(lock_path.name + ".recover")
-    guard_path.parent.mkdir(parents=True, exist_ok=True)
-    with _recovery_thread_lock(lock_path):
-        fd = os.open(str(guard_path), os.O_CREAT | os.O_RDWR, 0o600)
+    fd = os.open(guard_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
         try:
             if os.name == "nt":
                 import msvcrt
 
-                while True:
-                    try:
-                        os.lseek(fd, 0, os.SEEK_SET)
-                        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
-                        break
-                    except OSError:
-                        time.sleep(0.01)
-                try:
-                    yield
-                finally:
-                    try:
-                        os.lseek(fd, 0, os.SEEK_SET)
-                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-                    except OSError:
-                        pass
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
 
-                fcntl.flock(fd, fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-                    except OSError:
-                        pass
-        finally:
-            os.close(fd)
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in {errno.EACCES, errno.EAGAIN}:
+                raise
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(fd)
 
 
 def _try_create_lock(lock_path: Path, payload: bytes) -> bool:
@@ -316,14 +286,19 @@ def _acquire_lock(lock_path: Path, stale_seconds: float = 60.0, retries: int = 1
         if _try_create_lock(lock_path, payload):
             return
         if _stealable(lock_path, stale_seconds):
-            with _recovery_guard(lock_path):
-                if _stealable(lock_path, stale_seconds):
+            with _recovery_guard(lock_path) as acquired:
+                if acquired and _stealable(lock_path, stale_seconds):
                     try:
                         os.remove(lock_path)
                     except FileNotFoundError:
                         pass
-                    if _try_create_lock(lock_path, payload):
-                        return
+                    except PermissionError as exc:
+                        # A concurrent Windows reader can briefly deny deletion.
+                        if getattr(exc, "winerror", None) != 32:
+                            raise
+                    else:
+                        if _try_create_lock(lock_path, payload):
+                            return
         time.sleep(delay)
     raise LockTimeout(f"Could not acquire lock {lock_path}")
 
@@ -815,7 +790,7 @@ class Ledger:
             if is_persistent_method(method):
                 if not agent:
                     raise ValueError(f"{method} assignment requires --agent")
-                # There may be no session yet: reserve it atomically here so a
+                # Reserve the seat even when the worker has no session yet.
                 project = self._ledger_identity()
                 key, entry = self._resolve_session(sessions, agent)
                 if entry is not None:
@@ -832,7 +807,6 @@ class Ledger:
                         "token" not in entry
                         and reserved_task is not None
                         and not same_task
-                        and entry.get("holder") == owner
                     ):
                         raise SessionLeaseConflict(
                             f"Agent {agent} session is reserved for task {reserved_task} "
@@ -1020,6 +994,14 @@ class Ledger:
 
         return self.mutate_task(task_id, update)
 
+    def _foreign_task_reservation(self, entry: dict[str, Any]) -> bool:
+        # A task-bound legacy reservation has no provable project owner.
+        return (
+            "token" not in entry
+            and entry.get("task_id") is not None
+            and entry.get("project") != self._ledger_identity()
+        )
+
     def acquire_session(
         self,
         agent: str,
@@ -1036,6 +1018,14 @@ class Ledger:
                     return False
                 if entry.get("state") == "compact-unknown":
                     return False
+                if self._foreign_task_reservation(entry):
+                    return False
+                reserved_task = entry.get("task_id")
+                if reserved_task is not None:
+                    if task_id is not None and task_id != reserved_task:
+                        return False
+                    # Binding the session ID also keeps an existing local task hold.
+                    task_id = reserved_task
                 entry_holder = entry.get("holder")
                 if entry_holder and entry_holder != holder:
                     return False
@@ -1060,7 +1050,7 @@ class Ledger:
             leases = self._load_leases()
             sessions = leases["sessions"]
             key, entry = self._resolve_session(sessions, agent)
-            if entry is None or "token" in entry:
+            if entry is None or "token" in entry or self._foreign_task_reservation(entry):
                 return False
             entry_holder = entry.get("holder")
             if entry_holder and entry_holder != holder:
@@ -1076,7 +1066,7 @@ class Ledger:
             leases = self._load_leases()
             sessions = leases["sessions"]
             key, entry = self._resolve_session(sessions, agent)
-            if entry is None:
+            if entry is None or self._foreign_task_reservation(entry):
                 return False
             entry["state"] = state
             self._save_leases(leases)
