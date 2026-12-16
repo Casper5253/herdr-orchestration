@@ -429,6 +429,62 @@ def _codex_rollout(directory, sid, events):
     path.write_text("\n".join(map(json.dumps, events)) + "\n", encoding="utf-8")
 
 
+@pytest.mark.parametrize("split_rollout", [False, True])
+def test_codex_compaction_replaces_the_previous_window_sample(tmp_path, monkeypatch, split_rollout):
+    monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(tmp_path))
+    agent = host.member({"agent": "codex", "agent_session": {"value": "sid"}, "cwd": str(tmp_path)})
+    meta = {"type": "session_meta", "payload": {"id": "sid", "cwd": str(tmp_path)}}
+    before, compacted, first, later = (
+        "2026-12-16T11:54:15.854Z",
+        "2026-12-16T11:55:30.662Z",
+        "2026-12-16T11:55:30.943Z",
+        "2026-12-16T11:56:07.104Z",
+    )
+
+    def count(timestamp, input_tokens, output_tokens, total_tokens):
+        return {
+            "type": "event_msg", "timestamp": timestamp,
+            "payload": {"type": "token_count", "info": {
+                "model_context_window": 1000,
+                "last_token_usage": {
+                    "input_tokens": input_tokens, "output_tokens": output_tokens,
+                    "total_tokens": total_tokens,
+                },
+            }},
+        }
+
+    records = [meta, count(before, 861, 1, 862)]
+    _codex_rollout(tmp_path, "sid", records)
+    assert context.telemetry(agent, {})["utilisation"] == pytest.approx(.861)
+
+    current = tmp_path
+    if split_rollout:
+        current = tmp_path / "z-resumed"
+        current.mkdir()
+        records = [meta]
+
+    # The compacted row records the summarization call's usage, not the new
+    # window. Astra's first following count had only a nonzero total.
+    records.append({
+        "type": "compacted", "timestamp": compacted,
+        "payload": {"latest_token_usage_record": {"usage": {"input_tokens": 861}}},
+    })
+    _codex_rollout(current, "sid", records)
+    assert context.telemetry(agent, {}) == {
+        "session_id": "sid", "utilisation": None, "sampled_at": compacted,
+    }
+
+    records.append(count(first, 0, 0, 138))
+    _codex_rollout(current, "sid", records)
+    assert context.telemetry(agent, {}) == {
+        "session_id": "sid", "utilisation": pytest.approx(.138), "sampled_at": first,
+    }
+
+    records.append(count(later, 800, 20, 820))
+    _codex_rollout(current, "sid", records)
+    assert context.telemetry(agent, {})["utilisation"] == pytest.approx(.8)
+
+
 def _thread_settings(model, ts):
     return {"type": "event_msg", "timestamp": ts,
             "payload": {"type": "thread_settings_applied",
