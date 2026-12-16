@@ -14,6 +14,8 @@ import json
 import os
 import re
 import sys
+import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -46,31 +48,47 @@ def _lock_path(path: Path) -> Path:
     return path.with_name(path.name + ".lock")
 
 
-def load_registry(path: Path | None = None) -> dict[str, Any]:
+def load_registry(path: Path | None = None, *, missing_ok: bool = True) -> dict[str, Any]:
     path = path or registry_path()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
+        if not missing_ok:
+            raise
         return {"slots": []}
     except json.JSONDecodeError as exc:
         raise ValueError(f"invalid Devin cloud worker registry {path}: {exc}") from exc
     if not isinstance(data, dict) or not isinstance(data.get("slots"), list):
         raise ValueError(f"invalid Devin cloud worker registry {path}: top level must be {{'slots': [...]}}")
+    names, sessions = set(), set()
     for entry in data["slots"]:
         if not isinstance(entry, dict) or not isinstance(entry.get("slot"), str) or not entry["slot"]:
             raise ValueError(f"invalid Devin cloud worker registry {path}: every slot needs a non-empty slot name")
+        name, session = entry["slot"], entry.get("session_id")
+        if name in names or (session and (not isinstance(session, str) or session in sessions)):
+            raise ValueError(f"invalid Devin cloud worker registry {path}: duplicate slot or invalid session id")
+        names.add(name)
+        if session:
+            sessions.add(session)
         status = entry.get("status")
-        if status not in STATUSES:
+        if not isinstance(status, str) or status not in STATUSES:
             raise ValueError(f"invalid Devin cloud worker registry {path}: slot {entry['slot']} has bad status {status!r}")
     return data
 
 
 def mutate_registry(mutator: Callable[[dict[str, Any]], Any], path: Path | None = None) -> Any:
-    path = path or registry_path()
+    path = (path or registry_path()).resolve()
     with ledger.LeaseLock(_lock_path(path)):
-        data = load_registry(path)
+        data = load_registry(path, missing_ok=False)
         result = mutator(data)
-        ledger._atomic_write_json(path, data)
+        for attempt in range(5):
+            try:
+                ledger._atomic_write_json(path, data)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 4:
+                    raise
+                time.sleep(.025)
         return result
 
 
@@ -92,64 +110,145 @@ def _touch(entry: dict[str, Any]) -> None:
     entry["last_activity"] = _utcnow().isoformat()
 
 
+def enabled(policy: dict[str, Any]) -> bool:
+    return bool(devin.settings(policy).get("enabled") and devin.cloud_settings(policy).get("enabled"))
+
+
+def _valid_session(session: Any) -> bool:
+    return isinstance(session, str) and bool(session) and not session.startswith("-") and not any(map(str.isspace, session))
+
+
+def _is_free(entry: dict[str, Any]) -> bool:
+    return str(entry.get("billing_mode", "")).casefold() == "free" and _valid_session(entry.get("session_id"))
+
+
+def can_claim(entry: dict[str, Any], repo: str | None = None) -> bool:
+    return (
+        entry["status"] == "available"
+        and _is_free(entry)
+        and (not repo or not entry.get("repo") or entry["repo"] == repo)
+    )
+
+
+def busy_tasks(slots: list[dict[str, Any]]) -> set[str]:
+    return {
+        entry["current_task"].casefold()
+        for entry in slots
+        if entry["status"] == "busy" and isinstance(entry.get("current_task"), str)
+    }
+
+
+def _reserve(entry: dict[str, Any], task_id: str) -> dict[str, Any]:
+    entry.update(status="busy", current_task=task_id, reservation=uuid.uuid4().hex, dispatched=False)
+    _touch(entry)
+    return dict(entry)
+
+
 def claim_slot(slot: str, task_id: str, path: Path | None = None) -> dict[str, Any]:
     def claim(data: dict[str, Any]) -> dict[str, Any]:
+        expire_pending(data["slots"])
         entry = _require_slot(data, slot)
-        status = entry.get("status")
-        if status != "available":
-            raise WorkerSlotRefusal(f"cloud worker slot {slot} is {status}")
-        entry["status"] = "busy"
-        entry["current_task"] = task_id
-        _touch(entry)
-        return dict(entry)
+        if entry["status"] != "available":
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} is {entry['status']}")
+        if not can_claim(entry):
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} needs a provisioned Free session")
+        if task_id.casefold() in busy_tasks(data["slots"]):
+            raise WorkerSlotRefusal(f"cloud worker task {task_id} is already reserved")
+        return _reserve(entry, task_id)
 
     return mutate_registry(claim, path)
 
 
-def claim_available_slot(task_id: str, repo: str | None = None, path: Path | None = None) -> dict[str, Any] | None:
+def _archive_path(source: Path) -> Path:
+    return source.parent / "started" / source.name
+
+
+def claim_available_slot(
+    task_id: str, repo: str, queued_job: Path, path: Path | None = None,
+) -> dict[str, Any] | None:
     def claim(data: dict[str, Any]) -> dict[str, Any] | None:
-        candidates = [
-            entry for entry in data["slots"]
-            if entry.get("status") == "available"
-            and (not repo or not entry.get("repo") or entry.get("repo") == repo)
-        ]
-        if not candidates:
+        expire_pending(data["slots"])
+        if (
+            task_id.casefold() in busy_tasks(data["slots"])
+            or not queued_job.is_file()
+            or _archive_path(queued_job).exists()
+        ):
             return None
-        entry = candidates[0]
-        entry["status"] = "busy"
-        entry["current_task"] = task_id
-        _touch(entry)
-        return dict(entry)
+        for entry in data["slots"]:
+            if can_claim(entry, repo):
+                return _reserve(entry, task_id)
+        return None
 
     return mutate_registry(claim, path)
 
 
-def release_busy_slot(slot: str, task_id: str | None = None, path: Path | None = None) -> None:
+def _owned(entry: dict[str, Any] | None, reservation: str) -> bool:
+    return bool(entry and entry["status"] == "busy" and entry.get("reservation") == reservation)
+
+
+def _clear_claim(entry: dict[str, Any], status: str, reason: str | None = None) -> None:
+    entry.update(status=status, current_task=None)
+    for key in ("reservation", "dispatched", "unavailable_reason"):
+        entry.pop(key, None)
+    if reason:
+        entry["unavailable_reason"] = reason
+    _touch(entry)
+
+
+def _pending_expired(entry: dict[str, Any], now: datetime.datetime) -> bool:
+    if not entry.get("reservation") or entry.get("dispatched") is not False:
+        return False
+    try:
+        last = datetime.datetime.fromisoformat(entry["last_activity"])
+        return (now - last).total_seconds() >= devin.SLOT_GRACE_S
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def expire_pending(slots: list[dict[str, Any]]) -> None:
+    now = _utcnow()
+    for entry in slots:
+        if entry["status"] == "busy" and _pending_expired(entry, now):
+            _clear_claim(entry, "available")
+
+
+def release_busy_slot(slot: str, reservation: str, path: Path | None = None) -> None:
     def release(data: dict[str, Any]) -> None:
         entry = _find_slot(data, slot)
-        if entry is None or entry.get("status") != "busy":
-            return None
-        if task_id is not None and entry.get("current_task") != task_id:
-            return None
-        entry["status"] = "available"
-        entry["current_task"] = None
-        _touch(entry)
-        return None
+        if entry is not None and _owned(entry, reservation) and not entry.get("dispatched"):
+            _clear_claim(entry, "available")
 
     mutate_registry(release, path)
 
 
+def _begin_send(slot: str, reservation: str, task_id: str, path: Path | None) -> dict[str, Any]:
+    def begin(data: dict[str, Any]) -> dict[str, Any]:
+        entry = _require_slot(data, slot)
+        if (not _owned(entry, reservation) or entry.get("dispatched")
+                or entry.get("current_task") != task_id or _pending_expired(entry, _utcnow())):
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} no longer has an unused reservation")
+        if not _is_free(entry):
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} needs a provisioned Free session")
+        entry["dispatched"] = True
+        _touch(entry)
+        return dict(entry)
+
+    return mutate_registry(begin, path)
+
+
 def set_session(slot: str, session_id: str, path: Path | None = None) -> dict[str, Any]:
-    if not session_id or not session_id.strip():
-        raise ValueError("cloud worker set requires a non-empty session id")
+    new_id = session_id.strip()
+    if not _valid_session(new_id):
+        raise ValueError("cloud worker set requires a valid session id")
 
     def replace(data: dict[str, Any]) -> dict[str, Any]:
         entry = _require_slot(data, slot)
-        entry["session_id"] = session_id.strip()
-        entry["status"] = "available"
-        entry["current_task"] = None
-        entry.pop("unavailable_reason", None)
-        _touch(entry)
+        if entry["status"] != "available" and entry.get("session_id") == new_id:
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} needs a different session id")
+        if any(other is not entry and other.get("session_id") == new_id for other in data["slots"]):
+            raise WorkerSlotRefusal("session id is already registered to another slot")
+        entry["session_id"] = new_id
+        _clear_claim(entry, "available")
         return dict(entry)
 
     return mutate_registry(replace, path)
@@ -169,13 +268,13 @@ def build_worker_command(bin_path: Path, session_id: str, prompt: str) -> list[s
 
 
 def parse_worker_result(text: str) -> dict[str, Any] | None:
-    for line in text.splitlines():
+    for line in reversed(text.splitlines()):
         if not line.startswith("CLOUD-RESULT "):
             continue
         rest = line[len("CLOUD-RESULT "):]
         matches = list(re.finditer(r"([A-Za-z_][A-Za-z0-9_]*)=", rest))
         if not matches:
-            continue
+            return None
         values: dict[str, str] = {}
         for index, match in enumerate(matches):
             end = matches[index + 1].start() if index + 1 < len(matches) else len(rest)
@@ -183,7 +282,7 @@ def parse_worker_result(text: str) -> dict[str, Any] | None:
         branch = values.get("branch") or ""
         commit = values.get("commit") or ""
         if not branch or not commit or branch.startswith("<") or commit.startswith("<"):
-            continue
+            return None
         result: dict[str, Any] = dict(values)
         if "session" in values:
             result["session_id"] = None if values["session"].lower() == "unknown" else values["session"]
@@ -193,46 +292,41 @@ def parse_worker_result(text: str) -> dict[str, Any] | None:
     return None
 
 
-def _first_line(text: str) -> str:
-    for line in text.splitlines():
-        if line.strip():
-            return line.strip()[:240]
-    return "no diagnostic output"
-
-
 def cli_error_text(stdout: str, stderr: str) -> str:
-    """Devin CLI diagnostics, excluding the cloud session transcript on stdout."""
-    lines = [stderr.strip()] if stderr.strip() else []
-    for line in stdout.splitlines():
-        if re.match(r"^\s*(?:agent\s+)?(?:error|fatal)(?:\s*:|\b)", line, re.IGNORECASE):
-            lines.append(line.strip())
-    return "\n".join(line for line in lines if line)
+    """Take CLI errors from stderr and provider-prefixed lines on stdout."""
+    output = [line for line in stdout.splitlines() if line.strip()]
+    if any(not re.match(r"^Agent error:", line, re.I) for line in output):
+        # A transcript means the prompt may have reached the remote session.
+        # Preserve the task hold even if a provider error followed it.
+        return ""
+    return "\n".join([*stderr.splitlines(), *output])
+
+
+_UNUSABLE = (
+    ("session not found or expired", (
+        "session not found or expired", "session not found", "no such session", "unknown session",
+        "invalid session", "session expired", "session is expired", "session has expired",
+        "expired session", "session no longer exists",
+    )),
+    ("billing or quota refusal", (
+        "out_of_quota", "out of quota", "billing_restricted", "billing restricted", "billing error",
+        "your organization has a billing error", "insufficient credits", "quota exceeded", "payment required",
+    )),
+    ("authentication failure", (
+        "not logged in", "login required", "authentication required", "not authenticated",
+        "authentication failed", "authentication error", "unauthorized", "invalid token", "http 401", "http 403",
+    )),
+)
 
 
 def unusable_reason(text: str) -> str | None:
-    lowered = text.lower()
-    session_markers = (
-        "session not found", "no such session", "unknown session", "invalid session",
-        "session expired", "session is expired", "session has expired", "expired session",
-        "session no longer exists",
-    )
-    billing_markers = (
-        "out_of_quota", "out of quota", "billing_restricted", "billing restricted",
-        "billing error", "billing refusal", "insufficient credits", "quota exceeded",
-        "quota refusal", "usage limit", "payment required",
-    )
-    auth_markers = (
-        "not logged in", "login required", "authentication required", "not authenticated",
-        "authentication failed", "authentication error",
-        "unauthorized", "invalid token", "auth error", "auth failed", "http 401", "http 403",
-    )
-    for label, markers in (
-        ("session not found or expired", session_markers),
-        ("billing or quota refusal", billing_markers),
-        ("authentication failure", auth_markers),
-    ):
-        if any(marker in lowered for marker in markers):
-            return f"{label}: {_first_line(text)}"
+    for line in text.splitlines():
+        line = re.sub(r"^(?:(?:agent )?(?:error|fatal):\s*)+", "", line.strip().lower())
+        for label, markers in _UNUSABLE:
+            for marker in markers:
+                suffix = r"(?:$|[\s:.,;])" if "_" in marker else r"(?:$|[:.,;])"
+                if re.match(re.escape(marker) + suffix, line):
+                    return f"{label}: {marker}"
     return None
 
 
@@ -248,27 +342,23 @@ def transient_network_error(text: str) -> bool:
 
 
 def _finish_slot(
-    slot: str,
-    session_id: str,
-    status: str,
-    *,
-    reason: str | None = None,
-    path: Path | None = None,
-) -> None:
-    def finish(data: dict[str, Any]) -> None:
+    slot: str, reservation: str, status: str, *,
+    reason: str | None = None, queued_job: Path | None = None, path: Path | None = None,
+) -> bool:
+    def finish(data: dict[str, Any]) -> bool:
         entry = _find_slot(data, slot)
-        if entry is None or str(entry.get("session_id") or "") != session_id:
-            return None
-        entry["status"] = status
-        entry["current_task"] = None
-        if status == "available":
-            entry.pop("unavailable_reason", None)
-        if reason is not None:
-            entry["unavailable_reason"] = reason
-        _touch(entry)
-        return None
+        if entry is None or not _owned(entry, reservation):
+            return False
+        if queued_job is not None:
+            archive = _archive_path(queued_job)
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            if archive.exists():
+                raise FileExistsError(f"{queued_job.name} already started")
+            queued_job.rename(archive)
+        _clear_claim(entry, status, reason)
+        return True
 
-    mutate_registry(finish, path)
+    return mutate_registry(finish, path)
 
 
 def record_replacement_request(root: Path, slot: str, session_id: str, reason: str) -> dict[str, Any]:
@@ -297,89 +387,76 @@ def send(
     policy: dict[str, Any] | None = None,
     cwd: Path | None = None,
     timeout: float | None = None,
-    claim: bool = True,
+    reservation: str | None = None,
     path: Path | None = None,
+    queued_job: Path | None = None,
 ) -> dict[str, Any]:
     from hx.usage import load_policy
 
-    prompt_path = Path(prompt_file)
-    prompt = prompt_path.read_text(encoding="utf-8")
-    policy = policy if policy is not None else load_policy()
-    bin_path = devin.devin_bin(policy)
-    if bin_path is None:
-        raise RuntimeError("devin CLI not found (policy.devin.bin)")
-    if claim:
-        entry = claim_slot(slot, task_id, path)
-    else:
-        entry = _require_slot(load_registry(path), slot)
-    session_id = str(entry.get("session_id") or "")
-    if not session_id:
-        _finish_slot(slot, session_id, "unavailable", reason="missing session id", path=path)
-        raise WorkerSlotRefusal(f"cloud worker slot {slot} has no session id")
+    path = (path or registry_path()).resolve()
+    try:
+        prompt = Path(prompt_file).read_text(encoding="utf-8")
+        policy = policy if policy is not None else load_policy()
+        if not enabled(policy):
+            raise WorkerSlotRefusal("Devin cloud is disabled by policy")
+        bin_path = devin.devin_bin(policy)
+        if bin_path is None:
+            raise RuntimeError("devin CLI not found (policy.devin.bin)")
+        cwd = Path(cwd or Path.cwd()).resolve()
+        _idle, max_runtime = ocrun.activity_limits(policy, timeout)
+        env = ocrun._one_off_env(f"cloud-worker-{slot}", devin.run_env())
+        if reservation is None:
+            reservation = claim_slot(slot, task_id, path)["reservation"]
+        entry = _begin_send(slot, reservation, task_id, path)
+    except (OSError, ValueError, RuntimeError):
+        if reservation is not None:
+            release_busy_slot(slot, reservation, path)
+        raise
 
-    cwd = Path(cwd or Path.cwd()).resolve()
-    _idle, max_runtime = ocrun.activity_limits(policy, timeout)
+    session_id = entry["session_id"]
     command = build_worker_command(bin_path, session_id, prompt)
-    attempts = 1
+    result = dict(ok=False, slot=slot, session_id=session_id, task_id=task_id, attempts=1)
     exit_code, out, err, timed_out, terminated = ocrun.execute(
-        command,
-        cwd,
-        max_runtime,
-        env=ocrun._one_off_env(f"cloud-worker-{slot}", devin.run_env()),
+        command, cwd, max_runtime, env=env,
     )
-    output = "\n".join(part for part in (out, err) if part)
-    error_output = cli_error_text(out, err)
-    diagnostic = error_output or output
-    parsed = parse_worker_result(output)
-    reason = unusable_reason(error_output)
-    if reason and (exit_code != 0 or parsed is None):
-        _finish_slot(slot, session_id, "unavailable", reason=reason, path=path)
-        record_replacement_request(cwd, slot, session_id, reason)
-        request = replacement_request(slot, session_id, reason)
-        return {
-            "ok": False, "slot": slot, "session_id": session_id, "task_id": task_id,
-            "attempts": attempts, "command": command, "failure": {"kind": "unusable", "reason": reason},
-            "replacement_request": request,
-        }
-
-    if exit_code == 0 and parsed is not None:
-        _finish_slot(slot, session_id, "available", path=path)
-        return {
-            "ok": True, "slot": slot, "session_id": session_id, "task_id": task_id,
-            "attempts": attempts, "command": command, "result": parsed, "failure": None,
-        }
-
+    parsed = parse_worker_result(out)
+    if parsed and (
+        parsed.get("session_id") not in (None, session_id)
+        or (queued_job is not None and parsed["branch"] != worker_branch(task_id))
+    ):
+        parsed = None
+    diagnostic = cli_error_text(out, err)
+    reason = unusable_reason(diagnostic)
     if timed_out:
-        reason = "termination-unconfirmed; slot left busy" if not terminated else "timeout; slot left busy"
-        failure = {"kind": "tool", "reason": reason}
+        reason = "timeout" if terminated else "termination unconfirmed"
+        failure = {"kind": "tool", "reason": f"{reason}; slot left busy"}
+    elif exit_code == 0 and parsed is not None:
+        try:
+            if _finish_slot(slot, reservation, "available", queued_job=queued_job, path=path):
+                return dict(result, ok=True, result=parsed, failure=None)
+        except OSError:
+            return dict(result, failure={"kind": "archive", "reason": "could not record completion; slot left busy"})
+        failure = {"kind": "superseded", "reason": "slot was replaced before completion"}
+    elif reason and exit_code not in (None, 0):
+        if _finish_slot(slot, reservation, "unavailable", reason=reason, path=path):
+            result["replacement_request"] = replacement_request(slot, session_id, reason)
+            try:
+                record_replacement_request(cwd, slot, session_id, reason)
+            except OSError:
+                result["replacement_log_error"] = "could not append request log; doctor reads the slot reason"
+        failure = {"kind": "unusable", "reason": reason}
+    elif transient_network_error(diagnostic or err):
+        failure = {"kind": "disconnected", "reason": "disconnected; slot left busy"}
     elif exit_code not in (None, 0):
-        if transient_network_error(error_output):
-            # No prompt is ever resent: a re-send can start the same task twice.
-            # No non-prompt reattach support is established here, so the lead owns recovery.
-            failure = {"kind": "disconnected", "reason": f"disconnected; slot left busy: {_first_line(diagnostic)}"}
-        else:
-            failure = {"kind": "exit", "reason": f"devin exited {exit_code}: {_first_line(diagnostic)}"}
-            _finish_slot(slot, session_id, "available", path=path)
+        failure = {"kind": "exit", "reason": f"devin exited {exit_code}; slot left busy"}
     else:
-        failure = {"kind": "no-result", "reason": "missing CLOUD-RESULT line in output"}
-        _finish_slot(slot, session_id, "available", path=path)
-    return {
-        "ok": False, "slot": slot, "session_id": session_id, "task_id": task_id,
-        "attempts": attempts, "command": command, "failure": failure,
-    }
+        failure = {"kind": "no-result", "reason": "missing CLOUD-RESULT; slot left busy"}
+    return dict(result, failure=failure)
 
 
-def run_job(slot: str, prompt_file: str, task_id: str, queued_job: str | None = None) -> int:
-    result = send(slot, prompt_file, task_id, claim=False)
-    if result["ok"] and queued_job:
-        source = Path(queued_job)
-        archive = source.parent / "started" / source.name
-        archive.parent.mkdir(parents=True, exist_ok=True)
-        if archive.exists():
-            result["ok"] = False
-            result["failure"] = {"kind": "policy", "reason": f"{source.name} already started"}
-        else:
-            source.rename(archive)
+def run_job(slot: str, prompt_file: str, task_id: str, queued_job: str, reservation: str, registry: str) -> int:
+    result = send(slot, prompt_file, task_id, reservation=reservation, path=Path(registry),
+                  queued_job=Path(queued_job))
     print(json.dumps(result, indent=2))
     return 0 if result["ok"] else 1
 
@@ -429,11 +506,18 @@ def set_command(slot: str, session_id: str) -> int:
     return 0
 
 
+def worker_branch(task_id: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", task_id.strip()).strip("-.") or "job"
+    return f"cloud/{slug}"
+
+
 def worker_prompt(prompt: str, repo: str, branch: str) -> str:
     return prompt.rstrip() + devin.CLOUD_PROMPT_SUFFIX.format(repo=repo, branch=branch)
 
 
-def background_command(slot: str, prompt_file: Path, task_id: str, queued_job: Path) -> list[str]:
+def background_command(
+    slot: str, prompt_file: Path, task_id: str, queued_job: Path, reservation: str, registry: Path,
+) -> list[str]:
     python = sys.executable
     return [
         python,
@@ -447,4 +531,6 @@ def background_command(slot: str, prompt_file: Path, task_id: str, queued_job: P
         str(prompt_file),
         task_id,
         str(queued_job),
+        reservation,
+        str(registry),
     ]

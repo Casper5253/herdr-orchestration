@@ -117,6 +117,11 @@ def status(
 
     running = devin.active_cloud_slots(now)
     reserved = {Path(slot["queued"]) for slot in running if slot.get("queued")}
+    return dict(running=running, target=target, max_concurrent=cap, refusal=refusal,
+                queue=_queue(root, reserved))
+
+
+def _queue(root: Path, reserved: set[Path]) -> list[dict[str, Any]]:
     queue = []
     for path in sorted((root / ".hx" / "cloud-queue").glob("*.md"), key=lambda p: p.name):
         if path in reserved or not path.is_file():
@@ -129,94 +134,80 @@ def status(
             queue.append(job)
         except (OSError, ValueError) as exc:
             queue.append({"name": path.stem, "filename": path.name, "error": str(exc)})
-    return dict(running=running, target=target, max_concurrent=cap, refusal=refusal, queue=queue)
-
-
-def _worker_branch(task_id: str) -> str:
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", task_id.strip()).strip("-.") or "job"
-    return f"cloud/{slug}"
-
-
-def _slot_matches(entry: dict[str, Any], repo: str) -> bool:
-    return not repo or not entry.get("repo") or entry.get("repo") == repo
-
-
-def _dry_worker_slot(slots: list[dict[str, Any]], repo: str, assigned: set[str]) -> dict[str, Any] | None:
-    available = [
-        entry for entry in slots
-        if entry.get("status") == "available" and entry.get("slot") not in assigned
-    ]
-    for entry in available:
-        if _slot_matches(entry, repo):
-            return entry
-    return None
+    return queue
 
 
 def _fill_worker_slots(
-    state: dict[str, Any],
-    queue: list[dict[str, Any]],
-    slots: list[dict[str, Any]],
-    root: Path,
-    dry_run: bool,
+    queue: list[dict[str, Any]], slots: list[dict[str, Any]], root: Path,
+    registry: Path, dry_run: bool, refusal: str | None,
 ) -> dict[str, Any]:
-    running = sum(1 for entry in slots if entry.get("status") == "busy")
-    free = sum(1 for entry in slots if entry.get("status") == "available")
-    busy_tasks = {
-        str(entry.get("current_task")) for entry in slots
-        if entry.get("status") == "busy" and entry.get("current_task")
-    }
+    cloud_worker.expire_pending(slots)
+    running = sum(entry["status"] == "busy" for entry in slots)
+    free = sum(cloud_worker.can_claim(entry) for entry in slots) if not refusal else 0
+    busy = cloud_worker.busy_tasks(slots)
     started, skipped = [], []
     assigned: set[str] = set()
-    refusal = None
-    state = dict(state, refusal=None, running=running, target=len(slots), max_concurrent=len(slots))
     for job in queue:
         if "error" in job:
             skipped.append(job)
             continue
-        if job["jotarium"] in busy_tasks:
+        task_id = job["jotarium"]
+        if refusal or task_id.casefold() in busy:
             continue
-        path = root / ".hx" / "cloud-queue" / job["filename"]
-        log = root / ".hx" / "cloud-runs" / f"{path.stem}.log"
+        source = root / ".hx" / "cloud-queue" / job["filename"]
+        log = root / ".hx" / "cloud-runs" / f"{source.stem}.log"
         if dry_run:
-            entry = _dry_worker_slot(slots, job["repo"], assigned)
-            if entry is None:
+            entry = next((slot for slot in slots if slot["slot"] not in assigned
+                          and cloud_worker.can_claim(slot, job["repo"])), None)
+        else:
+            try:
+                entry = cloud_worker.claim_available_slot(task_id, job["repo"], source, registry)
+            except (OSError, ValueError, RuntimeError) as exc:
+                refusal = f"could not reserve {source.name}: {exc}"
                 break
-            assigned.add(str(entry["slot"]))
-            started.append(dict(
-                job, worker_slot=entry["slot"], session_id=entry.get("session_id"),
-                log=str(log), pid=None,
-            ))
-            continue
-
-        entry = cloud_worker.claim_available_slot(job["jotarium"], repo=job["repo"])
         if entry is None:
-            break
-        branch = _worker_branch(job["jotarium"])
-        prepared_dir = root / ".hx" / "cloud-worker-runs"
-        prepared_dir.mkdir(parents=True, exist_ok=True)
-        prepared = prepared_dir / f"{path.stem}-{entry['slot']}.md"
-        try:
-            job_prompt = parse_job_file(path)["prompt"]
-            prepared.write_text(cloud_worker.worker_prompt(job_prompt, job["repo"], branch), encoding="utf-8")
-            command = cloud_worker.background_command(str(entry["slot"]), prepared, job["jotarium"], path)
-            command[0] = bg._python_executable("python") if bg._is_store_python(sys.executable) else sys.executable
-            pid = launch_background(command, root, log)
-        except (OSError, ValueError) as exc:
-            cloud_worker.release_busy_slot(str(entry["slot"]), job["jotarium"])
-            refusal = f"could not start {path.name}: {exc}"
-            break
-        started.append(dict(
-            job, worker_slot=entry["slot"], session_id=entry.get("session_id"),
-            branch=branch, log=str(log), pid=pid,
-        ))
+            continue
+        branch = cloud_worker.worker_branch(task_id)
+        pid = None
+        if not dry_run:
+            reservation = entry["reservation"]
+            try:
+                prepared_dir = root / ".hx" / "cloud-worker-runs"
+                prepared_dir.mkdir(parents=True, exist_ok=True)
+                prepared = prepared_dir / f"{source.stem}-{reservation}.md"
+                current = parse_job_file(source)
+                if (current["repo"], current["jotarium"]) != (job["repo"], task_id):
+                    raise ValueError("queue headers changed during reservation")
+                prepared.write_text(cloud_worker.worker_prompt(current["prompt"], job["repo"], branch), encoding="utf-8")
+                command = cloud_worker.background_command(
+                    entry["slot"], prepared, task_id, source, reservation, registry,
+                )
+                if bg._is_store_python(sys.executable):
+                    command[0] = bg._python_executable("python")
+                pid = launch_background(command, root, log)
+            except (OSError, ValueError, RuntimeError) as exc:
+                cloud_worker.release_busy_slot(entry["slot"], reservation, registry)
+                refusal = f"could not start {source.name}: {exc}"
+                break
+        assigned.add(entry["slot"])
+        busy.add(task_id.casefold())
+        started.append(dict(job, worker_slot=entry["slot"], session_id=entry["session_id"],
+                            branch=branch, log=str(log), pid=pid))
 
-    if refusal:
-        state["refusal"] = refusal
     return dict(
-        state, ok=not refusal, dry_run=dry_run, running=running, free=free,
-        started=started, skipped=skipped, remaining=len(queue) - len(started),
-        worker_slots=len(slots),
+        ok=not refusal, dry_run=dry_run, running=running, target=len(slots),
+        max_concurrent=len(slots), free=free, started=started, skipped=skipped,
+        remaining=len(queue) - len(started), worker_slots=len(slots), refusal=refusal,
     )
+
+
+def _read_fill_registry(registry: Path) -> dict[str, Any] | None:
+    try:
+        return cloud_worker.load_registry(registry, missing_ok=False)
+    except FileNotFoundError:
+        if os.environ.get(cloud_worker.REGISTRY_ENV):
+            raise
+        return None
 
 
 def fill(
@@ -229,18 +220,26 @@ def fill(
 
     root = root.resolve() if root is not None else paths.project_root()
     policy = policy if policy is not None else load_policy()
+    registry = cloud_worker.registry_path().resolve()
+    try:
+        worker_registry = _read_fill_registry(registry)
+    except (OSError, ValueError) as exc:
+        return _fill_worker_slots(
+            _queue(root, set()), [], root, registry, dry_run, f"cannot read Devin cloud worker registry: {exc}",
+        )
+    if worker_registry is not None:
+        slots = worker_registry["slots"]
+        refusal = None
+        if not slots:
+            refusal = "no reusable Devin cloud worker slots are registered"
+        elif not cloud_worker.enabled(policy):
+            refusal = "Devin cloud is disabled by policy"
+        elif not dry_run and devin.devin_bin(policy) is None:
+            refusal = "devin CLI not found (policy.devin.bin)"
+        return _fill_worker_slots(_queue(root, set()), slots, root, registry, dry_run, refusal)
     model = devin.model_for_effort("medium", policy)
     state = status(root, policy, now)
     queue = state.pop("queue")
-    try:
-        worker_registry = cloud_worker.load_registry()
-    except (OSError, ValueError) as exc:
-        return dict(
-            state, ok=False, dry_run=dry_run, running=0, free=0, started=[], skipped=[],
-            remaining=len(queue), refusal=f"cannot read Devin cloud worker registry: {exc}",
-        )
-    if worker_registry["slots"]:
-        return _fill_worker_slots(state, queue, worker_registry["slots"], root, dry_run)
     running = len(state["running"])
     free = 0 if state["refusal"] else max(0, state["target"] - running)
     started, skipped = [], []
@@ -292,7 +291,8 @@ def fill_command(dry_run: bool = False, as_json: bool = False) -> int:
           f"(running {result['running']}/{result['target']}, remaining {result['remaining']})")
     for item in result["started"]:
         pid = "" if dry_run else f" pid={item['pid']}"
-        print(f"  {item['filename']} repo={item['repo']} jotarium={item['jotarium']}{pid} log={item['log']}")
+        slot = f" slot={item['worker_slot']}" if "worker_slot" in item else ""
+        print(f"  {item['filename']} repo={item['repo']} jotarium={item['jotarium']}{slot}{pid} log={item['log']}")
     for item in result["skipped"]:
         print(f"  skipped {item['filename']}: {item['error']}")
     if result["refusal"]:

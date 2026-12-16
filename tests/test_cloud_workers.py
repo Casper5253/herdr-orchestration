@@ -152,7 +152,7 @@ def test_worker_prose_about_quota_without_result_is_no_result_not_unusable(worke
     assert result["ok"] is False
     assert result["failure"]["kind"] == "no-result"
     stored = json.loads(registry_path.read_text(encoding="utf-8"))["slots"][0]
-    assert stored["status"] == "available"
+    assert stored["status"] == "busy"
     assert "unavailable_reason" not in stored
 
 
@@ -313,3 +313,268 @@ def test_cloud_fill_never_starts_new_session_when_slots_exist_but_none_available
     assert result["started"] == []
     assert result["free"] == 0
     assert not devin.active_cloud_slots(NOW)
+
+
+def _queued(root: Path, name="01-job.md", repo="herdr-orchestration", task="Q-1929") -> Path:
+    path = root / ".hx" / "cloud-queue" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"repo: {repo}\njotarium: {task}\n\nQueued prompt.\n", encoding="utf-8")
+    return path
+
+
+def test_concurrent_direct_sends_reserve_task_and_slot(worker_env, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot(), _slot("beta", "sess-beta")])
+    inside, finish = Event(), Event()
+
+    def execute(command, *args, **kwargs):
+        calls.append(command)
+        inside.set()
+        assert finish.wait(5)
+        return 0, RESULT_LINE, "", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        sending = pool.submit(cloud_worker.send, "alpha", prompt, "Q-1929", policy=policy, cwd=root)
+        try:
+            assert inside.wait(5)
+            same_slot = pool.submit(cloud_worker.send, "alpha", prompt, "Q-1930", policy=policy, cwd=root)
+            with pytest.raises(cloud_worker.WorkerSlotRefusal, match="busy"):
+                same_slot.result(timeout=5)
+            same_task = pool.submit(cloud_worker.send, "beta", prompt, "q-1929", policy=policy, cwd=root)
+            with pytest.raises(cloud_worker.WorkerSlotRefusal, match="reserved"):
+                same_task.result(timeout=5)
+        finally:
+            finish.set()
+        assert sending.result(timeout=5)["ok"]
+    assert len(calls) == 1
+    assert [slot["status"] for slot in cloud_worker.load_registry(registry)["slots"]] == ["available", "available"]
+
+
+def test_concurrent_fill_launches_one_child_even_with_two_free_slots(worker_env, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot(), _slot("beta", "sess-beta")])
+    _queued(root)
+    synchronize = Barrier(2)
+    snapshot = cloud._read_fill_registry
+
+    def read(path):
+        value = snapshot(path)
+        synchronize.wait(timeout=8)
+        return value
+
+    launched = []
+    monkeypatch.setattr(cloud, "_read_fill_registry", read)
+    monkeypatch.setattr(cloud, "launch_background", lambda command, *_: launched.append(command) or 4321)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fills = [pool.submit(cloud.fill, root, policy, NOW) for _ in range(2)]
+        assert sorted(len(fill.result(timeout=12)["started"]) for fill in fills) == [0, 1]
+    assert len(launched) == 1
+
+
+def test_late_background_child_and_old_completion_cannot_touch_replacement(worker_env, monkeypatch):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    source = _queued(root)
+    first = cloud_worker.claim_available_slot("Q-1929", "herdr-orchestration", source, registry)
+    assert first is not None
+    cloud_worker.set_session("alpha", "sess-replacement", registry)
+    second = cloud_worker.claim_available_slot("Q-1929", "herdr-orchestration", source, registry)
+    assert second is not None
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="unused reservation"):
+        cloud_worker.run_job("alpha", str(prompt), "Q-1929", str(source), first["reservation"], str(registry))
+    assert calls == []
+
+    def execute(command, *_args, **_kwargs):
+        calls.append(command)
+        cloud_worker.set_session("alpha", "sess-later", registry)
+        cloud_worker.claim_slot("alpha", "Q-1929", registry)
+        return 0, RESULT_LINE, "", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    assert cloud_worker.run_job("alpha", str(prompt), "Q-1929", str(source), second["reservation"], str(registry)) == 1
+    slot = cloud_worker.load_registry(registry)["slots"][0]
+    assert slot["session_id"] == "sess-later"
+    assert slot["status"] == "busy"
+    assert source.is_file()
+    assert calls[0][3] == "sess-replacement"
+
+
+def test_background_releases_preflight_failure_but_archives_success_before_reuse(worker_env):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    source = _queued(root)
+    entry = cloud_worker.claim_available_slot("Q-1929", "herdr-orchestration", source, registry)
+    assert entry is not None
+    with pytest.raises(FileNotFoundError):
+        cloud_worker.run_job("alpha", str(root / "absent.md"), "Q-1929", str(source), entry["reservation"], str(registry))
+    assert calls == []
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "available"
+    entry = cloud_worker.claim_available_slot("Q-1929", "herdr-orchestration", source, registry)
+    assert entry is not None
+    assert cloud_worker.run_job("alpha", str(prompt), "Q-1929", str(source), entry["reservation"], str(registry)) == 0
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "available"
+    assert (source.parent / "started" / source.name).is_file()
+    assert cloud_worker.claim_available_slot("Q-1929", "herdr-orchestration", source, registry) is None
+    assert len(calls) == 1
+
+
+def test_worker_fill_releases_unlaunched_slot_if_prepared_directory_is_blocked(worker_env, monkeypatch):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    job = _queued(root)
+    (root / ".hx" / "cloud-worker-runs").write_text("occupied", encoding="utf-8")
+    monkeypatch.setattr(cloud, "launch_background", lambda *args: pytest.fail("must not launch"))
+    result = cloud.fill(root, policy, NOW)
+    assert not result["ok"]
+    assert job.is_file()
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "available"
+
+
+@pytest.mark.parametrize("case", ["missing", "empty", "metered"])
+def test_managed_fill_refuses_new_sessions_even_with_no_usable_slots(worker_env, monkeypatch, case):
+    root, policy, registry, prompt, calls = worker_env
+    if case == "empty":
+        _registry(registry, [])
+    if case == "metered":
+        _registry(registry, [_slot() | {"billing_mode": "Metered"}])
+    _queued(root)
+    monkeypatch.setattr(cloud, "status", lambda *a, **kw: pytest.fail("must not go through new-session fill"))
+    monkeypatch.setattr(cloud, "launch_background", lambda *args: pytest.fail("must not launch"))
+    assert cloud.fill(root, policy, NOW)["started"] == []
+
+
+def test_slot_fill_dry_run_skips_incompatible_job_and_deduplicates_task(worker_env, monkeypatch):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot(), _slot("beta", "sess-beta")])
+    _queued(root, "00-other.md", repo="other-repo")
+    _queued(root, "01-same.md")
+    _queued(root, "02-duplicate.md", task="q-1929")
+    _queued(root, "03-different.md", task="Q-1930")
+    before = registry.read_bytes()
+    monkeypatch.setattr(cloud, "launch_background", lambda *args: pytest.fail("must not launch"))
+    result = cloud.fill(root, policy, NOW, dry_run=True)
+    assert [row["filename"] for row in result["started"]] == ["01-same.md", "03-different.md"]
+    assert registry.read_bytes() == before
+
+
+def test_nonzero_transcript_error_is_not_a_replacement_diagnostic(worker_env, monkeypatch):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    monkeypatch.setattr(ocrun, "execute", lambda *args, **kwargs: (
+        1, "Error: session not found\nThe fixture tested expired sessions.", "", False, True,
+    ))
+    res = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+    assert res["failure"]["kind"] == "exit"
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "busy"
+    assert not (root / ".hx" / "cloud-worker-requests.jsonl").exists()
+
+
+
+def test_windows_child_uses_reserved_registry_path_and_refuses_old_claim(worker_env, monkeypatch):
+    import subprocess
+
+    root, policy, _registry_path, prompt, _calls = worker_env
+    target = root / "path with spaces" / "slots.json"
+    _registry(target, [_slot()])
+    source = _queued(root)
+    first = cloud_worker.claim_available_slot("Q-1929", "herdr-orchestration", source, target)
+    assert first is not None
+    cloud_worker.set_session("alpha", "sess-replacement", target)
+    cloud_worker.claim_slot("alpha", "Q-1930", target)
+    policy_path = root / "worker-policy.json"
+    policy_path.write_text(json.dumps(policy), encoding="utf-8")
+    monkeypatch.setenv("HX_POLICY_PATH", str(policy_path))
+    command = cloud_worker.background_command(
+        "alpha", prompt, "Q-1929", source, first["reservation"], target,
+    )
+    result = subprocess.run(command, cwd=root, capture_output=True, text=True, timeout=20)
+    assert result.returncode != 0
+    assert "no longer has an unused reservation" in result.stderr
+    slot = cloud_worker.load_registry(target)["slots"][0]
+    assert (slot["session_id"], slot["current_task"]) == ("sess-replacement", "Q-1930")
+
+
+
+def test_completed_prompt_with_archive_error_keeps_slot_held(worker_env):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    source = _queued(root)
+    entry = cloud_worker.claim_available_slot("Q-1929", "herdr-orchestration", source, registry)
+    assert entry is not None
+    (source.parent / "started").write_text("occupied", encoding="utf-8")
+    result = cloud_worker.send(
+        "alpha", prompt, "Q-1929", policy=policy, reservation=entry["reservation"],
+        path=registry, queued_job=source, cwd=root,
+    )
+    assert result["failure"]["kind"] == "archive"
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "busy"
+    assert source.is_file()
+    assert len(calls) == 1
+
+
+def test_timeout_keeps_slot_held_even_with_unusable_text(worker_env, monkeypatch):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    monkeypatch.setattr(ocrun, "execute", lambda *args, **kwargs: (
+        1, "Agent error: out_of_quota", "", True, False,
+    ))
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+    assert result["failure"]["kind"] == "tool"
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "busy"
+    assert not (root / ".hx" / "cloud-worker-requests.jsonl").exists()
+
+
+def test_only_expired_undispatched_reservations_can_be_reclaimed(worker_env, monkeypatch):
+    root, policy, registry, prompt, calls = worker_env
+    now = NOW
+    monkeypatch.setattr(cloud_worker, "_utcnow", lambda: now)
+    _registry(registry, [_slot(), _slot("beta", "sess-beta")])
+    old = cloud_worker.claim_slot("alpha", "Q-1929", registry)
+    started = cloud_worker.claim_slot("beta", "Q-1930", registry)
+    monkeypatch.setattr(ocrun, "execute", lambda *args, **kwargs: (1, "", "connection reset", False, True))
+    result = cloud_worker.send("beta", prompt, "Q-1930", policy=policy, reservation=started["reservation"], path=registry)
+    assert result["failure"]["kind"] == "disconnected"
+    now += dt.timedelta(seconds=devin.SLOT_GRACE_S + 1)
+    new = cloud_worker.claim_slot("alpha", "Q-1931", registry)
+    assert new["reservation"] != old["reservation"]
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="unused reservation"):
+        cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, reservation=old["reservation"], path=registry)
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="busy"):
+        cloud_worker.claim_slot("beta", "Q-1932", registry)
+
+
+def test_worker_diagnostic_after_transcript_holds_task_without_retry(worker_env, monkeypatch):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    monkeypatch.setattr(ocrun, "execute", lambda *args, **kwargs: (
+        1, "I started editing.\nAgent error: out_of_quota", "", False, True,
+    ))
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+    assert result["failure"]["kind"] == "exit"
+    assert cloud_worker.load_registry(registry)["slots"][0]["current_task"] == "Q-1929"
+    assert not (root / ".hx" / "cloud-worker-requests.jsonl").exists()
+
+
+def test_queued_job_cannot_complete_on_a_replayed_result_for_a_different_task(worker_env, monkeypatch):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    source = _queued(root)
+    entry = cloud_worker.claim_available_slot("Q-1929", "herdr-orchestration", source, registry)
+    assert entry is not None
+    monkeypatch.setattr(ocrun, "execute", lambda *args, **kwargs: (
+        0, RESULT_LINE.replace("cloud/Q-1929", "cloud/Q-1928"), "", False, True,
+    ))
+    result = cloud_worker.send(
+        "alpha", prompt, "Q-1929", policy=policy, reservation=entry["reservation"],
+        path=registry, queued_job=source, cwd=root,
+    )
+    assert result["failure"]["kind"] == "no-result"
+    assert source.is_file()
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "busy"
