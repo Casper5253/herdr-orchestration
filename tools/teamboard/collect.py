@@ -27,6 +27,7 @@ from jotarium_adapter import JotariumAdapter, JotariumAdapterError
 DEFAULT_PROJECTS_ROOT = "C:/Users/caspe/Documents/Projects"
 DEFAULT_WORKTREES_ROOT = "C:/Users/caspe/.worktrees"
 WINDOW_HOURS = 24.0
+HISTORY_DAYS = 7
 HEADLESS_ACTIVE_SECONDS = 900
 WORKING_STATES = frozenset({"working", "busy", "running", "active"})
 EXPECTED_ROLES = ("lead", "opencode", "devin", "codex")
@@ -352,7 +353,10 @@ def _activity_time(record: dict[str, Any]) -> datetime | None:
     return max(times) if times else None
 
 
-def iter_outbox_records(roots: Sequence[Path]) -> Iterable[tuple[Path, Path, dict[str, Any]]]:
+def iter_outbox_records(
+    roots: Sequence[Path], *, not_before: datetime | None = None
+) -> Iterable[tuple[Path, Path, dict[str, Any]]]:
+    cutoff = not_before.timestamp() if not_before is not None else None
     for root in roots:
         outbox = root / "outbox"
         if not outbox.is_dir():
@@ -369,6 +373,12 @@ def iter_outbox_records(roots: Sequence[Path]) -> Iterable[tuple[Path, Path, dic
             except OSError:
                 continue
             for path in files:
+                if cutoff is not None:
+                    try:
+                        if path.stat().st_mtime < cutoff:
+                            continue
+                    except OSError:
+                        continue
                 try:
                     record = json.loads(path.read_bytes().decode("utf-8"))
                 except (OSError, UnicodeDecodeError, ValueError):
@@ -654,6 +664,7 @@ def collect(
     jotarium = adapter or JotariumAdapter.off()
     window = timedelta(hours=window_hours)
     cutoff = current - window
+    history_cutoff = current - timedelta(days=HISTORY_DAYS)
     ledger_titles = load_ledger_titles(root_list)
 
     names = {str(w.get("name")) for w in workers_raw if w.get("name")}
@@ -756,7 +767,7 @@ def collect(
     report_log: list[tuple[datetime, str, Path, str]] = []
     seen_people: set[str] = set(names)
 
-    for root, path, record in iter_outbox_records(root_list):
+    for root, path, record in iter_outbox_records(root_list, not_before=history_cutoff):
         state = _record_state(record)
         body = str(record.get("body") or record.get("text") or "")
         sender = resolve_person(record.get("sender"), names, roles)
@@ -1277,7 +1288,6 @@ def collect(
 
     headless_out.sort(key=lambda item: item["last_signal"].get("at") or "", reverse=True)
 
-    history_cutoff = current - timedelta(days=7)
     history: list[dict[str, Any]] = []
 
     def add_history(
@@ -1656,7 +1666,7 @@ def collect(
     return {
         "generated_at": iso(current),
         "window_hours": window_hours,
-        "history_days": 7,
+        "history_days": HISTORY_DAYS,
         "jotarium": {
             "mode": jotarium.mode,
             "ok": not adapter_errors,
