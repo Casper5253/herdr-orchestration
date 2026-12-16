@@ -20,6 +20,7 @@ _BLAST_RADIUS_LINE = re.compile(r"(?im)^\s*Blast\s+radius\s*:\s*\S")
 _GOLDEN_FIRST_LINE = re.compile(r"(?im)^\s*Golden\s+first\s*:\s*\S")
 _LONG_RUN_LINE = re.compile(r"(?im)^\s*Long\s+run\s*:\s*\S")
 _PROGRESS_LINE = re.compile(r"(?im)^\s*Progress\s*:\s*(?P<value>[^\r\n]+)")
+_ARM_LINE = re.compile(r"(?im)^[ \t]*Arm[ \t]*:[ \t]*(?P<value>[^\r\n]*?)[ \t]*$")
 _REFACTORING_PLAYBOOK = re.compile(r"(?i)\bRefactoring\s+playbook\b")
 _REF = re.compile(r"\b([PFQ]-\d+)\b", re.IGNORECASE)
 _INLINE_BACKTICK = re.compile(r"`([^`\n]+)`")
@@ -264,6 +265,40 @@ def declared_progress_path(text: str) -> str | None:
     return None
 
 
+def declared_arm(text: str) -> dict[str, str | None] | None:
+    """The optional execution arm declared by a brief.
+
+    Grammar: ``Arm: <worker>[ <model>]``. Worker matching is case-insensitive;
+    the caller decides whether the worker and optional model fit the receiver.
+    """
+    matches = list(_ARM_LINE.finditer(text))
+    if not matches:
+        return None
+    if len(matches) > 1:
+        return {"error": "names more than one Arm line"}
+    parts = matches[0].group("value").split()
+    if len(parts) not in (1, 2):
+        return {"error": "has an Arm line that is not `Arm: <worker>[ <model>]`"}
+    return {"worker": parts[0], "model": parts[1] if len(parts) == 2 else None}
+
+
+def _receiver_names(receiver: dict) -> set[str]:
+    role = str(receiver.get("role") or "").lower()
+    name = str(receiver.get("name") or "").lower()
+    return {value for value in (role, name) if value}
+
+
+def _same_model(expected: str, actual: str, kind: str) -> bool:
+    if expected.strip().lower() == actual.strip().lower():
+        return True
+    if kind == "devin":
+        def normalize(value: str) -> str:
+            return re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+
+        return normalize(expected) == normalize(actual)
+    return False
+
+
 def _other_refs(directory: Path, current: Path) -> dict[str, list[str]]:
     used: dict[str, list[str]] = {}
     for path in sorted(directory.glob("*.md")):
@@ -337,9 +372,30 @@ def _npm_script_errors(path: Path, text: str) -> list[str]:
     ]
 
 
-def validate_message(message: str, directory: Path | None = None) -> None:
+def validate_message(
+    message: str,
+    directory: Path | None = None,
+    *,
+    receiver: dict | None = None,
+    model_lookup=None,
+    notes_out: list[str] | None = None,
+) -> None:
     pointers = pointer_paths(message, directory)
     errors: list[str] = []
+    notes = notes_out if notes_out is not None else []
+    model_cache: dict[str, str | None] = {}
+
+    def actual_model() -> str | None:
+        if "value" not in model_cache:
+            direct = receiver.get("model") if receiver else None
+            if isinstance(direct, str) and direct.strip():
+                model_cache["value"] = direct.strip()
+            elif model_lookup is not None:
+                model_cache["value"] = model_lookup()
+            else:
+                model_cache["value"] = None
+        return model_cache["value"]
+
     for path in pointers:
         text = _brief_text(path)
         errors.extend(_npm_script_errors(path, text))
@@ -370,6 +426,37 @@ def validate_message(message: str, directory: Path | None = None) -> None:
                     "To fix it, add `Golden first: <commands that prove the current behaviour before the cut>` "
                     "to the brief."
                 )
+        arm = declared_arm(text)
+        if arm is not None and receiver is not None:
+            actual_worker = str(receiver.get("role") or receiver.get("name") or "unknown")
+            if arm.get("error"):
+                errors.append(
+                    f"Brief {path} {arm['error']}. "
+                    "To fix it, use exactly `Arm: <worker>` or `Arm: <worker> <model>`."
+                )
+            else:
+                expected_worker = str(arm["worker"])
+                if expected_worker.lower() not in _receiver_names(receiver):
+                    errors.append(
+                        f"Brief {path} Arm mismatch: expected worker {expected_worker}, "
+                        f"actual receiver {actual_worker}. "
+                        f"To fix it, send this brief to {expected_worker} or change the Arm line to {actual_worker}."
+                    )
+                elif arm.get("model"):
+                    expected_model = str(arm["model"])
+                    observed = actual_model()
+                    if observed and not _same_model(expected_model, observed, str(receiver.get("kind") or "")):
+                        errors.append(
+                            f"Brief {path} Arm model mismatch: expected model {expected_model}, "
+                            f"actual model {observed} on receiver {actual_worker}. "
+                            f"To fix it, send this brief to a receiver running {expected_model} "
+                            f"or change the Arm line to {observed}."
+                        )
+                    elif not observed:
+                        notes.append(
+                            f"Brief {path}: model was not checked for Arm {expected_worker} {expected_model} "
+                            f"because the actual model for receiver {actual_worker} is unknown."
+                        )
         refs = _refs_from_text(text)
         if not refs:
             errors.append(

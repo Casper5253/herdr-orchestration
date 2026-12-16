@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import devin, host, ledger, say
+from hx import briefs, devin, host, ledger, say
 
 
 _Q572 = Path(__file__).parent / "fixtures" / "q572"
@@ -308,6 +308,110 @@ def test_say_records_task_ref_from_a_brief_pointer(fake, capsys, tmp_path):
     )
     assert record["task_id"] == "Q-379"
     assert record["target"] == "dev-opencode"
+
+
+def _arm_brief(tmp_path: Path, arm: str | None = None) -> Path:
+    brief = tmp_path / ".hx" / "briefs" / "q1709-arm.md"
+    brief.parent.mkdir(parents=True, exist_ok=True)
+    brief.write_text(
+        "Jotarium: Q-1709\n"
+        "Outside check: focused tests pass.\n"
+        "Invariants: existing armless briefs pass.\n"
+        "Blast radius: hx/say.py.\n"
+        + (arm + "\n" if arm else ""),
+        encoding="utf-8",
+    )
+    return brief
+
+
+def _send_as_lead(fake, target: str, brief: Path) -> int:
+    fake.own = lambda: fake.members["dev-lead"]
+    return say.say(target, f"New brief: read {brief} and do exactly that.")
+
+
+def test_q1709_arm_replay_to_the_wrong_worker_is_refused_before_sending(fake, capsys, tmp_path):
+    brief = _arm_brief(tmp_path, "Arm: astra")
+
+    with pytest.raises(briefs.BriefError) as exc:
+        _send_as_lead(fake, "codex", brief)
+
+    message = str(exc.value)
+    assert "expected worker astra" in message
+    assert "actual receiver codex" in message
+    assert "send this brief to astra" in message
+    assert fake.sent == []
+
+
+def test_the_same_arm_brief_passes_to_the_named_worker(fake, capsys, tmp_path):
+    brief = _arm_brief(tmp_path, "Arm: astra")
+    fake.members["dev-astra"] = _member("dev-astra", kind="codex", address="t55")
+
+    assert _send_as_lead(fake, "astra", brief) == 0
+
+    assert fake.sent and fake.sent[0][0] == "dev-astra"
+
+
+def test_force_still_bypasses_arm_validation_as_before(fake, capsys, tmp_path):
+    brief = _arm_brief(tmp_path, "Arm: astra")
+    fake.own = lambda: fake.members["dev-lead"]
+
+    assert say.say("codex", f"New brief: read {brief} and do exactly that.", force=True) == 0
+
+    assert fake.sent and fake.sent[0][0] == "dev-codex"
+
+
+def test_a_brief_without_an_arm_line_is_unaffected(fake, capsys, tmp_path):
+    brief = _arm_brief(tmp_path)
+
+    assert _send_as_lead(fake, "opencode", brief) == 0
+
+    assert fake.sent and fake.sent[0][0] == "dev-opencode"
+
+
+def test_an_observed_model_mismatch_is_refused_with_the_fix(fake, capsys, tmp_path, monkeypatch):
+    brief = _arm_brief(tmp_path, "Arm: astra gpt-6.3-astra")
+    fake.members["dev-astra"] = _member("dev-astra", kind="codex", address="t55")
+    fake.members["dev-astra"]["session_id"] = "sid-astra"
+    monkeypatch.setattr(
+        say.context,
+        "_codex_applied_model",
+        lambda sid, sessions_dir=None: {"model": "gpt-6.2-sol", "source": "test rollout"}
+        if sid == "sid-astra" else None,
+    )
+
+    with pytest.raises(briefs.BriefError) as exc:
+        _send_as_lead(fake, "astra", brief)
+
+    message = str(exc.value)
+    assert "expected model gpt-6.3-astra" in message
+    assert "actual model gpt-6.2-sol" in message
+    assert "change the Arm line" in message
+    assert fake.sent == []
+
+
+def test_a_codex_footer_model_mismatch_is_refused(fake, capsys, tmp_path):
+    brief = _arm_brief(tmp_path, "Arm: astra gpt-6.3-astra")
+    fake.members["dev-astra"] = _member("dev-astra", kind="codex", address="t55")
+
+    with pytest.raises(briefs.BriefError) as exc:
+        _send_as_lead(fake, "astra", brief)
+
+    message = str(exc.value)
+    assert "expected model gpt-6.3-astra" in message
+    assert "actual model gpt-5.2-codex" in message
+    assert fake.sent == []
+
+
+def test_an_unobservable_model_is_not_checked_and_does_not_block_a_matching_worker(fake, capsys, tmp_path):
+    brief = _arm_brief(tmp_path, "Arm: astra gpt-6.3-astra")
+    fake.members["dev-astra"] = _member("dev-astra", kind="codex", address="t55")
+    fake.views["dev-astra"] = "output\n› \n  91% context left\n"
+
+    assert _send_as_lead(fake, "astra", brief) == 0
+
+    captured = capsys.readouterr()
+    assert "model was not checked" in captured.err
+    assert fake.sent and fake.sent[0][0] == "dev-astra"
 
 
 def test_a_busy_receiver_is_reported_queued(fake, capsys):
