@@ -379,6 +379,62 @@ def record_replacement_request(root: Path, slot: str, session_id: str, reason: s
     return record
 
 
+def _log_component(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-._")
+    return (cleaned or "run")[:80]
+
+
+def attempt_log_path(registry: Path, slot: str, task_id: str, at: datetime.datetime | None = None) -> Path:
+    at = (at or _utcnow()).astimezone(datetime.timezone.utc)
+    stamp = at.strftime("%Y%m%dT%H%M%S%fZ")
+    name = f"{_log_component(slot)}-{_log_component(task_id)}-{stamp}.log"
+    return registry.parent / "cloud-runs" / name
+
+
+def write_attempt_log(
+    registry: Path,
+    slot: str,
+    task_id: str,
+    stdout: str,
+    stderr: str,
+    *,
+    exit_code: int | None,
+    timed_out: bool,
+    terminated: bool,
+) -> Path:
+    started = _utcnow().astimezone(datetime.timezone.utc)
+    for increment in range(100):
+        at = started + datetime.timedelta(microseconds=increment)
+        target = attempt_log_path(registry, slot, task_id, at)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        header = "\n".join((
+            "# hx cloud worker transcript",
+            f"# slot: {slot}",
+            f"# task_id: {task_id}",
+            f"# at: {at.isoformat()}",
+            f"# exit_code: {exit_code}",
+            f"# timed_out: {timed_out}",
+            f"# terminated: {terminated}",
+            "=== stdout ===",
+        )) + "\n"
+        text = header + stdout
+        if stdout and not stdout.endswith("\n"):
+            text += "\n"
+        text += "=== stderr ===\n" + stderr
+        if stderr and not stderr.endswith("\n"):
+            text += "\n"
+        try:
+            handle = target.open("x", encoding="utf-8", newline="")
+        except FileExistsError:
+            continue
+        with handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        return target
+    raise FileExistsError(f"could not allocate a cloud worker transcript log for {slot} {task_id}")
+
+
 def send(
     slot: str,
     prompt_file: Path | str,
@@ -419,6 +475,15 @@ def send(
     exit_code, out, err, timed_out, terminated = ocrun.execute(
         command, cwd, max_runtime, env=env,
     )
+    try:
+        log_path = write_attempt_log(
+            path, slot, task_id, out, err,
+            exit_code=exit_code, timed_out=timed_out, terminated=terminated,
+        )
+    except OSError as exc:
+        result["log_error"] = str(exc)
+    else:
+        result["log"] = str(log_path)
     parsed = parse_worker_result(out)
     if parsed and (
         parsed.get("session_id") not in (None, session_id)
@@ -494,8 +559,6 @@ def list_command(as_json: bool = False) -> int:
 
 def send_command(slot: str, prompt_file: str, task_id: str) -> int:
     result = send(slot, prompt_file, task_id)
-    if result.get("replacement_request"):
-        print(result["replacement_request"])
     print(json.dumps(result, indent=2))
     return 0 if result["ok"] else 1
 

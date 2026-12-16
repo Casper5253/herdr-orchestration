@@ -132,7 +132,10 @@ def test_unusable_session_marks_unavailable_and_prints_replacement(worker_env, m
         "Reprovision a Free-mode cloud session, then run: "
         "hx cloud worker set alpha --session <new-session-id>"
     )
-    assert expected in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    payload = json.loads(printed)
+    assert payload["replacement_request"] == expected
+    assert printed.count("expired-session") == 2
     assert len(calls) == 1
     assert "-r" in calls[0]
     assert "--model" not in calls[0]
