@@ -278,27 +278,14 @@ def _build_parser() -> argparse.ArgumentParser:
     background.add_argument("argv", nargs=argparse.REMAINDER, metavar="COMMAND")
     background.set_defaults(func=lambda args: bg.command(args.argv))
     cloud_parser = subparsers.add_parser("cloud", help="Devin Cloud queue fill and status.")
-    cloud_sub = cloud_parser.add_subparsers(dest="cloud_command", required=True)
-    cloud_fill = cloud_sub.add_parser(
-        "fill",
-        help="Start queued Devin Cloud jobs until target_running slots are filled.",
-    )
-    cloud_fill.add_argument(
-        "--dry-run",
-        action="store_true",
-        dest="dry_run",
-        help="Print what jobs would start without claiming or launching them.",
-    )
-    cloud_fill.add_argument("--json", action="store_true", dest="as_json")
-    cloud_fill.set_defaults(
-        func=lambda args: cloud.fill_command(dry_run=args.dry_run, as_json=args.as_json)
-    )
-    cloud_status = cloud_sub.add_parser(
-        "status",
-        help="List running Devin Cloud slots and queued jobs.",
-    )
-    cloud_status.add_argument("--json", action="store_true", dest="as_json")
-    cloud_status.set_defaults(func=lambda args: cloud.status_command(as_json=args.as_json))
+    commands = cloud_parser.add_subparsers(required=True)
+    fill = commands.add_parser("fill", help="Start queued jobs up to target_running.")
+    fill.add_argument("--dry-run", action="store_true", help="Preview without claiming or launching.")
+    fill.add_argument("--json", action="store_true")
+    fill.set_defaults(func=lambda args: cloud.fill_command(args.dry_run, args.json))
+    status = commands.add_parser("status", help="List Devin Cloud slots and queued jobs.")
+    status.add_argument("--json", action="store_true")
+    status.set_defaults(func=lambda args: cloud.status_command(args.json))
     board_parser = subparsers.add_parser("board", help="Team board URL and compact terminal view.")
     board_parser.add_argument("--tui", action="store_true", help="compact worker strip and task tree, redraw every 15s")
     board_parser.add_argument("--once", action="store_true", help=argparse.SUPPRESS)

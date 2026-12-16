@@ -301,7 +301,40 @@ def build_cloud_command(bin_path: Path, model: str, brief: str, repo: str, branc
     return [str(bin_path), "--cloud", "--model", model, "-p", prompt]
 
 
+def record_cloud_quota(policy: dict[str, Any], reason: str, now: datetime.datetime) -> None:
+    from hx import ledger
+
+    hours = cloud_settings(policy).get("quota_stop_hours", 24)
+    if type(hours) is not int or not 1 <= hours <= 8760:
+        hours = 24
+    until = now + datetime.timedelta(hours=hours)
+    directory = cloud_slots_dir()
+    with _slots_lock(directory):
+        ledger._atomic_write_json(directory / "quota-stop.json", {
+            "reason": reason, "until": until.isoformat(),
+        })
+
+
+def _cloud_quota_refusal(now: datetime.datetime) -> str | None:
+    path = cloud_slots_dir() / "quota-stop.json"
+    try:
+        stop = json.loads(path.read_text(encoding="utf-8"))
+        until = _parse_ts(stop.get("until")) if isinstance(stop, dict) else None
+        if until is None or not stop.get("reason"):
+            raise ValueError("invalid reason or expiry")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        return f"Cannot verify Devin Cloud quota stop at {path}: {exc}"
+    if now < until:
+        return f"Devin Cloud stopped ({stop['reason']}) until {until.isoformat()}; move {path} to clear"
+    return None
+
+
 def cloud_refusal(policy: dict[str, Any], model: str, now: datetime.datetime) -> str | None:
+    stop = _cloud_quota_refusal(now)
+    if stop:
+        return stop
     if not settings(policy).get("enabled"):
         return "policy.devin.enabled is false"
     cloud = cloud_settings(policy)
@@ -360,12 +393,10 @@ def _has_unlocked_metering_receipt(directory: Path) -> bool:
     return False
 
 
-def cloud_metering_refusal(
-    policy: dict[str, Any], directory: Path | None = None
-) -> str | None:
+def cloud_metering_refusal(policy: dict[str, Any]) -> str | None:
     if cloud_settings(policy).get("allow_metered") is True:
         return None
-    target = directory or cloud_slots_dir()
+    target = cloud_slots_dir()
     if not target.exists():
         return None
     with _slots_lock(target):
@@ -724,22 +755,19 @@ def _acquire_slot_in(
     info: dict[str, Any],
     base_held: int,
     now: datetime.datetime,
-    *,
-    expires_only: bool = False,
 ) -> Path | None:
     if max_concurrent < 1:
         return None
     directory.mkdir(parents=True, exist_ok=True)
     expires = now + datetime.timedelta(seconds=timeout + SLOT_GRACE_S)
     payload = json.dumps({**info, "taken_at": now.isoformat(), "expires_at": expires.isoformat()})
-    reclaimable = _slot_expired if expires_only else _slot_reclaimable
     try:
         with _slots_lock(directory):
             held = base_held
             free: Path | None = None
             for index in range(int(max_concurrent)):
                 slot = directory / f"slot-{index}.json"
-                if slot.exists() and not reclaimable(slot, now):
+                if slot.exists() and not _slot_reclaimable(slot, now):
                     held += 1
                 elif free is None:
                     free = slot
@@ -771,9 +799,38 @@ def acquire_cloud_slot(
     timeout: float,
     info: dict[str, Any],
     now: datetime.datetime | None = None,
+    *,
+    reservation: str | None = None,
 ) -> Path | None:
-    now = now or _utcnow()
-    return _acquire_slot_in(cloud_slots_dir(), max_concurrent, timeout, info, 0, now, expires_only=True)
+    directory = cloud_slots_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    with _slots_lock(directory):
+        now = now or _utcnow()
+        active = _active_slots_in(directory, now)
+        queued = info.get("queued")
+        owner = None
+        if queued:
+            path = Path(queued)
+            if not path.is_file():
+                return None
+            owner = next((p for p, data in active.items()
+                          if data.get("queued") and Path(data["queued"]) == path), None)
+        if reservation is not None:
+            if owner is None or active[owner].get("id") != reservation:
+                return None
+            del active[owner]
+        elif owner is not None:
+            return None
+        if len(active) >= max_concurrent:
+            return None
+        slots = (directory / f"slot-{i}.json" for i in range(max_concurrent))
+        slot = owner or next(p for p in slots if p not in active)
+        expires = now + datetime.timedelta(seconds=timeout + SLOT_GRACE_S)
+        payload = {**info, "taken_at": now.isoformat(), "expires_at": expires.isoformat()}
+        tmp = slot.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(tmp, slot)
+        return slot
 
 
 def _slot_reclaimable(slot: Path, now: datetime.datetime) -> bool:
@@ -853,27 +910,29 @@ def release_slot(slot: Path | None, slot_id: str | None = None) -> None:
         pass
 
 
-def _active_slots_in(directory: Path, now: datetime.datetime | None = None) -> list[dict[str, Any]]:
-    now = now or _utcnow()
-    if not directory.exists():
-        return []
-    active = []
+def _active_slots_in(directory: Path, now: datetime.datetime) -> dict[Path, dict[str, Any]]:
+    active = {}
     for slot in sorted(directory.glob("slot-*.json")):
-        if _slot_expired(slot, now):
-            continue
         try:
-            active.append(json.loads(slot.read_text(encoding="utf-8")))
-        except (OSError, json.JSONDecodeError):
+            data = json.loads(slot.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
             continue
+        except OSError:
+            if directory == cloud_slots_dir():
+                raise
+            continue
+        expires = _parse_ts(data.get("expires_at")) if isinstance(data, dict) else None
+        if expires and now < expires:
+            active[slot] = data
     return active
 
 
 def active_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
-    return _active_slots_in(slots_dir(), now)
+    return list(_active_slots_in(slots_dir(), now or _utcnow()).values())
 
 
 def active_cloud_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
-    return _active_slots_in(cloud_slots_dir(), now)
+    return list(_active_slots_in(cloud_slots_dir(), now or _utcnow()).values())
 
 
 def record_error(failure: dict[str, Any], model: str, now: datetime.datetime | None = None) -> None:
