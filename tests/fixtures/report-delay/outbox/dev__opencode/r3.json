@@ -1,0 +1,9 @@
+{
+  "id": "r3",
+  "sender": "dev-opencode",
+  "sender_key": "dev__opencode",
+  "target": "dev-lead",
+  "body": "[team report from dev-opencode] Q-4 blocked.",
+  "created_at": "2026-11-15T02:00:00Z",
+  "state": "accepted"
+}

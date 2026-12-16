@@ -1,0 +1,9 @@
+{
+  "id": "b2",
+  "sender": "dev-lead",
+  "sender_key": "dev__lead",
+  "target": "dev-codex",
+  "body": "New brief: read .hx/briefs/q2-review-again.md and do exactly that.",
+  "created_at": "2026-11-15T00:40:00Z",
+  "state": "delivered"
+}

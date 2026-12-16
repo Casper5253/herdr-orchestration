@@ -1,0 +1,4 @@
+{"kind":"decision","decision_id":"d2","task_id":"Q-2","ts":"2026-11-15T00:41:00Z","result":{"worker":"codex","reason":"send review follow-up"}}
+{"kind":"decision","decision_id":"d3","task_id":"Q-5","ts":"2026-11-15T00:50:00Z","result":{"worker":"codex","reason":"headless route without a pane brief"}}
+{"kind":"commit","id":"c3","sha":"abc123","ts":"2026-11-15T00:45:00Z","task_id":"Q-3","subject":"Q-3: integrate devin report"}
+{"kind":"outcome","ts":"2026-11-15T00:50:00Z","ok":true,"worker":"devin","task_id":"Q-3","failure":null}
