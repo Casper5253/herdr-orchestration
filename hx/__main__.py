@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, board, boundary, check, checkpoint, cloud, context, doctor, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, check, checkpoint, cloud, cloud_worker, context, doctor, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -286,6 +286,22 @@ def _build_parser() -> argparse.ArgumentParser:
     status = commands.add_parser("status", help="List Devin Cloud slots and queued jobs.")
     status.add_argument("--json", action="store_true")
     status.set_defaults(func=lambda args: cloud.status_command(args.json))
+    worker = commands.add_parser("worker", help="Reusable creator-provisioned Devin Cloud worker slots.")
+    worker_commands = worker.add_subparsers(required=True)
+    worker_list = worker_commands.add_parser("list", help="List reusable worker slots.")
+    worker_list.add_argument("--json", action="store_true")
+    worker_list.set_defaults(func=lambda args: cloud_worker.list_command(args.json))
+    worker_send = worker_commands.add_parser("send", help="Send a prompt to an available reusable worker slot.")
+    worker_send.add_argument("slot", metavar="SLOT")
+    worker_send.add_argument("--prompt-file", required=True)
+    worker_send.add_argument("--task-id", required=True)
+    worker_send.set_defaults(
+        func=lambda args: cloud_worker.send_command(args.slot, args.prompt_file, args.task_id)
+    )
+    worker_set = worker_commands.add_parser("set", help="Replace a worker slot's session id after reprovisioning.")
+    worker_set.add_argument("slot", metavar="SLOT")
+    worker_set.add_argument("--session", required=True, metavar="ID")
+    worker_set.set_defaults(func=lambda args: cloud_worker.set_command(args.slot, args.session))
     board_parser = subparsers.add_parser("board", help="Team board URL and compact terminal view.")
     board_parser.add_argument("--tui", action="store_true", help="compact worker strip and task tree, redraw every 15s")
     board_parser.add_argument("--once", action="store_true", help=argparse.SUPPRESS)
