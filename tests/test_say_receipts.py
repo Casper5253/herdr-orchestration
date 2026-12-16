@@ -1244,3 +1244,38 @@ def test_cli_pending_drains_every_idle_queued_busy_worker(fake, capsys, tmp_path
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 2
     assert all("submitted" in line for line in lines)
+
+
+def test_team_watch_drains_the_real_q1914_queued_busy_replay(fake, capsys, tmp_path):
+    """The watcher drains an actual queued-busy outbox record on the ready edge."""
+    from hx import team_watch
+
+    fake.own = lambda: fake.members["dev-lead"]
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "working"
+    assert say.say("opencode", "brief ends here") == 0
+    assert fake.sent == []
+    assert _record_for(tmp_path)["state"] == "queued-busy"
+
+    class KeepController:
+        def decide(self, name):
+            return {"disposition": "keep", "action": "keep"}
+
+    steps = iter([lambda: worker.update(status="idle")])
+    clock = [0.0]
+
+    def sleep(_seconds):
+        clock[0] += 1
+        try:
+            next(steps)()
+        except StopIteration:
+            pass
+
+    rc = team_watch.watch(
+        "dev", interval=1.0, timeout=30, detected=fake,
+        controller=KeepController(), emit=lambda line: None,
+        sleep=sleep, clock=lambda: clock[0])
+
+    assert rc == 0
+    assert len(fake.sent) == 1
+    assert _record_for(tmp_path)["state"] == "delivered"
