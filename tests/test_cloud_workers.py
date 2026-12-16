@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from hx import __main__ as hx_main
-from hx import cloud, cloud_worker, devin, ocrun, spawn
+from hx import cloud, cloud_worker, devin, doctor, ocrun, spawn
 
 MODEL = "swe-2-1-xhigh"
 PREVIEW_END = dt.datetime(2027, 1, 4, tzinfo=dt.timezone.utc)
@@ -73,6 +74,11 @@ def worker_env(tmp_path, monkeypatch):
     return tmp_path, policy, registry, prompt, calls
 
 
+def test_cloud_worker_registry_is_hermetic_by_default(tmp_path):
+    assert os.environ.get("HX_DEVIN_CLOUD_WORKERS") == str(tmp_path / "devin-cloud-workers.json")
+    assert cloud_worker.load_registry() == {"slots": []}
+
+
 def test_worker_send_reuses_session_without_model_flag(worker_env):
     root, policy, registry_path, prompt, calls = worker_env
     _registry(registry_path, [_slot()])
@@ -132,6 +138,64 @@ def test_unusable_session_marks_unavailable_and_prints_replacement(worker_env, m
     assert "--model" not in calls[0]
 
 
+def test_worker_prose_about_quota_without_result_is_no_result_not_unusable(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        return 0, "The worker discussed quota, billing, expired sessions, 401 and 403 in prose.", "", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["ok"] is False
+    assert result["failure"]["kind"] == "no-result"
+    stored = json.loads(registry_path.read_text(encoding="utf-8"))["slots"][0]
+    assert stored["status"] == "available"
+    assert "unavailable_reason" not in stored
+
+
+def test_agent_error_line_on_stdout_can_mark_slot_unusable(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        return 1, "Agent error: out_of_quota while opening the cloud session", "", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["failure"]["kind"] == "unusable"
+    stored = json.loads(registry_path.read_text(encoding="utf-8"))["slots"][0]
+    assert stored["status"] == "unavailable"
+    assert "out_of_quota" in stored["unavailable_reason"]
+
+
+def test_unusable_replacement_is_recorded_and_reported_by_doctor(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot(session="sess-dead")])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        return 1, "", "out_of_quota", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["ok"] is False
+    request_log = root / ".hx" / "cloud-worker-requests.jsonl"
+    records = [json.loads(line) for line in request_log.read_text(encoding="utf-8").splitlines()]
+    assert len(records) == 1
+    assert records[0]["slot"] == "alpha"
+    assert records[0]["session_id"] == "sess-dead"
+    assert "out_of_quota" in records[0]["reason"]
+    assert records[0]["at"]
+
+    verdict = doctor.ready({}, {}, detected=None)
+    expected = cloud_worker.replacement_request("alpha", "sess-dead", records[0]["reason"])
+    assert any(expected in message for message in verdict["missing"])
+
+
 def test_worker_list_json_and_set_reprovisions_session(worker_env, capsys):
     root, policy, registry_path, prompt, calls = worker_env
     _registry(registry_path, [_slot(status="unavailable")])
@@ -152,24 +216,24 @@ def test_worker_list_json_and_set_reprovisions_session(worker_env, capsys):
     assert stored["repo"] == "herdr-orchestration"
 
 
-def test_transient_network_retries_same_session_once_then_succeeds(worker_env, monkeypatch):
+def test_transient_network_is_disconnected_without_resending_prompt(worker_env, monkeypatch):
     root, policy, registry_path, prompt, calls = worker_env
     _registry(registry_path, [_slot()])
     attempts = []
 
     def execute(command, cwd, timeout, env=None, **kwargs):
         attempts.append(list(command))
-        if len(attempts) == 1:
-            return 1, "", "network connection reset by peer", False, True
-        return 0, RESULT_LINE, "", False, True
+        return 1, "", "network connection reset by peer", False, True
 
     monkeypatch.setattr(ocrun, "execute", execute)
     result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
 
-    assert result["ok"] is True
-    assert len(attempts) == 2
-    assert attempts[0] == attempts[1]
-    assert "-r" in attempts[0]
+    assert result["ok"] is False
+    assert result["failure"]["kind"] == "disconnected"
+    assert len(attempts) == 1
+    stored = json.loads(registry_path.read_text(encoding="utf-8"))["slots"][0]
+    assert stored["status"] == "busy"
+    assert stored["current_task"] == "Q-1929"
 
 
 def test_cloud_fill_uses_available_worker_slot_instead_of_new_session(worker_env, monkeypatch):
