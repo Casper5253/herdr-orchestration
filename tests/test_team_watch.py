@@ -110,6 +110,51 @@ def test_a_new_worker_is_picked_up_mid_watch():
     assert events[0]["name"] == "dev-opencode" and events[0]["to"] == "done"
 
 
+def test_q1914_queued_addition_drains_when_no_compaction_is_needed(monkeypatch):
+    """Replay of the 16 Dec lead-to-Astra queued-busy correction."""
+    hc = FakeHost()
+    hc.members["dev-astra"] = _member("dev-astra", "working", "t31")
+    deliveries = []
+    monkeypatch.setattr(
+        team_watch.say, "retry_pending_for",
+        lambda detected, name: deliveries.append(name) or {"delivered": 1})
+    rc, events = _watch(hc, FakeController(), [
+        lambda: hc.members["dev-astra"].update(status="idle")])
+    assert rc == 0
+    assert deliveries == ["dev-astra"]
+    assert events[0]["delivery"] == {"delivered": 1}
+
+
+def test_q1914_queued_addition_drains_when_the_watcher_starts_after_idle(monkeypatch):
+    """The same queued correction must not depend on seeing the busy-to-idle edge."""
+    hc = FakeHost()
+    hc.members["dev-astra"] = _member("dev-astra", "idle", "t31")
+    deliveries = []
+    monkeypatch.setattr(
+        team_watch.say, "retry_pending_for",
+        lambda detected, name: deliveries.append(name) or {"considered": 0})
+    rc, events = _watch(hc, FakeController(), [lambda: None] * 2)
+    assert rc == 0
+    assert events == []
+    assert deliveries == ["dev-astra"]
+
+
+def test_q1914_ready_event_drains_again_after_a_startup_scan(monkeypatch):
+    """A startup drain must not suppress the next finished-work drain."""
+    hc = FakeHost()
+    hc.members["dev-astra"] = _member("dev-astra", "idle", "t31")
+    deliveries = []
+    monkeypatch.setattr(
+        team_watch.say, "retry_pending_for",
+        lambda detected, name: deliveries.append(name) or {"considered": 1})
+    rc, events = _watch(hc, FakeController(), [
+        lambda: hc.members["dev-astra"].update(status="working"),
+        lambda: hc.members["dev-astra"].update(status="idle")])
+    assert rc == 0
+    assert deliveries == ["dev-astra", "dev-astra"]
+    assert events[0]["delivery"] == {"considered": 1}
+
+
 def test_decide_runs_once_for_a_deferred_idle():
     hc = FakeHost()
     hc.members["dev-codex"] = _member("dev-codex", "working", "t24")

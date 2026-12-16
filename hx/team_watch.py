@@ -132,6 +132,7 @@ def watch(
 
     seen: dict[str, dict[str, Any]] = {}
     retried: set[str] = set()
+    delivery_retried: set[str] = set()
     notices: list[tuple[str, str]] = []
     event_seen = False
     deadline = clock() + timeout if timeout else None
@@ -147,6 +148,10 @@ def watch(
                 status = "unknown"
             if status == "unknown":
                 continue
+            delivery = None
+            if status in usage.READY and name not in seen and name not in delivery_retried:
+                delivery_retried.add(name)
+                delivery = _deliver_pending(detected, name)
             previous = seen.get(name)
             seen[name] = {"status": status, "turn": _member_turn(member)}
             if previous is None:
@@ -173,12 +178,16 @@ def watch(
                     notice = _blocked_notice(detected, name, member, lead)
                     if notice:
                         event["notice"] = notice
+                if delivery is not None:
+                    event["delivery"] = delivery
                 if status in usage.READY and name not in retried:
                     retried.add(name)
                     decision = _decision(controller, name)
                     event["decision"] = decision
                     if decision.get("action") in COMPACT_ACTIONS:
                         pending.append((name, decision))
+                    else:
+                        event["delivery"] = _deliver_pending(detected, name)
                 events.append(event)
         for name in list(seen):
             if name in members or name == own_name:
