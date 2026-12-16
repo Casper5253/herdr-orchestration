@@ -317,6 +317,12 @@
     ],
     "permission_mode": "accept-edits",
     "max_concurrent": 2,
+    "cloud": {
+      "enabled": true,
+      "max_concurrent": 4,
+      "preview_ends_at": "2027-01-04T00:00:00+00:00",
+      "allow_metered": false
+    },
     "promo": {
       "ends_at": "2027-12-31T00:00:00Z",
       "verified_at": "2026-12-07",
