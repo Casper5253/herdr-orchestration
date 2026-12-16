@@ -52,6 +52,7 @@ def cloud_env(tmp_path, monkeypatch):
     monkeypatch.setattr("hx.usage.load_policy", lambda: policy)
     monkeypatch.setattr("hx.usage.live_members", lambda: [])
     monkeypatch.setattr(cloud, "_utcnow", lambda: NOW)
+    monkeypatch.setattr(cloud, "_read_fill_registry", lambda path: None)
     monkeypatch.setattr(ocrun, "_utcnow", lambda: NOW)
     monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
     monkeypatch.chdir(tmp_path)
