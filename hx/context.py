@@ -272,7 +272,7 @@ def _has_blocking_session_lease(
     sid: str,
     name: str,
     task: dict[str, Any],
-    project: str | None = None,
+    project: str,
 ) -> bool:
     for key, lease in sessions.items():
         if key == sid:
@@ -283,13 +283,12 @@ def _has_blocking_session_lease(
             held_sid = str(lease.get("session_id") or key)
             if held_sid and held_sid != sid:
                 continue
-        project_matches = project is None or lease.get("project") == project
         is_current_task_hold = (
             key == name
             and lease.get("state") == "held"
             and "token" not in lease
             and lease.get("task_id") == task.get("id")
-            and project_matches
+            and lease.get("project") == project
             and task.get("owner") == name
             and task.get("status") in ledger.Ledger.OPEN_STATUSES
         )

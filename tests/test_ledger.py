@@ -810,10 +810,23 @@ def test_t1_file_admission_uses_authoritative_ledger_after_interrupted_lease_pub
     ]
     assert owners == ["first"]
 
-    restarted.set_status("first", "failed")
-    restarted.add_task("second", title="Second", owner="w2", files=["shared.py"], base_commit="synthetic")
+    with monkeypatch.context() as patch:
+        patch.setattr(ledger_mod, "_atomic_write_json", stop_at_leases)
+        with pytest.raises(InterruptedPublish):
+            restarted.set_status("first", "failed")
+
+    restarted = make_ledger()
+    assert restarted.get_task("first")["status"] == "failed"
+    filename = "SHARED.py" if os.name == "nt" else "shared.py"
+    restarted.add_task("second", title="Second", owner="w2", files=[filename], base_commit="synthetic")
     with pytest.raises(ledger_mod.OwnershipConflict):
         restarted.set_status("first", "open")
+
+    assert {task["id"]: task["status"] for task in restarted.list_tasks()} == {
+        "first": "failed", "second": "open",
+    }
+    partition = ledger_mod._load_json(restarted.leases_path)["files"][restarted._project_partition_key()]
+    assert [claim["task_id"] for claim in partition.values()] == ["second"]
 
 
 def test_s1_foreign_project_close_preserves_reserved_seat(tmp_path: Path) -> None:
@@ -848,4 +861,83 @@ def test_s1_foreign_project_close_preserves_reserved_seat(tmp_path: Path) -> Non
 
     proj_a.set_status("build", "failed")
     assert json.loads(leases.read_text(encoding="utf-8"))["sessions"] == {}
+
+
+def test_recovery_respects_lock_deadline_across_processes(tmp_path: Path) -> None:
+    path = tmp_path / "ledger.lock"
+    path.write_text('{"pid": 2147483647}', encoding="utf-8")
+    program = """
+import sys
+from pathlib import Path
+from hx import ledger
+
+ledger._pid_alive = lambda pid: pid != 2147483647
+try:
+    ledger._acquire_lock(Path(sys.argv[1]), retries=0, delay=0.01)
+except ledger.LockTimeout:
+    print("timed out")
+else:
+    raise AssertionError("entered while the recovery guard was held")
+"""
+    with ledger_mod._recovery_guard(path) as acquired:
+        assert acquired
+        result = subprocess.run(
+            [sys.executable, "-c", program, str(path)], cwd=_PROJECT_ROOT,
+            capture_output=True, text=True, timeout=4, check=True,
+        )
+    assert result.stdout.strip() == "timed out"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows read handle blocks unlink")
+def test_recovery_retries_windows_sharing_violation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "ledger.lock"
+    path.write_text('{"pid": 2147483647}', encoding="utf-8")
+    monkeypatch.setattr(ledger_mod, "_pid_alive", lambda pid: pid != 2147483647)
+    with path.open():
+        with pytest.raises(ledger_mod.LockTimeout):
+            ledger_mod._acquire_lock(path, retries=0, delay=0.01)
+    with ledger_mod.LeaseLock(path):
+        assert json.loads(path.read_text(encoding="utf-8"))["pid"] == os.getpid()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_foreign_session_operations_leave_task_reservation_intact(
+    ledger: ledger_mod.Ledger, tmp_path: Path, legacy: bool,
+) -> None:
+    other = ledger_mod.Ledger(
+        ledger_path=tmp_path / "other" / "ledger.json",
+        leases_path=ledger.leases_path,
+        lock_path=tmp_path / "other" / "ledger.lock",
+        repo_root=tmp_path / "other",
+    )
+    agent = "fixture-worker"
+    ledger.add_task("build", title="A build", owner=agent, files=[], base_commit="synthetic")
+    other.add_task("build", title="B build", owner=agent, files=[], base_commit="synthetic")
+    ledger.assign_task("build", owner=agent, method="persistent", agent=agent)
+    if legacy:
+        ledger.mutate_leases(lambda leases: leases["sessions"][agent].pop("project"))
+    before = ledger.get_session(agent)
+    assert before["task_id"] == "build"
+
+    assert not other.acquire_session(agent, "foreign", holder=agent, task_id="build")
+    assert not other.acquire_session(agent, "foreign", holder=agent)
+    assert not other.release_session(agent, holder=agent)
+    assert not other.set_session_state(agent, "compact-unknown")
+    assert other.release_task_reservations("build") == 0
+    assert ledger.get_session(agent) == before
+
+    if legacy:
+        with pytest.raises(ledger_mod.SessionLeaseConflict):
+            ledger.assign_task("build", owner=agent, method="persistent", agent=agent)
+        assert ledger.release_task_reservations("build") == 0
+        assert ledger.get_session(agent) == before
+    else:
+        assert ledger.acquire_session(agent, "local", holder=agent)
+        assert ledger.get_session(agent)["session_id"] == "local"
+        assert ledger.get_session(agent)["task_id"] == "build"
+        assert not ledger.acquire_session(agent, "different", holder=agent, task_id="different")
+        assert ledger.release_session(agent, holder=agent)
+        assert ledger.get_session(agent) is None
 
