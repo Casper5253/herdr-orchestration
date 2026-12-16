@@ -192,12 +192,90 @@ def agent_status_key(raw_status: object, *, present: bool = True) -> str:
 
 
 STATUS_WORD = {"working": "Working", "idle": "Idle", "offline": "Offline"}
+DEVIN_CLOUD_WORKERS_ENV = "HX_DEVIN_CLOUD_WORKERS"
+DEFAULT_DEVIN_CLOUD_WORKERS = Path.home() / ".herdr-team" / "devin-cloud-workers.json"
 
 
 def _safe_label(value: object) -> str:
     if not isinstance(value, str):
         return ""
     return value if re.fullmatch(r"[A-Za-z0-9._-]+", value) else ""
+
+
+def devin_cloud_workers_path() -> Path:
+    override = os.environ.get(DEVIN_CLOUD_WORKERS_ENV)
+    if override:
+        return Path(override)
+    return DEFAULT_DEVIN_CLOUD_WORKERS
+
+
+def _devin_cloud_reason(slot: dict[str, Any]) -> str:
+    for key in ("reason", "unavailable_reason", "status_reason", "message", "detail"):
+        value = one_line(slot.get(key))
+        if value:
+            return value
+    return ""
+
+
+def read_devin_cloud_slots(path: Path) -> tuple[list[dict[str, Any]], str | None]:
+    """Read the creator-owned Devin cloud slot registry. Never raises."""
+    try:
+        raw_text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return [], f"Devin cloud registry missing: {path}"
+    except OSError as exc:
+        return [], f"Devin cloud registry unreadable: {path} ({exc})"
+    try:
+        data = json.loads(raw_text)
+    except ValueError as exc:
+        return [], f"Devin cloud registry unreadable: {path} ({one_line(str(exc))})"
+    raw_slots = data.get("slots") if isinstance(data, dict) else None
+    if not isinstance(raw_slots, list):
+        return [], f"Devin cloud registry invalid: {path} (missing slots list)"
+    slots: list[dict[str, Any]] = []
+    for raw in raw_slots:
+        if not isinstance(raw, dict):
+            continue
+        slot_name = one_line(raw.get("slot"))
+        if not slot_name:
+            continue
+        raw_status = one_line(raw.get("status")).lower()
+        reason = _devin_cloud_reason(raw)
+        if raw_status in {"busy", "working", "running"}:
+            status_key, status_word = "working", "Working"
+        elif raw_status in {"available", "idle"}:
+            status_key, status_word = "idle", "Idle"
+        elif raw_status == "unavailable":
+            status_key = "offline"
+            status_word = f"Unavailable: {reason}" if reason else "Unavailable"
+        else:
+            status_key = "offline"
+            detail = reason or (f"unknown status: {raw_status}" if raw_status else "status missing")
+            status_word = f"Unavailable: {detail}"
+            reason = reason or detail
+        billing_mode = one_line(raw.get("billing_mode"))
+        session_raw = one_line(str(raw.get("session_id") or ""))
+        session_id = session_raw or None
+        current_task = one_line(raw.get("current_task")) or None
+        last_activity_raw = one_line(str(raw.get("last_activity") or ""))
+        last_activity_at = parse_time(last_activity_raw)
+        last_activity = iso(last_activity_at) if last_activity_at is not None else (last_activity_raw or None)
+        repo = one_line(raw.get("repo")) or None
+        slots.append(
+            {
+                "slot": slot_name,
+                "status_key": status_key,
+                "status_word": status_word,
+                "billing_mode": billing_mode,
+                "session_id": session_id,
+                "current_task": current_task,
+                "last_activity": last_activity,
+                "last_activity_at": last_activity_at,
+                "repo": repo,
+                "unavailable_reason": reason or None,
+            }
+        )
+    return slots, None
 
 
 def _hc_exe() -> str | None:
@@ -1663,6 +1741,86 @@ def collect(
             )
         )
 
+    cloud_slots, cloud_note = read_devin_cloud_slots(devin_cloud_workers_path())
+    for slot in cloud_slots:
+        slot_name = slot["slot"]
+        status_key = slot["status_key"]
+        current_task = slot["current_task"]
+        if status_key == "offline":
+            display_title = slot["status_word"]
+            if current_task:
+                display_title = f"{display_title} · {current_task}"
+        elif current_task:
+            display_title = current_task
+        elif status_key == "working":
+            display_title = "No task named"
+        else:
+            display_title = "No task right now"
+        task = {
+            "ref": None,
+            "title": display_title,
+            "title_source": "registry",
+            "parent_chain": [],
+            "blockers_waiting_on_creator": [],
+        }
+        label_parts = [slot_name]
+        if slot["billing_mode"]:
+            label_parts.append(slot["billing_mode"])
+        if slot["session_id"]:
+            label_parts.append(f"session {slot['session_id']}")
+        last_signal = _signal_payload(
+            [(slot["last_activity_at"], "registry")] if slot["last_activity_at"] is not None else [],
+            current,
+        )
+        cloud_row = agent_row(
+            key=slot_name,
+            name=slot_name,
+            label=" · ".join(label_parts),
+            role="devin-cloud",
+            kind="cloud",
+            status_key=status_key,
+            task=task,
+            last_task=None,
+            project=slot["repo"],
+            progress=None,
+            started_at=slot["last_activity"] if slot["last_activity_at"] is not None else None,
+            last_signal=last_signal,
+            agent_type="devin-cloud",
+            aliases=[slot_name, "devin-cloud"],
+        )
+        cloud_row["status_word"] = slot["status_word"]
+        cloud_row.update(
+            {
+                "slot": slot_name,
+                "billing_mode": slot["billing_mode"] or None,
+                "session_id": slot["session_id"],
+                "last_activity": slot["last_activity"],
+                "current_task": current_task,
+                "unavailable_reason": slot["unavailable_reason"],
+            }
+        )
+        agents.append(cloud_row)
+
+    if cloud_note:
+        note_row = agent_row(
+            key="notice:devin-cloud",
+            name="devin-cloud",
+            label=cloud_note,
+            role="devin-cloud",
+            kind="notice",
+            status_key="offline",
+            task=None,
+            last_task=None,
+            project=None,
+            progress=None,
+            started_at=None,
+            last_signal=None,
+            agent_type="devin-cloud",
+            aliases=["devin-cloud"],
+        )
+        note_row["status_word"] = "Note"
+        agents.append(note_row)
+
     return {
         "generated_at": iso(current),
         "window_hours": window_hours,
@@ -1674,6 +1832,7 @@ def collect(
         },
         "workers": workers_out,
         "headless_runs": headless_out,
+        "devin_cloud_note": cloud_note,
         "agents": agents,
         "history": history[:200],
     }

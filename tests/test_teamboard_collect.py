@@ -8,9 +8,11 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools" / "teamboard"))
+sys.path.insert(0, str(ROOT))
 
 import collect as collect_mod
 from jotarium_adapter import JotariumAdapter, JotariumAdapterError
@@ -1225,6 +1227,122 @@ class CollectorCliAndReadOnly(unittest.TestCase):
             self.assertEqual(task["title_source"], "brief")
             self.assertFalse(board["jotarium"]["ok"])
             self.assertTrue(board["jotarium"]["errors"])
+
+
+class DevinCloudSlotRows(unittest.TestCase):
+    def _write_registry(self, tmp: Path, slots: list[dict]) -> Path:
+        path = tmp / "devin-cloud-workers.json"
+        path.write_text(json.dumps({"slots": slots}), encoding="utf-8")
+        return path
+
+    def test_slots_render_status_task_activity_billing_and_session(self) -> None:
+        from hx import board as board_mod
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            path = self._write_registry(
+                tmp,
+                [
+                    {
+                        "slot": "DEVIN-CLOUD-01",
+                        "session_id": "sess-1",
+                        "billing_mode": "free",
+                        "status": "busy",
+                        "current_task": "Q-1929 board rows",
+                        "last_activity": iso(at(5)),
+                        "repo": "projA",
+                    },
+                    {
+                        "slot": "DEVIN-CLOUD-02",
+                        "session_id": "sess-2",
+                        "billing_mode": "free",
+                        "status": "available",
+                        "current_task": None,
+                        "last_activity": iso(at(120)),
+                        "repo": None,
+                    },
+                    {
+                        "slot": "DEVIN-CLOUD-03",
+                        "session_id": "sess-3",
+                        "billing_mode": "free",
+                        "status": "unavailable",
+                        "reason": "quota exhausted",
+                        "last_activity": iso(at(180)),
+                        "repo": "projB",
+                    },
+                ],
+            )
+            with mock.patch.dict(os.environ, {"HX_DEVIN_CLOUD_WORKERS": str(path)}):
+                board = collect_mod.collect(now=NOW, roots=[], hc_workers=[])
+
+            cloud = [a for a in board["agents"] if a["kind"] == "cloud"]
+            self.assertEqual(
+                [a["id"] for a in cloud],
+                ["DEVIN-CLOUD-01", "DEVIN-CLOUD-02", "DEVIN-CLOUD-03"],
+            )
+            rows = {a["id"]: a for a in cloud}
+
+            busy = rows["DEVIN-CLOUD-01"]
+            self.assertEqual(busy["status"], "working")
+            self.assertEqual(busy["status_word"], "Working")
+            self.assertEqual(busy["task"]["title"], "Q-1929 board rows")
+            self.assertEqual(busy["current_task"], "Q-1929 board rows")
+            self.assertEqual(busy["project"], "projA")
+            self.assertEqual(busy["billing_mode"], "free")
+            self.assertEqual(busy["session_id"], "sess-1")
+            self.assertEqual(busy["last_activity"], iso(at(5)))
+            self.assertEqual(busy["last_signal"]["age_minutes"], 5)
+
+            available = rows["DEVIN-CLOUD-02"]
+            self.assertEqual(available["status"], "idle")
+            self.assertEqual(available["status_word"], "Idle")
+            self.assertIsNone(available["current_task"])
+            self.assertEqual(available["task"]["title"], "No task right now")
+            self.assertEqual(available["session_id"], "sess-2")
+            self.assertEqual(available["last_signal"]["age_minutes"], 120)
+
+            unavailable = rows["DEVIN-CLOUD-03"]
+            self.assertEqual(unavailable["status"], "offline")
+            self.assertIn("Unavailable", unavailable["status_word"])
+            self.assertIn("quota exhausted", unavailable["status_word"])
+            self.assertEqual(unavailable["unavailable_reason"], "quota exhausted")
+            self.assertEqual(unavailable["session_id"], "sess-3")
+            self.assertIn("sess-3", json.dumps(board))
+            self.assertEqual(unavailable["project"], "projB")
+
+            self.assertIsNone(board["devin_cloud_note"])
+            plain = board_mod.render_tui(board, width=160).replace("\x1b[0m", "")
+            self.assertIn("DEVIN-CLOUD-01", plain)
+            self.assertIn("free", plain)
+            self.assertIn("session sess-1", plain)
+            self.assertIn("Q-1929 board rows", plain)
+            self.assertIn("Unavailable: quota exhausted", plain)
+
+    def test_missing_and_unreadable_registry_give_no_rows_and_one_line_note(self) -> None:
+        from hx import board as board_mod
+
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            missing = tmp / "missing.json"
+            with mock.patch.dict(os.environ, {"HX_DEVIN_CLOUD_WORKERS": str(missing)}):
+                board = collect_mod.collect(now=NOW, roots=[], hc_workers=[])
+            self.assertEqual([a for a in board["agents"] if a["kind"] == "cloud"], [])
+            note = board["devin_cloud_note"]
+            self.assertTrue(note)
+            self.assertNotIn("\n", note)
+            notices = [a for a in board["agents"] if a["kind"] == "notice"]
+            self.assertEqual(len(notices), 1)
+            self.assertEqual(notices[0]["label"], note)
+            plain = board_mod.render_tui(board, width=200).replace("\x1b[0m", "")
+            self.assertIn(note, plain)
+
+            broken = tmp / "broken.json"
+            broken.write_text("{not json", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"HX_DEVIN_CLOUD_WORKERS": str(broken)}):
+                board = collect_mod.collect(now=NOW, roots=[], hc_workers=[])
+            self.assertEqual([a for a in board["agents"] if a["kind"] == "cloud"], [])
+            self.assertIn("unreadable", board["devin_cloud_note"])
+            self.assertNotIn("\n", board["devin_cloud_note"])
 
 
 if __name__ == "__main__":
