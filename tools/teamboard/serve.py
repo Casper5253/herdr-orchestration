@@ -67,6 +67,7 @@ h1{font-size:22px;font-weight:700;letter-spacing:-.015em}
 .agent-cell{min-width:0;display:flex;flex-direction:column;gap:3px}
 .agent-name{font-size:13.5px;font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .agent-sub{font-size:10.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cloud-sub{white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
 .status-chip{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;border-radius:99px;padding:4px 8px;border:1px solid transparent;white-space:nowrap}
 .status-chip.working{color:var(--working);background:var(--working-bg);border-color:var(--working-line)}
 .status-chip.idle{color:var(--idle);background:var(--idle-bg);border-color:var(--idle-line)}
@@ -90,6 +91,7 @@ h1{font-size:22px;font-weight:700;letter-spacing:-.015em}
 .pct{font-size:11px;font-weight:700;color:var(--soft);font-variant-numeric:tabular-nums;white-space:nowrap}
 .pnote{font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nothing{padding:26px 16px;color:var(--muted);font-size:13px}
+.boardnote{padding:9px 16px;border-bottom:1px solid var(--line2);color:var(--muted);font-size:12px;background:#fcfaf6}
 .hist{padding:2px 0}
 .hrow{display:grid;grid-template-columns:165px 1fr;gap:14px;align-items:start;padding:11px 16px;border-bottom:1px solid #ece7dc}
 .hrow:last-child{border-bottom:none}
@@ -192,7 +194,7 @@ function deriveAgents(board){
  });
  return out;
 }
-function normAgents(board){ const list = Array.isArray(board.agents) && board.agents.length ? board.agents : deriveAgents(board); return list.map(a => { const key = statusKey(a.status); return Object.assign({}, a, {status: key, status_word: a.status_word || statusWord(key)}); }); }
+function normAgents(board){ const list = Array.isArray(board.agents) && board.agents.length ? board.agents : deriveAgents(board); return list.filter(a => a && a.kind !== 'notice').map(a => { const key = statusKey(a.status); return Object.assign({}, a, {status: key, status_word: a.status_word || statusWord(key)}); }); }
 function featureOf(task){ const pc = (task && task.parent_chain) || []; const feats = pc.filter(p => p.kind === 'feature').map(p => p.title); if(feats.length) return feats.join(' · '); return pc.map(p => p.title).join(' · '); }
 function blockersOf(task){ return (task && task.blockers_waiting_on_creator) || []; }
 function progressHtml(progress){
@@ -208,6 +210,12 @@ function taskBlock(task, opts){
  return '<div class="tmain">' + ref + '<span class="ttitle" title="' + esc(t.title || '') + '">' + title + '</span>' + waits + '</div>';
 }
 function nowCell(a){
+ if (a.kind === 'cloud') {
+   if (a.current_task) return '<span class="ttitle">' + esc(a.current_task) + '</span>';
+   if (a.status === 'working') return '<span class="muted">No task named</span>';
+   if (a.status === 'offline') return '<span class="muted">Session unusable, needs replacing</span>';
+   return '<span class="muted">No task right now</span>';
+ }
  if (a.task && (a.task.title || a.task.ref)) {
    return taskBlock(a.task);
  }
@@ -223,20 +231,33 @@ function nowCell(a){
 function agentHref(id){ return '/agent/' + encodeURIComponent(id); }
 function agentRow(a, nowMs){
  const s = a.status;
- const sub = a.kind === 'headless' ? (a.run_id || a.name) : [a.name, a.agent_type].filter(Boolean).join(' · ');
- const time = s === 'working' && a.started_at ? elapsedText(a.started_at, nowMs) : '—';
+ const isCloud = a.kind === 'cloud';
+ let sub;
+ if (a.kind === 'headless') sub = a.run_id || a.name;
+ else if (isCloud) {
+   const billing = a.billing_mode || '';
+   const session = a.session_id ? 'session ' + a.session_id : (s === 'offline' ? 'no usable session' : 'no session id');
+   sub = [billing, session].filter(Boolean).join(' · ');
+ } else sub = [a.name, a.agent_type].filter(Boolean).join(' · ');
+ const time = isCloud
+   ? (a.last_activity ? (elapsedText(a.last_activity, nowMs) || a.last_activity) : '—')
+   : (s === 'working' && a.started_at ? elapsedText(a.started_at, nowMs) : '—');
+ const primaryName = isCloud ? a.name : (a.label || a.name);
+ const timeTitle = isCloud && a.last_activity ? ' title="last activity ' + esc(a.last_activity) + '"' : '';
  return '<a class="agent-row ' + s + '" href="' + agentHref(a.id) + '" data-agent="' + esc(a.id) + '">'
-  + '<span class="agent-cell"><span class="agent-name">' + esc(a.label || a.name) + '</span><span class="agent-sub">' + esc(sub) + '</span></span>'
+  + '<span class="agent-cell"><span class="agent-name">' + esc(primaryName) + '</span><span class="agent-sub' + (isCloud ? ' cloud-sub' : '') + '">' + esc(sub) + '</span></span>'
   + '<span class="status-wrap"><span class="status-chip ' + s + '"><i class="dot ' + s + '"></i>' + esc(a.status_word || statusWord(s)) + '</span></span>'
   + '<span class="now-cell">' + nowCell(a) + '</span>'
   + '<span class="proj-cell">' + esc(a.project || '—') + '</span>'
-  + '<span class="time-cell">' + esc(time) + '</span>'
-  + '<span class="prog-cell">' + (s === 'working' ? progressHtml(a.progress) : '<span class="muted">—</span>') + '</span></a>';
+  + '<span class="time-cell"' + timeTitle + '>' + esc(time) + '</span>'
+  + '<span class="prog-cell">' + (s === 'working' && !isCloud ? progressHtml(a.progress) : '<span class="muted">—</span>') + '</span></a>';
 }
 function renderAgents(board){
  const agents = normAgents(board);
  const nowMs = Date.parse(board.generated_at || '') || Date.now();
- setHtml($('agents'), agents.length ? agents.map(a => agentRow(a, nowMs)).join('') : '<div class="nothing">No agents or runs yet.</div>');
+ const note = board.devin_cloud_note ? '<div class="boardnote">' + esc(board.devin_cloud_note) + '</div>' : '';
+ const rows = agents.map(a => agentRow(a, nowMs)).join('');
+ setHtml($('agents'), note + (rows || (note ? '' : '<div class="nothing">No agents or runs yet.</div>')));
  $('agents-sub').textContent = agents.length + ' rows · ' + agents.filter(a => a.status === 'working').length + ' working';
  return agents;
 }
@@ -284,11 +305,27 @@ function renderAgentPage(agentId, board, agents){
    return;
  }
  const s = agent.status;
- const sub = agent.kind === 'headless' ? ('headless run · ' + (agent.run_id || agent.name)) : [agent.name, agent.agent_type].filter(Boolean).join(' · ');
- setHtml($('agent-head'), '<div class="agent-head"><h2>' + esc(agent.label || agent.name) + '</h2><span class="status-chip ' + s + '"><i class="dot ' + s + '"></i>' + esc(agent.status_word || statusWord(s)) + '</span><span class="agent-sub">' + esc(sub) + '</span></div>');
+ const isCloud = agent.kind === 'cloud';
+ let sub;
+ if (agent.kind === 'headless') sub = 'headless run · ' + (agent.run_id || agent.name);
+ else if (isCloud) {
+   const session = agent.session_id ? 'session ' + agent.session_id : (s === 'offline' ? 'no usable session' : 'no session id');
+   sub = [agent.name, agent.billing_mode, session].filter(Boolean).join(' · ');
+ } else sub = [agent.name, agent.agent_type].filter(Boolean).join(' · ');
+ const headName = isCloud ? agent.name : (agent.label || agent.name);
+ setHtml($('agent-head'), '<div class="agent-head"><h2>' + esc(headName) + '</h2><span class="status-chip ' + s + '"><i class="dot ' + s + '"></i>' + esc(agent.status_word || statusWord(s)) + '</span><span class="agent-sub">' + esc(sub) + '</span></div>');
  const nowMs = Date.parse(board.generated_at || '') || Date.now();
  let current = '';
- if (s === 'working' && agent.task && (agent.task.title || agent.task.ref)) {
+ if (isCloud) {
+   if (s === 'working' && agent.current_task) {
+     current = '<div class="current-task"><div class="current-title"><span class="ttitle">' + esc(agent.current_task) + '</span></div>'
+       + '<div class="current-sub">' + esc(agent.project || '—') + (agent.last_activity ? ' · last activity ' + esc(elapsedText(agent.last_activity, nowMs) || agent.last_activity) : '') + '</div></div>';
+   } else if (s === 'offline') {
+     current = '<div class="current-task"><span class="muted">' + esc(agent.status_word || 'Unavailable') + '</span></div>';
+   } else {
+     current = '<div class="current-task"><span class="muted">' + (s === 'idle' ? 'Idle, no current task.' : 'No current task.') + '</span></div>';
+   }
+ } else if (s === 'working' && agent.task && (agent.task.title || agent.task.ref)) {
    const t = agent.task;
    const feature = featureOf(t);
    const time = agent.started_at ? elapsedText(agent.started_at, nowMs) : '';
