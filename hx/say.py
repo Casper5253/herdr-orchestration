@@ -1204,6 +1204,7 @@ def _validate_brief_for_receiver(
         "role": str(destination.get("role") or ""),
         "kind": str(destination.get("kind") or ""),
         "model": destination.get("model"),
+        "cwd": destination.get("cwd"),
     }
     notes: list[str] = []
     briefs.validate_message(
