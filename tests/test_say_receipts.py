@@ -362,6 +362,7 @@ def test_force_still_bypasses_arm_validation_as_before(fake, capsys, tmp_path):
 
 def test_a_brief_without_an_arm_line_is_unaffected(fake, capsys, tmp_path):
     brief = _arm_brief(tmp_path)
+    fake.members["dev-opencode"]["cwd"] = str(tmp_path)
 
     assert _send_as_lead(fake, "opencode", brief) == 0
 
@@ -1279,3 +1280,59 @@ def test_team_watch_drains_the_real_q1914_queued_busy_replay(fake, capsys, tmp_p
     assert rc == 0
     assert len(fake.sent) == 1
     assert _record_for(tmp_path)["state"] == "delivered"
+
+
+def _cross_repo_brief(tmp_path: Path, worktree_line: str = "") -> tuple[Path, Path]:
+    pane_repo = tmp_path / "herdr-orchestration"
+    sg_repo = tmp_path / "sg-rain"
+    brief = sg_repo / ".hx" / "briefs" / "Q-1800-perf.md"
+    brief.parent.mkdir(parents=True, exist_ok=True)
+    brief.write_text(
+        "Jotarium: Q-1816\n"
+        "Outside check: replay passes.\n"
+        "Invariants: output byte-identical.\n"
+        "Blast radius: rain/job.py, rain/calibrate.py, rain/publish.py and their tests only.\n"
+        + worktree_line,
+        encoding="utf-8",
+    )
+    pane_repo.mkdir(parents=True, exist_ok=True)
+    return brief, pane_repo
+
+
+def test_sg_rain_cross_repo_brief_is_refused_before_sending(fake, capsys, tmp_path):
+    brief, pane_repo = _cross_repo_brief(tmp_path)
+    fake.members["dev-opencode"]["cwd"] = str(pane_repo)
+
+    with pytest.raises(briefs.BriefError) as exc:
+        _send_as_lead(fake, "opencode", brief)
+
+    message = str(exc.value)
+    assert "outside receiver opencode write scope" in message
+    assert "send to a pane in that repo" in message
+    assert "hx ocrun --cwd" in message
+    assert fake.sent == []
+
+
+def test_the_same_cross_repo_brief_passes_when_the_pane_is_in_the_named_worktree(fake, capsys, tmp_path):
+    brief, pane_repo = _cross_repo_brief(tmp_path)
+    worktree = tmp_path / "worktrees" / "sg-rain" / "q1800"
+    worktree.mkdir(parents=True)
+    brief.write_text(
+        brief.read_text(encoding="utf-8")
+        + f"Work in the worktree {worktree}.\n",
+        encoding="utf-8",
+    )
+    fake.members["dev-opencode"]["cwd"] = str(worktree)
+
+    assert _send_as_lead(fake, "opencode", brief) == 0
+
+    assert fake.sent and fake.sent[0][0] == "dev-opencode"
+
+
+def test_codex_pane_may_receive_a_cross_repo_brief_inside_the_user_profile(fake, capsys, tmp_path):
+    brief, pane_repo = _cross_repo_brief(tmp_path)
+    fake.members["dev-codex"]["cwd"] = str(pane_repo)
+
+    assert _send_as_lead(fake, "codex", brief) == 0
+
+    assert fake.sent and fake.sent[0][0] == "dev-codex"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import re
 from pathlib import Path
 
@@ -372,6 +373,79 @@ def _npm_script_errors(path: Path, text: str) -> list[str]:
     ]
 
 
+def _normal_path(value: str | Path) -> str:
+    return os.path.normcase(str(Path(os.path.expanduser(str(value))).resolve()))
+
+
+def _same_or_under(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath((path, root)) == root
+    except (OSError, ValueError):
+        return False
+
+
+def _absolute_tokens(line: str) -> list[str]:
+    tokens = []
+    for raw in line.split():
+        token = raw.strip("`'\"<>()[]{}").rstrip(".,;:")
+        drive_path = len(token) > 2 and token[1] == ":" and token[2] in "/\\"
+        if drive_path or token.startswith(("~/", "~\\")):
+            tokens.append(token)
+    return tokens
+
+
+def write_scope_roots(path: Path, text: str) -> list[str]:
+    """Folders the brief asks its worker to write; the brief's own repo when none is named."""
+    lines = text.splitlines()
+    roots: list[str] = []
+    blast = next((line for line in lines if "blast radius" in line.lower()), "")
+    words = blast.split()
+    for index, word in enumerate(words[:-1]):
+        if word.lower() == "worktree":
+            roots.extend(_absolute_tokens(words[index + 1]))
+            break
+    for line in lines:
+        if line.strip().lower().startswith(("work in ", "use ")):
+            roots.extend(_absolute_tokens(line))
+    unique = list(dict.fromkeys(_normal_path(root) for root in roots))
+    return unique or [_normal_path(path.parent.parent.parent)]
+
+
+def write_scope_error(path: Path, text: str, receiver: dict | None) -> str | None:
+    """Why this receiver cannot write the brief's declared scope, or None.
+
+    The boundary comes from the receiving pane: Codex panes are user-profile
+    scoped, while OpenCode and Devin panes are cwd scoped. Unknown kinds and
+    panes with unreadable cwd stay unjudged rather than blocking communication.
+    """
+    if receiver is None:
+        return None
+    kind = str(receiver.get("kind") or "").lower()
+    if kind not in {"codex", "opencode", "devin"}:
+        return None
+    cwd_raw = receiver.get("cwd")
+    if not isinstance(cwd_raw, str) or not cwd_raw.strip():
+        return None
+    cwd = _normal_path(cwd_raw)
+    writable = [_normal_path(Path.home())]
+    capability = "Codex panes can write anywhere in the user profile"
+    if kind in {"opencode", "devin"}:
+        writable = [cwd]
+        capability = f"{kind} panes can write only inside their cwd"
+    elif not _same_or_under(cwd, writable[0]):
+        writable.append(cwd)
+    for root in write_scope_roots(path, text):
+        if any(_same_or_under(root, allowed) for allowed in writable):
+            continue
+        worker = str(receiver.get("role") or receiver.get("name") or kind)
+        return (
+            f"Brief {path} write scope {root} is outside receiver {worker} write scope "
+            f"{', '.join(writable)}: {capability}. "
+            f"To fix it, send to a pane in that repo, or hx ocrun --cwd {root}."
+        )
+    return None
+
+
 def validate_message(
     message: str,
     directory: Path | None = None,
@@ -426,6 +500,9 @@ def validate_message(
                     "To fix it, add `Golden first: <commands that prove the current behaviour before the cut>` "
                     "to the brief."
                 )
+        scope_error = write_scope_error(path, text, receiver)
+        if scope_error is not None:
+            errors.append(scope_error)
         arm = declared_arm(text)
         if arm is not None and receiver is not None:
             actual_worker = str(receiver.get("role") or receiver.get("name") or "unknown")
