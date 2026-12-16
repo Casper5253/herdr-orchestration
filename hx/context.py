@@ -268,7 +268,11 @@ def _has_acknowledgement(value: Any, expected: str) -> bool:
 
 
 def _has_blocking_session_lease(
-    sessions: dict[str, Any], sid: str, name: str, task: dict[str, Any]
+    sessions: dict[str, Any],
+    sid: str,
+    name: str,
+    task: dict[str, Any],
+    project: str | None = None,
 ) -> bool:
     for key, lease in sessions.items():
         if key == sid:
@@ -279,11 +283,13 @@ def _has_blocking_session_lease(
             held_sid = str(lease.get("session_id") or key)
             if held_sid and held_sid != sid:
                 continue
+        project_matches = project is None or lease.get("project") == project
         is_current_task_hold = (
             key == name
             and lease.get("state") == "held"
             and "token" not in lease
             and lease.get("task_id") == task.get("id")
+            and project_matches
             and task.get("owner") == name
             and task.get("status") in ledger.Ledger.OPEN_STATUSES
         )
@@ -976,7 +982,13 @@ class Controller:
                 guards = ledger._load_json(self.guard_path) or {}
                 if ledger.delivery_hold(leases, name):
                     raise ValueError("delivery in flight")
-                if _has_blocking_session_lease(leases.get("sessions", {}), sid, name, task):
+                if _has_blocking_session_lease(
+                    leases.get("sessions", {}),
+                    sid,
+                    name,
+                    task,
+                    project=self.ledger._ledger_identity(),
+                ):
                     raise ValueError("session is leased; recovery required for compact-unknown")
                 guard = guards.get(sid, {})
                 if self._stale_after_compaction(sample, guard):
@@ -1039,7 +1051,13 @@ class Controller:
             task = ledger_data["tasks"].get(task_id)
             if task is None or task.get("owner") != name:
                 return {"action": "keep", "reason": "task changed before reservation"}
-            if _has_blocking_session_lease(sessions, sid, name, task):
+            if _has_blocking_session_lease(
+                sessions,
+                sid,
+                name,
+                task,
+                project=self.ledger._ledger_identity(),
+            ):
                 return {"action": "keep", "reason": "session already leased"}
             if decision.get("mid_task"):
                 if not decision.get("pressure") or task.get("status") not in ledger.Ledger.OPEN_STATUSES:

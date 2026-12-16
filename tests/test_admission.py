@@ -386,8 +386,9 @@ def test_research_refuses_even_inside_cwd_writes(tmp_path: Path) -> None:
     import json as _json
 
     policy = _json.loads(Path("policy.json").read_text(encoding="utf-8"))
+    cwd = Path.home() / "work"
     findings = capability.prompt_findings(
-        "devin", f"write the report to {tmp_path}\\notes.md", tmp_path, policy, "research"
+        "devin", "write the report to ~/work/notes.md", cwd, policy, "research"
     )
     assert any(f["kind"] == "outside-cwd" for f in findings)
 

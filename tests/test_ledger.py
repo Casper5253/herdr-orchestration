@@ -728,3 +728,124 @@ def test_mutate_leases_runs_under_shared_lock_and_saves(
     assert rev >= 0
     assert has_files is True
     assert ledger.get_session("hx-codex") is not None
+
+
+def test_k1_dead_owner_lock_recovery_preserves_mutual_exclusion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    lock_path = tmp_path / ".hx" / "ledger.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path.write_text('{"pid": 2147483647}', encoding="utf-8")
+    monkeypatch.setattr(ledger_mod, "_pid_alive", lambda pid: pid != 2147483647)
+
+    inspected = threading.Event()
+    first_inside = threading.Event()
+    real_stealable = ledger_mod._stealable
+    local = threading.local()
+
+    def inspect(*args):
+        stale = real_stealable(*args)
+        if stale and getattr(local, "paused", False):
+            inspected.set()
+            assert first_inside.wait(5), "main thread never entered first critical section"
+        return stale
+
+    monkeypatch.setattr(ledger_mod, "_stealable", inspect)
+
+    def contender() -> bool:
+        local.paused = True
+        try:
+            ledger_mod._acquire_lock(lock_path, retries=3, delay=0.01)
+        except ledger_mod.LockTimeout:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        second = pool.submit(contender)
+        assert inspected.wait(5), "contender never inspected dead owner lock"
+        with ledger_mod.LeaseLock(lock_path):
+            first_inside.set()
+            overlap = second.result(timeout=5)
+    assert not overlap, "two waiters entered one critical section"
+
+
+def test_t1_file_admission_uses_authoritative_ledger_after_interrupted_lease_publish(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class InterruptedPublish(BaseException):
+        pass
+
+    def make_ledger() -> ledger_mod.Ledger:
+        return ledger_mod.Ledger(
+            ledger_path=tmp_path / ".hx" / "ledger.json",
+            leases_path=tmp_path / "machine" / "leases.json",
+            lock_path=tmp_path / ".hx" / "ledger.lock",
+            repo_root=tmp_path,
+        )
+
+    db = make_ledger()
+    real_write = ledger_mod._atomic_write_json
+    with monkeypatch.context() as patch:
+        def stop_at_leases(path: Path, data):
+            if path == db.leases_path:
+                raise InterruptedPublish()
+            return real_write(path, data)
+
+        patch.setattr(ledger_mod, "_atomic_write_json", stop_at_leases)
+        with pytest.raises(InterruptedPublish):
+            db.add_task("first", title="First", owner="w1", files=["shared.py"], base_commit="synthetic")
+
+    restarted = make_ledger()
+    assert restarted.get_task("first")["status"] == "open"
+    with pytest.raises(ledger_mod.OwnershipConflict):
+        restarted.add_task("second", title="Second", owner="w2", files=["shared.py"], base_commit="synthetic")
+
+    owners = [
+        t["id"]
+        for t in restarted.list_tasks()
+        if t["status"] in restarted.OPEN_STATUSES and not t.get("released") and t["files"]
+    ]
+    assert owners == ["first"]
+
+    restarted.set_status("first", "failed")
+    restarted.add_task("second", title="Second", owner="w2", files=["shared.py"], base_commit="synthetic")
+    with pytest.raises(ledger_mod.OwnershipConflict):
+        restarted.set_status("first", "open")
+
+
+def test_s1_foreign_project_close_preserves_reserved_seat(tmp_path: Path) -> None:
+    leases = tmp_path / "machine" / "leases.json"
+    proj_a = ledger_mod.Ledger(
+        ledger_path=tmp_path / "a" / ".hx" / "ledger.json",
+        leases_path=leases,
+        lock_path=tmp_path / "a" / ".hx" / "ledger.lock",
+        repo_root=tmp_path / "a",
+    )
+    proj_b = ledger_mod.Ledger(
+        ledger_path=tmp_path / "b" / ".hx" / "ledger.json",
+        leases_path=leases,
+        lock_path=tmp_path / "b" / ".hx" / "ledger.lock",
+        repo_root=tmp_path / "b",
+    )
+    proj_a.add_task("build", title="A build", owner="fixture-worker", files=[], base_commit="synthetic")
+    proj_b.add_task("build", title="B build", owner="fixture-worker", files=[], base_commit="synthetic")
+
+    proj_a.assign_task("build", owner="fixture-worker", method="persistent", agent="fixture-worker")
+    before = json.loads(leases.read_text(encoding="utf-8"))["sessions"]
+    assert before["fixture-worker"]["task_id"] == "build"
+
+    with pytest.raises(ledger_mod.SessionLeaseConflict):
+        proj_b.assign_task("build", owner="fixture-worker", method="persistent", agent="fixture-worker")
+
+    proj_b.set_status("build", "failed")
+    assert json.loads(leases.read_text(encoding="utf-8"))["sessions"] == before
+
+    assert proj_b.release_task_reservations("build") == 0
+    assert json.loads(leases.read_text(encoding="utf-8"))["sessions"] == before
+
+    proj_a.set_status("build", "failed")
+    assert json.loads(leases.read_text(encoding="utf-8"))["sessions"] == {}
+
