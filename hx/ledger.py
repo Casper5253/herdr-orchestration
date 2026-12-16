@@ -16,13 +16,15 @@ it, and only then is the ledger committed at that revision.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from hx import paths
 from hx import spawn
@@ -229,33 +231,99 @@ def _load_json(path: Path) -> Any:
         return json.load(fh)
 
 
+_RECOVERY_LOCKS: dict[str, threading.Lock] = {}
+_RECOVERY_LOCKS_GUARD = threading.Lock()
+
+
+def _recovery_thread_lock(lock_path: Path) -> threading.Lock:
+    key = _canonical_path(lock_path)
+    with _RECOVERY_LOCKS_GUARD:
+        lock = _RECOVERY_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _RECOVERY_LOCKS[key] = lock
+        return lock
+
+
+@contextlib.contextmanager
+def _recovery_guard(lock_path: Path) -> Iterator[None]:
+    """Serialize dead-owner lock recovery across threads and processes via a kernel lock."""
+    guard_path = lock_path.with_name(lock_path.name + ".recover")
+    guard_path.parent.mkdir(parents=True, exist_ok=True)
+    with _recovery_thread_lock(lock_path):
+        fd = os.open(str(guard_path), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                while True:
+                    try:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.01)
+                try:
+                    yield
+                finally:
+                    try:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+        finally:
+            os.close(fd)
+
+
+def _try_create_lock(lock_path: Path, payload: bytes) -> bool:
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    try:
+        os.write(fd, payload)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return True
+
+
 def _acquire_lock(lock_path: Path, stale_seconds: float = 60.0, retries: int = 100, delay: float = 0.05) -> None:
     """Acquire an O_EXCL lock file, stealing it only when the owner pid is dead.
 
     A live lock is never stolen by age alone: the waiting never takes the lock
     until the holder releases it or the waiting retries are exhausted. Lock
     files without a parsable pid (corrupt or very old format) fall back to the
-    old age-based staleness rule.
+    old age-based staleness rule. Dead-owner recovery is serialized under a
+    kernel-owned lock on a stable sibling file so two waiters cannot both
+    remove and re-enter on the same dead lock.
     """
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + (retries * delay) + 1.0
     payload = json.dumps({"pid": os.getpid(), "ts": _utcnow().isoformat()}).encode("utf-8")
     while time.monotonic() < deadline:
-        try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            try:
-                os.write(fd, payload)
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+        if _try_create_lock(lock_path, payload):
             return
-        except FileExistsError:
-            if _stealable(lock_path, stale_seconds):
-                try:
-                    os.remove(lock_path)
-                except FileNotFoundError:
-                    pass
-                continue
+        if _stealable(lock_path, stale_seconds):
+            with _recovery_guard(lock_path):
+                if _stealable(lock_path, stale_seconds):
+                    try:
+                        os.remove(lock_path)
+                    except FileNotFoundError:
+                        pass
+                    if _try_create_lock(lock_path, payload):
+                        return
         time.sleep(delay)
     raise LockTimeout(f"Could not acquire lock {lock_path}")
 
@@ -515,6 +583,9 @@ class Ledger:
     def _project_partition_key(self) -> str:
         return _canonical_path(self.repo_root)
 
+    def _ledger_identity(self) -> str:
+        return _canonical_path(self.ledger_path)
+
     def _save(self, ledger: dict[str, Any], leases: dict[str, Any]) -> None:
         self._ensure_dirs()
         _atomic_write_json(self.ledger_path, ledger)
@@ -565,27 +636,33 @@ class Ledger:
     def _check_conflicts(
         self,
         files: list[str],
-        leases: dict[str, Any],
+        ledger: dict[str, Any],
         exclude_task_id: str | None = None,
         new_worktree: str | None = None,
     ) -> None:
-        partition = leases.get("files", {}).get(self._project_partition_key(), {})
-        # ``worktree`` None means the primary tree, so tasks may claim the
+        # Derive active claims from the locked ledger rather than the cached
+        # leases partition, which can lag after an interrupted publication.
         primary = _canonical_path(self.repo_root)
         new_wt = _canonical_path(new_worktree) if new_worktree else primary
-        for f in files:
-            key = _canonical_path(f)
-            lease = partition.get(key)
-            if not lease or lease.get("task_id") == exclude_task_id:
+        wanted = {_canonical_path(f): f for f in files}
+        if not wanted:
+            return
+        for task_id, task in ledger.get("tasks", {}).items():
+            if task_id == exclude_task_id:
                 continue
-            lease_wt_raw = lease.get("worktree")
-            lease_wt = _canonical_path(lease_wt_raw) if lease_wt_raw else primary
-            if lease_wt != new_wt:
+            if task.get("status") in self.CLOSED_STATUSES or task.get("released"):
+                continue
+            task_wt_raw = task.get("worktree")
+            task_wt = _canonical_path(task_wt_raw) if task_wt_raw else primary
+            if task_wt != new_wt:
                 # Different worktrees may clone the same files in parallel.
                 continue
-            raise OwnershipConflict(
-                f"{f} is owned by task {lease['task_id']} ({lease.get('owner')})"
-            )
+            for existing_file in task.get("files", []):
+                key = _canonical_path(existing_file)
+                if key in wanted:
+                    raise OwnershipConflict(
+                        f"{wanted[key]} is owned by task {task_id} ({task.get('owner', '')})"
+                    )
 
     def _verify_worktree(self, worktree: str | None) -> None:
         if not worktree:
@@ -635,7 +712,7 @@ class Ledger:
             self._verify_worktree(worktree)
             file_base = Path(worktree) if worktree else self.repo_root
             canonical_files = [_canonical_path(Path(file_base) / f) for f in files]
-            self._check_conflicts(canonical_files, leases, new_worktree=worktree)
+            self._check_conflicts(canonical_files, ledger, new_worktree=worktree)
             now = _utcnow().isoformat()
             task: dict[str, Any] = {
                 "id": task_id,
@@ -696,7 +773,7 @@ class Ledger:
             removed = {_canonical_path(Path(file_base) / f) for f in removed_raw}
             self._check_conflicts(
                 added,
-                leases,
+                ledger,
                 exclude_task_id=task_id,
                 new_worktree=worktree,
             )
@@ -739,6 +816,7 @@ class Ledger:
                 if not agent:
                     raise ValueError(f"{method} assignment requires --agent")
                 # There may be no session yet: reserve it atomically here so a
+                project = self._ledger_identity()
                 key, entry = self._resolve_session(sessions, agent)
                 if entry is not None:
                     if entry.get("state") in ("compacting", "compact-unknown"):
@@ -746,10 +824,14 @@ class Ledger:
                             f"Agent {agent} session is {entry['state']}; refusing dispatch"
                         )
                     reserved_task = entry.get("task_id")
+                    same_task = (
+                        reserved_task == task_id
+                        and entry.get("project") == project
+                    )
                     if (
                         "token" not in entry
                         and reserved_task is not None
-                        and reserved_task != task_id
+                        and not same_task
                         and entry.get("holder") == owner
                     ):
                         raise SessionLeaseConflict(
@@ -775,6 +857,7 @@ class Ledger:
                             "state": "held",
                             "acquired": _utcnow().isoformat(),
                             "task_id": task_id,
+                            "project": project,
                         }
                 else:
                     sessions[agent] = {
@@ -784,6 +867,7 @@ class Ledger:
                         "state": "held",
                         "acquired": _utcnow().isoformat(),
                         "task_id": task_id,
+                        "project": project,
                     }
             if worktree is not None:
                 task["worktree"] = worktree
@@ -792,7 +876,7 @@ class Ledger:
             canonical_files = task.get("files", [])
             self._check_conflicts(
                 canonical_files,
-                leases,
+                ledger,
                 exclude_task_id=task_id,
                 new_worktree=task.get("worktree"),
             )
@@ -828,6 +912,17 @@ class Ledger:
             if task is None:
                 raise TaskNotFound(task_id)
             previous_status = task.get("status")
+            if (
+                previous_status in self.CLOSED_STATUSES
+                and status in self.OPEN_STATUSES
+                and not task.get("released")
+            ):
+                self._check_conflicts(
+                    task.get("files", []),
+                    ledger,
+                    exclude_task_id=task_id,
+                    new_worktree=task.get("worktree"),
+                )
             task["status"] = status
             task["updated"] = _utcnow().isoformat()
             if status in self.CLOSED_STATUSES:
@@ -842,6 +937,7 @@ class Ledger:
 
     def _release_task_reservations(self, leases: dict[str, Any], task_id: str) -> int:
         sessions = leases.get("sessions", {})
+        project = self._ledger_identity()
         doomed = [
             key
             for key, entry in sessions.items()
@@ -849,6 +945,7 @@ class Ledger:
             and "token" not in entry
             and entry.get("state") == "held"
             and entry.get("task_id") == task_id
+            and entry.get("project") == project
         ]
         for key in doomed:
             del sessions[key]
@@ -944,7 +1041,7 @@ class Ledger:
                     return False
                 if key != agent:
                     sessions.pop(key, None)
-            sessions[agent] = {
+            entry_data: dict[str, Any] = {
                 "agent": agent,
                 "session_id": session_id,
                 "holder": holder,
@@ -952,6 +1049,9 @@ class Ledger:
                 "acquired": _utcnow().isoformat(),
                 "task_id": task_id,
             }
+            if task_id is not None:
+                entry_data["project"] = self._ledger_identity()
+            sessions[agent] = entry_data
             self._save_leases(leases)
         return True
 
