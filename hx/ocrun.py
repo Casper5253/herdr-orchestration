@@ -2085,16 +2085,6 @@ def run_devin(
     return _finish(failure, parsed, exit_code, timed_out, terminated, extra)
 
 
-def _cloud_branch(task_id: str | None, title: str | None, fallback: str) -> str:
-    slug = (
-        _sanitize_title(task_id or "")
-        or _sanitize_title(title or "")
-        or _sanitize_title(fallback)
-        or _utcnow().strftime("%Y%m%d-%H%M%S")
-    )
-    return f"cloud/{slug}"
-
-
 def run_devin_cloud(
     prompt: str,
     model: str,
@@ -2108,123 +2098,102 @@ def run_devin_cloud(
     policy: dict[str, Any] | None = None,
     pane_meta: dict[str, Any] | None = None,
     now: datetime.datetime | None = None,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     from hx.usage import load_policy
 
     policy = policy if policy is not None else load_policy()
+    now = now or _utcnow()
     cwd = Path(cwd).resolve()
     started = time.monotonic()
-    idle_timeout_s, max_runtime_s = activity_limits(policy, timeout)
-    run_dir = _claim_run_dir(cwd, title)
-    run_title = run_dir.name
-    sender = _sender("devin-cloud", run_title)
-    effort = model.rsplit("-", 1)[-1]
-    branch = _cloud_branch(task_id, title, run_title)
-
-    def _finish(failure, parsed=None, exit_code=None, timed_out=False, terminated=True, extra=None):
-        stats = {
-            "cost": 0.0,
-            "tokens": _blank_parsed()["tokens"],
-            "tool_calls": 0,
-            "tool_errors": 0,
+    digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:12]
+    slug = _sanitize_title(task_id or "") or _sanitize_title(title or "") or f"brief-{digest}"
+    bin_path = devin_mod.devin_bin(policy)
+    metadata = {
+        "worker": "devin", "provider": devin_mod.PROVIDER, "route": devin_mod.CLOUD_ROUTE,
+        "repo": repo, "model": model, "effort": model.rsplit("-", 1)[-1], **(pane_meta or {}),
+    }
+    if dry_run and bin_path is not None:
+        command = devin_mod.build_cloud_command(bin_path, model, prompt, repo, f"cloud/{slug}")
+        return {
+            **metadata, "ok": True, "failure": None, "mode": "cloud", "dry_run": True,
+            "command": command, "command_line": subprocess.list2cmdline(command), "prompt": command[-1],
         }
-        result = _outcome_result(
-            failure,
-            (parsed or {}).get("session_id"),
-            stats,
-            time.monotonic() - started,
-            exit_code,
-            timed_out,
-            terminated,
-            "cloud",
-            run_dir,
-        )
-        result.update(
-            {
-                "worker": "devin",
-                "sender": sender,
-                "provider": devin_mod.PROVIDER,
-                "route": devin_mod.CLOUD_ROUTE,
-                "repo": repo,
-                "model": model,
-                "effort": effort,
-                "branch": (parsed or {}).get("branch"),
-                "commit": (parsed or {}).get("commit"),
-                "acus": (parsed or {}).get("acus"),
-                "test_summary": (parsed or {}).get("test_summary", ""),
-            }
-        )
-        result.update(extra or {})
-        result.update(pane_meta or {})
-        _append_outcome_entry(result, run_title, model, None, cwd, task_id, decision_id, routing_log)
-        return result
 
-    failure = devin_mod.cloud_preflight(policy, model, now=now)
-    if failure:
-        return _finish(failure)
-
-    max_concurrent = devin_mod.cloud_max_concurrent(policy)
-    slot_info = devin_mod.new_slot_info(cwd, run_title, model)
-    slot = devin_mod.acquire_cloud_slot(max_concurrent, idle_timeout_s, slot_info, now=now)
-    if slot is None:
-        busy = {"kind": "busy", "reason": f"all {max_concurrent} devin cloud run slots are in use"}
-        return _finish(busy)
-
-    wrapped_prompt = devin_mod.wrap_cloud_prompt(prompt, repo, branch)
-    output = ""
-    out = ""
-    err = ""
-    exit_code: int | None = None
+    parsed = None
+    run_dir = None
+    exit_code = None
     timed_out, terminated = False, True
-    stop_state: dict[str, Any] = {}
-    renew_interval = max(0.01, min(60.0, idle_timeout_s / 3.0))
-    last_renew = [time.monotonic()]
+    details: dict[str, Any] = {}
 
-    def renew_lease() -> None:
-        now_mono = time.monotonic()
-        if now_mono - last_renew[0] >= renew_interval:
-            if devin_mod.renew_slot(slot, slot_info["id"], idle_timeout_s):
-                last_renew[0] = now_mono
+    def finish(failure: dict[str, Any] | None) -> dict[str, Any]:
+        outcome = _outcome_result(
+            failure, (parsed or {}).get("session_id"), None, time.monotonic() - started,
+            exit_code, timed_out, terminated, "cloud", run_dir,
+        )
+        outcome.update(metadata)
+        outcome.update(parsed or {})
+        outcome.update(details)
+        if not dry_run:
+            _append_outcome_entry(outcome, title, model, None, cwd, task_id, decision_id, routing_log)
+        return outcome
 
+    reason = devin_mod.cloud_refusal(policy, model, now)
+    if reason:
+        return finish({"kind": "policy", "reason": reason})
+    if bin_path is None:
+        return finish({"kind": "tool", "reason": "devin CLI not found (policy.devin.bin)"})
+    cloud = devin_mod.cloud_settings(policy)
+    cap = cloud.get("max_concurrent", 4)
+    if type(cap) is not int or cap < 1:
+        return finish({"kind": "policy", "reason": "policy.devin.cloud.max_concurrent must be a positive integer"})
+    _, max_runtime = activity_limits(policy, timeout)
+    run_dir = _claim_run_dir(cwd, title)
+    sender = _sender("devin-cloud", run_dir.name)
+    metadata["sender"] = sender
+    slot_info = devin_mod.new_slot_info(cwd, run_dir.name, model)
+    slot_id = slot_info["id"]
+    slot = devin_mod.acquire_cloud_slot(cap, max_runtime, slot_info, now=now)
+    if slot is None:
+        return finish({"kind": "busy", "reason": f"all {cap} devin cloud run slots are in use"})
+
+    release = True
     try:
-        (run_dir / "prompt.md").write_text(wrapped_prompt, encoding="utf-8")
-        cmd = devin_mod.build_cloud_command(devin_mod.devin_bin(policy), model, wrapped_prompt)
-        watch = ActivityWatch(
-            idle_timeout=max_runtime_s,
-            max_runtime=max_runtime_s,
-            prompt=wrapped_prompt,
-            on_tick=renew_lease,
-        )
-        exit_code, out, err, timed_out, terminated = _execute_with_activity(
-            cmd,
-            cwd,
-            max_runtime_s,
-            env=_one_off_env(sender, devin_mod.run_env()),
-            watch=watch,
-            stop_state=stop_state,
-        )
-        output = (out or "") + ("\n" + err if err else "")
+        with devin_mod.cloud_metering(slot.parent, slot_id, cloud.get("allow_metered") is True) as record:
+            command = devin_mod.build_cloud_command(bin_path, model, prompt, repo, f"cloud/{slug}")
+            (run_dir / "prompt.md").write_text(command[-1], encoding="utf-8")
+            release = False
+            exit_code, out, err, timed_out, terminated = execute(
+                command, cwd, max_runtime, env=_one_off_env(sender, devin_mod.run_env()),
+            )
+            output = "\n".join(filter(None, (out, err)))
+            parsed = devin_mod.parse_cloud_result(output)
+            release = terminated and not timed_out and exit_code == 0 and parsed is not None
+            acus = (parsed or {}).get("acus")
+            if acus is not None and acus > 0:
+                record(acus)
+                details["warning"] = (
+                    f"Devin Cloud reported metered usage ({acus} ACUs). "
+                    "New cloud runs require policy.devin.cloud.allow_metered."
+                )
+    except devin_mod.CloudMeteringBlocked as exc:
+        return finish({"kind": "policy", "reason": str(exc)})
     except Exception as exc:
-        return _finish({"kind": "tool", "reason": f"devin cloud run failed: {exc}"})
+        if not release:
+            details["retry_safe"] = False
+        return finish({"kind": "tool", "reason": f"Devin Cloud run failed: {exc}"})
     finally:
-        if terminated:
-            devin_mod.release_slot(slot, slot_info["id"])
+        if release:
+            devin_mod.release_slot(slot, slot_id)
 
-    parsed = devin_mod.parse_cloud_result(out or "")
-    if parsed is None and err:
-        parsed = devin_mod.parse_cloud_result(output)
-
+    if not release:
+        details["retry_safe"] = False
     if timed_out:
-        if terminated:
-            failure = {"kind": "tool", "reason": stop_state.get("reason") or "timeout"}
-        else:
-            failure = {"kind": "tool", "reason": "termination-unconfirmed"}
-    elif exit_code not in (None, 0):
-        text = output.strip()
-        if text and classify_error_text(text) == "quota":
-            failure = {"kind": "quota", "reason": text[:300]}
-        else:
-            failure = {"kind": "exit", "reason": f"devin exited {exit_code}"}
+        failure = {"kind": "tool", "reason": "timeout" if terminated else "termination-unconfirmed"}
+    elif exit_code != 0:
+        reason = output.strip()
+        failure = ({"kind": "quota", "reason": reason[:300]} if classify_error_text(reason) == "quota"
+                   else {"kind": "exit", "reason": f"devin exited {exit_code}"})
     elif parsed is None:
         failure = {"kind": "tool", "reason": "missing CLOUD-RESULT block in output"}
     else:
@@ -2236,29 +2205,8 @@ def run_devin_cloud(
         final_path.write_text(final_message, encoding="utf-8")
     except OSError:
         pass
-
-    extra: dict[str, Any] = {
-        "final_message": final_message[:4000],
-        "final_message_file": str(final_path),
-        "preview_ends_at": devin_mod.cloud_preview_status(policy, now=now)["ends_at"],
-    }
-    if parsed is not None and parsed["acus"] is not None and parsed["acus"] > 0:
-        devin_mod.record_cloud_metered(
-            parsed["acus"],
-            {
-                "session_id": parsed["session_id"],
-                "branch": parsed["branch"],
-                "commit": parsed["commit"],
-                "model": model,
-                "repo": repo,
-            },
-            now=now,
-        )
-        extra["warning"] = (
-            f"Devin Cloud reported metered usage ({parsed['acus']} ACUs); "
-            "new cloud runs are blocked until policy.devin.cloud.allow_metered is true"
-        )
-    return _finish(failure, parsed, exit_code, timed_out, terminated, extra)
+    details.update(final_message=final_message[:4000], final_message_file=str(final_path))
+    return finish(failure)
 
 
 def resolve_mode(visible: bool, worker: str = "opencode") -> str:
@@ -2367,31 +2315,17 @@ def run(
         _append_outcome_entry(
             result, title, model, variant, Path(cwd), task_id, decision_id, routing_log)
         return result
-    if dry_run:
+    if dry_run and not cloud:
         result: dict[str, Any] = {
             "ok": True,
             "failure": None,
             "dry_run": True,
-            "mode": "cloud" if cloud else (mode or "headless"),
+            "mode": mode or "headless",
             "worker": worker,
             "effort": effort,
         }
         result.update(pane_meta)
         return result
-    if worker == "devin" and cloud:
-        return run_devin_cloud(
-            prompt,
-            model,
-            repo=str(repo).strip(),
-            cwd=Path(cwd),
-            timeout=timeout,
-            title=title,
-            routing_log=routing_log,
-            task_id=task_id,
-            decision_id=decision_id,
-            policy=policy,
-            pane_meta=pane_meta,
-        )
     findings: list[dict[str, Any]] = []
     if profile is not None:
         from hx import profile as profile_mod
@@ -2403,7 +2337,10 @@ def run(
             findings.append({"kind": "profile", "command": profile, "rule": f"profile {profile} is lead-only", "line": 0})
         elif (error := profile_mod.validate(named)) is not None:
             findings.append({"kind": "profile", "command": profile, "rule": error, "line": 0})
-    if not findings and not allow_preflight_risk:
+        elif cloud:
+            findings.append({"kind": "profile", "command": profile,
+                             "rule": "Devin Cloud cannot apply a local execution profile", "line": 0})
+    if not cloud and not findings and not allow_preflight_risk:
         findings = capability.prompt_findings(worker, prompt, Path(cwd), policy, profile_name=profile, one_off=True)
     if findings:
         reason = capability.format_refusal(worker, findings)
@@ -2425,6 +2362,21 @@ def run(
             result, title, model, variant, Path(cwd), task_id, decision_id, routing_log
         )
         return result
+    if cloud:
+        return run_devin_cloud(
+            prompt,
+            model,
+            repo=str(repo).strip(),
+            cwd=Path(cwd),
+            timeout=timeout,
+            title=title,
+            routing_log=routing_log,
+            task_id=task_id,
+            decision_id=decision_id,
+            policy=policy,
+            pane_meta=pane_meta,
+            dry_run=dry_run,
+        )
     if worker == "devin":
         return run_devin(
             prompt,
@@ -2617,7 +2569,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="evaluate the idle-pane guard and print the result without launching",
+        help="evaluate the idle-pane guard and print the cloud command and prompt without launching",
     )
     args = parser.parse_args(argv)
 
