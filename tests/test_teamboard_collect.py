@@ -1108,6 +1108,40 @@ class CollectorCliAndReadOnly(unittest.TestCase):
             self.assertEqual(refused.returncode, 2)
             self.assertFalse(inside.exists())
 
+    def test_outbox_older_than_the_history_window_is_not_read(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            base, hx = make_root(tmp)
+            old_at = at(8 * 24 * 60)
+            old_path = write_outbox(
+                hx,
+                "dev-a",
+                "dev-lead",
+                "[team report from dev-a] STATUS: done. WHY: old history.",
+                state="accepted",
+                created_at=old_at,
+                record_id="old-report",
+            )
+            os.utime(old_path, (old_at.timestamp(), old_at.timestamp()))
+            recent_path = write_outbox(
+                hx,
+                "dev-a",
+                "dev-lead",
+                "[team report from dev-a] STATUS: done. WHY: recent work.",
+                state="accepted",
+                created_at=at(60),
+                record_id="recent-report",
+            )
+
+            cutoff = at(7 * 24 * 60)
+            rows = list(collect_mod.iter_outbox_records([hx], not_before=cutoff))
+            self.assertEqual([path for _root, path, _record in rows], [recent_path])
+
+            board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[make_worker("dev-a")])
+            self.assertEqual([entry["ref"] for entry in board["history"]], [None])
+            self.assertIn("recent work", board["history"][0]["summary"])
+            self.assertNotIn("old history", json.dumps(board))
+
     def test_fixture_adapter_enriches_title_parent_chain_and_blockers(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
