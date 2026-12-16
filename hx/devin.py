@@ -344,22 +344,44 @@ def _write_cloud_metering(handle: BinaryIO, acus: float) -> None:
     os.fsync(handle.fileno())
 
 
+CLOUD_METERING_REFUSAL = (
+    "Devin Cloud metered usage or an unresolved metering receipt; "
+    "refusing cloud run until policy.devin.cloud.allow_metered is true"
+)
+
+
+def _has_unlocked_metering_receipt(directory: Path) -> bool:
+    for path in directory.iterdir():
+        if not path.match("metering-*.json"):
+            continue
+        with path.open("r+b") as other:
+            if _try_metering_lock(other):
+                return True
+    return False
+
+
+def cloud_metering_refusal(
+    policy: dict[str, Any], directory: Path | None = None
+) -> str | None:
+    if cloud_settings(policy).get("allow_metered") is True:
+        return None
+    target = directory or cloud_slots_dir()
+    if not target.exists():
+        return None
+    with _slots_lock(target):
+        if _has_unlocked_metering_receipt(target):
+            return CLOUD_METERING_REFUSAL
+    return None
+
+
 @contextmanager
 def cloud_metering(directory: Path, slot_id: str, allow_metered: bool):
     # A locked receipt is in flight. An unlocked receipt blocks even when its write failed.
     receipt = directory / f"metering-{slot_id}.json"
     with ExitStack() as stack:
         with _slots_lock(directory):
-            if not allow_metered:
-                for path in directory.iterdir():
-                    if not path.match("metering-*.json"):
-                        continue
-                    with path.open("r+b") as other:
-                        if _try_metering_lock(other):
-                            raise CloudMeteringBlocked(
-                                "Devin Cloud metered usage or an unresolved metering receipt; "
-                                "refusing cloud run until policy.devin.cloud.allow_metered is true"
-                            )
+            if not allow_metered and _has_unlocked_metering_receipt(directory):
+                raise CloudMeteringBlocked(CLOUD_METERING_REFUSAL)
             handle = stack.enter_context(receipt.open("x+b"))
             if not _try_metering_lock(handle):
                 raise OSError("could not lock new cloud metering receipt")
@@ -831,9 +853,8 @@ def release_slot(slot: Path | None, slot_id: str | None = None) -> None:
         pass
 
 
-def active_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
+def _active_slots_in(directory: Path, now: datetime.datetime | None = None) -> list[dict[str, Any]]:
     now = now or _utcnow()
-    directory = slots_dir()
     if not directory.exists():
         return []
     active = []
@@ -845,6 +866,14 @@ def active_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
         except (OSError, json.JSONDecodeError):
             continue
     return active
+
+
+def active_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
+    return _active_slots_in(slots_dir(), now)
+
+
+def active_cloud_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
+    return _active_slots_in(cloud_slots_dir(), now)
 
 
 def record_error(failure: dict[str, Any], model: str, now: datetime.datetime | None = None) -> None:

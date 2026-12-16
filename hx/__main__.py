@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, board, boundary, check, checkpoint, context, doctor, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, check, checkpoint, cloud, context, doctor, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -277,6 +277,28 @@ def _build_parser() -> argparse.ArgumentParser:
     background = subparsers.add_parser("bg", help="Start a background command and print its PID.")
     background.add_argument("argv", nargs=argparse.REMAINDER, metavar="COMMAND")
     background.set_defaults(func=lambda args: bg.command(args.argv))
+    cloud_parser = subparsers.add_parser("cloud", help="Devin Cloud queue fill and status.")
+    cloud_sub = cloud_parser.add_subparsers(dest="cloud_command", required=True)
+    cloud_fill = cloud_sub.add_parser(
+        "fill",
+        help="Start queued Devin Cloud jobs until target_running slots are filled.",
+    )
+    cloud_fill.add_argument(
+        "--dry-run",
+        action="store_true",
+        dest="dry_run",
+        help="Print what jobs would start without claiming or launching them.",
+    )
+    cloud_fill.add_argument("--json", action="store_true", dest="as_json")
+    cloud_fill.set_defaults(
+        func=lambda args: cloud.fill_command(dry_run=args.dry_run, as_json=args.as_json)
+    )
+    cloud_status = cloud_sub.add_parser(
+        "status",
+        help="List running Devin Cloud slots and queued jobs.",
+    )
+    cloud_status.add_argument("--json", action="store_true", dest="as_json")
+    cloud_status.set_defaults(func=lambda args: cloud.status_command(as_json=args.as_json))
     board_parser = subparsers.add_parser("board", help="Team board URL and compact terminal view.")
     board_parser.add_argument("--tui", action="store_true", help="compact worker strip and task tree, redraw every 15s")
     board_parser.add_argument("--once", action="store_true", help=argparse.SUPPRESS)
