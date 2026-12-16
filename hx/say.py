@@ -1140,6 +1140,83 @@ def _release_delivery(agent: str, holder: str) -> None:
         pass
 
 
+def _configured_receiver_model(destination: host.Member, policy: dict) -> str | None:
+    direct = destination.get("model")
+    if isinstance(direct, str) and direct.strip():
+        return direct.strip()
+    role = str(destination.get("role") or "")
+    if str(destination.get("kind") or "") == "opencode" and role == "opencode":
+        value = policy.get("persistent_opencode_model")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _codex_footer_model(screen: str) -> str | None:
+    for line in reversed(screen.splitlines()):
+        if not host._CODEX_STATUS_LINE.search(line):
+            continue
+        match = re.search(r"\b(gpt-[a-z0-9][a-z0-9.-]*)\b", line, re.IGNORECASE)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _observed_receiver_model(detected: host.Host, destination: host.Member, policy: dict) -> str | None:
+    configured = _configured_receiver_model(destination, policy)
+    if configured:
+        return configured
+    kind = str(destination.get("kind") or "")
+    name = str(destination.get("name") or "")
+    if kind == "codex":
+        sid = destination.get("session_id")
+        if sid:
+            try:
+                applied = context._codex_applied_model(str(sid))
+            except Exception:
+                applied = None
+            model = applied.get("model") if isinstance(applied, dict) else None
+            if isinstance(model, str) and model.strip():
+                return model.strip()
+        try:
+            screen = detected.read(name, lines=30)
+        except Exception:
+            return None
+        return _codex_footer_model(str(screen))
+    if kind == devin.PROVIDER:
+        try:
+            return devin.pane_model(name, reader=detected.read)
+        except Exception:
+            return None
+    return None
+
+
+def _validate_brief_for_receiver(
+    message: str,
+    destination: host.Member,
+    policy: dict,
+    detected: host.Host,
+    *,
+    emit_notes: bool = True,
+) -> None:
+    receiver = {
+        "name": str(destination.get("name") or ""),
+        "role": str(destination.get("role") or ""),
+        "kind": str(destination.get("kind") or ""),
+        "model": destination.get("model"),
+    }
+    notes: list[str] = []
+    briefs.validate_message(
+        message,
+        receiver=receiver,
+        model_lookup=lambda: _observed_receiver_model(detected, destination, policy),
+        notes_out=notes,
+    )
+    if emit_notes:
+        for note in notes:
+            print(f"Warning: {note}", file=sys.stderr)
+
+
 def _deliver(
     detected: host.Host,
     sender_member: host.Member,
@@ -1219,7 +1296,7 @@ def _deliver(
             return "failed", "unverified sender may only report to the lead", (where, "failed")
         if work and not force and not current.get("control"):
             try:
-                briefs.validate_message(body)
+                _validate_brief_for_receiver(body, destination, policy, detected, emit_notes=retry)
             except briefs.BriefError as exc:
                 _write_state(path, "failed", note=f"refused: {exc}")
                 return "failed", f"refused: {exc}", (where, "failed")
@@ -2006,7 +2083,7 @@ def say(target: str | None, message: str, *, force: bool = False,
     key = _sender_key(sender_member)
     policy = _policy()
     if not force and not _is_lead(destination, policy):
-        briefs.validate_message(message)
+        _validate_brief_for_receiver(message, destination, policy, detected)
     lifetime = ttl
     if lifetime is None and not _is_lead(destination, policy):
         lifetime = _work_ttl_seconds(policy)
