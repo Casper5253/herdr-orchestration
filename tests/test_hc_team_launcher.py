@@ -871,10 +871,10 @@ def test_v1_dry_run_prints_full_layout_without_real_session_ids(stage):
 
     assert "hx cloud worker reserve DEVIN-CLOUD-02 --role cloud1 --json" in lines
     assert ("hx cloud worker attach DEVIN-CLOUD-02 --terminal t-new-cloud1 "
-            "--reservation dry-run-reservation --json") in lines
+            "--json --reservation dry-run-reservation") in lines
     assert "hx cloud worker reserve DEVIN-CLOUD-01 --role cloud2 --json" in lines
     assert ("hx cloud worker attach DEVIN-CLOUD-01 --terminal t-new-cloud2 "
-            "--reservation dry-run-reservation --json") in lines
+            "--json --reservation dry-run-reservation") in lines
 
     keeps = [line for line in lines if line.startswith("herdr-app do terminal.keep")]
     assert keeps == [
@@ -883,7 +883,7 @@ def test_v1_dry_run_prints_full_layout_without_real_session_ids(stage):
         "herdr-app do terminal.keep --terminal t-new-cloud1 --place right",
         "herdr-app do terminal.keep --terminal t-new-sol2 --place right",
         "herdr-app do terminal.keep --terminal t-new-cloud2 --place right",
-        "herdr-app do terminal.keep --terminal t-new-opencode --place right",
+        "herdr-app do terminal.keep --terminal t-new-opencode --place tab",
     ]
     kills = [line for line in lines if line.startswith("herdr-app do terminal.kill")]
     assert kills == [
@@ -891,6 +891,10 @@ def test_v1_dry_run_prints_full_layout_without_real_session_ids(stage):
         "herdr-app do terminal.kill --terminal t-new-shell-sol2",
         "herdr-app do terminal.kill --terminal t-new-shell-opencode",
     ]
+    for slot, cloud in (("DEVIN-CLOUD-02", "cloud1"), ("DEVIN-CLOUD-01", "cloud2")):
+        wait = f"hc wait t-new-{cloud} --timeout 10 --json"
+        attach = f"hx cloud worker attach {slot} --terminal t-new-{cloud} --json --reservation dry-run-reservation"
+        assert lines.index(keeps[-1]) < lines.index(wait) < lines.index(attach)
     assert "herdr-app do pane.focus --terminal t1" in lines
     assert "herdr-app do pane.focus --terminal t-new-shell-sol1" in lines
     assert "herdr-app do pane.focus --terminal t-new-sol1" in lines
