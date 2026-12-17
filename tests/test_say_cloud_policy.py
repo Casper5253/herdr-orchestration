@@ -161,8 +161,9 @@ def test_cloud_section_carves_out_only_the_private_branch_workflow():
     commands, other = boundary.cloud_deny_lists()
     for allowed in ("git clone", "git fetch", "git checkout", "git switch", "git commit"):
         assert allowed not in commands
+    assert "git push" not in commands
     for denied in (
-        "git push", "git push origin main", "git checkout main", "git switch main",
+        "git push origin main", "git checkout main", "git switch main",
         "git checkout -f", "git commit --amend", "git reset", "git rebase",
         "git filter-branch", "git filter-repo", "gh", "npm publish", "curl", "wget", "ssh",
     ):
@@ -184,12 +185,12 @@ def test_verified_attached_free_cloud_pane_gets_cloud_prompt_policy(cloud_host):
     assert name == "dev-cloud2"
     assert CLOUD_LINE and CLOUD_LINE in text
     assert "Private cloud/<item>-<slug> task branch" in text
-    assert "Allowed: `git clone`, `git fetch`, `git checkout`, `git switch`, `git add`, `git commit`." in text
+    assert "Allowed: `git clone`, `git fetch`, `git checkout`, `git switch`, `git add`, `git commit`, `git push origin cloud/`." in text
     denied = _denied(text)
     for allowed in ("`git clone`", "`git fetch`", "`git checkout`", "`git switch`", "`git commit`"):
         assert allowed not in denied
     for denied_rule in (
-        "`git push`", "`git push origin main`", "`git checkout main`", "`git switch main`",
+        "`git push origin main`", "`git checkout main`", "`git switch main`",
         "`git checkout -f`", "`git commit --amend`", "`git reset`", "`git rebase`",
         "`git filter-branch`", "`gh`", "`npm publish`", "`curl`", "`ssh`",
     ):

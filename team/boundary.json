@@ -55,25 +55,26 @@
     }
   },
   "cloud_pane": {
-    "note": "Prompt policy for verified, attached Free v1 cloud1/cloud2 Devin panes on the disposable cloud VM. 'hx say' appends this line instead of the local Devin pane deny line. It carves out only the private-branch git workflow from shared.exec_deny; the profile grants no push and changes no Devin config, execution profile, provider permission or approval mechanism. Remote writes stay behind the existing owner approval. Protected main and foreign refs, force and history rewrites, deployment, publishing, secrets and out-of-scope network actions stay explicitly denied.",
-    "summary": "Private cloud/<item>-<slug> task branch on this disposable cloud VM only; never touch main or foreign refs, push or write any remote, force or rewrite history, deploy, publish, use secrets, or run out-of-scope network commands",
+    "note": "Prompt policy for verified, attached Free v1 cloud1/cloud2 Devin panes on the disposable cloud VM. 'hx say' appends this line instead of the local Devin pane deny line. It carves out only the private-branch git workflow from shared.exec_deny; the profile grants push only for git push origin cloud/<task> (lead decision 17 Dec: cloud workers publish their own task branches for every release) and changes no Devin config, execution profile, provider permission or approval mechanism. Every other remote write stays denied. Protected main and foreign refs, force and history rewrites, deployment, publishing, secrets and out-of-scope network actions stay explicitly denied.",
+    "summary": "Private cloud/<item>-<slug> task branch on this disposable cloud VM only; publish only with git push origin cloud/<task>; never touch main or foreign refs or write any other remote ref, force or rewrite history, deploy, publish, use secrets, or run out-of-scope network commands",
     "allow_exec": [
       "git clone",
       "git fetch",
       "git checkout",
       "git switch",
       "git add",
-      "git commit"
+      "git commit",
+      "git push origin cloud/"
     ],
     "drop_exec_deny": [
       "git fetch",
       "git clone",
       "git checkout",
       "git switch",
-      "git commit"
+      "git commit",
+      "git push"
     ],
     "add_exec_deny": [
-      "git push",
       "git push origin main",
       "git push origin master",
       "git push --force",
