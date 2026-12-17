@@ -29,7 +29,7 @@ Team seats run Codex without the `codedb` and `davinci_resolve` MCP servers (`-c
   - Cross-family review goes to a Devin cloud pane or DeepSeek (Sol and Astra are Codex), never to Opus.
   - Opus runs no waiter: messages to Opus arrive on their own, and waiting on any seat's turn endings wakes Opus for nothing (17 Dec: Astra's step endings woke the lead with no message). Astra's Q-1965 hand-off check covers a message that fails to arrive.
   - If Opus runs low on usage, Astra takes the lead seat: `powershell -NoProfile -ExecutionPolicy Bypass -File ~/.herdr-team/Set-HerdrLead.ps1 -To <astra terminal>`, resuming from `.hx/checkpoints/lead.md`.
-- No raw hc writes for pod leads (creator, 17 Dec: "sol 2 keeps running into permission requests. can we solve this structurally"). Codex applies the strictest matching rule, so `hc keys|label|put|send|run ...`, even with `--help`, always prompts. Read `~/.herdr-team/hc-help.txt` for hc help. Use `hx fly claim|release` for the flying seat and `hx cloud worker ...` for your cloud pane (Q-1966 adds the pane key command). Never request computer use; capture browsers headless.
+- No raw hc writes for pod leads (creator, 17 Dec: "sol 2 keeps running into permission requests. can we solve this structurally"). Codex applies the strictest matching rule, so `hc keys|label|put|send|run ...`, even with `--help`, always prompts. Read `~/.herdr-team/hc-help.txt` for hc help. Use `hx fly claim|release` for the flying seat and `hx cloud worker keys cloud2 ctrl+u` for your own cloud pane (use your pane role). Team Codex launchers disable both computer-use plugins. Capture browsers headless.
 - Never wait inside a turn. A seat waiting on a worker, a background run or a reply ends its turn. The finish note or the next message wakes it. Codex can steer a running turn, but a seat waiting on a background terminal can still delay its response.
 - Use ordinary `hx say` for reports and follow-ups. They steer running Codex turns in the v1 lead seats (lead, Astra, Sol 1 and Sol 2). New brief pointers stay held until the recipient is idle. The team lead can use `hx say --now` to steer a new brief. `--force` stays for recovery and control.
 - One message per seat per turn. In the v1 Codex lead seats, a new follow-up replaces held follow-ups from the same sender for the same recipient, task and session. Reports and new briefs keep their own records.
@@ -46,10 +46,9 @@ Team seats run Codex without the `codedb` and `davinci_resolve` MCP servers (`-c
 
 ## The flying DeepSeek seat
 
-Until `hx fly` exists, ownership is a label on the terminal:
-1. `hc get dev-opencode`: if `labels.held_by` is empty, claim it with `hc label dev-opencode held_by=<you> task=<Q-ref>`; if it is set, ask its holder or Opus.
+1. Check availability with `hx fly status`, then claim the seat with `hx fly claim Q-123` using the current task reference.
 2. Brief it with `hx say opencode 'New brief: read <abs path> and do exactly that.'`. Only the holder briefs it.
-3. Release with `hc label dev-opencode held_by= task=` when its report is in.
+3. Release with `hx fly release` when its report is in.
 
 ## RAM (16 GB laptop, measured 17 Dec)
 
