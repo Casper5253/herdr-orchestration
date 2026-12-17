@@ -27,7 +27,7 @@ Team seats run Codex without the `codedb` and `davinci_resolve` MCP servers (`-c
   - Astra sends Opus only: one `MERGE <repo> <sha> receipt=<path> jotarium=<Q>` line per merge-ready item, a real escalation (scope, spend, risk, a cross-pod conflict it cannot settle, a creator call), and a digest at most once an hour.
   - Opus does the irreversible steps (push, `hx activate`, golive) and faces the creator. No diff reading, test reruns or screenshot reviews by Opus; it trusts the receipt and Astra's check.
   - Cross-family review goes to a Devin cloud pane or DeepSeek (Sol and Astra are Codex), never to Opus.
-  - Opus's waiter watches only Astra (`hc wait <astra terminal>`), not every seat.
+  - Opus runs no waiter: messages to Opus arrive on their own, and waiting on any seat's turn endings wakes Opus for nothing (17 Dec: Astra's step endings woke the lead with no message). Astra's Q-1965 hand-off check covers a message that fails to arrive.
   - If Opus runs low on usage, Astra takes the lead seat: `powershell -NoProfile -ExecutionPolicy Bypass -File ~/.herdr-team/Set-HerdrLead.ps1 -To <astra terminal>`, resuming from `.hx/checkpoints/lead.md`.
 - Never wait inside a turn. A seat waiting on a worker, a background run or a reply ends its turn. The finish note or the next message wakes it. Codex can steer a running turn, but a seat waiting on a background terminal can still delay its response.
 - Use ordinary `hx say` for reports and follow-ups. They steer running Codex turns in the v1 lead seats (lead, Astra, Sol 1 and Sol 2). New brief pointers stay held until the recipient is idle. The team lead can use `hx say --now` to steer a new brief. `--force` stays for recovery and control.
