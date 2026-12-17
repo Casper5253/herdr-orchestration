@@ -38,6 +38,15 @@ Team seats run Codex without the `codedb` and `davinci_resolve` MCP servers (`-c
 - Direct agent-to-agent messages are fine when they save a handoff; the owner of the item stays the owner, and the message is logged by `hx say`.
 - Independent assurance: the author is never the reviewer. Sol reviews its cloud worker's diff; for consequential changes the other Sol, Astra or Opus reviews.
 
+## Astra deep sessions
+
+Creator, 17 Dec: "we need to create an alley where we can enable astra to do these intricate design sessions either instead of or in parellel with the current approach of team coordination ... track Astra usage or Codex usage and see at the end of the day or at the end of the week ... that we still have quite a bit left. Then we can just give it a big bounded task".
+
+- The coordinating Astra stays the coordinator. A deep session runs in a second Astra seat (`dev-astra-deep`, launcher flag, same pod-free Leads space, about 370 MB), so coordination never stops and the design work gets a clean context.
+- Trigger: Codex has only a weekly window on this plan (measured 17 Dec: 14% used, 0.8 of 7 days elapsed). Opus checks at the day report and at each weekly reset minus two days. If the weekly used share is at least 15 points under the elapsed share, or the reset is under 48 hours away with more than 20% left, Opus opens one deep session.
+- One bounded brief per session, with an outcome and a stop: a design document, a prototype or a redesign proposal the pods can build from, never open-ended work. Astra hands the result to Opus; Opus turns it into pod items.
+- Queue (the creator's picks): Kintsugi game design and graphics (chill-game, three.js); algo-trading next-level redesign (algo-trading, QuantLab) before the pods build it; process evaluations of this team. The queue lives in Jotarium under the Astra deep sessions item.
+
 ## Talking to a cloud worker
 
 - The cloud box cannot read local files and cannot run `hx say`. Send it a self-contained brief with `hx say cloud1 '<text>'` (or `cloud2`): repo URL, base commit, a fresh branch name `cloud/<item>-<slug>`, the acceptance command, and "finish with one line: CLOUD-RESULT branch=<b> commit=<sha> tests=<cmd> <result>". The session keeps its last branch between briefs, so always name a fresh one.
