@@ -1,0 +1,62 @@
+# Team Structure v1.0 (live from 17 Dec 2026)
+
+An experiment, not a final design (Jotarium F-33, inside EXP-P01). Optimise accepted outcomes per unit of resource and human attention, not the number of active agents.
+
+## Seats
+
+| Space | Seat | Role label | Program | Repo (cwd) | Duty |
+|---|---|---|---|---|---|
+| Leads | Opus | `lead` | Claude Code | any | Talks to Casper. Portfolio, priorities, architecture direction, assigns outcomes to pods, cross-pod conflicts, escalations. |
+| Leads | Astra | `astra` | Codex gpt-6.3-astra, medium | herdr-orchestration | Principal intelligence across all pods: hard reasoning, game design, modelling, research, creative direction, independent challenge of important decisions. Not a pod lead, not a mechanical worker. |
+| Pod 1 | Sol 1 | `sol1` | Codex gpt-6.2-sol | todo-rpg (Jotarium) | Owns the pod's workstream end to end. |
+| Pod 1 | Devin Cloud 1 | `cloud1` | `devin --cloud -r` slot DEVIN-CLOUD-02 (Free) | cloud box | Implementation worker for Pod 1. |
+| Pod 2 | Sol 2 | `sol2` | Codex gpt-6.2-sol | herdr-orchestration | Owns the pod's workstream end to end. |
+| Pod 2 | Devin Cloud 2 | `cloud2` | `devin --cloud -r` slot DEVIN-CLOUD-01 (Free) | cloud box | Implementation worker for Pod 2. |
+| OpenCode | DeepSeek | `opencode` | OpenCode deepseek-v4.1-flash | absolute paths | Flying resource: overflow implementation, research, second opinions, stand-in for an unavailable worker. Its own space (OpenCode segfaults in small panes). |
+
+Team seats run Codex without the `codedb` and `davinci_resolve` MCP servers (`-c mcp_servers.codedb.enabled=false -c mcp_servers.davinci_resolve.enabled=false`): measured 17 Dec, a seat drops from about 1,000 MB to about 370 MB.
+
+## Authority and flow
+
+- Normal path: Casper -> Opus -> Sol (an outcome with acceptance, not steps) -> Devin Cloud. Results flow back consolidated: outcome, evidence, exceptions.
+- Sol decides routine, reversible things inside its objective without asking: decomposition, branch names, which worker, fix rounds (cap 3), local commits on a task branch, merges of its own reviewed branch to main in its pod's repo.
+- Escalate to Opus (`hx say lead`): scope changes, cross-pod conflicts, any spend or metered session, significant risk, anything the creator must see or decide, go-live of Jotarium (Opus is the deploy operator: Codex seats carry a no-deploy restriction, so Sol hands over the receipt and merge-ready commit, and Opus merges, pushes and runs `bash .hx/golive.sh`).
+- Astra may step into either pod when hard reasoning is needed; it tells the pod's Sol and works on that Sol's item. Opus never routes around a Sol to its worker.
+- Never wait inside a turn (creator, 17 Dec: Astra's messages queued "for the longest time"). A seat that is waiting on a worker, a background run or a reply ends its turn; the worker's finish note or `hx say` wakes it. Messages to a busy seat are delivered only when its turn ends, so a turn spent waiting blocks every message to it, and Codex's "waiting for background terminal" ignores Esc.
+- No `--force` on ordinary messages (creator, 17 Dec: "astra queue is 7 long ... before it becomes too much of a bottleneck"). A forced message skips hx's outbox and lands in Codex's own follow-up queue, where nothing can replace or cancel it; seven stale lead corrections piled up on Astra that way. Without `--force`, hx holds the message as queued-busy, the sender can replace it with `--supersedes <id>` or `--cancel <id>`, and it goes out when the seat is idle. `--force` stays for recovery and control only.
+- One message per seat per turn. Fold a correction into the next message instead of chasing the previous one.
+- Direct agent-to-agent messages are fine when they save a handoff; the owner of the item stays the owner, and the message is logged by `hx say`.
+- Independent assurance: the author is never the reviewer. Sol reviews its cloud worker's diff; for consequential changes the other Sol, Astra or Opus reviews.
+
+## Talking to a cloud worker
+
+- The cloud box cannot read local files and cannot run `hx say`. Send it a self-contained brief with `hx say cloud1 '<text>'` (or `cloud2`): repo URL, base commit, a fresh branch name `cloud/<item>-<slug>`, the acceptance command, and "finish with one line: CLOUD-RESULT branch=<b> commit=<sha> tests=<cmd> <result>". The session keeps its last branch between briefs, so always name a fresh one.
+- Network inside the cloud box (Opus, 17 Dec): the local Devin deny list does not apply there. A cloud worker may `git fetch`, `git pull` and `git clone` the team's own GitHub repos and push its own `cloud/<item>-*` branch; never push to main, never force-push. It may also install the repo's own locked dependencies and test tooling on the cloud box (`npm ci`, `npx playwright install --with-deps <browser>`, `pip install -r` of the repo's lockfile): the box is disposable and Free. Nothing else from the network, and never secrets. Start every cloud brief with "First `git fetch origin` and check out <base sha>". Never point a cloud brief at a local path such as `~/.claude/skills/...`: paste what it needs.
+- Its pane is a child of the pod's Sol: when it ends a turn, hc types a note into Sol's composer. Read it with `hc read dev-cloud1`.
+- Fetch its branch locally, review the diff, run the targeted tests, then merge. Never let a cloud test touch the real `~/.herdr-team` state or the live Jotarium.
+- Free mode only. The footer must read `Cloud · Free`. Never start a new cloud session in a slot's place; a dead slot is marked unavailable and Opus opens a Jotarium do card for Casper.
+
+## The flying DeepSeek seat
+
+Until `hx fly` exists, ownership is a label on the terminal:
+1. `hc get dev-opencode`: if `labels.held_by` is empty, claim it with `hc label dev-opencode held_by=<you> task=<Q-ref>`; if it is set, ask its holder or Opus.
+2. Brief it with `hx say opencode 'New brief: read <abs path> and do exactly that.'`. Only the holder briefs it.
+3. Release with `hc label dev-opencode held_by= task=` when its report is in.
+
+## RAM (16 GB laptop, measured 17 Dec)
+
+Idle seat costs: Claude lead 510-630 MB, Codex seat about 370 MB, Devin Cloud pane 80-200 MB, OpenCode about 400 MB. All seven seats idle left 3.0 GB free (the creator's Chrome alone holds about 3.8 GB). Heavy runs: Jotarium go-live browser stage peaks at 10.7 GB (Q-1913), the rain job at about 2 GB.
+
+| Free RAM | Rule |
+|---|---|
+| 2.0 GB or more | One heavy local run at a time (a build, one browser spec, a test suite). |
+| 1.2-2.0 GB | No new heavy local run. Unit tests for touched files only. Whole suites and builds go to a cloud worker. |
+| under 1.2 GB | Park the flying seat after its current turn, then Astra if idle. Never kill a busy seat. Tell Opus. |
+
+The threshold alone does not prove fit (Astra, critique 5): start a heavy local stage only if free RAM minus that stage's measured incremental peak stays at or above 1.2 GB. A stage with no measured increment runs on a cloud worker. Check with `hx usage` (memory block, measured) before starting anything heavy.
+
+Before running a cloud worker's branch locally, Sol inspects its commit range (stray commits) and test isolation (no real `~/.herdr-team` or live data), then reviews once. Fixes and slot recovery count against the original job's METRICS. Whole-repo test suites and builds run on the cloud workers by default.
+
+## Measurements kept for the experiment
+
+Every report keeps the herdr-team format. Pod leads add one line to their report: `METRICS: assigned=<iso> done=<iso> escalations=<n> handoffs=<n> rework_rounds=<n> cloud_runs=<n>`. Aggregation is a script, never Opus by hand.
