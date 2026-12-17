@@ -5,7 +5,7 @@ import datetime as dt
 import json
 from typing import Any
 
-from hx import devin, usage
+from hx import devin, team_structure, usage
 
 POOL_ORDER = ("claude", "codex", "opencode", "devin")
 POOL_LABELS = {
@@ -325,8 +325,10 @@ def _pct(value: Any) -> str:
 
 def format_line(report: dict[str, Any]) -> str:
     chunks = []
-    for name in POOL_ORDER:
-        pool = (report.get("pools") or {}).get(name) or {}
+    pools = report.get("pools") or {}
+    order = (*POOL_ORDER, "cloud") if "cloud" in pools else POOL_ORDER
+    for name in order:
+        pool = pools.get(name) or {}
         status = str(pool.get("status") or "unknown")
         if status == "free":
             chunks.append(f"{name} free")
@@ -363,7 +365,8 @@ def build(
             pool_holds = (*holds, "7d")
         pools[name] = _pool(name, windows, source, pool_holds)
     pools["devin"] = _devin(snapshot, policy or {}, now)
-    if (policy or {}).get("team_v1"):
+    agents = (snapshot.get("agents") or {}).get("agents") or []
+    if team_structure.v1_seats(policy or {}, (agent.get("role") for agent in agents)):
         pools["cloud"] = {
             "pool": "cloud", "label": "Devin Cloud Free", "status": "free",
             "source": "provisioned slots", "reason": "Free slots only", "windows": [],

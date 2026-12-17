@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, board, boundary, check, checkpoint, cloud, cloud_worker, context, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, check, checkpoint, cloud, cloud_worker, context, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -308,6 +308,21 @@ def _build_parser() -> argparse.ArgumentParser:
     worker_set.add_argument("slot", metavar="SLOT")
     worker_set.add_argument("--session", required=True, metavar="ID")
     worker_set.set_defaults(func=lambda args: cloud_worker.set_command(args.slot, args.session))
+    worker_reserve = worker_commands.add_parser("reserve", help="Reserve an existing Free slot for its v1 pane.")
+    worker_reserve.add_argument("slot", metavar="SLOT")
+    worker_reserve.add_argument("--role", required=True, choices=("cloud1", "cloud2"))
+    worker_reserve.add_argument("--json", action="store_true")
+    worker_reserve.set_defaults(
+        func=lambda args: team_structure.reserve_command(args.slot, args.role, args.json)
+    )
+    worker_attach = worker_commands.add_parser("attach", help="Bind a validated live v1 pane to a Free slot.")
+    worker_attach.add_argument("slot", metavar="SLOT")
+    worker_attach.add_argument("--terminal", required=True, metavar="ADDRESS")
+    worker_attach.add_argument("--reservation", metavar="TOKEN")
+    worker_attach.add_argument("--json", action="store_true")
+    worker_attach.set_defaults(
+        func=lambda args: team_structure.attach_command(args.slot, args.terminal, args.reservation, args.json)
+    )
     board_parser = subparsers.add_parser("board", help="Team board URL and compact terminal view.")
     board_parser.add_argument("--tui", action="store_true", help="compact worker strip and task tree, redraw every 15s")
     board_parser.add_argument("--once", action="store_true", help=argparse.SUPPRESS)
