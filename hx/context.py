@@ -834,6 +834,17 @@ class Controller:
                 raise ValueError("agent has dirty files owned by an open task in pane repository")
         raise ValueError("pane repository contains uncheckpointed edits")
 
+    def _check_unowned_watch_worktree(self, agent: host.Member, allowed: set[str] | None = None) -> None:
+        if not agent.get("cwd"):
+            raise ValueError("cannot verify agent repository without pane cwd")
+        rc, root, error = checkpoint._run_git(["rev-parse", "--show-toplevel"], Path(agent["cwd"]))
+        if rc or not root.strip():
+            raise ValueError("cannot verify agent repository: " + error)
+        pane_root = Path(root.strip())
+        dirty = self._dirty_paths(pane_root) - (allowed or set())
+        if dirty:
+            raise ValueError("pane repository contains uncheckpointed edits")
+
     def _decide_lead(self, result: dict[str, Any], agent: host.Member, session_id: str | None,
                      task_id: str | None, work_item: str | None) -> dict[str, Any]:
         name = result["agent"]
@@ -1280,6 +1291,9 @@ class Controller:
             if not sid or not _fresh(sample, sid, _now()):
                 raise ValueError("session telemetry unknown or stale")
             if watch_guard:
+                if checkpoint_path is not None:
+                    self._check_unowned_watch_worktree(
+                        agent, {ledger._canonical_path(checkpoint_path)})
                 with self.ledger._leases_lock():
                     guards = ledger._load_json(self.guard_path) or {}
                     guard = guards.get(sid, {})
@@ -1369,6 +1383,9 @@ class Controller:
             current = self._agent(name)
             if _session(current) != sid or current.get("status") not in READY:
                 raise ValueError("session changed or agent became busy immediately before send")
+            if watch_guard and checkpoint_path is not None:
+                self._check_unowned_watch_worktree(
+                    current, {ledger._canonical_path(checkpoint_path)})
             submitted = True
             sent_turn = current.get("turn")
             if not _send_slash(current, "/compact"):

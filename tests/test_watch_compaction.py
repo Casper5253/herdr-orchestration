@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import context, host, ledger
+from hx import checkpoint, context, host, ledger
 
 
 @pytest.fixture
@@ -29,6 +29,13 @@ def controller(tmp_path, monkeypatch):
                 "sampled_at": context._now().isoformat()}
     monkeypatch.setattr(context, "agent_info", lambda name: copy.deepcopy(c.agent))
     monkeypatch.setattr(context, "telemetry", lambda *a: dict(c.sample))
+
+    def clean_git(args, cwd):
+        if args == ["rev-parse", "--show-toplevel"]:
+            return 0, str(tmp_path), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(checkpoint, "_run_git", clean_git)
 
     def send_slash(member, command):
         c.calls.append((member["name"], command))
@@ -53,6 +60,31 @@ def test_watch_compaction_uses_an_owned_checkpoint_and_guard(controller):
     guards = json.loads(controller.guard_path.read_text())
     assert guards["sid"]["tasks"]["watch"]["count"] == 1
     assert guards["sid"]["last_compacted_sample"] == proof
+
+
+@pytest.mark.parametrize(("utilisation", "expected"), [(.749, "keep"), (.75, "compacted")])
+def test_watch_compaction_uses_the_exact_pressure_boundary(controller, utilisation, expected):
+    controller.sample["utilisation"] = utilisation
+    result = controller.compact_watch("hx-codex")
+    assert result["action"] == expected
+    if expected == "keep":
+        assert "below the pressure threshold" in result["reason"]
+        assert controller.calls == []
+    else:
+        assert controller.calls == [("hx-codex", "/compact")]
+
+
+def test_watch_compaction_refuses_a_stale_worktree(controller, monkeypatch):
+    def dirty_git(args, cwd):
+        if args == ["rev-parse", "--show-toplevel"]:
+            return 0, str(controller.ledger.repo_root), ""
+        return 0, "?? stale-output.py\0", ""
+
+    monkeypatch.setattr(checkpoint, "_run_git", dirty_git)
+    result = controller.compact_watch("hx-codex")
+    assert result["action"] == "keep"
+    assert "uncheckpointed" in result["reason"]
+    assert controller.calls == []
 
 
 def test_stale_pre_compaction_sample_is_ignored(controller):

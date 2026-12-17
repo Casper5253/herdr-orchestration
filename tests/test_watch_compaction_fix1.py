@@ -32,6 +32,13 @@ def c(tmp_path, monkeypatch):
     monkeypatch.setattr(context, "agent_info", lambda name: copy.deepcopy(obj.agent))
     monkeypatch.setattr(context, "telemetry", lambda *args: dict(obj.sample))
 
+    def clean_git(args, cwd):
+        if args == ["rev-parse", "--show-toplevel"]:
+            return 0, str(tmp_path), ""
+        return 0, "", ""
+
+    monkeypatch.setattr(checkpoint, "_run_git", clean_git)
+
     def send(member, command):
         obj.calls.append((member["name"], command, obj.agent["status"]))
         obj.sample.update(utilisation=.2, sampled_at=context._now().isoformat())

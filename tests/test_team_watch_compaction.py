@@ -5,9 +5,9 @@ import json
 from hx import host, say, team_watch
 
 
-def _member(name, status="idle", address="t1", turn=7):
+def _member(name, status="idle", address="t1", turn=7, kind="codex"):
     team, role = name.rsplit("-", 1)
-    return host.Member(name=name, team=team, role=role, kind="codex",
+    return host.Member(name=name, team=team, role=role, kind=kind,
                        status=status, cwd="C:\\repo", address=address,
                        session_id=f"ses-{name}", session_reason=None,
                        focused=None, turn=turn)
@@ -93,13 +93,61 @@ def test_idle_over_threshold_compacts_once_and_delivers(monkeypatch):
         "a watcher restart compacted the same idle worker again")
 
 
-def test_a_busy_worker_is_never_compacted():
+def test_a_busy_worker_is_never_compacted(monkeypatch):
     hc = FakeHost(members={"dev-codex": _member("dev-codex", "working", "t24")})
     controller = FakeController()
+    deliveries = []
+    monkeypatch.setattr(say, "retry_pending_for", lambda _host, name: deliveries.append(name))
     rc, lines = _watch(hc, controller, [lambda: None] * 4)
     assert rc == 0 and lines == []
+    assert deliveries == []
     assert controller.decisions == []
     assert controller.watch_calls == [] and controller.compact_calls == []
+
+
+def test_startup_idle_pressure_hold_compacts_once_before_replaying(monkeypatch):
+    hc = FakeHost(members={"dev-opencode": _member("dev-opencode", "idle", "t31", kind="opencode")})
+    controller = FakeController()
+    controller.decision["session_id"] = "ses-dev-opencode"
+    outcomes = iter([
+        {"considered": 1, "pending": 1},
+        {"considered": 1, "delivered": 1, "pending": 0},
+    ])
+    deliveries = []
+
+    def retry(_host, name):
+        deliveries.append(name)
+        return next(outcomes)
+
+    monkeypatch.setattr(say, "retry_pending_for", retry)
+    rc, lines = _watch(hc, controller, [lambda: None] * 3)
+    assert rc == 0
+    assert controller.decisions == ["dev-opencode"]
+    assert controller.watch_calls == ["dev-opencode"]
+    assert controller.compact_calls == []
+    assert deliveries == ["dev-opencode", "dev-opencode"]
+    assert lines[0]["type"] == "startup-pending"
+    assert lines[0]["delivery"]["pending"] == 1
+    assert lines[1]["type"] == "recovery" and lines[1]["action"] == "compacted"
+    assert lines[1]["delivery"]["delivered"] == 1
+
+
+def test_startup_idle_unknown_compaction_stays_held_without_replay(monkeypatch):
+    hc = FakeHost(members={"dev-opencode": _member("dev-opencode", "idle", "t31", kind="opencode")})
+    controller = FakeController()
+    controller.decision = {"disposition": "refused", "action": "keep",
+                           "reason": "session is leased; recovery required for compact-unknown"}
+    deliveries = []
+    monkeypatch.setattr(
+        say, "retry_pending_for",
+        lambda _host, name: deliveries.append(name) or {"considered": 1, "pending": 1})
+    rc, lines = _watch(hc, controller, [lambda: None] * 3)
+    assert rc == 0
+    assert controller.decisions == ["dev-opencode"]
+    assert controller.watch_calls == [] and controller.compact_calls == []
+    assert deliveries == ["dev-opencode"], "an unrecovered compaction must not cause a replay"
+    assert lines[0]["type"] == "startup-pending"
+    assert "compact-unknown" in lines[0]["decision"]["reason"]
 
 
 def test_the_lead_is_never_compacted():

@@ -155,6 +155,24 @@ def watch(
             previous = seen.get(name)
             seen[name] = {"status": status, "turn": _member_turn(member)}
             if previous is None:
+                if (status in usage.READY and isinstance(delivery, dict)
+                        and delivery.get("pending", 0) > 0):
+                    decision = _decision(controller, name)
+                    event = {
+                        "type": "startup-pending",
+                        "address": str(member.get("address") or ""),
+                        "name": name,
+                        "role": str(member.get("role") or ""),
+                        "status": status,
+                        "turn": seen[name]["turn"],
+                        "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                        "delivery": delivery,
+                        "decision": decision,
+                    }
+                    events.append(event)
+                    if decision.get("action") in COMPACT_ACTIONS:
+                        retried.add(name)
+                        pending.append((name, decision))
                 continue
             # A turn advance is observed completed work only when the member
             advanced = (
