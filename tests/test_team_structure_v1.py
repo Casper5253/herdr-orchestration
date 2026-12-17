@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from pathlib import Path
 
+import pytest
+
 from hx import fly, host, say, seat_memory, team_structure, usage
 from tools.teamboard import collect
 
@@ -49,7 +51,9 @@ def test_brief_ownership_and_heavy_backpressure(tmp_path):
     pointer = f"New brief: read {brief.as_posix()} and do exactly that."
     fly.change("claim", sol1, flying, "Q-1954", "lead")
     assert say._v1_admission(sol2, flying, pointer, policy, roster, 4)[0] == "failed"
-    assert say._v1_admission(sol2, flying, "Status update", policy, roster, 1) is None
+    assert say._v1_admission(sol2, flying, "Implement the next slice", policy, roster, 4)[0] == "failed"
+    assert say._v1_admission(sol2, flying, "Status request", policy, roster, 1, control=True) is None
+    assert say._v1_admission(sol2, flying, pointer, policy, roster, 4, control=True)[0] == "failed"
     state, reason = say._v1_admission(sol1, flying, pointer, policy, roster, 1.999)
     assert state == "pending"
     assert "cloud1" in reason
@@ -144,8 +148,10 @@ def test_say_records_ram_and_refuses_an_unowned_flying_brief(tmp_path, monkeypat
     monkeypatch.setattr(usage, "free_memory_gb", lambda: 3.5)
     assert say.say("opencode", "New brief: read .hx/briefs/example.md", force=True) == 1
     assert "flying seat held by dev-sol1" in capsys.readouterr().out
+    assert say.say("opencode", "Implement the next slice") == 1
+    assert "flying seat held by dev-sol1" in capsys.readouterr().out
     entries = (team_structure.state_dir() / "seat-memory.jsonl").read_text().splitlines()
-    assert [json.loads(line)["source"] for line in entries] == ["say"]
+    assert [json.loads(line)["source"] for line in entries] == ["say", "say"]
 
 
 def test_v1_cloud_fill_never_launches_when_registry_is_missing(tmp_path, monkeypatch):
@@ -225,3 +231,38 @@ def test_reserve_reuses_free_session_only_after_previous_pane_is_confirmed_finis
     entry = json.loads(registry.read_text())["slots"][0]
     assert entry["status"] == "attaching" and entry["session_id"] == "only-test-id"
     assert result["reservation"] != "old-reservation"
+
+
+def test_a_control_send_cannot_bypass_cloud_free_verification(tmp_path, monkeypatch, capsys):
+    roster = _roster()
+    roster["dev-cloud2"]["kind"] = "devin"
+
+    class Team(host.HcHost):
+        def own(self):
+            return roster["dev-sol2"]
+
+        def team(self, prefix):
+            return roster
+
+        def send(self, *args, **kwargs):
+            raise AssertionError("unverified cloud pane reached transport")
+
+    monkeypatch.setattr(host, "detect", lambda: Team("t-sol2"))
+    monkeypatch.setattr(say.paths, "hx_dir", lambda: tmp_path / ".hx")
+    monkeypatch.setattr(seat_memory, "_snapshot", lambda: {})
+    monkeypatch.setattr(usage, "free_memory_gb", lambda: 3.0)
+    monkeypatch.setattr(team_structure, "cloud_pane_problem", lambda *args: "missing Cloud Free footer")
+    assert say.say("cloud2", "Status request", force=True) == 1
+    assert "missing Cloud Free footer" in capsys.readouterr().out
+
+
+def test_lead_can_release_a_pod_claim_and_astra_can_take_the_flying_seat():
+    roster = _roster()
+    flying = roster["dev-opencode"]
+    fly.change("claim", roster["dev-sol1"], flying, "Q-1954", "lead")
+    with pytest.raises(ValueError, match="held by dev-sol1"):
+        fly.change("claim", roster["dev-lead"], flying, "Q-1955", "lead")
+    fly.change("release", roster["dev-lead"], flying, None, "lead")
+    assert fly.change("claim", roster["dev-astra"], flying, "Q-1959", "lead")["holder"] == "dev-astra"
+    fly.change("release", roster["dev-astra"], flying, None, "lead")
+    assert fly.change("claim", roster["dev-lead"], flying, "Q-1955", "lead")["holder"] == "dev-lead"

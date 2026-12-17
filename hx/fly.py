@@ -57,8 +57,8 @@ def change(action: str, sender: dict, seat: dict, task: str | None, lead_role: s
     with ledger.LeaseLock(path.with_suffix(".lock")):
         held = _status(path, seat)
         if action == "claim":
-            if sender["role"] not in {"sol1", "sol2"}:
-                raise ValueError("only a pod lead can claim the flying seat")
+            if sender["role"] not in {lead_role, "astra", "sol1", "sol2"}:
+                raise ValueError("only the lead, Astra or a pod lead can claim the flying seat")
             if not task or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", task):
                 raise ValueError("fly claim needs a task reference")
             if held["holder"] and not is_holder(sender, held):
