@@ -279,6 +279,17 @@ def render_tui(
         f"{DIM}Status:{RESET} {GREEN}Working{RESET} doing a task now | "
         f"{CYAN}Idle{RESET} online, no task right now | {DIM}Offline{RESET} not connected or run ended"
     )
+    layout = board.get("team_hierarchy")
+    if isinstance(layout, dict):
+        ram = layout.get("free_gb")
+        memory = f"{ram:.2f} GB free RAM" if isinstance(ram, (int, float)) else "Free RAM unavailable"
+        flying = layout.get("flying") or {}
+        owner = flying.get("holder") or ("holder unavailable" if flying.get("unknown") else "available")
+        task = f" / {flying['task']}" if flying.get("task") else ""
+        lines.append(f"{memory} | Flying seat: {owner}{task}")
+        for space in layout.get("spaces", []):
+            names = ", ".join(seat["role"] for seat in space["seats"])
+            lines.append(f"  {space['name']}: {names}")
     items = _agent_rows(board)
     if not items:
         lines.append(f"{DIM}no live workers or runs{RESET}")

@@ -90,6 +90,11 @@ h1{font-size:22px;font-weight:700;letter-spacing:-.015em}
 .prow{display:flex;align-items:baseline;gap:6px;min-width:0}
 .pct{font-size:11px;font-weight:700;color:var(--soft);font-variant-numeric:tabular-nums;white-space:nowrap}
 .pnote{font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.team-layout{margin-bottom:12px}
+.team-spaces{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;padding:12px 16px}
+.team-space{border-left:2px solid var(--line2);padding-left:10px}
+.team-space h3{margin:0 0 4px;font-size:13px}
+.team-seat{display:flex;justify-content:space-between;gap:8px;font-size:12px}
 .nothing{padding:26px 16px;color:var(--muted);font-size:13px}
 .boardnote{padding:9px 16px;border-bottom:1px solid var(--line2);color:var(--muted);font-size:12px;background:#fcfaf6}
 .hist{padding:2px 0}
@@ -139,6 +144,7 @@ footer{margin-top:10px;font-size:11px;color:var(--muted);display:flex;justify-co
  <span class="legend-item"><i class="dot offline"></i><b>Offline</b> not connected or run ended</span>
 </div>
 <section id="view-agents">
+ <div class="panel team-layout hidden" id="team-layout"></div>
  <div class="panel">
   <div class="panelhead"><span class="kicker">Agents first · click an agent for its page and history</span><span class="sub" id="agents-sub"></span></div>
   <div class="agent-table">
@@ -364,6 +370,21 @@ function applyVisibility(){
    if (b.dataset.tab === 'history') b.classList.toggle('active', !onAgent && activeTab === 'history');
  });
 }
+function renderHierarchy(layout) {
+ const panel = $('team-layout');
+ panel.classList.toggle('hidden', !layout);
+ if (!layout) return;
+ const ram = typeof layout.free_gb === 'number' ? layout.free_gb.toFixed(2) + ' GB free RAM' : 'Free RAM unavailable';
+ const fly = layout.flying || {};
+ const owner = fly.unknown ? 'holder unavailable' : fly.holder ? fly.holder + (fly.task ? ' / ' + fly.task : '') : 'available';
+ const spaces = layout.spaces.map(space => '<div class="team-space"><h3>' + esc(space.name) + '</h3>' + space.seats.map(seat => {
+   const memory = typeof seat.resident_bytes === 'number' ? Math.round(seat.resident_bytes / 1048576) + ' MB' : '';
+   return '<div class="team-seat"><span>' + esc(seat.role + (seat.slot ? ' / ' + seat.slot : ''))
+     + '</span><span class="muted">' + esc(memory || seat.status) + '</span></div>';
+ }).join('') + '</div>').join('');
+ setHtml(panel, '<div class="panelhead"><strong>' + esc(ram) + '</strong><span class="sub">Flying seat: '
+   + esc(owner) + '</span></div><div class="team-spaces">' + spaces + '</div>');
+}
 function renderCurrent(){
  const board = lastBoard || {generated_at: '', agents: [], workers: [], headless_runs: [], history: []};
  const agents = normAgents(board);
@@ -372,6 +393,7 @@ function renderCurrent(){
  if (agentId) {
    renderAgentPage(agentId, board, agents);
  } else {
+   renderHierarchy(board.team_hierarchy);
    renderAgents(board);
    renderHistory(board, agents);
  }

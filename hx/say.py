@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-from hx import briefs, context, devin, host, jotarium, ledger, pace, paths, report_coverage, usage
+from hx import briefs, context, devin, fly, host, jotarium, ledger, pace, paths, report_coverage, seat_memory, team_structure, usage
 
 CLAIM_STALE_SECONDS = 120
 DELIVERY_WAIT_SECONDS = 2.0
@@ -37,7 +37,7 @@ BRIEF_POINTER_MAX_AGE_S = 24 * 3600.0
 LEAD_REPORT_MAX_AGE_S = 2 * 3600.0
 JOTARIUM_DONE_STATUSES = frozenset({"done", "cancelled", "canceled"})
 
-def resolve(sender: host.Member, target: str) -> tuple[str, host.Member]:
+def resolve(sender: host.Member, target: str, members: dict[str, host.Member] | None = None) -> tuple[str, host.Member]:
     """Teammate name and Member for a role or full name, unless it is not on the sender's team.
 
     Authorization comes from the sender's authoritative team label, never from
@@ -49,7 +49,8 @@ def resolve(sender: host.Member, target: str) -> tuple[str, host.Member]:
         raise ValueError("sender has no valid team label")
     prefix = team + "-"
     name = target if target.startswith(prefix) else prefix + target
-    members = usage.team_agents(prefix)
+    if members is None:
+        members = usage.team_agents(prefix)
     member = members.get(name)
     if member is None:
         live = ", ".join(sorted(members)) or "none"
@@ -103,7 +104,7 @@ _BRIEF_POINTER_FILE = re.compile(
 
 
 def _over_pace(name: str, body: str) -> bool:
-    if not _BRIEF_POINTER.search(body or ""):
+    if pace.pool_for_worker(name) == "cloud" or not _BRIEF_POINTER.search(body or ""):
         return False
     try:
         policy = usage.load_policy()
@@ -1141,7 +1142,7 @@ def _release_delivery(agent: str, holder: str) -> None:
 
 
 def _configured_receiver_model(destination: host.Member, policy: dict) -> str | None:
-    direct = destination.get("model")
+    direct = destination.get("model") or destination.get("launch_model")
     if isinstance(direct, str) and direct.strip():
         return direct.strip()
     role = str(destination.get("role") or "")
@@ -1218,6 +1219,37 @@ def _validate_brief_for_receiver(
             print(f"Warning: {note}", file=sys.stderr)
 
 
+def _v1_admission(sender: host.Member, destination: host.Member, message: str,
+                  policy: dict, roster: dict[str, host.Member], free_gb: float | None
+                  ) -> tuple[str, str] | None:
+    specs = team_structure.v1_seats(policy, (member.get("role") for member in roster.values()))
+    if not specs or _is_lead(destination, policy):
+        return None
+    pointer = _is_brief_pointer_message(message)
+    role = destination.get("role")
+    if role == "opencode" and pointer:
+        try:
+            ownership = fly.status(sender["team"], destination)
+        except (OSError, ValueError, ledger.LockTimeout):
+            return "failed", "flying seat ownership unavailable"
+        if not fly.is_holder(sender, ownership):
+            return "failed", f"flying seat held by {ownership['holder'] or 'no one'}; use hx fly claim"
+    if free_gb is None or free_gb >= 2.0 or specs.get(role, {}).get("slot"):
+        return None
+    texts = [message]
+    if pointer:
+        for path in briefs.pointer_paths(message):
+            try:
+                texts.append(briefs._brief_text(path))
+            except briefs.BriefError:
+                continue
+    if not any(re.search(r"(?im)^\s*Heavy\s*:\s*yes\s*$", text) for text in texts):
+        return None
+    cloud = (specs.get(role, {}).get("cloud")
+             or specs.get(sender.get("role"), {}).get("cloud") or "cloud2")
+    return "pending", f"{free_gb:.2f} GB free; heavy brief held. Send it to {cloud} (Free cloud worker)"
+
+
 def _deliver(
     detected: host.Host,
     sender_member: host.Member,
@@ -1228,10 +1260,12 @@ def _deliver(
     force: bool = False,
     control: bool | None = None,
     retry: bool = False,
+    roster: dict[str, host.Member] | None = None,
+    ram: dict | None = None,
 ) -> tuple[str, str | None, tuple[str, str]]:
     sender = sender_member["name"]
     try:
-        name, destination = resolve(sender_member, target)
+        name, destination = resolve(sender_member, target, roster)
         where = str(destination["address"]) or name
     except ValueError:
         where = target
@@ -1263,7 +1297,11 @@ def _deliver(
         marker = current.get("unverified_sender")
         resolution_error = None
         try:
-            name, destination = resolve(sender_member, target)
+            if retry and policy.get("team_v1") and isinstance(detected, host.HcHost):
+                roster = detected.team(sender_member["team"] + "-")
+                if team_structure.v1_seats(policy, (member.get("role") for member in roster.values())):
+                    ram = seat_memory.record("say", sender_member["team"], list(roster.values()))
+            name, destination = resolve(sender_member, target, roster)
             work = not _is_lead(destination, policy)
         except ValueError as exc:
             resolution_error = exc
@@ -1295,6 +1333,12 @@ def _deliver(
         if marker and work:
             _write_state(path, "failed", note="unverified sender may only report to the lead")
             return "failed", "unverified sender may only report to the lead", (where, "failed")
+        admission = _v1_admission(sender_member, destination, body, policy, roster or {},
+                                  (ram or {}).get("free_gb"))
+        if admission:
+            state, note = admission
+            _write_state(path, state, note=note)
+            return state, note, (where, state)
         if work and not force and not current.get("control"):
             try:
                 _validate_brief_for_receiver(body, destination, policy, detected, emit_notes=retry)
@@ -1311,9 +1355,14 @@ def _deliver(
             return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
         if (work and not force and not current.get("control")
                 and destination.get("kind") == devin.PROVIDER):
-            usability = devin.devin_usable(policy)
-            if not usability["usable"]:
-                note = f"refused: {usability['reason']}"
+            spec = (policy.get("team_v1") or {}).get(destination.get("role"), {})
+            if spec.get("slot") and roster:
+                reason = team_structure.cloud_pane_problem(detected, destination, spec, roster)
+            else:
+                usability = devin.devin_usable(policy)
+                reason = None if usability["usable"] else usability["reason"]
+            if reason:
+                note = f"refused: {reason}"
                 _write_state(path, "failed", note=note)
                 return "failed", note, (where, "failed")
         if not force and _under_pressure(name):
@@ -2057,7 +2106,14 @@ def say(target: str | None, message: str, *, force: bool = False,
     if not sender_member:
         raise ValueError("hx say runs only in a team host (an agent named <team>-<role>)")
     sender = sender_member["name"]
-    name, destination = resolve(sender_member, target)
+    policy = _policy()
+    roster = None
+    ram = None
+    if policy.get("team_v1") and isinstance(detected, host.HcHost):
+        roster = detected.team(sender_member["team"] + "-")
+        if team_structure.v1_seats(policy, (member.get("role") for member in roster.values())):
+            ram = seat_memory.record("say", sender_member["team"], list(roster.values()))
+    name, destination = resolve(sender_member, target, roster)
     text = with_header(sender, message)
     marker = None
     if identity_failure is not None:
@@ -2082,7 +2138,6 @@ def say(target: str | None, message: str, *, force: bool = False,
             print(f"Warning: could not log identity failure: {exc}", file=sys.stderr)
         text = f"{marker} {text}"
     key = _sender_key(sender_member)
-    policy = _policy()
     if not force and not _is_lead(destination, policy):
         _validate_brief_for_receiver(message, destination, policy, detected)
     lifetime = ttl
@@ -2120,7 +2175,7 @@ def say(target: str | None, message: str, *, force: bool = False,
     if not _is_lead(destination, policy):
         _flush_queued_busy_for(detected, sender_member, name)
     outcome, reason, (where, word) = _deliver(
-        detected, sender_member, target, message, path, force=force, control=control)
+        detected, sender_member, target, message, path, force=force, control=control, roster=roster, ram=ram)
     suffix = f" ({reason})" if reason and outcome != "delivered" else ""
     print(f"{path.stem} -> {where}: {word}{suffix}")
     kept_for_lead = outcome == "accepted" and reason == KEPT_FOR_LEAD

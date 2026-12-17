@@ -2,8 +2,7 @@
 
 Sources: hc terminals, outbox records across project and worktree .hx folders,
 routing logs, checkpoints, PROGRESS.md files, and the optional Jotarium
-adapter.  The collector never writes into any .hx folder; its only write is the
---out JSON file.
+adapter. A live v1 refresh also records per-seat RAM in the team state directory.
 """
 
 from __future__ import annotations
@@ -21,6 +20,9 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from hx import fly, ledger, seat_memory, team_structure, usage
 
 from jotarium_adapter import JotariumAdapter, JotariumAdapterError
 
@@ -241,7 +243,11 @@ def read_devin_cloud_slots(path: Path) -> tuple[list[dict[str, Any]], str | None
             continue
         raw_status = one_line(raw.get("status")).lower()
         reason = _devin_cloud_reason(raw)
-        if raw_status in {"busy", "working", "running"}:
+        if raw_status == "attached":
+            status_key, status_word = "idle", "Attached"
+        elif raw_status == "attaching":
+            status_key, status_word = "working", "Attaching"
+        elif raw_status in {"busy", "working", "running"}:
             status_key, status_word = "working", "Working"
         elif raw_status in {"available", "idle"}:
             status_key, status_word = "idle", "Idle"
@@ -338,7 +344,7 @@ def read_hc_workers(exe: str | None = None) -> list[dict[str, Any]]:
         team = _safe_label(raw_labels.get("team"))
         role = _safe_label(raw_labels.get("role"))
         name = data.get("name") if isinstance(data.get("name"), str) else row.get("name")
-        if not name and team and role:
+        if team and role:
             name = f"{team}-{role}"
         if not isinstance(name, str) or not name:
             continue
@@ -359,6 +365,10 @@ def read_hc_workers(exe: str | None = None) -> list[dict[str, Any]]:
                 "name": name,
                 "agent": app,
                 "terminal": address,
+                "pid": data.get("pid") if isinstance(data.get("pid"), int) else None,
+                "created_ms": data.get("created_ms"),
+                "flying_holder": _safe_label(raw_labels.get("held_by")) or None,
+                "flying_task": _safe_label(str(raw_labels.get("task") or "").lower()) or None,
                 "cwd": str(data.get("cwd") or row.get("cwd") or ""),
                 "status": state,
                 "turn": turn,
@@ -726,6 +736,35 @@ def _mtime(path: Path | None) -> datetime | None:
         return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
     except OSError:
         return None
+
+
+def _v1_hierarchy(workers: list[dict], team: str) -> dict | None:
+    team_workers = {worker["role"]: worker for worker in workers
+                    if worker.get("team") == team and worker.get("role")}
+    try:
+        policy = usage.load_policy(Path(__file__).resolve().parents[2] / "policy.json")
+    except (OSError, ValueError):
+        return None
+    specs = team_structure.v1_seats(policy, team_workers)
+    if not specs:
+        return None
+    lead_role = str(policy.get("lead_role", "lead"))
+    ram = seat_memory.record("board", team, list(team_workers.values()))
+    spaces: dict[str, list[dict]] = {}
+    for role, spec in {lead_role: {"space": "Leads"}, **specs}.items():
+        worker = team_workers.get(role)
+        name = worker["name"] if worker else f"{team}-{role}"
+        spaces.setdefault(spec["space"], []).append({
+            "name": name, "role": role, "slot": spec.get("slot"),
+            "status": worker.get("status") if worker else "offline",
+            "resident_bytes": ram["seat_bytes"].get(name),
+        })
+    try:
+        flying = fly.status(team, team_workers.get("opencode", {}))
+    except (OSError, ValueError, ledger.LockTimeout):
+        flying = {"holder": None, "task": None, "unknown": True}
+    return {"structure": "v1", "free_gb": ram["free_gb"], "flying": flying,
+            "spaces": [{"name": name, "seats": seats} for name, seats in spaces.items()]}
 
 
 def collect(
@@ -1554,8 +1593,11 @@ def collect(
         return sorted(aliases)
 
     live_by_name = {str(worker.get("name") or ""): worker for worker in workers_out}
+    hierarchy = _v1_hierarchy(workers_raw, team_prefix)
     roster: list[str] = []
-    for role in EXPECTED_ROLES:
+    expected_roles = ([seat["role"] for space in hierarchy["spaces"] for seat in space["seats"]]
+                      if hierarchy else EXPECTED_ROLES)
+    for role in expected_roles:
         candidate = f"{team_prefix}-{role}"
         if candidate not in roster:
             roster.append(candidate)
@@ -1831,6 +1873,7 @@ def collect(
             "errors": adapter_errors,
         },
         "workers": workers_out,
+        **({"team_hierarchy": hierarchy} if hierarchy else {}),
         "headless_runs": headless_out,
         "devin_cloud_note": cloud_note,
         "agents": agents,
