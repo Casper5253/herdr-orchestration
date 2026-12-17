@@ -984,7 +984,7 @@ class Q1884RowFixtures(unittest.TestCase):
 
 
 class Q1889WorkerStatusFixtures(unittest.TestCase):
-    def test_report_after_brief_shows_idle_with_last_then_new_brief_shows_working(self) -> None:
+    def test_pane_transition_keeps_status_separate_from_briefs_and_reports(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             base, hx = make_root(tmp)
@@ -1007,6 +1007,13 @@ class Q1889WorkerStatusFixtures(unittest.TestCase):
             self.assertEqual(row["task"]["title"], "First task")
             self.assertIsNone(row["last_task"])
 
+            worker["status"] = "idle"
+            board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[worker])
+            row = next(a for a in board["agents"] if a["id"] == "dev-opencode")
+            self.assertEqual(row["status"], "idle")
+            self.assertEqual(row["status_source"], "pane")
+            self.assertEqual(row["task"]["ref"], "Q-1901")
+
             report(hx, "dev-opencode", minutes_ago=20, record_id="q1901-report")
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[worker])
             row = next(a for a in board["agents"] if a["id"] == "dev-opencode")
@@ -1023,6 +1030,7 @@ class Q1889WorkerStatusFixtures(unittest.TestCase):
                 minutes_ago=5,
                 title="New task",
             )
+            worker["status"] = "working"
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[worker])
             row = next(a for a in board["agents"] if a["id"] == "dev-opencode")
             self.assertEqual(row["status_word"], "Working")
@@ -1317,6 +1325,27 @@ class DevinCloudSlotRows(unittest.TestCase):
             self.assertIn("session sess-1", plain)
             self.assertIn("Q-1929 board rows", plain)
             self.assertIn("Unavailable: quota exhausted", plain)
+
+    def test_attached_slot_links_only_to_the_matching_live_cloud_seat(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            path = self._write_registry(Path(raw), [{
+                "slot": "DEVIN-CLOUD-01", "status": "attached", "billing_mode": "free",
+                "holder_name": "dev-cloud2", "holder_terminal": "t84", "session_id": "private-session",
+            }])
+            worker = make_worker("dev-cloud2", agent="devin", status="working")
+            worker["terminal"] = "t84"
+            with mock.patch.dict(os.environ, {"HX_DEVIN_CLOUD_WORKERS": str(path)}):
+                board = collect_mod.collect(now=NOW, roots=[], hc_workers=[worker])
+                worker["terminal"] = "t85"
+                mismatch = collect_mod.collect(now=NOW, roots=[], hc_workers=[worker])
+
+            rows = {row["id"]: row for row in board["agents"]}
+            self.assertEqual(rows["dev-cloud2"]["label"], "Cloud 2")
+            self.assertEqual(rows["dev-cloud2"]["status"], "working")
+            self.assertEqual(rows["DEVIN-CLOUD-01"]["attached_to"], "dev-cloud2")
+            self.assertNotIn("private-session", json.dumps(board))
+            mismatch_slot = next(row for row in mismatch["agents"] if row["id"] == "DEVIN-CLOUD-01")
+            self.assertNotIn("attached_to", mismatch_slot)
 
     def test_missing_and_unreadable_registry_give_no_rows_and_one_line_note(self) -> None:
         from hx import board as board_mod
