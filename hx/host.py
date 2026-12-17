@@ -1232,8 +1232,9 @@ class HcHost:
         complete, settled screen whose composer verifiably holds the command —
         the refusal is a SendNotAttempted. OpenCode typing additionally starts
         only from a positively empty composer so the command is owned by this
-        send. Other providers keep the proven ordering: type, Enter, then
-        verify. The first Enter can land in the
+        send. A post-first-Enter OpenCode refusal returns False because that
+        acceptance is uncertain, not unattempted. Other providers keep the
+        proven ordering: type, Enter, then verify. The first Enter can land in the
         provider's slash-command menu instead of submitting: the screen is
         read, one more Enter goes out only while the command still sits in
         the composer, and True means the staged text is verifiably gone.
@@ -1288,7 +1289,7 @@ class HcHost:
         elif kind == "opencode":
             refusal = self._opencode_enter_refusal(address, command, opencode_fingerprint)
             if refusal is not None:
-                raise SendNotAttempted(refusal)
+                return False
         if self._run("keys", address, "enter", timeout=30).returncode != 0:
             return False
         time.sleep(SLASH_ENTER_SETTLE_SECONDS)
@@ -1331,8 +1332,17 @@ class HcHost:
         staged = _composer_text(text, "opencode")
         if staged is None:
             return None, "no OpenCode composer is on screen; a pending prompt may hold the pane"
+        try:
+            session, session_reason = _hc_binding(detail, None)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None, "the OpenCode session could not be verified; Enter is unproven"
+        labels = detail.get("labels")
+        labels = labels if isinstance(labels, dict) else {}
+        label_fingerprint = tuple(sorted((str(key), str(value)) for key, value in labels.items()))
         fingerprint = (
-            detail.get("created_ms"), detail.get("turn"), state.get("app"), observed)
+            detail.get("address"), detail.get("name"), detail.get("created_ms"),
+            detail.get("pid"), label_fingerprint, detail.get("turn"),
+            state.get("app"), observed, session, session_reason)
         return (fingerprint, staged), None
 
     def _opencode_empty_composer(self, address: str) -> tuple[tuple[object, ...] | None, str | None]:

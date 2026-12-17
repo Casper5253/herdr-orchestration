@@ -447,18 +447,19 @@ def test_send_slash_opencode_does_not_call_unknown_or_unrelated_text_success(
     assert len(enters) == 1
 
 
+def _staged_opencode_after_first_enter(fake: FakeHc, monkeypatch):
+    _opencode_slash_reads(
+        fake, monkeypatch,
+        lambda typed, _enters: _OPENCODE_EMPTY if not typed else _OPENCODE_STAGED)
+    return host.subprocess.run
+
+
 def test_send_slash_opencode_rechecks_exact_command_before_menu_enter(
     fake: FakeHc, monkeypatch
 ) -> None:
     _opencode_host(fake)
     fake.terminals["t8"]["turn"] = 7
-    _opencode_slash_reads(
-        fake, monkeypatch,
-        lambda typed, enters: (
-            _OPENCODE_EMPTY if not typed
-            else _OPENCODE_STAGED if enters == 0
-            else _OPENCODE_STAGED))
-    wrapped_run = host.subprocess.run
+    wrapped_run = _staged_opencode_after_first_enter(fake, monkeypatch)
 
     def turn_changed(argv, **kwargs):
         result = wrapped_run(argv, **kwargs)
@@ -467,8 +468,47 @@ def test_send_slash_opencode_rechecks_exact_command_before_menu_enter(
         return result
 
     monkeypatch.setattr(host.subprocess, "run", turn_changed)
-    with pytest.raises(host.SendNotAttempted, match="changed"):
-        host.HcHost().send_slash("dev-opencode", "/compact")
+    assert host.HcHost().send_slash("dev-opencode", "/compact") is False
+    enters = [run for run in fake.keys if run[3:] == ["enter"]]
+    assert len(enters) == 1
+
+
+def test_send_slash_opencode_never_retries_enter_after_pane_identity_change(
+    fake: FakeHc, monkeypatch
+) -> None:
+    _opencode_host(fake)
+    wrapped_run = _staged_opencode_after_first_enter(fake, monkeypatch)
+
+    def identity_changed(argv, **kwargs):
+        result = wrapped_run(argv, **kwargs)
+        if argv[1] == "keys" and argv[3:] == ["enter"]:
+            fake.terminals["t8"]["pid"] = 99
+        return result
+
+    monkeypatch.setattr(host.subprocess, "run", identity_changed)
+    assert host.HcHost().send_slash("dev-opencode", "/compact") is False
+    enters = [run for run in fake.keys if run[3:] == ["enter"]]
+    assert len(enters) == 1
+
+
+def test_send_slash_opencode_never_retries_enter_after_session_change(
+    fake: FakeHc, monkeypatch
+) -> None:
+    _opencode_host(fake)
+    session = ["ses-a"]
+    monkeypatch.setattr(
+        host, "_hc_binding",
+        lambda raw, parents=None, msys=None: (session[0], "test binding"))
+    wrapped_run = _staged_opencode_after_first_enter(fake, monkeypatch)
+
+    def session_changed(argv, **kwargs):
+        result = wrapped_run(argv, **kwargs)
+        if argv[1] == "keys" and argv[3:] == ["enter"]:
+            session[0] = "ses-b"
+        return result
+
+    monkeypatch.setattr(host.subprocess, "run", session_changed)
+    assert host.HcHost().send_slash("dev-opencode", "/compact") is False
     enters = [run for run in fake.keys if run[3:] == ["enter"]]
     assert len(enters) == 1
 

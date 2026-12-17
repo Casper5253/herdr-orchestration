@@ -445,3 +445,24 @@ def test_quick_compaction_send_not_attempted_releases_reservation(
     result = controller.compact_quick("dev-opencode")
     assert result["action"] == "keep"
     assert json.loads(controller.ledger.leases_path.read_text(encoding="utf-8"))["sessions"] == {}
+
+
+def test_quick_compaction_unproven_first_enter_keeps_unknown_and_blocks_replay(
+    controller: context.Controller, fake: FakeHc, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(context, "_send_slash", lambda member, command: False)
+    result = controller.compact_quick("dev-opencode")
+    assert result["action"] == "compact-unknown"
+    lease = json.loads(controller.ledger.leases_path.read_text(encoding="utf-8"))["sessions"]["ses-target"]
+    assert lease["state"] == "compact-unknown"
+    assert lease["phase"] == "unknown"
+
+    assert say.say("opencode", "continue the task") == 1
+    assert fake.sent == []
+    assert _record(tmp_path)["state"] == "pending"
+    counts = say.retry_pending_for(fake, "dev-opencode")
+    assert counts["delivered"] == 0
+    assert counts["pending"] == 1
+    assert fake.sent == []
+    assert _record(tmp_path)["state"] == "pending"
