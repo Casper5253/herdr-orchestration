@@ -843,6 +843,10 @@ def test_v1_dry_run_prints_full_layout_without_real_session_ids(stage):
 
     assert out.count("-c mcp_servers.codedb.enabled=false") == 3
     assert out.count("-c mcp_servers.davinci_resolve.enabled=false") == 3
+    for plugin in ("computer-use", "unified-computer-use"):
+        flag = f"-c plugins.{plugin}@openai-bundled.enabled=false"
+        assert flag in astra_run
+        assert out.count(flag) == 3
     assert out.count("-m gpt-6.2-sol") == 2
 
     assert f"herdr-app do space.new --name 'Pod 1' --folder {stage.pod1}" in out

@@ -1,4 +1,7 @@
 import json
+import re
+import shutil
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from pathlib import Path
@@ -125,6 +128,71 @@ def test_cloud_pane_must_resume_the_mapped_free_slot(monkeypatch):
     assert "child of sol2" in team_structure.cloud_pane_problem(live, member, spec, roster)
     slot["billing_mode"] = "metered"
     assert "provisioned Free" in team_structure.cloud_pane_problem(live, member, spec, roster)
+
+
+@pytest.mark.parametrize(("role", "key", "status", "terminal", "error"), [
+    ("sol2", "ctrl+u", "idle", "t-cloud2", None),
+    ("lead", "enter", "done", "t-cloud2", None),
+    ("sol2", "esc", "working", "t-cloud2", None),
+    ("sol1", "enter", "idle", "t-cloud2", "only the lead or sol2"),
+    ("sol2", "enter", "idle", "t-other", "no matching live attachment"),
+    ("sol2", "enter", "blocked", "t-cloud2", "not ready"),
+    ("sol2", "enter", "working", "t-cloud2", "requires an idle cloud pane"),
+    ("sol2", "tab", "idle", "t-cloud2", "key must be one of"),
+])
+def test_cloud_pane_keys_validate_authority_and_exact_attachment(
+    monkeypatch, role, key, status, terminal, error,
+):
+    roster = _roster()
+    member = roster["dev-cloud2"]
+    member.update(kind="devin", status=status)
+    slot = {
+        "slot": "DEVIN-CLOUD-01", "status": "attached", "billing_mode": "Free",
+        "session_id": "example-only", "holder_name": member["name"], "holder_terminal": terminal,
+    }
+    pressed = []
+
+    class Live(host.HcHost):
+        def _detail(self, address):
+            assert address == member["address"]
+            return {"state": "live", "parent": "t-sol2",
+                    "foreground": {"argv": ["devin", "--cloud", "-r", "example-only"]}}
+
+        def read_address(self, address, lines):
+            return "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)"
+
+        def press(self, target, *keys):
+            pressed.append((target["address"], keys))
+            return True
+
+    live = Live(f"t-{role}")
+    monkeypatch.setattr(team_structure, "_attachment_team",
+                        lambda: (live, roster[f"dev-{role}"], roster, usage.load_policy()))
+    monkeypatch.setattr(team_structure.cloud_worker, "load_registry", lambda **_: {"slots": [slot]})
+    if error:
+        with pytest.raises(ValueError, match=error):
+            team_structure.cloud_keys_command("cloud2", key)
+        assert pressed == []
+    else:
+        assert team_structure.cloud_keys_command("cloud2", key) == 0
+        assert pressed == [(member["address"], (key,))]
+
+
+def test_documented_pod_commands_pass_the_installed_codex_policy():
+    codex = shutil.which("codex")
+    rules = Path.home() / ".codex" / "rules" / "herdr-team.rules"
+    if not codex or not rules.is_file():
+        pytest.skip("installed Herdr Codex execpolicy required")
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "TEAM-STRUCTURE-V1.md").read_text(encoding="utf-8")
+    examples = [example for example in re.findall(r"`((?:hc|hx) [^`]+)`", doc)
+                if "|" not in example and "\n" not in example and not example.endswith("...")]
+    assert "hc read dev-cloud1" in examples
+    assert "hx cloud worker keys cloud2 ctrl+u" in examples
+    for example in examples:
+        command = example.split()
+        result = subprocess.run([codex, "execpolicy", "check", "--rules", str(rules), "--", *command],
+                                check=True, capture_output=True, encoding="utf-8")
+        assert json.loads(result.stdout).get("decision") == "allow", example
 
 
 def test_say_records_ram_and_refuses_an_unowned_flying_brief(tmp_path, monkeypatch, capsys):
