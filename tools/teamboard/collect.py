@@ -276,6 +276,8 @@ def read_devin_cloud_slots(path: Path) -> tuple[list[dict[str, Any]], str | None
                 "status_key": status_key,
                 "status_word": status_word,
                 "billing_mode": billing_mode,
+                "holder_name": _safe_label(raw.get("holder_name")) if raw_status == "attached" else "",
+                "holder_terminal": _safe_label(raw.get("holder_terminal")) if raw_status == "attached" else "",
                 "session_id": session_id,
                 "current_task": current_task,
                 "last_activity": last_activity,
@@ -1657,6 +1659,12 @@ def collect(
             "run_id": run_id,
         }
 
+    cloud_slots, cloud_note = read_devin_cloud_slots(devin_cloud_workers_path())
+    attached_slots = {
+        (slot["holder_name"], slot["holder_terminal"]): slot
+        for slot in cloud_slots
+        if slot["holder_name"] and slot["holder_terminal"]
+    }
     agents: list[dict[str, Any]] = []
     for name in roster:
         worker = live_by_name.get(name)
@@ -1665,12 +1673,10 @@ def collect(
         if worker is not None:
             task = worker.get("task") if isinstance(worker.get("task"), dict) else None
             last_task = worker.get("last_task") if isinstance(worker.get("last_task"), dict) else None
-            if task is not None:
-                status_key = "working"
-            elif last_task is not None:
-                status_key = "idle"
-            else:
-                status_key = agent_status_key(worker.get("status"), present=True)
+            status_key = agent_status_key(worker.get("status"))
+            attached_slot = attached_slots.get((name, worker.get("terminal")))
+            cloud_seat = re.fullmatch(r"cloud(\d+)", role) if attached_slot else None
+            label = f"Cloud {cloud_seat[1]}" if cloud_seat else role
             progress = (
                 worker.get("progress") if task is not None and isinstance(worker.get("progress"), dict) else None
             )
@@ -1691,7 +1697,7 @@ def collect(
                 agent_row(
                     key=name,
                     name=name,
-                    label=role,
+                    label=label,
                     role=role,
                     kind="agent",
                     status_key=status_key,
@@ -1705,6 +1711,7 @@ def collect(
                     aliases=aliases,
                 )
             )
+            agents[-1]["status_source"] = "pane"
         else:
             previous = last_history_for(aliases)
             last_task = None
@@ -1786,7 +1793,6 @@ def collect(
             )
         )
 
-    cloud_slots, cloud_note = read_devin_cloud_slots(devin_cloud_workers_path())
     for slot in cloud_slots:
         slot_name = slot["slot"]
         status_key = slot["status_key"]
@@ -1844,6 +1850,9 @@ def collect(
                 "unavailable_reason": slot["unavailable_reason"],
             }
         )
+        holder = live_by_name.get(slot["holder_name"])
+        if holder and slot["holder_terminal"] == holder.get("terminal"):
+            cloud_row["attached_to"] = slot["holder_name"]
         agents.append(cloud_row)
 
     if cloud_note:
