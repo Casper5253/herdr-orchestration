@@ -107,6 +107,7 @@ def _check_ownership(
     team: str,
     role: str,
     ref: str,
+    canonical: str,
 ) -> dict[str, Any] | None:
     evidence = request.get("branch_ownership")
     if evidence is None:
@@ -120,7 +121,13 @@ def _check_ownership(
         return _refuse("ownership_unavailable", "branch ownership evidence is unavailable")
     if state != "current":
         return _refuse("ownership_inconclusive", "branch ownership evidence is inconclusive")
-    if evidence.get("source") not in conf["trusted_ownership_sources"]:
+    evidence_repo = evidence.get("repo")
+    if not isinstance(evidence_repo, str) or not _valid_repo_identity(evidence_repo):
+        return _refuse("ownership_inconclusive", "ownership evidence has no canonical repo identity")
+    if evidence_repo != canonical:
+        return _refuse("ownership_repo_mismatch", "ownership evidence belongs to another repo")
+    source = evidence.get("source")
+    if not isinstance(source, str) or source not in conf["trusted_ownership_sources"]:
         return _refuse("ownership_inconclusive", "branch ownership source is not trusted")
     if evidence.get("branch") != ref:
         return _refuse("ownership_inconclusive", "ownership evidence names another branch")
@@ -153,6 +160,7 @@ def _check_fast_forward(
     conf: Mapping[str, Any],
     remote: str,
     ref: str,
+    canonical: str,
 ) -> dict[str, Any] | None:
     evidence = request.get("fast_forward")
     if evidence is None:
@@ -166,7 +174,13 @@ def _check_fast_forward(
         return _refuse("fast_forward_unavailable", "remote-tracking fast-forward evidence is unavailable")
     if state != "current":
         return _refuse("fast_forward_inconclusive", "fast-forward evidence is inconclusive")
-    if evidence.get("source") not in conf["trusted_fast_forward_sources"]:
+    evidence_repo = evidence.get("repo")
+    if not isinstance(evidence_repo, str) or not _valid_repo_identity(evidence_repo):
+        return _refuse("fast_forward_inconclusive", "fast-forward evidence has no canonical repo identity")
+    if evidence_repo != canonical:
+        return _refuse("fast_forward_repo_mismatch", "fast-forward evidence belongs to another repo")
+    source = evidence.get("source")
+    if not isinstance(source, str) or source not in conf["trusted_fast_forward_sources"]:
         return _refuse("fast_forward_inconclusive", "fast-forward evidence source is not trusted")
     branch = ref[len("refs/heads/"):]
     expected_base = f"refs/remotes/{remote}/{branch}"
@@ -264,7 +278,7 @@ def evaluate(
                 "wrong_main_owner",
                 f"{ref} on {canonical} belongs to role {expected_role}",
             )
-        problem = _check_fast_forward(request, conf, remote, ref)
+        problem = _check_fast_forward(request, conf, remote, ref, canonical)
         if problem is not None:
             return problem
         return _allow(
@@ -275,7 +289,7 @@ def evaluate(
             ref=ref,
         )
 
-    problem = _check_ownership(request, conf, team, role, ref)
+    problem = _check_ownership(request, conf, team, role, ref, canonical)
     if problem is not None:
         return problem
     return _allow(
