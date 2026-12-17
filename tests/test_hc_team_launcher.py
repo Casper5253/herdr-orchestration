@@ -18,7 +18,7 @@ POLICY = {
     },
 }
 RUNNER = r"""
-param($Project, $HomePath, $PolicyPath, $Launcher, $Recording, $HcLsFile, $AppLsFile, $CounterFile, $FaultFile, $ModelsFile, $HxStatusFile, [switch]$InHc, [switch]$Dry, [switch]$Muse, $Team = 'dev', $Lead = '', $Structure = 'flat', $Pod1Project = '')
+param($Project, $HomePath, $PolicyPath, $Launcher, $Recording, $HcLsFile, $AppLsFile, $CounterFile, $FaultFile, $ModelsFile, $HxStatusFile, [switch]$InHc, [switch]$Dry, [switch]$Muse, [switch]$DeepAstra, $Team = 'dev', $Lead = '', $Structure = 'flat', $Pod1Project = '')
 # The stub launcher uses only built-in cmdlets. Skipping module discovery and
 # progress rendering cuts roughly a third off each per-test PowerShell start.
 $ProgressPreference = 'SilentlyContinue'
@@ -94,7 +94,7 @@ function devin {
     Get-Content -Raw $ModelsFile
 }
 try {
-    $launchParams = @{ Project = $Project; Team = $Team; DryRun = $Dry; Muse = $Muse; Lead = $Lead; Structure = $Structure }
+    $launchParams = @{ Project = $Project; Team = $Team; DryRun = $Dry; Muse = $Muse; Lead = $Lead; Structure = $Structure; DeepAstra = [bool]$DeepAstra }
     if ($Pod1Project) { $launchParams.Pod1Project = $Pod1Project }
     & $Launcher @launchParams
 } catch { Write-Output $_.Exception.Message; exit 1 }
@@ -206,7 +206,7 @@ class Stage:
         }), encoding="utf-8")
 
     def run(self, hc_roster, in_hc=True, dry=True, team="dev", lead=None, muse=True,
-            structure="flat", pod1_project=None):
+            structure="flat", pod1_project=None, deep_astra=False):
         for t in (hc_roster.get("terminals") or []) if isinstance(hc_roster, dict) else []:
             if t.get("state") == "live" and t.get("name"):
                 role = t["name"].rsplit("-", 1)[-1]
@@ -230,6 +230,8 @@ class Stage:
             args.append("-Dry")
         if muse:
             args.append("-Muse")
+        if deep_astra:
+            args.append("-DeepAstra")
         proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
         calls = (
             [json.loads(line) for line in self._recording.read_text().splitlines()]
@@ -903,6 +905,107 @@ def test_v1_dry_run_prints_full_layout_without_real_session_ids(stage):
     assert "herdr-app do pane.focus --terminal t-new-shell-sol1" in lines
     assert "herdr-app do pane.focus --terminal t-new-sol1" in lines
     assert calls == [["ls", "--json"], ["ls"], ["get", "t1", "--json"]]
+
+
+def test_v1_default_roster_omits_deep_astra(stage):
+    stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
+
+    proc, _ = stage.run(_hc_ls(), structure="v1")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "dev-astra-deep" not in proc.stdout
+    assert "gpt-6.3-astra" in proc.stdout
+    assert proc.stdout.count("-m gpt-6.3-astra") == 1
+    assert proc.stdout.count("-c mcp_servers.codedb.enabled=false") == 3
+
+
+def test_v1_deep_astra_flag_adds_the_opt_in_seat_in_leads(stage):
+    stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
+
+    proc, calls = stage.run(_hc_ls(), structure="v1", deep_astra=True)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    deep_run = next(line for line in lines if line.startswith(
+        "hc run --bg --outlive-parent --name dev-astra-deep "))
+    assert "--label team=dev" in deep_run
+    assert "--label role=astra-deep" in deep_run
+    assert f"--cwd {stage.project}" in deep_run
+    assert "-m gpt-6.3-astra" in deep_run
+    assert "-c model_reasoning_effort=medium" in deep_run
+    for flag in (
+        "-c mcp_servers.codedb.enabled=false",
+        "-c mcp_servers.davinci_resolve.enabled=false",
+        "-c plugins.computer-use@openai-bundled.enabled=false",
+        "-c plugins.unified-computer-use@openai-bundled.enabled=false",
+    ):
+        assert flag in deep_run
+    assert proc.stdout.count("-c mcp_servers.codedb.enabled=false") == 4
+    assert proc.stdout.count("-m gpt-6.3-astra") == 2
+    astra_run = next(line for line in lines if line.startswith(
+        "hc run --bg --outlive-parent --name dev-astra "))
+    assert "-m gpt-6.3-astra" in astra_run
+
+    assert [line for line in lines if line.startswith("herdr-app do space.new")] == [
+        f"herdr-app do space.new --name 'Pod 1' --folder {stage.pod1} --tab 1 --focus false",
+        f"herdr-app do space.new --name 'Pod 2' --folder {stage.project} --tab 1 --focus false",
+        f"herdr-app do space.new --name OpenCode --folder {stage.project} --tab 1 --focus false",
+    ]
+    keeps = [line for line in lines if line.startswith("herdr-app do terminal.keep")]
+    assert keeps == [
+        "herdr-app do terminal.keep --terminal t-new-astra --place right",
+        "herdr-app do terminal.keep --terminal t-new-astra-deep --place right",
+        "herdr-app do terminal.keep --terminal t-new-sol1 --place right",
+        "herdr-app do terminal.keep --terminal t-new-cloud1 --place right",
+        "herdr-app do terminal.keep --terminal t-new-sol2 --place right",
+        "herdr-app do terminal.keep --terminal t-new-cloud2 --place right",
+        "herdr-app do terminal.keep --terminal t-new-opencode --place tab",
+    ]
+    anchor_focus = lines.index("herdr-app do pane.focus --terminal t-new-astra")
+    deep_keep = lines.index(
+        "herdr-app do terminal.keep --terminal t-new-astra-deep --place right")
+    assert anchor_focus < deep_keep
+    assert "astra-deep t-new-astra-deep placed in right" in lines
+    assert calls == [["ls", "--json"], ["ls"], ["get", "t1", "--json"]]
+
+
+def test_v1_deep_astra_restores_beside_an_existing_astra_in_leads(stage):
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+
+    proc, calls = stage.run(_v1_full_roster(stage), structure="v1", deep_astra=True)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    runs = [line for line in lines if line.startswith("hc run ")]
+    assert len(runs) == 1
+    assert runs[0].startswith("hc run --bg --outlive-parent --name dev-astra-deep ")
+    assert "astra t7 already has a pane" in lines
+    assert "herdr-app do pane.focus --terminal t7" in lines
+    assert ("herdr-app do terminal.keep --terminal t-new-astra-deep --place right"
+            in lines)
+    assert [line for line in lines if line.startswith("herdr-app do space.new")] == []
+    assert not [c for c in calls if c[0] in {"run", "label", "do"}]
+
+
+def test_v1_deep_astra_is_reused_when_already_live(stage):
+    stage.app_ls.write_text(json.dumps(_v1_app_ls(
+        ("sp-leads", "Leads", str(stage.home), ("t1", "t7", "t13")),
+        ("sp-pod1", "Pod 1", str(stage.pod1), ("t8", "t9")),
+        ("sp-pod2", "Pod 2", str(stage.project), ("t10", "t11")),
+        ("sp-opencode", "OpenCode", str(stage.project), ("t12",)),
+    )))
+    _v1_attached_registry(stage)
+    roster = _v1_full_roster(stage)
+    deep = _v1_worker("t13", "dev-astra-deep", "astra-deep", "codex", stage.project)
+    roster["terminals"].append(deep)
+
+    proc, calls = stage.run(roster, structure="v1", deep_astra=True)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "astra-deep t13 already has a pane" in proc.stdout
+    assert not [line for line in proc.stdout.splitlines() if line.startswith("hc run ")]
+    assert not [c for c in calls if c[0] in {"run", "label", "do"}]
 
 
 def test_v1_pod1_project_is_configurable(stage, tmp_path):

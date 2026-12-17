@@ -251,6 +251,70 @@ def test_codex_usage_reads_recent_rollout_tail(tmp_path, policy, now, monkeypatc
     assert result["sample_age_seconds"] == 30 * 60
 
 
+def test_codex_usage_skips_a_newer_rollout_without_token_count(tmp_path, policy, now):
+    older = tmp_path / "older.jsonl"
+    _make_codex_rollout(older)
+    newer = tmp_path / "newer.jsonl"
+    newer.write_text("\n".join([
+        json.dumps({"timestamp": "2026-10-16T11:45:00Z", "type": "session_meta", "payload": {}}),
+        json.dumps({"timestamp": "2026-10-16T11:46:00Z", "type": "response_item", "payload": {
+            "type": "message", "role": "user", "content": [{"type": "input_text", "text": "one turn"}]}}),
+    ]), encoding="utf-8")
+    os.utime(older, (now.timestamp() - 3600, now.timestamp() - 3600))
+    os.utime(newer, (now.timestamp(), now.timestamp()))
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["tag"] == "measured"
+    assert result["rollout"] == str(older)
+    assert result["rate_limits"]["primary"]["used_percent"] == 25.0
+    assert result["context"]["input_tokens"] == 1000
+
+
+def test_codex_usage_skips_several_newer_rollouts_without_token_count(tmp_path, policy, now):
+    older = tmp_path / "2026" / "10" / "16" / "valid.jsonl"
+    _make_codex_rollout(older)
+    os.utime(older, (now.timestamp() - 7200, now.timestamp() - 7200))
+    for index in range(3):
+        newer = tmp_path / f"newer-{index}.jsonl"
+        newer.write_text(json.dumps({
+            "timestamp": "2026-10-16T11:50:00Z",
+            "type": "event_msg",
+            "payload": {"type": "user_message", "message": f"turn {index}"},
+        }) + "\n", encoding="utf-8")
+        os.utime(newer, (now.timestamp() - index, now.timestamp() - index))
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["tag"] == "measured"
+    assert result["rollout"] == str(older)
+    assert result["rate_limits"]["secondary"]["used_percent"] == 5.0
+
+
+def test_codex_usage_reports_unknown_when_no_rollout_has_token_count(tmp_path, policy, now):
+    older = tmp_path / "older.jsonl"
+    older.write_text(json.dumps({
+        "timestamp": "2026-10-16T11:00:00Z",
+        "type": "event_msg",
+        "payload": {"type": "agent_message", "message": "no usage"},
+    }) + "\n", encoding="utf-8")
+    newer = tmp_path / "newer.jsonl"
+    newer.write_text(json.dumps({
+        "timestamp": "2026-10-16T11:55:00Z",
+        "type": "event_msg",
+        "payload": {"type": "user_message", "message": "one turn"},
+    }) + "\n", encoding="utf-8")
+    os.utime(older, (now.timestamp() - 3600, now.timestamp() - 3600))
+    os.utime(newer, (now.timestamp(), now.timestamp()))
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["tag"] == "unknown"
+    assert result["available"] == "unknown"
+    assert result["rollout"] == str(newer)
+    assert result["error"] == "No token_count event found"
+
+
 def test_codex_usage_reports_unknown_when_latest_sample_is_outside_tail(tmp_path, policy, now, monkeypatch):
     monkeypatch.setattr(usage, "_CODEX_TAIL_BYTES", 1024)
     rollout = tmp_path / "rollout.jsonl"

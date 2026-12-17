@@ -20,6 +20,9 @@ DEFAULT_RESET_SOON = 0.50
 FIVE_HOURS = 5 * 3600
 SEVEN_DAYS = 7 * 24 * 3600
 THIRTY_DAYS = 30 * 24 * 3600
+DEEP_UNDER = 0.15
+DEEP_RESET_SECONDS = 48 * 3600
+DEEP_MIN_REMAINING = 0.20
 WINDOW_SECONDS = {
     "claude": {"5h": FIVE_HOURS, "7d": SEVEN_DAYS},
     "codex": {"5h": FIVE_HOURS, "7d": SEVEN_DAYS},
@@ -302,6 +305,84 @@ def _devin(
     }
 
 
+def _deep_unknown(reason: str) -> dict[str, Any]:
+    return {
+        "pool": "codex",
+        "status": "unknown",
+        "eligible": False,
+        "reason": reason,
+        "used": None,
+        "elapsed": None,
+        "remaining_seconds": None,
+    }
+
+
+def deep_verdict(snapshot: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
+    sample = snapshot.get("codex")
+    if not isinstance(sample, dict) or not sample or sample.get("tag") in UNTRUSTED_TAGS:
+        return _deep_unknown("usage unknown; no deep session")
+    limits = sample.get("rate_limits")
+    weekly = usage.codex_weekly_window(limits) if isinstance(limits, dict) else None
+    if not isinstance(weekly, dict):
+        return _deep_unknown("no weekly Codex window; no deep session")
+    if weekly.get("tag") in UNTRUSTED_TAGS:
+        return _deep_unknown("weekly Codex usage untrusted; no deep session")
+    used_pct = weekly.get("used_percent")
+    if (
+        isinstance(used_pct, bool)
+        or not isinstance(used_pct, (int, float))
+        or not 0 <= used_pct <= 100
+    ):
+        return _deep_unknown("weekly Codex usage missing; no deep session")
+    reset = _instant(weekly.get("resets_at"))
+    if reset is None:
+        return _deep_unknown("weekly reset missing; no deep session")
+    seconds = (reset - now).total_seconds()
+    if seconds < 0 or seconds > SEVEN_DAYS:
+        return _deep_unknown("weekly reset expired or out of range; no deep session")
+    used = float(used_pct) / 100.0
+    elapsed = 1.0 - seconds / SEVEN_DAYS
+    remaining = 1.0 - used
+    under = elapsed - used >= DEEP_UNDER
+    near_reset = seconds < DEEP_RESET_SECONDS and remaining > DEEP_MIN_REMAINING
+    eligible = under or near_reset
+    reasons = []
+    if under:
+        reasons.append(
+            f"weekly used {_pct(used)} is at least 15 points under {_pct(elapsed)} elapsed"
+        )
+    if near_reset:
+        hours = seconds / 3600.0
+        reasons.append(
+            f"weekly reset in {hours:.1f}h with {_pct(remaining)} left"
+        )
+    if not reasons:
+        reasons.append(
+            f"weekly used {_pct(used)} is not 15 points under {_pct(elapsed)} elapsed "
+            f"and reset is in {seconds / 3600.0:.1f}h with {_pct(remaining)} left"
+        )
+    return {
+        "pool": "codex",
+        "status": "eligible" if eligible else "not_eligible",
+        "eligible": eligible,
+        "reason": "; ".join(reasons),
+        "used": used,
+        "elapsed": elapsed,
+        "remaining_seconds": int(seconds),
+    }
+
+
+def format_deep_line(verdict: dict[str, Any]) -> str:
+    status = str(verdict.get("status") or "unknown")
+    if status == "eligible":
+        label = "eligible"
+    elif status == "not_eligible":
+        label = "not eligible"
+    else:
+        label = status
+    return f"codex deep session: {label} ({verdict.get('reason')})"
+
+
 def _best_window(
     windows: list[dict[str, Any]], status: str
 ) -> dict[str, Any] | None:
@@ -375,17 +456,22 @@ def build(
         "generated_at": now.isoformat(),
         "policy": thresholds,
         "pools": pools,
+        "codex_deep": deep_verdict(snapshot, now),
     }
     report["line"] = format_line(report)
+    report["deep_line"] = format_deep_line(report["codex_deep"])
     return report
 
 
 def pool_for_worker(worker: Any, kind: str | None = None) -> str | None:
-    role = str(worker or "").rsplit("-", 1)[-1].lower()
+    name = str(worker or "")
+    role = name.rsplit("-", 1)[-1].lower()
     if role in {"cloud1", "cloud2"}:
         return "cloud"
     if kind in POOL_ORDER:
         return kind
+    if name.lower().endswith("-astra-deep"):
+        return "codex"
     if role.startswith("devin"):
         return "devin"
     if role in ("astra", "luna", "sol1", "sol2"):
@@ -414,5 +500,9 @@ def reason_for(report: dict[str, Any] | None, worker: Any) -> str:
 def command(as_json: bool = False) -> int:
     policy = usage.load_policy()
     report = build(usage.usage_snapshot(policy), policy)
-    print(json.dumps(report, indent=2, sort_keys=True) if as_json else report["line"])
+    if as_json:
+        print(json.dumps(report, indent=2, sort_keys=True))
+    else:
+        print(report["line"])
+        print(report["deep_line"])
     return 0
