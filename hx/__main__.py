@@ -248,10 +248,14 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_say_parser(subparsers)
     fly_parser = subparsers.add_parser("fly", help="Manage the v1 OpenCode flying seat.")
     fly_sub = fly_parser.add_subparsers(dest="action", required=True)
-    fly_sub.add_parser("claim").add_argument("task")
+    fly_claim = fly_sub.add_parser("claim")
+    fly_claim.add_argument("task")
+    fly_claim.add_argument("--for", dest="for_seat", metavar="SEAT",
+                           help="Claim for a live teammate as the team lead.")
     fly_sub.add_parser("release")
     fly_sub.add_parser("status")
-    fly_parser.set_defaults(func=lambda args: fly.command(args.action, getattr(args, "task", None)))
+    fly_parser.set_defaults(func=lambda args: fly.command(
+        args.action, getattr(args, "task", None), for_seat=getattr(args, "for_seat", None)))
     _add_jotarium_parser(subparsers)
     _add_checkpoint_parser(subparsers)
     _add_step_parser(subparsers)
