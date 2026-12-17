@@ -49,7 +49,9 @@ def observe(path: Path, check: dict, *, detected=None, clock=time.time, sleep=ti
     from hx import host, ledger, say
 
     detected = detected if detected is not None else host.detect()
-    notify = notify if notify is not None else say.notify
+    if notify is None:
+        def notify(target, message, claim_enter):
+            return say.notify(target, message)
     observation = path.parent / "handoff-checks" / path.name
     deadline = check["sent_at"] + DEADLINE_SECONDS
     while not observation.exists():
@@ -76,8 +78,14 @@ def observe(path: Path, check: dict, *, detected=None, clock=time.time, sleep=ti
             message = (f"Idle hand-off {path.stem} ({check['source']}) from {check['sender']} "
                        f"to {check['recipient']} still has no observed new turn after 60 seconds. "
                        "Inspect the existing hand-off. The original report was not resent.")
+            def claim_enter():
+                if receipt.get("notification_enter_attempted"):
+                    raise ValueError("handoff notification already attempted Enter")
+                receipt["notification_enter_attempted"] = True
+                ledger._atomic_write_json(observation, receipt)
+
             try:
-                delivery = notify(check["flag_to"], message)
+                delivery = notify(check["flag_to"], message, claim_enter)
                 if delivery is not None:
                     receipt["notification"], receipt["notification_reason"] = delivery
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -102,11 +110,11 @@ def run(path: Path, check: dict, *, detected=None, ready=None, clock=time.time, 
     else:
         ready()
 
-    def notify(target, message):
+    def notify(target, message, claim_enter):
         current = detected.info(sender["name"])
         if tuple(current.get(field) for field in fields) != identity:
             raise ValueError("handoff observer sender terminal changed")
-        return say._notify_as(detected, current, target, message)
+        return say._notify_as(detected, current, target, message, claim_enter=claim_enter)
 
     observer = observe_cloud_finish if "child" in check else observe
     observer(path, check, detected=detected, clock=clock, sleep=sleep, notify=notify)

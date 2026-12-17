@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from hx import briefs, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, seat_memory, team_structure, usage
@@ -460,10 +461,7 @@ def _idle_codex_receipt(
     text: str,
     previous_screen: str,
     result: host.SendResult,
-    path: Path,
-    admitted: bool,
-    *,
-    lead_report: bool,
+    claim_enter: Callable[[], None] | None,
 ) -> tuple[str, str | None]:
     if not before or before["status"] not in {"idle", "done"}:
         return "uncertain", "unverified idle receiver"
@@ -472,7 +470,7 @@ def _idle_codex_receipt(
     if (_same_codex_terminal(before, live) and _turn_advanced(live, before.get("turn"))
             and staged is not None and host._composer_empty(staged, "codex")):
         return "submitted", None
-    if not admitted or not before.get("session_id") or staged is None or not _exact_codex_draft(screen, text, sender):
+    if not claim_enter or not before.get("session_id") or staged is None or not _exact_codex_draft(screen, text, sender):
         return "uncertain", "no exact idle draft submission evidence"
     if (not _same_codex_terminal(before, live) or live["status"] != before["status"]
             or type(before.get("turn")) is not int or live.get("turn") != before["turn"]
@@ -480,8 +478,7 @@ def _idle_codex_receipt(
         return "uncertain", "idle receiver changed before Enter"
     # Keep the delivery and record claims through the single attempt. Store its
     # intent first so a crash or ambiguous transport response cannot replay it.
-    _write_state(path, "accepted" if lead_report else "uncertain",
-                 note="idle draft Enter attempted; do not retry", idle_enter_attempted=True)
+    claim_enter()
     screen, staged = _read_composer(detected, name, "codex")
     confirmed = _host_member(detected, name)
     if (staged is None or not _exact_codex_draft(screen, text, sender)
@@ -1814,9 +1811,13 @@ def _deliver(
         if idle_codex and state != "pending":
             if initial_recipient and initial_recipient["address"] != destination["address"]:
                 initial_recipient = None
+            def claim_enter() -> None:
+                _write_state(path, "accepted" if idle_report or lead_report_intent else "uncertain",
+                             note="idle draft Enter attempted; do not retry", idle_enter_attempted=True)
+
             outcome, reason = _idle_codex_receipt(
                 detected, name, initial_recipient, sender_member, text, before_screen,
-                result, path, admitted and not marker, lead_report=idle_report or lead_report_intent,
+                result, claim_enter if admitted and not marker else None,
             )
             if not idle_report and reason == "no exact idle draft submission evidence" and state == "delivered":
                 outcome, reason = _submission_evidence(
@@ -1966,8 +1967,8 @@ def notify(target: str, text: str) -> tuple[str, str | None]:
     return _notify_as(detected, sender_member, target, text)
 
 
-def _notify_as(detected: host.Host, sender_member: host.Member, target: str,
-               text: str) -> tuple[str, str | None]:
+def _notify_as(detected: host.Host, sender_member: host.Member, target: str, text: str,
+               *, claim_enter: Callable[[], None] | None = None) -> tuple[str, str | None]:
     if not text or "\n" in text:
         raise ValueError("a notice is one line")
     name, destination = resolve(sender_member, target, detected.team(sender_member["team"] + "-"))
@@ -1978,14 +1979,30 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str,
     unavailable = (reason or "").startswith("admission unavailable")
     if not admitted and not unavailable:
         return "pending", reason or "compaction active"
-    if admitted:
-        try:
-            result = detected.send_checked(name, text)
-        finally:
+    try:
+        if (claim_enter and isinstance(detected, host.HcHost) and destination["kind"] == "codex"
+                and destination["status"] in {"idle", "done"}):
+            return _notify_idle_codex(
+                detected, name, destination, sender_member, text, claim_enter if admitted else None,
+            )
+        return _delivery_state(detected.send_checked(name, text))
+    finally:
+        if admitted:
             _release_delivery(name, holder)
-    else:
-        result = detected.send_checked(name, text)
-    return _delivery_state(result)
+
+
+def _notify_idle_codex(detected: host.HcHost, name: str, destination: host.Member,
+                       sender: host.Member, text: str,
+                       claim_enter: Callable[[], None] | None) -> tuple[str, str | None]:
+    before, staged = _read_composer(detected, name, "codex")
+    if staged is None or not host._composer_empty(staged, "codex"):
+        return "pending", "cannot verify an empty idle composer for the notice"
+    result = detected.send_checked(name, text)
+    state, reason = _delivery_state(result)
+    if state == "pending":
+        return state, reason
+    outcome, reason = _idle_codex_receipt(detected, name, destination, sender, text, before, result, claim_enter)
+    return ("delivered" if outcome == "submitted" else "uncertain"), reason
 
 
 def cancel(message_id: str) -> int:
