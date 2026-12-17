@@ -19,6 +19,7 @@ MODEL = "swe-2-1-xhigh"
 @pytest.fixture(autouse=True)
 def synthetic_herdr_agents(monkeypatch):
     monkeypatch.setattr("hx.usage.live_members", lambda: [])
+    monkeypatch.setattr("hx.usage.free_memory_gb", lambda: 3.0)
 
 
 def _export_doc(model: str) -> dict:
@@ -540,3 +541,35 @@ def test_devin_same_title_gets_distinct_run_dirs(devin_run: tuple[dict, list], t
     assert first["run_dir"] != second["run_dir"]
     assert Path(first["run_dir"]).name == "dv-dup"
     assert Path(second["run_dir"]).name == "dv-dup-2"
+
+
+def test_devin_holds_a_local_run_when_its_peak_would_cross_ram_floor(devin_run, monkeypatch, tmp_path):
+    policy, calls = devin_run
+    policy["devin"]["local_stage_peak_gb"] = 0.5
+    monkeypatch.setattr("hx.usage.free_memory_gb", lambda: 1.69)
+    result = ocrun.run_devin("probe", MODEL, tmp_path, policy=policy, models_lister=_free_lister)
+    assert result["failure"]["kind"] == "busy"
+    assert "1.20 GiB" in result["failure"]["reason"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("free_gib", [1.7, 3.0])
+def test_devin_accepts_stage_that_preserves_ram_floor(devin_run, monkeypatch, tmp_path, free_gib):
+    policy, calls = devin_run
+    policy["devin"]["local_stage_peak_gb"] = 0.5
+    monkeypatch.setattr("hx.usage.free_memory_gb", lambda: free_gib)
+    result = ocrun.run_devin("probe", MODEL, tmp_path, policy=policy, models_lister=_free_lister)
+    assert result["ok"]
+    assert len(calls) == 1
+
+
+def test_devin_reserves_ram_for_another_local_launch(devin_run, monkeypatch, tmp_path):
+    policy, calls = devin_run
+    policy["devin"].update(max_concurrent=2, local_stage_peak_gb=0.5)
+    first = {**devin_mod.new_slot_info(tmp_path, "first", MODEL), "stage_peak_gb": 0.5}
+    assert devin_mod.acquire_slot(2, 60, first)
+    monkeypatch.setattr("hx.usage.free_memory_gb", lambda: 2.1)
+    result = ocrun.run_devin("probe", MODEL, tmp_path, policy=policy, models_lister=_free_lister)
+    assert result["failure"]["kind"] == "busy"
+    assert "0.50 GiB reserved" in result["failure"]["reason"]
+    assert calls == []
