@@ -11,7 +11,7 @@ import time
 import uuid
 from pathlib import Path
 
-from hx import briefs, context, devin, fly, host, jotarium, ledger, pace, paths, report_coverage, seat_memory, team_structure, usage
+from hx import briefs, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, seat_memory, team_structure, usage
 
 CLAIM_STALE_SECONDS = 120
 DELIVERY_WAIT_SECONDS = 2.0
@@ -1673,6 +1673,14 @@ def _deliver(
             if before_staged is None or not host._composer_empty(before_staged, "codex"):
                 _write_state(path, "pending", note="composer not empty after supersession")
                 return "pending", "composer not empty after supersession", (where, "pending")
+        idle_report = (
+            lead_seat and status_before in {"idle", "done"} and body.startswith("[team report")
+        )
+        initial_recipient = _host_member(detected, name) if idle_report else None
+        cloud_seat = (policy.get("team_v1") or {}).get(destination.get("role"), {})
+        cloud_parent = (isinstance(detected, host.HcHost) and cloud_seat.get("slot")
+                        and sender_member.get("role") == cloud_seat.get("parent")
+                        and status_before in {"idle", "done"} and not body.startswith("[team report"))
         sent_ms = int(time.time() * 1000)
         transport_started = True
         try:
@@ -1699,7 +1707,30 @@ def _deliver(
         outcome = _OUTCOME_WORDS.get(state, "uncertain")
         receipt_evidence: dict[str, object] = {
             "sent_turn": result.get("turn"), "session_id": destination.get("session_id"), "samples": []}
-        if state == "delivered":
+        check = None
+        if (initial_recipient and initial_recipient["status"] in {"idle", "done"}
+                and initial_recipient["address"] == destination["address"]
+                and state != "pending"):
+            source_role = sender_member.get("role")
+            check = {
+                "recipient": name,
+                "address": where,
+                "created_ms": initial_recipient.get("created_ms"),
+                "turn": initial_recipient.get("turn"),
+                "sent_at": sent_ms / 1000,
+                "sender": sender,
+                "source": "cloud finish" if source_role in {"cloud1", "cloud2"} else "local report",
+                "flag_to": "astra" if roster and f"{sender_member['team']}-astra" in roster
+                           else str(policy.get("lead_role", "lead")),
+            }
+            observed = _host_member(detected, name)
+            if (observed and observed["address"] == where
+                    and observed.get("created_ms") == check["created_ms"]
+                    and _turn_advanced(observed, check["turn"])):
+                state, outcome, reason = "delivered", "submitted", None
+            else:
+                state, outcome, reason = "accepted", "kept", "checking for a new turn, do not retry"
+        elif state == "delivered":
             # The standalone CLI reports the provider response inline.
             if not isinstance(detected, host.HerdrHost):
                 outcome, receipt_reason = _submission_evidence(
@@ -1750,6 +1781,18 @@ def _deliver(
                 release = False
                 return "uncertain", "outcome write failed; claim retained", (where, "uncertain")
             return "uncertain", "outcome write failed", (where, "uncertain")
+        if cloud_parent and state == "delivered" and type(result["turn"]) is int:
+            check = {
+                "child": name, "child_address": where, "child_created_ms": destination.get("created_ms"),
+                "child_turn": result["turn"], "sender": name, "recipient": sender, "sent_at": sent_ms / 1000,
+                "source": "cloud finish", "flag_to": "astra" if roster and f"{sender_member['team']}-astra" in roster
+                                                     else str(policy.get("lead_role", "lead")),
+            }
+        if check is not None:
+            try:
+                handoff_check.launch(path, check)
+            except OSError as exc:
+                print(f"handoff check could not start for {path.stem}: {exc}", file=sys.stderr)
         return state, reason, (where, outcome)
     except BaseException:
         if transport_started and release:
