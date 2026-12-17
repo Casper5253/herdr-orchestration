@@ -19,6 +19,7 @@ MODEL = "swe-2-1-xhigh"
 @pytest.fixture(autouse=True)
 def synthetic_herdr_agents(monkeypatch):
     monkeypatch.setattr("hx.usage.live_members", lambda: [])
+    monkeypatch.setattr("hx.usage.free_memory_gb", lambda: 3.0)
 
 
 def _export_doc(model: str) -> dict:
@@ -540,3 +541,65 @@ def test_devin_same_title_gets_distinct_run_dirs(devin_run: tuple[dict, list], t
     assert first["run_dir"] != second["run_dir"]
     assert Path(first["run_dir"]).name == "dv-dup"
     assert Path(second["run_dir"]).name == "dv-dup-2"
+
+
+def test_devin_holds_a_local_run_when_its_peak_would_cross_ram_floor(devin_run, monkeypatch, tmp_path):
+    policy, calls = devin_run
+    policy["devin"]["local_stage_peak_gb"] = 0.5
+    monkeypatch.setattr("hx.usage.free_memory_gb", lambda: 1.69)
+    result = ocrun.run_devin("probe", MODEL, tmp_path, policy=policy, models_lister=_free_lister)
+    assert result["failure"]["kind"] == "busy"
+    assert "1.20 GiB" in result["failure"]["reason"]
+    assert calls == []
+
+
+@pytest.mark.parametrize("free_gib", [1.7, 3.0])
+def test_devin_accepts_stage_that_preserves_ram_floor(devin_run, monkeypatch, tmp_path, free_gib):
+    policy, calls = devin_run
+    policy["devin"]["local_stage_peak_gb"] = 0.5
+    monkeypatch.setattr("hx.usage.free_memory_gb", lambda: free_gib)
+    result = ocrun.run_devin("probe", MODEL, tmp_path, policy=policy, models_lister=_free_lister)
+    assert result["ok"]
+    assert len(calls) == 1
+
+
+def test_devin_reserves_ram_for_another_local_launch(devin_run, monkeypatch, tmp_path):
+    policy, calls = devin_run
+    policy["devin"].update(max_concurrent=2, local_stage_peak_gb=0.5)
+    first = {**devin_mod.new_slot_info(tmp_path, "first", MODEL), "stage_peak_gb": 0.5}
+    assert devin_mod.acquire_slot(2, 60, first)
+    monkeypatch.setattr("hx.usage.free_memory_gb", lambda: 2.1)
+    result = ocrun.run_devin("probe", MODEL, tmp_path, policy=policy, models_lister=_free_lister)
+    assert result["failure"]["kind"] == "busy"
+    assert "0.50 GiB reserved" in result["failure"]["reason"]
+    assert calls == []
+
+
+def test_ocrun_admits_local_devin_at_three_gib_with_both_free_cloud_panes(
+        devin_run, monkeypatch, tmp_path):
+    from hx import host, usage
+
+    policy, calls = devin_run
+    policy["devin"].update(max_concurrent=2, local_stage_peak_gb=0.5)
+    slots = []
+    agents = []
+    for role, terminal, slot in (("cloud1", "t83", "DEVIN-CLOUD-02"), ("cloud2", "t84", "DEVIN-CLOUD-01")):
+        session = f"synthetic-{role}"
+        slots.append({"slot": slot, "status": "attached", "billing_mode": "free",
+                      "holder_name": f"dev-{role}", "holder_terminal": terminal, "session_id": session})
+        agents.append(host.hc_member({
+            "address": terminal,
+            "labels": {"team": "dev", "role": role},
+            "status": {"app": "devin", "state": "idle"},
+            "foreground": {"name": "devin.exe", "argv": ["devin.exe", "--cloud", "-r", session]},
+        }))
+    registry = tmp_path / "devin-cloud-workers.json"
+    registry.write_text(json.dumps({"slots": slots}), encoding="utf-8")
+    monkeypatch.setenv("HX_DEVIN_CLOUD_WORKERS", str(registry))
+    monkeypatch.setattr(usage, "live_members", lambda: agents)
+    monkeypatch.setattr(usage, "load_policy", lambda: policy)
+    monkeypatch.setattr(devin_mod, "list_models", _free_lister)
+    assert ocrun.main(["--worker", "devin", "--headless", "--model", MODEL,
+                       "--cwd", str(tmp_path), "Admission canary."]) == 0
+    assert len(calls) == 1
+    assert "--cloud" not in calls[0]["cmd"]

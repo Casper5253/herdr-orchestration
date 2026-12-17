@@ -1972,7 +1972,14 @@ def run_devin(
     conf = devin_mod.settings(policy)
     permission_mode = conf.get("permission_mode", "accept-edits")
     slot_info = devin_mod.new_slot_info(cwd, run_title, model)
-    slot = devin_mod.acquire_slot(int(conf.get("max_concurrent", 1)), idle_timeout_s, slot_info)
+    try:
+        slot_info["stage_peak_gb"] = devin_mod.local_stage_peak_gib(policy)
+    except ValueError as exc:
+        return _finish({"kind": "policy", "reason": str(exc)})
+    try:
+        slot = devin_mod.acquire_slot(int(conf.get("max_concurrent", 1)), idle_timeout_s, slot_info)
+    except devin_mod.LocalMemoryRefusal as exc:
+        return _finish({"kind": "busy", "reason": str(exc)})
     if slot is None:
         busy = {"kind": "busy", "reason": f"all {conf.get('max_concurrent', 1)} devin run slots are in use"}
         return _finish(busy)
