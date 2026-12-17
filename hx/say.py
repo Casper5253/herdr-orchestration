@@ -1220,14 +1220,14 @@ def _validate_brief_for_receiver(
 
 
 def _v1_admission(sender: host.Member, destination: host.Member, message: str,
-                  policy: dict, roster: dict[str, host.Member], free_gb: float | None
-                  ) -> tuple[str, str] | None:
+                  policy: dict, roster: dict[str, host.Member], free_gb: float | None,
+                  *, control: bool = False) -> tuple[str, str] | None:
     specs = team_structure.v1_seats(policy, (member.get("role") for member in roster.values()))
     if not specs or _is_lead(destination, policy):
         return None
     pointer = _is_brief_pointer_message(message)
     role = destination.get("role")
-    if role == "opencode" and pointer:
+    if role == "opencode" and (pointer or not control):
         try:
             ownership = fly.status(sender["team"], destination)
         except (OSError, ValueError, ledger.LockTimeout):
@@ -1334,7 +1334,7 @@ def _deliver(
             _write_state(path, "failed", note="unverified sender may only report to the lead")
             return "failed", "unverified sender may only report to the lead", (where, "failed")
         admission = _v1_admission(sender_member, destination, body, policy, roster or {},
-                                  (ram or {}).get("free_gb"))
+                                  (ram or {}).get("free_gb"), control=bool(force or control or current.get("control")))
         if admission:
             state, note = admission
             _write_state(path, state, note=note)
@@ -1353,18 +1353,21 @@ def _deliver(
             state, note = transition
             _write_state(path, state, note=note)
             return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
-        if (work and not force and not current.get("control")
-                and destination.get("kind") == devin.PROVIDER):
-            spec = (policy.get("team_v1") or {}).get(destination.get("role"), {})
-            if spec.get("slot") and roster:
-                reason = team_structure.cloud_pane_problem(detected, destination, spec, roster)
+        reason = None
+        spec = (policy.get("team_v1") or {}).get(destination.get("role"), {})
+        if work and roster and spec.get("slot"):
+            if destination.get("kind") != devin.PROVIDER:
+                reason = "cloud role is not a Devin pane"
             else:
-                usability = devin.devin_usable(policy)
-                reason = None if usability["usable"] else usability["reason"]
-            if reason:
-                note = f"refused: {reason}"
-                _write_state(path, "failed", note=note)
-                return "failed", note, (where, "failed")
+                reason = team_structure.cloud_pane_problem(detected, destination, spec, roster)
+        elif (work and not force and not current.get("control")
+              and destination.get("kind") == devin.PROVIDER):
+            usability = devin.devin_usable(policy)
+            reason = None if usability["usable"] else usability["reason"]
+        if reason:
+            note = f"refused: {reason}"
+            _write_state(path, "failed", note=note)
+            return "failed", note, (where, "failed")
         if not force and _under_pressure(name):
             return "pending", "pressure", (where, "pending")
         if work and not force and not current.get("control") and _over_pace(name, body):
