@@ -404,9 +404,9 @@ def test_a_task_closing_during_resolution_cancels_before_transport(fake, tmp_pat
                    created_at=_ago(minutes=10))
     original = say.resolve
 
-    def close_then_resolve(sender_member, target):
+    def close_then_resolve(sender_member, target, members=None):
         _ledger(tmp_path, fixture="done")
-        return original(sender_member, target)
+        return original(sender_member, target, members)
 
     monkeypatch.setattr(say, "resolve", close_then_resolve)
     assert say.retry_pending() == 0

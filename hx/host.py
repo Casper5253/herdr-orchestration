@@ -1329,9 +1329,12 @@ class HcHost:
         wait: bool = False,
         until: tuple[str, ...] = (),
         timeout_ms: int | None = None,
+        if_status: str | None = None,
     ) -> SendResult:
         terminal = self._send_address(name)
         args = ["send", terminal, text, "--json"]
+        if if_status is not None:
+            args.extend(("--if", if_status))
         process_timeout = 60.0
         if wait:
             args.append("--wait")

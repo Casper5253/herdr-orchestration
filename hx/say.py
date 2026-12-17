@@ -353,6 +353,71 @@ def _flush_queued_send(
     return "submitted", None
 
 
+def _codex_input_key(text: str) -> str:
+    compact = re.sub(r"\s+", "", text)
+    envelope = re.fullmatch(r'<hcfrom="[^"]+">(.*)</hc>', compact)
+    return envelope[1] if envelope else compact
+
+
+def _codex_transcript_inputs(screen: str) -> list[str]:
+    lines = screen.splitlines()
+    status = next((i for i in reversed(range(len(lines))) if host._CODEX_STATUS_LINE.search(lines[i])), 0)
+    blocks = re.split(r"\n\s*\n", "\n".join(lines[:status]))
+    prompts = [block.strip()[1:] for block in blocks if block.strip().startswith("\u203a")]
+    return [_codex_input_key(prompt) for prompt in prompts[:-1]]
+
+
+def _codex_followups(screen: str) -> list[str]:
+    queue = screen.rpartition("Queued follow-up inputs")[2].partition("edit last queued message")
+    if not queue[1]:
+        return []
+    rows = re.split(r"(?m)^\s*\u21b3\s*", queue[0])[1:]
+    if rows:
+        rows[-1] = rows[-1].rsplit("\n", 1)[0]
+    return [_codex_input_key(row) for row in rows]
+
+
+def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
+                        screen: str, staged: str | None, key: str) -> bool:
+    queue = _codex_followups(screen)
+    if (not queue or queue[-1] != key or queue.count(key) != 1 or staged is None
+            or not host._composer_empty(staged, "codex")):
+        return False
+    live = _host_member(detected, name)
+    if not live or live["address"] != member["address"] or live["status"] != "working":
+        return False
+    if not detected.press(live, "shift+left"):
+        return False
+    after, draft = _read_composer(detected, name, "codex")
+    return draft is not None and _codex_input_key(draft) == key and _codex_followups(after) == queue[:-1]
+
+
+def _steering_receipt(detected: host.Host, member: host.Member, name: str,
+                      text: str, before: str) -> tuple[str, str | None]:
+    key = _codex_input_key(text)
+    previous = _codex_transcript_inputs(before).count(key)
+    already_queued = key in _codex_followups(before)
+    deadline = time.monotonic() + SUBMIT_POLL_SECONDS
+    entered = False
+    while True:
+        screen, staged = _read_composer(detected, name, "codex")
+        live = _host_member(detected, name)
+        if not live or live["address"] != member["address"]:
+            return "uncertain", "receiver changed during steer"
+        if _codex_transcript_inputs(screen).count(key) > previous:
+            return "steered", None
+        if not entered and live["status"] == "working":
+            exact_draft = staged is not None and _codex_input_key(staged) == key
+            if exact_draft or (not already_queued
+                               and _codex_pop_followup(detected, live, name, screen, staged, key)):
+                entered = True
+                if not detected.press(live, "enter"):
+                    return "uncertain", "steer Enter press failed"
+        if time.monotonic() >= deadline:
+            return "uncertain", "no same-turn submission evidence"
+        time.sleep(POLL_INTERVAL_SECONDS)
+
+
 def _submission_evidence(
     detected: host.Host,
     name: str,
@@ -362,6 +427,7 @@ def _submission_evidence(
     status_before: str,
     evidence: dict[str, object],
     before_screen: str = "",
+    steer: bool = False,
 ) -> tuple[str, str | None]:
     member = _host_member(detected, name)
     evidence["sent_turn"] = result["turn"]
@@ -374,6 +440,8 @@ def _submission_evidence(
             return "uncertain", "no submission evidence"
         return ("queued" if result["status"] == "working" else "submitted"), None
     same_turn = kind in _SAME_TURN_COMPOSERS
+    if steer:
+        return _steering_receipt(detected, member, name, text, before_screen)
     queued_before = (status_before if status_before != "unknown" else result["status"]) == "working"
     deadline = time.monotonic() + SUBMIT_POLL_SECONDS
     while True:
@@ -690,6 +758,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
                   *, task_id: str | None = None, session_id: str | None = None,
                   expires_at: str | None = None, supersedes: str | None = None,
                   control: bool = False, unverified_sender: str | None = None,
+                  now: bool = False, steering_control: bool = False,
                   message_id: str | None = None) -> Path:
     directory = _outbox_dir(sender_key)
     directory.mkdir(parents=True, exist_ok=True)
@@ -714,6 +783,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
         "session_id": session_id,
         "expires_at": expires_at,
         "supersedes": supersedes,
+        **({"now": True, "steering_control": steering_control} if now else {}),
         "control": bool(control),
         "unverified_sender": unverified_sender,
     }
@@ -1250,6 +1320,76 @@ def _v1_admission(sender: host.Member, destination: host.Member, message: str,
     return "pending", f"{free_gb:.2f} GB free; heavy brief held. Send it to {cloud} (Free cloud worker)"
 
 
+def _steering_refusal(detected: host.Host, sender: host.Member, destination: host.Member,
+                      policy: dict, control: bool, unverified: bool) -> str | None:
+    if unverified or not (control or _is_lead(sender, policy) or _is_lead(destination, policy)):
+        return "--now requires a verified lead or explicit --control message"
+    if not isinstance(detected, host.HcHost) or destination["kind"] != "codex":
+        return "--now requires a Codex seat in the Herdr app"
+    return None
+
+
+def _superseded_record(sender_key: str, sender: str, target: str, record_id: str
+                       ) -> tuple[Path, dict] | None:
+    if not re.fullmatch(r"[0-9a-f]{32}", record_id):
+        return None
+    paths = {_outbox_dir(sender_key) / f"{record_id}.json",
+             _outbox_dir(sender_key, legacy=True) / f"{record_id}.json"}
+    matches = [(path, record) for path in paths if (record := _read_record(path))
+               and record.get("id") == record_id and record.get("sender") == sender
+               and record.get("target") == target]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _cancel_superseded(sender_key: str, sender: str, target: str, old_id: str, new_id: str) -> None:
+    old = _superseded_record(sender_key, sender, target, old_id)
+    if not old or old_id == new_id:
+        return
+    path, _ = old
+    if _claim(path) != "claimed":
+        return
+    try:
+        record = _read_record(path)
+        if (record and _record_state(record) in RETRYABLE_STATES
+                and not str(record.get("body") or "").startswith("[team report")):
+            _write_state(path, "cancelled", note=f"superseded by {new_id}")
+    finally:
+        _release_claim(path)
+
+
+def _drop_codex_followup(detected: host.Host, sender: host.Member, destination: host.Member,
+                         name: str, replacement: dict) -> str | None:
+    old = _superseded_record(_sender_key(sender), sender["name"], name, replacement["supersedes"])
+    if not old:
+        return None
+    path, record = old
+    if _record_state(record) not in {"delivered", "uncertain"}:
+        return None
+    if record.get("session_id") and record["session_id"] != destination.get("session_id"):
+        return None
+    text = record.get("text")
+    if not isinstance(text, str) or not text:
+        return None
+    key = _codex_input_key(text)
+    screen, staged = _read_composer(detected, name, "codex")
+    if key not in _codex_followups(screen):
+        return None
+    if _claim(path) != "claimed":
+        return "superseded follow-up delivery is in flight"
+    try:
+        if not _codex_pop_followup(detected, destination, name, screen, staged, key):
+            return "superseded follow-up is not the last uniquely identified Codex queue entry"
+        if not detected.press(destination, "ctrl+u"):
+            return "could not clear superseded Codex draft"
+        screen, staged = _read_composer(detected, name, "codex")
+        if staged is None or not host._composer_empty(staged, "codex") or key in _codex_followups(screen):
+            return "could not verify removal of superseded Codex follow-up"
+        _write_state(path, "cancelled", note=f"superseded by {replacement['id']}")
+    finally:
+        _release_claim(path)
+    return None
+
+
 def _deliver(
     detected: host.Host,
     sender_member: host.Member,
@@ -1295,6 +1435,7 @@ def _deliver(
             return "failed", f"undeliverable: {exc}", (target, "failed")
         policy = _policy()
         marker = current.get("unverified_sender")
+        steering = current.get("now") is True
         resolution_error = None
         try:
             if retry and policy.get("team_v1") and isinstance(detected, host.HcHost):
@@ -1330,6 +1471,12 @@ def _deliver(
             _write_state(path, "failed", note=note)
             return "failed", note, (target, "failed")
         where = str(destination["address"]) or name
+        if steering:
+            refusal = _steering_refusal(detected, sender_member, destination, policy,
+                                        bool(current.get("steering_control")), bool(marker))
+            if refusal:
+                _write_state(path, "failed", note=refusal)
+                return "failed", refusal, (where, "failed")
         if marker and work:
             _write_state(path, "failed", note="unverified sender may only report to the lead")
             return "failed", "unverified sender may only report to the lead", (where, "failed")
@@ -1381,7 +1528,7 @@ def _deliver(
             composer_kind = str(destination["kind"])
             screen, staged = _read_composer(detected, name, composer_kind)
         screen_state = host.pane_state(screen, composer_kind) if composer_kind else "unknown"
-        if work and not force and not current.get("control"):
+        if work and not force and not current.get("control") and not steering:
             worker_status = str(destination["status"])
             busy = (screen_state == "busy"
                     or (worker_status == "working" and screen_state != "idle"))
@@ -1475,10 +1622,24 @@ def _deliver(
                 held = "queued-busy" if current_state == "queued-busy" else "pending"
                 _write_state(path, held, note="composer not empty")
                 return held, "composer not empty", (where, _OUTCOME_WORDS.get(held, "pending"))
+        if steering and status_before not in {"working", "idle", "done"}:
+            _write_state(path, "pending", note="Codex state unreadable before steer")
+            return "pending", "Codex state unreadable before steer", (where, "pending")
+        steer_busy = steering and status_before == "working"
+        if steering and current.get("supersedes"):
+            reason = _drop_codex_followup(detected, sender_member, destination, name, current)
+            if reason:
+                _write_state(path, "pending", note=reason)
+                return "pending", reason, (where, "pending")
+            before_screen, before_staged = _read_composer(detected, name, "codex")
+            if before_staged is None or not host._composer_empty(before_staged, "codex"):
+                _write_state(path, "pending", note="composer not empty after supersession")
+                return "pending", "composer not empty after supersession", (where, "pending")
         sent_ms = int(time.time() * 1000)
         transport_started = True
         try:
-            result = detected.send_checked(name, text)
+            result = (detected.send_checked(name, text, if_status="working") if steer_busy
+                      else detected.send_checked(name, text))
         except host.SendNotAttempted as exc:
             transport_started = False
             # Provably never sent (vanished target, missing hc): pending again.
@@ -1505,7 +1666,7 @@ def _deliver(
             if not isinstance(detected, host.HerdrHost):
                 outcome, receipt_reason = _submission_evidence(
                     detected, name, result, text, sent_ms, status_before,
-                    receipt_evidence, before_screen)
+                    receipt_evidence, before_screen, steer=steer_busy)
                 if outcome == "pending":
                     state = "pending"
                     reason = receipt_reason or "paste still staged"
@@ -1513,7 +1674,7 @@ def _deliver(
                     state = "uncertain"
                     reason = receipt_reason or "sent; no submission evidence"
         note = reason
-        if state == "uncertain" and not isinstance(detected, host.HerdrHost):
+        if state == "uncertain" and not steering and not isinstance(detected, host.HerdrHost):
             resumed = _resume_uncertain(
                 detected, where, name, result["turn"],
                 _resubmit_wait_seconds(policy), receipt_evidence)
@@ -2083,7 +2244,7 @@ def _flush_queued_busy_for(detected: host.Host, sender_member: host.Member,
 
 def say(target: str | None, message: str, *, force: bool = False,
         control: bool = False, task: str | None = None, ttl: float | None = None,
-        supersedes: str | None = None, delivery_id: str | None = None) -> int:
+        supersedes: str | None = None, delivery_id: str | None = None, now: bool = False) -> int:
     if os.environ.get("HX_OCRUN_SENDER"):
         raise ValueError("one-off workers report through their final message; hx say cannot use the caller identity")
     if not target:
@@ -2117,6 +2278,9 @@ def say(target: str | None, message: str, *, force: bool = False,
         if team_structure.v1_seats(policy, (member.get("role") for member in roster.values())):
             ram = seat_memory.record("say", sender_member["team"], list(roster.values()))
     name, destination = resolve(sender_member, target, roster)
+    if now and (refusal := _steering_refusal(detected, sender_member, destination, policy,
+                                           control, identity_failure is not None)):
+        raise ValueError(refusal)
     text = with_header(sender, message)
     marker = None
     if identity_failure is not None:
@@ -2174,8 +2338,10 @@ def say(target: str | None, message: str, *, force: bool = False,
                              task_id=task, session_id=destination.get("session_id"),
                              expires_at=expires_at, supersedes=supersedes,
                              control=bool(control or force), unverified_sender=marker,
-                             message_id=delivery_id)
-    if not _is_lead(destination, policy):
+                             message_id=delivery_id, now=now, steering_control=now and control)
+    if supersedes:
+        _cancel_superseded(_sender_key(sender_member), sender, name, supersedes, path.stem)
+    if not now and not _is_lead(destination, policy):
         _flush_queued_busy_for(detected, sender_member, name)
     outcome, reason, (where, word) = _deliver(
         detected, sender_member, target, message, path, force=force, control=control, roster=roster, ram=ram)

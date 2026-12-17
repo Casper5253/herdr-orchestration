@@ -1336,3 +1336,120 @@ def test_codex_pane_may_receive_a_cross_repo_brief_inside_the_user_profile(fake,
     assert _send_as_lead(fake, "codex", brief) == 0
 
     assert fake.sent and fake.sent[0][0] == "dev-codex"
+
+
+class SteeringHc(FakeHc, host.HcHost):
+
+    def __init__(self):
+        super().__init__()
+        self.members["dev-worker"] = _member("dev-worker", address="t85", status="working")
+        self.checked = []
+        self.views["dev-worker"] = _CODEX_IDLE_EMPTY
+
+    def send_checked(self, name, text, **kwargs):
+        self.checked.append(kwargs)
+        return super().send_checked(name, text, **kwargs)
+
+
+@pytest.fixture
+def steering_host(fake, monkeypatch):
+    detected = SteeringHc()
+    monkeypatch.setattr(host, "detect", lambda: detected)
+    return detected
+
+
+def test_now_steers_same_turn_and_receipts_exact_new_input(steering_host, capsys):
+    hc = steering_host
+    hc.advance = False
+    text = "[team from dev-codex] Stop and send the marker."
+    hc.on_send = lambda name: hc.views.update({
+        name: f'\u203a <hc from="t9">{text}</hc>\n\n{_CODEX_IDLE_EMPTY}',
+    })
+    assert say.say("worker", "Stop and send the marker.", now=True, control=True) == 0
+    assert hc.checked == [{"if_status": "working"}]
+    assert hc.keys == []
+    assert capsys.readouterr().out.endswith("steered\n")
+
+
+def test_now_requires_lead_or_explicit_control(steering_host):
+    for force in (False, True):
+        with pytest.raises(ValueError, match="verified lead or explicit --control"):
+            say.say("worker", "do this now", now=True, force=force)
+    assert steering_host.sent == []
+
+
+def test_steer_never_reenters_for_foreign_draft_or_old_transcript(steering_host, capsys):
+    hc = steering_host
+    hc.advance = False
+    text = "[team from dev-codex] Stop and send the marker."
+    hc.views["dev-worker"] = f'\u203a <hc from="t9">{text}</hc>\n\n{_CODEX_IDLE_EMPTY}'
+    hc.on_send = lambda name: hc.views.update({
+        name: f'\u203a <hc from="t9">{text}</hc>\n\n{_CODEX_FOREIGN_DRAFT}',
+    })
+    assert say.say("worker", "Stop and send the marker.", now=True, control=True) == 1
+    assert "no same-turn submission evidence" in capsys.readouterr().out
+    assert hc.keys == []
+
+
+def test_now_drops_only_the_exact_superseded_native_tail(steering_host, monkeypatch):
+    hc = steering_host
+    hc.advance = False
+    sender = hc.members["dev-codex"]
+    key = say._sender_key(sender)
+    stale = "[team from dev-codex] Old instruction for the probe."
+    old = say._write_outbox(key, sender["name"], "dev-worker", "Old instruction for the probe.", stale)
+    say._write_state(old, "delivered", receipt="queued")
+    queue = "\u2022 Queued follow-up inputs\n  \u21b3 Other sender note\n"
+    hint = "    shift+\u2190 edit last queued message\n\n"
+    def view(draft=""):
+        return f"{queue}{hint}\u203a {draft}\n\n{_CODEX_STATUS}\n"
+    hc.views["dev-worker"] = f'{queue}  \u21b3 <hc from="t9">{stale}</hc>\n{hint}{_CODEX_IDLE_EMPTY}'
+    def press(member, *keys):
+        hc.keys.append(keys)
+        hc.views[member["name"]] = view(f'<hc from="t9">{stale}</hc>' if keys == ("shift+left",) else "")
+        return True
+    monkeypatch.setattr(hc, "press", press)
+    replacement = "[team from dev-codex] Use the corrected instruction."
+    hc.on_send = lambda name: hc.views.update({
+        name: f'\u203a <hc from="t9">{replacement}</hc>\n\n{view()}',
+    })
+    assert say.say("worker", "Use the corrected instruction.", now=True, control=True, supersedes=old.stem) == 0
+    assert hc.keys == [("shift+left",), ("ctrl+u",)]
+    assert say._record_state(say._read_record(old)) == "cancelled"
+    assert say._codex_followups(hc.views["dev-worker"]) == ["Othersendernote"]
+
+
+def test_now_cancels_explicitly_superseded_held_followup_before_sending(steering_host, monkeypatch):
+    hc = steering_host
+    hc.advance = False
+    sender = hc.members["dev-codex"]
+    key = say._sender_key(sender)
+    old = say._write_outbox(key, sender["name"], "dev-worker", "stale", "[team from dev-codex] stale")
+    say._write_state(old, "queued-busy")
+    monkeypatch.setattr(say, "_flush_queued_busy_for",
+                        lambda *args: pytest.fail("urgent delivery should not drain old work first"))
+    replacement = "[team from dev-codex] Correction for held follow-up."
+    hc.on_send = lambda name: hc.views.update({
+        name: f'\u203a <hc from="t9">{replacement}</hc>\n\n{_CODEX_IDLE_EMPTY}',
+    })
+    assert say.say("worker", "Correction for held follow-up.", control=True, now=True, supersedes=old.stem) == 0
+    assert say._record_state(say._read_record(old)) == "cancelled"
+    assert hc.sent == [("dev-worker", replacement)]
+
+
+def test_now_leaves_a_non_tail_native_followup_and_other_queue_entries_alone(steering_host):
+    hc = steering_host
+    sender = hc.members["dev-codex"]
+    stale = "[team from dev-codex] Old instruction for the probe."
+    old = say._write_outbox(say._sender_key(sender), sender["name"], "dev-worker",
+                            "Old instruction for the probe.", stale)
+    say._write_state(old, "delivered", receipt="queued")
+    hc.views["dev-worker"] = (
+        f'\u2022 Queued follow-up inputs\n  \u21b3 <hc from="t9">{stale}</hc>\n'
+        "  \u21b3 Newer unrelated draft\n    shift+\u2190 edit last queued message\n\n"
+        f"{_CODEX_IDLE_EMPTY}"
+    )
+    assert say.say("worker", "Correct the old instruction.", control=True, now=True, supersedes=old.stem) == 1
+    assert say._record_state(say._read_record(old)) == "delivered"
+    assert hc.keys == []
+    assert hc.sent == []
