@@ -657,7 +657,7 @@ def test_other_local_devin_panes_still_fill_the_cap_with_attached_cloud(
 @pytest.mark.parametrize("case", [
     "missing-registry", "malformed-registry", "available", "paid",
     "other-holder", "name-mismatch", "missing-holder-name", "local-mode",
-    "unknown-mode", "cloud-without-resume",
+    "unknown-mode", "cloud-without-resume", "resume-mismatch",
 ])
 def test_unmatched_or_unverified_devin_panes_still_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
@@ -687,6 +687,8 @@ def test_unmatched_or_unverified_devin_panes_still_count(
                           "argv": ["powershell.exe", "-Command", "devin --cloud -r session-secret-one"]}
         elif case == "cloud-without-resume":
             foreground = {"name": "devin.exe", "argv": ["devin.exe", "--cloud"]}
+        elif case == "resume-mismatch":
+            slot["session_id"] = "session-secret-two"
         registry.write_text(json.dumps({"slots": [slot]}), encoding="utf-8")
     pane = _cloud_pane("t-cloud1", "dev-cloud1", foreground)
     monkeypatch.setattr(hx_usage, "live_members", lambda: [pane])
