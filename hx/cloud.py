@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from hx import bg, cloud_worker, devin, paths, spawn
+from hx import bg, cloud_worker, devin, host, paths, spawn, team_structure
 
 _HEADER_RE = re.compile(r"^(repo|jotarium)\s*:\s*(.*)$", re.IGNORECASE)
 
@@ -227,6 +227,18 @@ def fill(
         return _fill_worker_slots(
             _queue(root, set()), [], root, registry, dry_run, f"cannot read Devin cloud worker registry: {exc}",
         )
+    if worker_registry is None and policy.get("team_v1") and os.environ.get("HC_TERMINAL_ID"):
+        detected = host.HcHost()
+        try:
+            own = detected.own()
+            roster = detected.team(own["team"] + "-") if own else {}
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            roster = {}
+        if not roster or team_structure.v1_seats(policy, (m.get("role") for m in roster.values())):
+            return _fill_worker_slots(
+                _queue(root, set()), [], root, registry, dry_run,
+                "v1 cloud fill requires the existing Free slot registry",
+            )
     if worker_registry is not None:
         slots = worker_registry["slots"]
         refusal = None

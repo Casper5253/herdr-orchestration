@@ -121,3 +121,78 @@ def test_cloud_pane_must_resume_the_mapped_free_slot(monkeypatch):
     assert "child of sol2" in team_structure.cloud_pane_problem(live, member, spec, roster)
     slot["billing_mode"] = "metered"
     assert "provisioned Free" in team_structure.cloud_pane_problem(live, member, spec, roster)
+
+
+def test_say_records_ram_and_refuses_an_unowned_flying_brief(tmp_path, monkeypatch, capsys):
+    roster = _roster()
+    fly.change("claim", roster["dev-sol1"], roster["dev-opencode"], "Q-1954", "lead")
+
+    class Team(host.HcHost):
+        def own(self):
+            return roster["dev-sol2"]
+
+        def team(self, prefix):
+            assert prefix == "dev-"
+            return roster
+
+        def send(self, *args, **kwargs):
+            raise AssertionError("refused brief reached transport")
+
+    monkeypatch.setattr(host, "detect", lambda: Team("t-sol2"))
+    monkeypatch.setattr(say.paths, "hx_dir", lambda: tmp_path / ".hx")
+    monkeypatch.setattr(seat_memory, "_snapshot", lambda: {})
+    monkeypatch.setattr(usage, "free_memory_gb", lambda: 3.5)
+    assert say.say("opencode", "New brief: read .hx/briefs/example.md", force=True) == 1
+    assert "flying seat held by dev-sol1" in capsys.readouterr().out
+    entries = (team_structure.state_dir() / "seat-memory.jsonl").read_text().splitlines()
+    assert [json.loads(line)["source"] for line in entries] == ["say"]
+
+
+def test_v1_cloud_fill_never_launches_when_registry_is_missing(tmp_path, monkeypatch):
+    from hx import cloud
+
+    monkeypatch.delenv("HX_DEVIN_CLOUD_WORKERS")
+    monkeypatch.setenv("HC_TERMINAL_ID", "t-sol2")
+    monkeypatch.setattr(cloud.cloud_worker, "registry_path", lambda: tmp_path / "absent.json")
+    monkeypatch.setattr(host.HcHost, "own", lambda self: _roster()["dev-sol2"])
+    monkeypatch.setattr(host.HcHost, "team", lambda self, prefix: _roster())
+    def reject_new_session(*args):
+        raise AssertionError("v1 tried the new-session path")
+    monkeypatch.setattr(cloud, "status", reject_new_session)
+    result = cloud.fill(root=tmp_path, policy=usage.load_policy(), dry_run=True)
+    assert result["started"] == []
+    assert "existing Free slot registry" in result["refusal"]
+
+
+def test_cloud_attach_cli_reserves_and_adopts_a_verified_live_pane(tmp_path, monkeypatch, capsys):
+    from hx import __main__ as hx_main
+
+    policy = usage.load_policy()
+    roster = _roster()
+    worker = roster.pop("dev-cloud2")
+    registry = tmp_path / "devin-cloud-workers.json"
+    registry.write_text(json.dumps({"slots": [{
+        "slot": "DEVIN-CLOUD-01", "session_id": "only-test-id", "billing_mode": "free", "status": "available",
+    }]}), encoding="utf-8")
+    monkeypatch.setattr(host, "detect", lambda: host.HcHost("t-lead"))
+    monkeypatch.setattr(host.HcHost, "own", lambda self: roster["dev-lead"])
+    monkeypatch.setattr(host.HcHost, "team", lambda self, prefix: roster)
+    monkeypatch.setattr(usage, "load_policy", lambda *args: policy)
+    monkeypatch.setattr(host.HcHost, "_detail", lambda self, addr: {
+        "state": "live", "parent": "t-sol2", "foreground": {"argv": ["devin", "--cloud", "-r", "only-test-id"]},
+    })
+    monkeypatch.setattr(host.HcHost, "read_address", lambda *args: "Cloud \N{MIDDLE DOT} Free")
+    args = ["cloud", "worker"]
+    assert hx_main.main([*args, "reserve", "DEVIN-CLOUD-01", "--role", "cloud2", "--json"]) == 0
+    reserved = json.loads(capsys.readouterr().out)
+    assert reserved["reservation"]
+    assert "session_id" not in reserved
+    assert json.loads(registry.read_text())["slots"][0]["status"] == "attaching"
+
+    roster["dev-cloud2"] = {**worker, "kind": "devin"}
+    assert hx_main.main([*args, "attach", "DEVIN-CLOUD-01", "--terminal", "t-cloud2", "--json"]) == 0
+    attached = json.loads(capsys.readouterr().out)
+    assert attached["status"] == "attached" and attached["holder_terminal"] == "t-cloud2"
+    assert attached["session_id"] is None
+    assert hx_main.main([*args, "attach", "DEVIN-CLOUD-01", "--terminal", "t-cloud2", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "attached"

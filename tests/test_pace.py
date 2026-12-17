@@ -190,3 +190,12 @@ def test_v1_seats_use_the_correct_quota_pools():
     assert pace.pool_for_worker("dev-cloud1", "devin") == "cloud"
     assert pace.pool_for_worker("dev-cloud2") == "cloud"
     assert pace.status_for({"pools": {"devin": {"status": "ahead"}, "cloud": {"status": "free"}}}, "dev-cloud2", "devin") == "free"
+
+
+def test_pace_displays_free_cloud_pool_only_for_v1_roster():
+    policy = {"team_v1": {"cloud1": {"kind": "devin"}}}
+    flat = pace.build({"agents": {"agents": [{"role": "devin"}]}}, policy)
+    v1 = pace.build({"agents": {"agents": [{"role": "cloud1"}]}}, policy)
+    assert "cloud" not in flat["pools"]
+    assert v1["pools"]["cloud"]["status"] == "free"
+    assert "cloud free" in v1["line"]

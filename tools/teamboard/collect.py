@@ -261,8 +261,11 @@ def read_devin_cloud_slots(path: Path) -> tuple[list[dict[str, Any]], str | None
             reason = reason or detail
         billing_mode = one_line(raw.get("billing_mode"))
         session_raw = one_line(str(raw.get("session_id") or ""))
-        session_id = session_raw or None
         current_task = one_line(raw.get("current_task")) or None
+        pane_held = raw_status in {"attached", "attaching"} or (
+            raw_status == "busy" and current_task in {"pane:dev-cloud1", "pane:dev-cloud2"}
+        )
+        session_id = None if pane_held else session_raw or None
         last_activity_raw = one_line(str(raw.get("last_activity") or ""))
         last_activity_at = parse_time(last_activity_raw)
         last_activity = iso(last_activity_at) if last_activity_at is not None else (last_activity_raw or None)
