@@ -1640,6 +1640,85 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
         assert receipt["notification"] == "delivered"
 
 
+@pytest.mark.parametrize("scenario", [
+    "exact", "other-sender", "edit", "space-edit", "new-session", "new-turn", "busy",
+    "popup", "no-session", "changed-on-recheck", "lost-press", "concurrent-replay",
+])
+def test_t80_kept_report_submits_only_its_exact_unchanged_idle_draft(
+    v1_steering, monkeypatch, scenario,
+):
+    hc = v1_steering
+    astra = _member("dev-astra", address="t7y")
+    hc.members["dev-astra"] = astra
+    monkeypatch.setattr(hc, "own", lambda: astra)
+    recipient = hc.members["dev-sol2"]
+    recipient.update(status="idle", session_id=None if scenario == "no-session" else "isolated-q1968", created_ms=42)
+    checks = []
+    monkeypatch.setattr(say.handoff_check, "launch", lambda path, check: checks.append(path))
+    report = ("[team report from dev-astra] Q-1965 live 20bcb54. Q-1966 reviewed PASS and merged abbde10. "
+              "Record the full seat RAM measurement once a normal v1 relaunch uses the new overrides, "
+              "no forced restart. Keep Q-1965 live trial separate and ensure Q-1967 receipt handoff starts when Cloud1 is free.")
+    middle = " RAM measurement"
+    top, tail = report.split(middle, 1)
+    draft = f'\u203a <hc from="t7y dev-astra">{top}\n  {middle.strip()}{tail}</hc>'
+    reads = 0
+
+    def on_send(name):
+        nonlocal draft
+        if scenario == "other-sender":
+            draft = draft.replace("t7y dev-astra", "t81 dev-opencode")
+        if scenario == "edit":
+            draft = draft.replace("Cloud1", "Cloud2")
+        if scenario == "space-edit":
+            draft = draft.replace("RAM measurement", "RAM  measurement")
+        if scenario == "new-session":
+            recipient["session_id"] = "different-session"
+        if scenario == "new-turn":
+            recipient["turn"] += 1
+        if scenario == "busy":
+            recipient["status"] = "working"
+        hc.views[name] = f"{draft}\n\n{_CODEX_STATUS}"
+        if scenario == "popup":
+            hc.views[name] += "\nApprove this action?"
+
+    def read(name, lines):
+        nonlocal reads
+        if hc.sent:
+            reads += 1
+        view = hc.views[name]
+        if scenario == "changed-on-recheck" and reads == 2:
+            return view.replace("Cloud1", "Cloud2")
+        return view
+
+    def press(member, *keys):
+        hc.keys.append(list(keys))
+        if scenario == "concurrent-replay":
+            ((path, current, _),) = say.records_for("dev__astra")
+            assert current["idle_enter_attempted"] is True
+            state, note, _ = say._deliver(hc, astra, "sol2", report, path, retry=True, roster=hc.members)
+            assert (state, note) == ("pending", "delivery in flight")
+        if scenario == "lost-press":
+            return False
+        recipient["status"] = "working"
+        hc.views[recipient["name"]] = f"{draft}\n\n{_CODEX_IDLE_EMPTY}"
+        return True
+
+    hc.on_send = on_send
+    hc.read = read
+    hc.press = press
+    expected_success = scenario in {"exact", "concurrent-replay"}
+    assert say.say("sol2", report) == int(not expected_success)
+    assert len(hc.sent) == 1
+    (path,) = say._outbox_dir("dev__astra").glob("*.json")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert checks == ([] if expected_success else [path])
+    assert record["state"] == ("delivered" if expected_success else "accepted")
+    assert hc.keys == ([["enter"]] if scenario in {"exact", "lost-press", "concurrent-replay"} else [])
+    if scenario == "lost-press":
+        assert record["idle_enter_attempted"] is True
+        assert "could not be confirmed" in record["note"]
+
+
 def test_new_v1_brief_stays_held_even_if_marked_control(v1_steering, monkeypatch, capsys):
     hc = v1_steering
     monkeypatch.setattr(say, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
