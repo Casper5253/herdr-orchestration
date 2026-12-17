@@ -10,6 +10,8 @@ from typing import Any
 
 from hx import cloud_worker, host
 
+CLOUD_PANE_KEYS = ("enter", "esc", "ctrl+u")
+
 
 def v1_seats(policy: dict[str, Any], roles: Iterable[str]) -> dict[str, dict]:
     seats = policy.get("team_v1") or {}
@@ -123,4 +125,31 @@ def attach_command(slot: str, terminal: str, reservation: str | None = None,
         result = cloud_worker.migrate_legacy_attachment(slot, terminal, holder_validator=validate_holder)
     payload = cloud_worker.public_slot(result)
     print(json.dumps(payload) if as_json else f"{slot} attached to {terminal}")
+    return 0
+
+
+def cloud_keys_command(role: str, key: str) -> int:
+    if key not in CLOUD_PANE_KEYS:
+        raise ValueError(f"cloud pane key must be one of {', '.join(CLOUD_PANE_KEYS)}")
+    detected, own, roster, policy = _attachment_team()
+    slot = (policy.get("team_v1") or {}).get(role, {}).get("slot")
+    if not slot:
+        raise ValueError(f"{role} is not a v1 cloud pane")
+    spec, entry = _attachment_context(slot, role, own, policy)
+    if not cloud_worker.enabled(policy):
+        raise ValueError("Devin cloud is disabled by policy")
+    member = roster.get(f"{own['team']}-{role}")
+    if (not member or member.get("kind") != "devin" or entry["status"] != "attached"
+            or entry.get("holder_name") != member["name"] or entry.get("holder_terminal") != member["address"]):
+        raise ValueError(f"{role} has no matching live attachment")
+    if member.get("status") not in {"idle", "done", "working"}:
+        raise ValueError(f"{role} is not ready for a pane key")
+    if key != "esc" and member["status"] == "working":
+        raise ValueError(f"{key} requires an idle cloud pane")
+    problem = cloud_pane_problem(detected, member, spec, roster)
+    if problem:
+        raise ValueError(problem)
+    if not detected.press(member, key):
+        raise ValueError(f"{role} did not accept {key}")
+    print(f"{role} received {key}")
     return 0

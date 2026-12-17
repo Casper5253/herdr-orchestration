@@ -330,6 +330,10 @@ def _build_parser() -> argparse.ArgumentParser:
     worker_attach.set_defaults(
         func=lambda args: team_structure.attach_command(args.slot, args.terminal, args.reservation, args.json)
     )
+    worker_keys = worker_commands.add_parser("keys", help="Send a supported key to your attached Free cloud pane.")
+    worker_keys.add_argument("role", choices=("cloud1", "cloud2"))
+    worker_keys.add_argument("key", choices=team_structure.CLOUD_PANE_KEYS)
+    worker_keys.set_defaults(func=lambda args: team_structure.cloud_keys_command(args.role, args.key))
     board_parser = subparsers.add_parser("board", help="Team board URL and compact terminal view.")
     board_parser.add_argument("--tui", action="store_true", help="compact worker strip and task tree, redraw every 15s")
     board_parser.add_argument("--once", action="store_true", help=argparse.SUPPRESS)

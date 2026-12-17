@@ -274,7 +274,7 @@ $panes = @(Get-PanesFromState $appState)
 if ($lead -notin $panes) { throw "Lead $lead has no app pane." }
 
 if ($Structure -eq 'v1') {
-    $leanFlags = '-c mcp_servers.codedb.enabled=false -c mcp_servers.davinci_resolve.enabled=false'
+    $leanFlags = '-c mcp_servers.codedb.enabled=false -c mcp_servers.davinci_resolve.enabled=false -c plugins.computer-use@openai-bundled.enabled=false -c plugins.unified-computer-use@openai-bundled.enabled=false'
     $astraCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.AstraModel) -c model_reasoning_effort=$($v1Config.AstraEffort) $leanFlags"
     $solCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.SolModel) $leanFlags"
     $roles = [ordered]@{
