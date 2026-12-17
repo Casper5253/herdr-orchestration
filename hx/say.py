@@ -758,7 +758,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
                   *, task_id: str | None = None, session_id: str | None = None,
                   expires_at: str | None = None, supersedes: str | None = None,
                   control: bool = False, unverified_sender: str | None = None,
-                  now: bool = False, steering_control: bool = False,
+                  now: bool = False, auto_supersede: bool = False,
                   message_id: str | None = None) -> Path:
     directory = _outbox_dir(sender_key)
     directory.mkdir(parents=True, exist_ok=True)
@@ -783,7 +783,8 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
         "session_id": session_id,
         "expires_at": expires_at,
         "supersedes": supersedes,
-        **({"now": True, "steering_control": steering_control} if now else {}),
+        **({"now": True} if now else {}),
+        **({"auto_supersede": True} if auto_supersede else {}),
         "control": bool(control),
         "unverified_sender": unverified_sender,
     }
@@ -1039,6 +1040,23 @@ def _expiry_output(reason: str, lead_report: str | None) -> str:
     return reason
 
 
+def _ordinary_followup(body: object) -> bool:
+    return (isinstance(body, str) and bool(body.strip()) and not _is_brief_pointer_message(body)
+            and not body.lstrip().lower().startswith("[team report"))
+
+
+def _replaces_followup(older: dict, newer: dict) -> bool:
+    if (not newer.get("auto_supersede") or newer.get("unverified_sender")
+            or not _ordinary_followup(older.get("body", older.get("text")))
+            or not _ordinary_followup(newer.get("body", newer.get("text")))):
+        return False
+    if any(older.get(key) != newer.get(key) for key in ("sender", "target", "session_id", "task_id")):
+        return False
+    before = context._timestamp(older.get("created_at"))
+    after = context._timestamp(newer.get("created_at"))
+    return before is not None and after is not None and before < after
+
+
 def _obsolete_state(
     path: Path,
     sender_key: str,
@@ -1079,9 +1097,8 @@ def _obsolete_state(
     record_id = str(record.get("id") or path.stem)
     target = str(record.get("target") or "")
     for sibling in _all_records(sender_key):
-        if (str(sibling.get("id") or "") != record_id
-                and str(sibling.get("supersedes") or "") == record_id
-                and str(sibling.get("target") or "") == target
+        explicit = sibling.get("supersedes") == record_id and sibling.get("target") == target
+        if ((explicit or _replaces_followup(record, sibling))
                 and _record_state(sibling) not in ("cancelled", "expired", "failed")):
             return "cancelled", f"superseded by {sibling.get('id')}"
     if unknown is not None:
@@ -1321,10 +1338,17 @@ def _v1_admission(sender: host.Member, destination: host.Member, message: str,
     return "pending", f"{free_gb:.2f} GB free; heavy brief held. Send it to {cloud} (Free cloud worker)"
 
 
+def _v1_codex_lead(detected: host.Host, destination: host.Member, policy: dict,
+                   roster: dict[str, host.Member] | None) -> bool:
+    return (isinstance(detected, host.HcHost) and destination.get("kind") == "codex"
+            and destination.get("role") in {str(policy.get("lead_role", "lead")), "astra", "sol1", "sol2"}
+            and bool(team_structure.v1_seats(policy, (m.get("role") for m in (roster or {}).values()))))
+
+
 def _steering_refusal(detected: host.Host, sender: host.Member, destination: host.Member,
-                      policy: dict, control: bool, unverified: bool) -> str | None:
-    if unverified or not (control or _is_lead(sender, policy) or _is_lead(destination, policy)):
-        return "--now requires a verified lead or explicit --control message"
+                      policy: dict, unverified: bool) -> str | None:
+    if unverified or not _is_lead(sender, policy):
+        return "--now requires the verified team lead"
     if not isinstance(detected, host.HcHost) or destination["kind"] != "codex":
         return "--now requires a Codex seat in the Herdr app"
     return None
@@ -1342,7 +1366,8 @@ def _superseded_record(sender_key: str, sender: str, target: str, record_id: str
     return matches[0] if len(matches) == 1 else None
 
 
-def _cancel_superseded(sender_key: str, sender: str, target: str, old_id: str, new_id: str) -> None:
+def _cancel_superseded(sender_key: str, sender: str, target: str, old_id: str, new_id: str,
+                       *, automatic: dict | None = None) -> None:
     old = _superseded_record(sender_key, sender, target, old_id)
     if not old or old_id == new_id:
         return
@@ -1352,7 +1377,8 @@ def _cancel_superseded(sender_key: str, sender: str, target: str, old_id: str, n
     try:
         record = _read_record(path)
         if (record and _record_state(record) in RETRYABLE_STATES
-                and not str(record.get("body") or "").startswith("[team report")):
+                and not str(record.get("body") or "").startswith("[team report")
+                and (automatic is None or _replaces_followup(record, automatic))):
             _write_state(path, "cancelled", note=f"superseded by {new_id}")
     finally:
         _release_claim(path)
@@ -1436,7 +1462,7 @@ def _deliver(
             return "failed", f"undeliverable: {exc}", (target, "failed")
         policy = _policy()
         marker = current.get("unverified_sender")
-        steering = current.get("now") is True
+        explicit_now = current.get("now") is True
         resolution_error = None
         try:
             if retry and policy.get("team_v1") and isinstance(detected, host.HcHost):
@@ -1472,9 +1498,11 @@ def _deliver(
             _write_state(path, "failed", note=note)
             return "failed", note, (target, "failed")
         where = str(destination["address"]) or name
-        if steering:
-            refusal = _steering_refusal(detected, sender_member, destination, policy,
-                                        bool(current.get("steering_control")), bool(marker))
+        lead_seat = _v1_codex_lead(detected, destination, policy, roster)
+        brief = _is_brief_pointer_message(body)
+        steering = explicit_now or (lead_seat and not brief and not marker)
+        if explicit_now:
+            refusal = _steering_refusal(detected, sender_member, destination, policy, bool(marker))
             if refusal:
                 _write_state(path, "failed", note=refusal)
                 return "failed", refusal, (where, "failed")
@@ -1493,10 +1521,14 @@ def _deliver(
             except briefs.BriefError as exc:
                 _write_state(path, "failed", note=f"refused: {exc}")
                 return "failed", f"refused: {exc}", (where, "failed")
-        transition = (
-            _obsolete_state(path, _sender_key(sender_member), current, destination, policy)
-            if work else None
-        )
+        sender_key = _sender_key(sender_member)
+        transition = _obsolete_state(path, sender_key, current, destination, policy) if work else None
+        if lead_seat and not work and _ordinary_followup(body):
+            replacement = next((record for record in _all_records(sender_key)
+                                if _replaces_followup(current, record)
+                                and _record_state(record) not in {"cancelled", "expired", "failed"}), None)
+            if replacement:
+                transition = "cancelled", f"superseded by {replacement['id']}"
         if transition is not None:
             state, note = transition
             _write_state(path, state, note=note)
@@ -1516,9 +1548,9 @@ def _deliver(
             note = f"refused: {reason}"
             _write_state(path, "failed", note=note)
             return "failed", note, (where, "failed")
-        if not force and _under_pressure(name):
+        if not force and not steering and _under_pressure(name):
             return "pending", "pressure", (where, "pending")
-        if work and not force and not current.get("control") and _over_pace(name, body):
+        if work and not force and not steering and not current.get("control") and _over_pace(name, body):
             _write_state(path, "failed", note="refused: pool ahead of pace")
             return "failed", "refused: pool ahead of pace", (where, "failed")
         composer_kind = None
@@ -1529,7 +1561,8 @@ def _deliver(
             composer_kind = str(destination["kind"])
             screen, staged = _read_composer(detected, name, composer_kind)
         screen_state = host.pane_state(screen, composer_kind) if composer_kind else "unknown"
-        if work and not force and not current.get("control") and not steering:
+        ordinary_worker_delivery = work and not force and not current.get("control")
+        if not steering and (ordinary_worker_delivery or (lead_seat and brief)):
             worker_status = str(destination["status"])
             busy = (screen_state == "busy"
                     or (worker_status == "working" and screen_state != "idle"))
@@ -1572,8 +1605,8 @@ def _deliver(
                 state, note = transition
                 _write_state(path, state, note=note)
                 return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
-        message_control = not retry and bool(
-            force or (current.get("control") if control is None else control) or not work)
+        message_control = steering or (not retry and bool(
+            force or (current.get("control") if control is None else control) or not work))
         holder = str(current.get("id") or path.stem)
         admitted, reason = _admit_delivery(name, holder, destination, control=message_control)
         # A control message must still arrive when the ledger itself is unreadable.
@@ -1627,6 +1660,10 @@ def _deliver(
             _write_state(path, "pending", note="Codex state unreadable before steer")
             return "pending", "Codex state unreadable before steer", (where, "pending")
         steer_busy = steering and status_before == "working"
+        if lead_seat and brief and not explicit_now and status_before == "working":
+            hold = "worker working; queued until idle"
+            _write_state(path, "queued-busy", note=hold, queued_at=_now())
+            return "queued-busy", hold, (where, "queued-busy")
         if steering and current.get("supersedes"):
             reason = _drop_codex_followup(detected, sender_member, destination, name, current)
             if reason:
@@ -2280,7 +2317,7 @@ def say(target: str | None, message: str, *, force: bool = False,
             ram = seat_memory.record("say", sender_member["team"], list(roster.values()))
     name, destination = resolve(sender_member, target, roster)
     if now and (refusal := _steering_refusal(detected, sender_member, destination, policy,
-                                           control, identity_failure is not None)):
+                                           identity_failure is not None)):
         raise ValueError(refusal)
     text = with_header(sender, message)
     marker = None
@@ -2306,6 +2343,8 @@ def say(target: str | None, message: str, *, force: bool = False,
             print(f"Warning: could not log identity failure: {exc}", file=sys.stderr)
         text = f"{marker} {text}"
     key = _sender_key(sender_member)
+    lead_seat = _v1_codex_lead(detected, destination, policy, roster)
+    auto_supersede = lead_seat and marker is None and _ordinary_followup(message)
     if not force and not _is_lead(destination, policy):
         _validate_brief_for_receiver(message, destination, policy, detected)
     lifetime = ttl
@@ -2339,10 +2378,14 @@ def say(target: str | None, message: str, *, force: bool = False,
                              task_id=task, session_id=destination.get("session_id"),
                              expires_at=expires_at, supersedes=supersedes,
                              control=bool(control or force), unverified_sender=marker,
-                             message_id=delivery_id, now=now, steering_control=now and control)
+                             message_id=delivery_id, now=now, auto_supersede=auto_supersede)
     if supersedes:
         _cancel_superseded(_sender_key(sender_member), sender, name, supersedes, path.stem)
-    if not now and not _is_lead(destination, policy):
+    if auto_supersede and (replacement := _read_record(path)):
+        for old_path, old, state in records_for(key):
+            if state in RETRYABLE_STATES and old and _replaces_followup(old, replacement):
+                _cancel_superseded(key, sender, name, old_path.stem, path.stem, automatic=replacement)
+    if not now and not lead_seat and not _is_lead(destination, policy):
         _flush_queued_busy_for(detected, sender_member, name)
     outcome, reason, (where, word) = _deliver(
         detected, sender_member, target, message, path, force=force, control=control, roster=roster, ram=ram)
