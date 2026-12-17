@@ -701,10 +701,13 @@ def test_stale_job_cannot_release_or_finish_an_attached_slot(worker_env):
     assert calls == []
 
 
-def test_legacy_pane_busy_migrates_only_after_holder_validation(worker_env):
+@pytest.mark.parametrize("reserved", [False, True])
+def test_legacy_pane_busy_migrates_only_after_holder_validation(worker_env, reserved):
     root, policy, registry, prompt, calls = worker_env
     legacy = _slot(status="busy")
     legacy["current_task"] = "pane:dev-cloud1"
+    if reserved:
+        legacy.update(reservation="legacy-test-reservation", dispatched=True)
     _registry(registry, [legacy])
     validated = []
 
@@ -855,4 +858,13 @@ def test_ambiguous_pane_launch_cannot_expire_or_be_replaced(worker_env, monkeypa
     stored = cloud_worker.load_registry(registry)["slots"][0]
     assert stored["session_id"] == "sess-alpha"
     assert stored["reservation"] == held["reservation"]
+    assert calls == []
+
+
+def test_legacy_attachment_marker_cannot_be_claimed_as_a_job(worker_env):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="reserved for legacy pane"):
+        cloud_worker.claim_slot("alpha", "pane:dev-cloud1", registry)
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "available"
     assert calls == []

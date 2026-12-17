@@ -150,6 +150,8 @@ def busy_tasks(slots: list[dict[str, Any]]) -> set[str]:
 
 
 def _reserve(entry: dict[str, Any], task_id: str) -> dict[str, Any]:
+    if task_id.casefold().startswith("pane:"):
+        raise WorkerSlotRefusal("pane: task IDs are reserved for legacy pane attachments")
     entry.update(status="busy", current_task=task_id, reservation=uuid.uuid4().hex, dispatched=False)
     _touch(entry)
     return dict(entry)
@@ -194,7 +196,8 @@ def claim_available_slot(
 
 
 def _owned(entry: dict[str, Any] | None, reservation: str) -> bool:
-    return bool(entry and entry["status"] == "busy" and entry.get("reservation") == reservation)
+    return bool(entry and entry["status"] == "busy" and entry.get("reservation") == reservation
+                and legacy_attachment_holder(entry) is None)
 
 
 def _clear_claim(entry: dict[str, Any], status: str, reason: str | None = None) -> None:
@@ -222,7 +225,8 @@ def _pending_expired(entry: dict[str, Any], now: datetime.datetime) -> bool:
 def expire_pending(slots: list[dict[str, Any]]) -> None:
     now = _utcnow()
     for entry in slots:
-        if entry["status"] == "busy" and _pending_expired(entry, now):
+        if (entry["status"] == "busy" and legacy_attachment_holder(entry) is None
+                and _pending_expired(entry, now)):
             _clear_claim(entry, "available")
 
 
@@ -412,7 +416,7 @@ _LEGACY_ATTACHMENT = re.compile(r"^pane:(dev-cloud[12])$")
 
 
 def legacy_attachment_holder(entry: dict[str, Any]) -> str | None:
-    if entry.get("status") != "busy" or entry.get("reservation") or entry.get("holder_terminal"):
+    if entry.get("status") != "busy" or entry.get("holder_terminal"):
         return None
     match = _LEGACY_ATTACHMENT.fullmatch(str(entry.get("current_task") or ""))
     return match.group(1) if match else None
@@ -437,8 +441,10 @@ def migrate_legacy_attachment(
 
     def migrate(data: dict[str, Any]) -> dict[str, Any]:
         entry = _require_slot(data, slot)
+        if entry.get("session_id") != initial.get("session_id"):
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} session changed during migration")
         current = legacy_attachment_holder(entry)
-        if current != expected:
+        if current != expected or entry.get("reservation") != initial.get("reservation"):
             if (
                 entry.get("status") == "attached"
                 and entry.get("holder_terminal") == holder_terminal
