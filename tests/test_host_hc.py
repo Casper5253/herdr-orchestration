@@ -964,3 +964,22 @@ def test_outbox_records_are_written_atomically(fake: FakeHc, tmp_path: Path) -> 
     directory = tmp_path / ".hx" / "outbox" / "dev__codex"
     assert [path.suffix for path in directory.iterdir()] == [".json"]
     assert json.loads(_outbox(tmp_path)[0].read_text(encoding="utf-8"))["state"] == "delivered"
+
+
+@pytest.mark.parametrize("foreground,expected", [
+    ({"name": "devin.exe", "argv": ["C:\\devin\\devin.exe", "--cloud", "-r", "secret-session"]}, "cloud"),
+    ({"name": "devin.exe", "argv": ["devin.exe", "--cloud", "--resume=secret-session"]}, "cloud"),
+    ({"name": "devin.exe", "argv": ["devin.exe", "--model", "swe-2-1-xhigh"]}, "local"),
+    ({"name": "devin.exe", "argv": ["devin.exe", "--cloud"]}, "unknown"),
+    ({"name": "devin.exe", "argv": []}, "unknown"),
+    ({"name": "powershell.exe", "argv": ["powershell.exe", "devin", "--cloud", "-r", "secret-session"]}, "unknown"),
+    (None, "unknown"),
+])
+def test_process_mode_comes_only_from_a_dependable_devin_foreground(foreground, expected):
+    raw = {
+        "address": "t80", "labels": {"team": "dev", "role": "cloud1"},
+        "status": {"app": "devin", "state": "idle"}, "foreground": foreground,
+    }
+    member = host.hc_member(raw)
+    assert member["process_mode"] == expected
+    assert "secret-session" not in json.dumps(member)

@@ -363,6 +363,7 @@ class Member(TypedDict):
     created_ms: int | float | None
     pid: NotRequired[int | None]
     launch_model: NotRequired[str | None]
+    process_mode: NotRequired[str]
     flying_holder: NotRequired[str | None]
     flying_task: NotRequired[str | None]
 
@@ -948,6 +949,26 @@ def argv_option(argv: list, *options: str) -> str | None:
     return result
 
 
+def _process_mode(raw: dict[str, Any]) -> str:
+    """The mode of the live Devin process when the foreground proves it.
+
+    Only a live foreground argv naming the Devin CLI counts. Cloud mode needs
+    both ``--cloud`` and a resume option with a value; a launch argv, a role,
+    or a name alone is not evidence. No value (including a session id) is
+    returned.
+    """
+    foreground = raw.get("foreground")
+    if not isinstance(foreground, dict) or _foreground_kind(foreground) != "devin":
+        return "unknown"
+    argv = foreground.get("argv")
+    if not isinstance(argv, list) or not argv or any(not isinstance(word, str) for word in argv):
+        return "unknown"
+    cloud = any(word == "--cloud" or word.startswith("--cloud=") for word in argv[1:])
+    if cloud:
+        return "cloud" if argv_option(argv, "-r", "--resume") else "unknown"
+    return "local"
+
+
 def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
               msys: _MsysParents | None = None) -> Member:
     """One `hc get` Terminal -> Member.
@@ -980,6 +1001,7 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
     return Member(
         pid=_pid(raw.get("pid")),
         launch_model=model,
+        process_mode=_process_mode(raw),
         flying_holder=_label(labels.get("held_by")) or None,
         flying_task=labels.get("task") if _label(str(labels.get("task") or "").lower()) else None,
         name=name,
