@@ -147,6 +147,35 @@ _CODEX_STAGED_CLEAR = "› /clear\n  gpt-5.2-codex high · 91% context left"
 _DEVIN_RULE = "─" * 20
 _DEVIN_IDLE = "❭ \n" + _DEVIN_RULE + "\nSWE-2 High · accept edits"
 _DEVIN_STAGED = "❭ /compact\n" + _DEVIN_RULE + "\nSWE-2 High · accept edits"
+_OPENCODE_EMPTY = "┃  \nBuild · opencode"
+_OPENCODE_STAGED = "┃  /compact\nBuild · opencode"
+_OPENCODE_UNRELATED = "┃  unfinished user draft\nBuild · opencode"
+
+
+def _opencode_host(fake: FakeHc) -> None:
+    fake.terminals["t8"]["status"] = {"app": "opencode", "state": "idle"}
+
+
+def _opencode_slash_reads(fake: FakeHc, monkeypatch, screen_for) -> tuple[list[bool], list[int]]:
+    typed = [False]
+    enters = [0]
+    original = fake.run
+
+    def run(argv, **kwargs):
+        if argv[1] == "read":
+            return _completed(json.dumps({
+                "how": "screen", "complete": True,
+                "text": screen_for(typed[0], enters[0])}))
+        result = original(argv, **kwargs)
+        if argv[1] == "keys" and argv[3:] == ["enter"]:
+            enters[0] += 1
+        elif argv[1] == "keys":
+            typed[0] = True
+        return result
+
+    monkeypatch.setattr(host.subprocess, "run", run)
+    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+    return typed, enters
 
 
 def _reads_staged_until_enter(fake, monkeypatch, staged: str, idle: str) -> None:
@@ -314,26 +343,134 @@ def test_send_slash_retries_enter_for_the_opencode_input_box(
     """`┃  /compact` inside the input box directly above `Build` is the staged
     composer — the OpenCode menu needs the second Enter."""
     fake.terminals["t8"]["status"] = {"app": "opencode", "state": "idle"}
-    enters = [0]
+    _opencode_slash_reads(
+        fake, monkeypatch,
+        lambda typed, enters: (
+            _OPENCODE_EMPTY if not typed
+            else _OPENCODE_STAGED if enters < 2
+            else _OPENCODE_EMPTY))
+    assert host.HcHost().send_slash("dev-opencode", "/compact") is True
+    enters_sent = [run for run in fake.keys if run[3:] == ["enter"]]
+    assert len(enters_sent) == 2
+
+
+@pytest.mark.parametrize("text", [
+    "No OpenCode composer is rendered",
+    _OPENCODE_UNRELATED,
+    _OPENCODE_STAGED,
+])
+def test_send_slash_opencode_never_types_over_an_unowned_composer(
+    fake: FakeHc, monkeypatch, text: str
+) -> None:
+    """The watcher path may compact an idle OpenCode pane, but only an empty
+    composer proves the typed command is ours and no draft is in the way."""
+    _opencode_host(fake)
+    fake.read_payload = {"how": "screen", "complete": True, "text": text}
+    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+    with pytest.raises(host.SendNotAttempted):
+        host.HcHost().send_slash("dev-opencode", "/compact")
+    assert fake.keys == []
+
+
+def test_send_slash_opencode_never_types_while_busy(
+    fake: FakeHc, monkeypatch
+) -> None:
+    _opencode_host(fake)
+    fake.terminals["t8"]["status"]["state"] = "working"
+    fake.read_payload = {"how": "screen", "complete": True, "text": _OPENCODE_EMPTY}
+    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+    with pytest.raises(host.SendNotAttempted):
+        host.HcHost().send_slash("dev-opencode", "/compact")
+    assert fake.keys == []
+
+
+@pytest.mark.parametrize("post_type", [
+    "No OpenCode composer is rendered",
+    _OPENCODE_UNRELATED,
+    _OPENCODE_EMPTY,
+])
+def test_send_slash_opencode_requires_exact_owned_command_before_enter(
+    fake: FakeHc, monkeypatch, post_type: str
+) -> None:
+    _opencode_host(fake)
+    _opencode_slash_reads(
+        fake, monkeypatch,
+        lambda typed, _enters: _OPENCODE_EMPTY if not typed else post_type)
+    with pytest.raises(host.SendNotAttempted):
+        host.HcHost().send_slash("dev-opencode", "/compact")
+    enters = [run for run in fake.keys if run[3:] == ["enter"]]
+    assert enters == []
+
+
+def test_send_slash_opencode_refuses_enter_when_the_pane_turns_busy(
+    fake: FakeHc, monkeypatch
+) -> None:
+    _opencode_host(fake)
     original = fake.run
+    typed = [False]
 
     def run(argv, **kwargs):
         if argv[1] == "read":
-            staged = enters[0] < 2
             return _completed(json.dumps({
                 "how": "screen", "complete": True,
-                "text": ("┃  /compact\nBuild · opencode" if staged
-                         else "┃  \nBuild · opencode")}))
+                "text": _OPENCODE_EMPTY if not typed[0] else _OPENCODE_STAGED}))
         result = original(argv, **kwargs)
-        if argv[1] == "keys" and argv[3] == "enter":
-            enters[0] += 1
+        if argv[1] == "keys" and argv[3:] != ["enter"]:
+            typed[0] = True
+            fake.terminals["t8"]["status"]["state"] = "working"
         return result
 
     monkeypatch.setattr(host.subprocess, "run", run)
     monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
-    assert host.HcHost().send_slash("dev-opencode", "/compact") is True
-    enters_sent = [run for run in fake.keys if run[3:] == ["enter"]]
-    assert len(enters_sent) == 2
+    with pytest.raises(host.SendNotAttempted):
+        host.HcHost().send_slash("dev-opencode", "/compact")
+    enters = [run for run in fake.keys if run[3:] == ["enter"]]
+    assert enters == []
+
+
+@pytest.mark.parametrize("after_enter", [
+    _OPENCODE_UNRELATED,
+    "No OpenCode composer is rendered",
+])
+def test_send_slash_opencode_does_not_call_unknown_or_unrelated_text_success(
+    fake: FakeHc, monkeypatch, after_enter: str
+) -> None:
+    _opencode_host(fake)
+    _opencode_slash_reads(
+        fake, monkeypatch,
+        lambda typed, enters: (
+            _OPENCODE_EMPTY if not typed
+            else _OPENCODE_STAGED if enters == 0
+            else after_enter))
+    assert host.HcHost().send_slash("dev-opencode", "/compact") is False
+    enters = [run for run in fake.keys if run[3:] == ["enter"]]
+    assert len(enters) == 1
+
+
+def test_send_slash_opencode_rechecks_exact_command_before_menu_enter(
+    fake: FakeHc, monkeypatch
+) -> None:
+    _opencode_host(fake)
+    fake.terminals["t8"]["turn"] = 7
+    _opencode_slash_reads(
+        fake, monkeypatch,
+        lambda typed, enters: (
+            _OPENCODE_EMPTY if not typed
+            else _OPENCODE_STAGED if enters == 0
+            else _OPENCODE_STAGED))
+    wrapped_run = host.subprocess.run
+
+    def turn_changed(argv, **kwargs):
+        result = wrapped_run(argv, **kwargs)
+        if argv[1] == "keys" and argv[3:] == ["enter"]:
+            fake.terminals["t8"]["turn"] = 8
+        return result
+
+    monkeypatch.setattr(host.subprocess, "run", turn_changed)
+    with pytest.raises(host.SendNotAttempted, match="changed"):
+        host.HcHost().send_slash("dev-opencode", "/compact")
+    enters = [run for run in fake.keys if run[3:] == ["enter"]]
+    assert len(enters) == 1
 
 
 def test_send_slash_is_unverified_for_a_provider_without_a_composer_position(
@@ -495,8 +632,8 @@ def test_send_slash_rechecks_the_screen_before_the_retry_enter(
 def test_send_slash_keeps_main_key_ordering_off_codex(
     fake: FakeHc, monkeypatch, member: str, text: str, expected: bool
 ) -> None:
-    """Q-919 finding 4: the pre-Enter guard is Codex-only — other providers keep
-    main's ordering (type, Enter, then verify). No settle sits between the keys."""
+    """Q-919 finding 4: providers without a composer guard keep main's ordering
+    (type, Enter, then verify). No settle sits between the keys."""
     fake.read_payload = {"how": "screen", "complete": True, "text": text}
     events: list[list] = []
     original = fake.run

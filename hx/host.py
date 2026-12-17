@@ -1228,10 +1228,12 @@ class HcHost:
 
         `hc send` wraps text in `<hc from=...>`, so a slash command sent as a
         message never reaches the provider's native command handling. Typing
-        the keys does. On a Codex pane every Enter first needs a complete,
-        settled screen whose composer verifiably holds the command — the
-        refusal is a SendNotAttempted. Other providers keep the proven
-        ordering: type, Enter, then verify. The first Enter can land in the
+        the keys does. On a Codex or OpenCode pane every Enter first needs a
+        complete, settled screen whose composer verifiably holds the command —
+        the refusal is a SendNotAttempted. OpenCode typing additionally starts
+        only from a positively empty composer so the command is owned by this
+        send. Other providers keep the proven ordering: type, Enter, then
+        verify. The first Enter can land in the
         provider's slash-command menu instead of submitting: the screen is
         read, one more Enter goes out only while the command still sits in
         the composer, and True means the staged text is verifiably gone.
@@ -1249,6 +1251,11 @@ class HcHost:
         if not address:
             raise SendNotAttempted("the member's terminal has no address")
         kind = str(resolved.get("kind") or "")
+        opencode_fingerprint = None
+        if kind == "opencode":
+            opencode_fingerprint, refusal = self._opencode_empty_composer(address)
+            if refusal is not None:
+                raise SendNotAttempted(refusal)
         if self._run("keys", address, *command, timeout=30).returncode != 0:
             return False
         if kind == "codex":
@@ -1256,20 +1263,101 @@ class HcHost:
             refusal = self._enter_refusal(address, command)
             if refusal is not None:
                 raise SendNotAttempted(refusal)
-        if self._run("keys", address, "enter", timeout=30).returncode != 0:
-            return False
-        time.sleep(SLASH_ENTER_SETTLE_SECONDS)
-        staged = self._staged_command(address, command, kind)
-        if staged is not True:
-            return staged is False
-        if kind == "codex":
-            refusal = self._enter_refusal(address, command)
+        elif kind == "opencode":
+            time.sleep(SLASH_ENTER_SETTLE_SECONDS)
+            refusal = self._opencode_enter_refusal(address, command, opencode_fingerprint)
             if refusal is not None:
                 raise SendNotAttempted(refusal)
         if self._run("keys", address, "enter", timeout=30).returncode != 0:
             return False
         time.sleep(SLASH_ENTER_SETTLE_SECONDS)
+        if kind == "opencode":
+            outcome = self._opencode_after_enter(address, command)
+            if outcome == "submitted":
+                return True
+            if outcome != "staged":
+                return False
+        else:
+            staged = self._staged_command(address, command, kind)
+            if staged is not True:
+                return staged is False
+        if kind == "codex":
+            refusal = self._enter_refusal(address, command)
+            if refusal is not None:
+                raise SendNotAttempted(refusal)
+        elif kind == "opencode":
+            refusal = self._opencode_enter_refusal(address, command, opencode_fingerprint)
+            if refusal is not None:
+                raise SendNotAttempted(refusal)
+        if self._run("keys", address, "enter", timeout=30).returncode != 0:
+            return False
+        time.sleep(SLASH_ENTER_SETTLE_SECONDS)
+        if kind == "opencode":
+            return self._opencode_after_enter(address, command) == "submitted"
         return self._staged_command(address, command, kind) is False
+
+    def _opencode_after_enter(self, address: str, command: str) -> str:
+        observed, refusal = self._opencode_composer(address)
+        if refusal is not None:
+            return "unknown"
+        _, staged = observed
+        if staged == command:
+            return "staged"
+        if _composer_empty(staged, "opencode"):
+            return "submitted"
+        return "unrelated"
+
+    def _opencode_composer(self, address: str) -> tuple[tuple[tuple[object, ...], str] | None, str | None]:
+        try:
+            detail = self._detail(address)
+            completed = self._run("read", address, "--json", "--lines", "12")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None, "the OpenCode pane could not be read; what Enter would accept is unproven"
+        state = detail.get("status") if isinstance(detail, dict) else None
+        observed = state.get("state") if isinstance(state, dict) else None
+        if observed not in SETTLED:
+            return None, f"the OpenCode pane is {observed or 'unknown'}; a pending prompt may hold it"
+        data = self._json(completed)
+        if completed.returncode != 0 or not isinstance(data, dict):
+            return None, "the OpenCode pane could not be read; what Enter would accept is unproven"
+        text = data.get("text")
+        if not isinstance(text, str):
+            return None, "the OpenCode pane could not be read; what Enter would accept is unproven"
+        if data.get("complete") is not True:
+            why = data.get("why")
+            return None, ("the OpenCode pane read is incomplete"
+                          + (f" ({why})" if isinstance(why, str) else "")
+                          + "; a pending prompt may be off-screen")
+        staged = _composer_text(text, "opencode")
+        if staged is None:
+            return None, "no OpenCode composer is on screen; a pending prompt may hold the pane"
+        fingerprint = (
+            detail.get("created_ms"), detail.get("turn"), state.get("app"), observed)
+        return (fingerprint, staged), None
+
+    def _opencode_empty_composer(self, address: str) -> tuple[tuple[object, ...] | None, str | None]:
+        observed, refusal = self._opencode_composer(address)
+        if refusal is not None:
+            return None, refusal
+        fingerprint, staged = observed
+        if not _composer_empty(staged, "opencode"):
+            return None, (f"the OpenCode composer holds {staged[:80]!r}; "
+                          "only a positively empty composer may receive watcher keys")
+        return fingerprint, None
+
+    def _opencode_enter_refusal(
+        self, address: str, command: str, fingerprint: tuple[object, ...] | None
+    ) -> str | None:
+        observed, refusal = self._opencode_composer(address)
+        if refusal is not None:
+            return refusal
+        current, staged = observed
+        if fingerprint is not None and current != fingerprint:
+            return "the OpenCode pane changed while the command was typed; Enter is unproven"
+        if staged != command:
+            return (f"the OpenCode composer holds {staged[:80]!r}, not the typed "
+                    f"{command!r}; a pending prompt is in the way")
+        return None
 
     def _enter_refusal(self, address: str, command: str) -> str | None:
         """Why Enter must not be pressed on this Codex pane, or None when safe.
