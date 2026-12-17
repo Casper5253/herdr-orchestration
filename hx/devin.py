@@ -43,6 +43,8 @@ from hx import host, paths, spawn
 PROVIDER = "devin"
 CLOUD_ROUTE = "ocrun-devin-cloud"
 FREE_TIER = "Free"
+LOCAL_RAM_FLOOR_GIB = 1.2
+DEFAULT_LOCAL_STAGE_PEAK_GIB = 0.5
 DEFAULT_KINDS = ("routine", "investigate", "feature", "debug", "refactor", "test")
 DEFAULT_MODELS = {"low": "swe-2-1-xhigh", "medium": "swe-2-1-xhigh", "high": "swe-2-1-xhigh", "max": "swe-2-1-max"}
 KNOWN_TOOLS = ("webfetch", "websearch", "browser", "notebook", "ask_user", "upload_secrets")
@@ -68,6 +70,22 @@ SCRUBBED_ENV = ("DEVIN_MODEL", "DEVIN_PERMISSION_MODE", "DEVIN_SANDBOX", "DEVIN_
 # Secrets in hx's environment would reach every shell command the worker runs.
 SECRET_ENV_RE = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|PRIVATE_KEY", re.IGNORECASE)
 KEPT_SECRET_ENV = frozenset({"QUESTLOG_TOKEN_OPENCODE"})
+
+
+class LocalMemoryRefusal(RuntimeError):
+    """The machine has too little verified RAM for another local run."""
+
+
+def _positive_finite_gib(value: object) -> bool:
+    return (isinstance(value, (float, int)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)
+
+
+def local_stage_peak_gib(policy: dict[str, Any]) -> float:
+    value = settings(policy).get("local_stage_peak_gb", DEFAULT_LOCAL_STAGE_PEAK_GIB)
+    if not _positive_finite_gib(value):
+        raise ValueError("policy.devin.local_stage_peak_gb must be a positive finite number")
+    return float(value)
 
 
 def _utcnow() -> datetime.datetime:
@@ -748,6 +766,26 @@ def _slots_lock(directory: Path | None = None):
             pass
 
 
+def _require_local_ram(stage_peak_gib: float, active: list[Path]) -> None:
+    from hx.usage import free_memory_gb
+
+    free = free_memory_gb()
+    if free is None or not math.isfinite(free):
+        raise LocalMemoryRefusal("free RAM is unavailable; local Devin admission requires a measurement")
+    reserved = 0.0
+    for path in active:
+        try:
+            peak = json.loads(path.read_text(encoding="utf-8")).get("stage_peak_gb")
+        except (AttributeError, OSError, ValueError):
+            peak = None
+        reserved += float(peak) if _positive_finite_gib(peak) else DEFAULT_LOCAL_STAGE_PEAK_GIB
+    if free < math.fsum((LOCAL_RAM_FLOOR_GIB, reserved, stage_peak_gib)):
+        raise LocalMemoryRefusal(
+            f"{free:.2f} GiB free cannot leave {LOCAL_RAM_FLOOR_GIB:.2f} GiB after "
+            f"{stage_peak_gib:.2f} GiB for this stage and {reserved:.2f} GiB reserved by local Devin runs"
+        )
+
+
 def _acquire_slot_in(
     directory: Path,
     max_concurrent: int,
@@ -763,15 +801,18 @@ def _acquire_slot_in(
     payload = json.dumps({**info, "taken_at": now.isoformat(), "expires_at": expires.isoformat()})
     try:
         with _slots_lock(directory):
-            held = base_held
+            active: list[Path] = []
             free: Path | None = None
             for index in range(int(max_concurrent)):
                 slot = directory / f"slot-{index}.json"
                 if slot.exists() and not _slot_reclaimable(slot, now):
-                    held += 1
+                    active.append(slot)
                 elif free is None:
                     free = slot
-            if free is not None and held < int(max_concurrent):
+            if free is not None and base_held + len(active) < int(max_concurrent):
+                peak = info.get("stage_peak_gb")
+                if peak is not None:
+                    _require_local_ram(float(peak), active)
                 free.write_text(payload, encoding="utf-8")
                 return free
     except (TimeoutError, OSError):
