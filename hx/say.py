@@ -142,6 +142,54 @@ def _denied_line_for(destination: host.Member) -> str:
         return ""
 
 
+def _cloud_prompt_policy_applies(
+    detected: host.Host,
+    destination: host.Member,
+    policy: dict,
+    roster: dict[str, host.Member] | None,
+) -> bool:
+    """Whether a message destination is a verified, configured, attached Free cloud pane.
+
+    Role text alone never qualifies: the pane must be a Devin pane whose live
+    registry attachment matches its terminal, name and resumed-session
+    fingerprint (the existing attachment check), it must be a configured v1
+    cloud1/cloud2 seat, and the existing parent and Cloud Free footer checks
+    must pass. Any missing or unverifiable piece returns False.
+    """
+    if not isinstance(detected, host.HcHost):
+        return False
+    role = destination.get("role")
+    if role not in {"cloud1", "cloud2"}:
+        return False
+    spec = (policy.get("team_v1") or {}).get(role)
+    if (not isinstance(spec, dict) or spec.get("kind") != devin.PROVIDER
+            or not spec.get("slot") or not spec.get("parent")):
+        return False
+    if destination.get("kind") != devin.PROVIDER:
+        return False
+    if not isinstance(roster, dict) or not roster:
+        return False
+    try:
+        if not devin.verified_attached_free_cloud_pane(destination):
+            return False
+        return team_structure.cloud_pane_problem(detected, destination, spec, roster) is None
+    except Exception:
+        return False
+
+
+def _prompt_policy_line(
+    detected: host.Host,
+    destination: host.Member,
+    policy: dict,
+    roster: dict[str, host.Member] | None,
+) -> str:
+    if _cloud_prompt_policy_applies(detected, destination, policy, roster):
+        line = devin.cloud_pane_denied_line()
+        if line:
+            return line
+    return _denied_line_for(destination)
+
+
 def _host_member(detected: host.Host, name: str) -> host.Member | None:
     try:
         return detected.info(name)
@@ -1673,7 +1721,7 @@ def _deliver(
                 hold = "worker state unreadable"
                 _write_state(path, "uncertain", note=hold)
                 return "uncertain", hold, (where, "uncertain")
-        line = _denied_line_for(destination)
+        line = _prompt_policy_line(detected, destination, policy, roster)
         if line:
             text += " " + line
         if marker:

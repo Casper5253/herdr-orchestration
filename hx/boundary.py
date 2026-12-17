@@ -158,6 +158,26 @@ def devin_deny_lists(kind: str, manifest: dict[str, Any] | None = None) -> tuple
     return exec_deny, list(manifest["shared"]["path_deny"])
 
 
+def cloud_summary(manifest: dict[str, Any] | None = None) -> str:
+    manifest = manifest or load_manifest()
+    return str((manifest.get("cloud_pane") or {}).get("summary") or "")
+
+
+def cloud_allow_exec(manifest: dict[str, Any] | None = None) -> list[str]:
+    manifest = manifest or load_manifest()
+    return list((manifest.get("cloud_pane") or {}).get("allow_exec") or [])
+
+
+def cloud_deny_lists(manifest: dict[str, Any] | None = None) -> tuple[list[str], list[str]]:
+    manifest = manifest or load_manifest()
+    cloud = manifest.get("cloud_pane") or {}
+    drops = set(cloud.get("drop_exec_deny") or [])
+    exec_deny = [rule for rule in manifest["shared"]["exec_deny"] if rule not in drops]
+    exec_deny = _with_hx_rules(exec_deny, "narrow", manifest)
+    adds = [rule for rule in cloud.get("add_exec_deny") or [] if rule not in exec_deny]
+    return exec_deny + adds, list(cloud.get("path_deny") or [])
+
+
 def profile_lists(name: str, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
     manifest = manifest or load_manifest()
     spec = manifest["profiles"].get(name)

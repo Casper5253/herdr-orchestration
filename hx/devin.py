@@ -644,6 +644,34 @@ def pane_denied_line(name: str) -> str:
     )
 
 
+def cloud_pane_denied_line() -> str:
+    """The prompt policy line for a verified attached Free cloud pane.
+
+    It comes only from the manifest's cloud-only section, never from the local
+    pane config. ``""`` leaves the message unchanged when the manifest cannot
+    be read, so a message never fails because the policy line was unavailable.
+    """
+    try:
+        from hx import boundary
+
+        summary = boundary.cloud_summary()
+        allow = boundary.cloud_allow_exec()
+        commands, other = boundary.cloud_deny_lists()
+    except Exception:
+        return ""
+    parts: list[str] = []
+    if summary:
+        parts.append(summary.rstrip(".") + ".")
+    if allow:
+        parts.append("Allowed: " + ", ".join(f"`{cmd}`" for cmd in allow) + ".")
+    deny = "Denied for you (a denied call cancels your turn): " + (
+        ", ".join(f"`{cmd}`" for cmd in commands) or "no Exec prefixes")
+    if other:
+        deny += ". Also denied: " + ", ".join(f"`{rule}`" for rule in other)
+    parts.append(deny + ".")
+    return " ".join(parts)
+
+
 def prepare_run(
     run_dir: Path,
     prompt: str,
@@ -727,6 +755,14 @@ def _is_verified_attached_free_cloud_pane(
     if not isinstance(address, str) or not address or not isinstance(name, str) or not name:
         return False
     return holders.get(address) == (name, member.get("devin_resume_fingerprint"))
+
+
+def verified_attached_free_cloud_pane(member: host.Member) -> bool:
+    try:
+        holders = _attached_free_cloud_holders()
+    except Exception:
+        return False
+    return _is_verified_attached_free_cloud_pane(member, holders)
 
 
 def live_sessions(agents: list[host.Member] | None) -> list[dict[str, Any]] | None:
