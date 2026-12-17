@@ -578,3 +578,281 @@ def test_queued_job_cannot_complete_on_a_replayed_result_for_a_different_task(wo
     assert result["failure"]["kind"] == "no-result"
     assert source.is_file()
     assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "busy"
+
+
+def _attached_slot(name="alpha", session="sess-alpha", terminal="t80", holder="dev-cloud1"):
+    entry = _slot(name, session, "attached")
+    entry["holder_terminal"] = terminal
+    entry["holder_name"] = holder
+    entry["attached_at"] = NOW.isoformat()
+    return entry
+
+
+def test_attach_reserve_finalize_never_runs_devin_and_blocks_send(worker_env, monkeypatch):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    monkeypatch.setattr(ocrun, "execute", lambda *args, **kwargs: pytest.fail("attach must not send"))
+    validated = []
+
+    def validator(terminal, holder_name):
+        validated.append((terminal, holder_name))
+        return {"address": terminal, "name": holder_name, "status": "idle"}
+
+    held = cloud_worker.reserve_attachment("alpha", "dev-cloud1", registry)
+    assert held["status"] == "attaching"
+    assert held["holder_name"] == "dev-cloud1"
+    assert held["current_task"] is None
+    assert held["reservation"]
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="attaching"):
+        cloud_worker.claim_slot("alpha", "Q-1957", registry)
+
+    final = cloud_worker.finalize_attachment(
+        "alpha", held["reservation"], "t80", holder_validator=validator, path=registry,
+    )
+    assert validated == [("t80", "dev-cloud1")]
+    assert final["status"] == "attached"
+    assert final["holder_terminal"] == "t80"
+    assert final["holder_name"] == "dev-cloud1"
+    assert final["current_task"] is None
+    assert "reservation" not in final
+    stored = cloud_worker.load_registry(registry)["slots"][0]
+    assert stored["status"] == "attached"
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="attached"):
+        cloud_worker.claim_slot("alpha", "Q-1957", registry)
+    assert calls == []
+
+
+def test_attached_reservation_blocks_a_concurrent_send_until_finalized(worker_env, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    held = cloud_worker.reserve_attachment("alpha", "dev-cloud1", registry)
+    validating = Event()
+    finish_validation = Event()
+
+    def validator(terminal, holder_name):
+        validating.set()
+        assert finish_validation.wait(timeout=5)
+        return {"address": terminal, "name": holder_name, "status": "idle"}
+
+    def finalize():
+        return cloud_worker.finalize_attachment(
+            "alpha", held["reservation"], "t80", holder_validator=validator, path=registry,
+        )
+
+    def claim():
+        return cloud_worker.claim_slot("alpha", "Q-1957", registry)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        finalizing = pool.submit(finalize)
+        assert validating.wait(timeout=5)
+        claiming = pool.submit(claim)
+        with pytest.raises(cloud_worker.WorkerSlotRefusal, match="attaching"):
+            claiming.result(timeout=5)
+        finish_validation.set()
+        assert finalizing.result(timeout=5)["status"] == "attached"
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="attached"):
+        cloud_worker.claim_slot("alpha", "Q-1957", registry)
+    assert calls == []
+
+
+def test_failed_pane_launch_releases_only_an_unfinalized_attach_reservation(worker_env):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    held = cloud_worker.reserve_attachment("alpha", "dev-cloud1", registry)
+
+    assert cloud_worker.release_attachment_reservation("alpha", held["reservation"], registry) is True
+    stored = cloud_worker.load_registry(registry)["slots"][0]
+    assert stored["status"] == "available"
+    assert stored["current_task"] is None
+    assert "holder_name" not in stored
+    assert cloud_worker.release_attachment_reservation("alpha", held["reservation"], registry) is False
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="unused attachment reservation"):
+        cloud_worker.finalize_attachment(
+            "alpha", held["reservation"], "t80",
+            holder_validator=lambda terminal, holder: {"address": terminal, "name": holder, "status": "idle"},
+            path=registry,
+        )
+
+
+def test_stale_job_cannot_release_or_finish_an_attached_slot(worker_env):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    validator = lambda terminal, holder: {"address": terminal, "name": holder, "status": "idle"}
+    held = cloud_worker.reserve_attachment("alpha", "dev-cloud1", registry)
+    final = cloud_worker.finalize_attachment(
+        "alpha", held["reservation"], "t80", holder_validator=validator, path=registry,
+    )
+    assert final["status"] == "attached"
+
+    cloud_worker.release_busy_slot("alpha", held["reservation"], registry)
+    assert cloud_worker.release_attachment_reservation("alpha", held["reservation"], registry) is False
+    stored = cloud_worker.load_registry(registry)["slots"][0]
+    assert stored["status"] == "attached"
+    assert stored["holder_terminal"] == "t80"
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="unused reservation"):
+        cloud_worker.send(
+            "alpha", prompt, "Q-1957", policy=policy,
+            reservation=held["reservation"], path=registry, cwd=root,
+        )
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "attached"
+    assert calls == []
+
+
+def test_legacy_pane_busy_migrates_only_after_holder_validation(worker_env):
+    root, policy, registry, prompt, calls = worker_env
+    legacy = _slot(status="busy")
+    legacy["current_task"] = "pane:dev-cloud1"
+    _registry(registry, [legacy])
+    validated = []
+
+    def validator(terminal, holder_name):
+        validated.append((terminal, holder_name))
+        return {"address": terminal, "name": holder_name, "status": "idle"}
+
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "busy"
+    migrated = cloud_worker.migrate_legacy_attachment(
+        "alpha", "t80", holder_validator=validator, path=registry,
+    )
+    assert validated == [("t80", "dev-cloud1")]
+    assert migrated["status"] == "attached"
+    assert migrated["holder_terminal"] == "t80"
+    assert migrated["holder_name"] == "dev-cloud1"
+    assert migrated["current_task"] is None
+    repeated = cloud_worker.migrate_legacy_attachment(
+        "alpha", "t80", holder_validator=validator, path=registry,
+    )
+    assert repeated["status"] == "attached"
+    assert repeated["holder_terminal"] == "t80"
+
+
+def test_legacy_pane_migration_rejects_wrong_holder_and_other_markers(worker_env):
+    root, policy, registry, prompt, calls = worker_env
+    legacy = _slot(status="busy")
+    legacy["current_task"] = "pane:dev-cloud1"
+    _registry(registry, [legacy])
+
+    wrong = lambda terminal, holder: {"address": terminal, "name": "dev-cloud2", "status": "idle"}
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="holder"):
+        cloud_worker.migrate_legacy_attachment("alpha", "t80", holder_validator=wrong, path=registry)
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "busy"
+
+    legacy["current_task"] = "pane:dev-cloud3"
+    _registry(registry, [legacy])
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="legacy"):
+        cloud_worker.migrate_legacy_attachment(
+            "alpha", "t80",
+            holder_validator=lambda terminal, holder: {"address": terminal, "name": holder, "status": "idle"},
+            path=registry,
+        )
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "busy"
+
+
+def test_legacy_pane_migration_requires_a_free_session(worker_env):
+    root, policy, registry, prompt, calls = worker_env
+    legacy = _slot(status="busy") | {"billing_mode": "Metered", "current_task": "pane:dev-cloud1"}
+    _registry(registry, [legacy])
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="Free session"):
+        cloud_worker.migrate_legacy_attachment(
+            "alpha", "t80",
+            holder_validator=lambda terminal, holder: {"address": terminal, "name": holder, "status": "idle"},
+            path=registry,
+        )
+    assert cloud_worker.load_registry(registry)["slots"][0]["status"] == "busy"
+
+
+def test_cloud_fill_never_uses_attached_slot(worker_env, monkeypatch):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_attached_slot()])
+    _queued(root)
+    monkeypatch.setattr(cloud, "launch_background", lambda *args: pytest.fail("must not launch"))
+    before = registry.read_bytes()
+
+    result = cloud.fill(root, policy, NOW)
+
+    assert result["ok"] is True
+    assert result["refusal"] is None
+    assert result["started"] == []
+    assert result["free"] == 0
+    assert json.loads(registry.read_text(encoding="utf-8")) == json.loads(before)
+    assert calls == []
+
+
+def test_attached_list_redacts_session_id_but_shows_holder(worker_env, capsys):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_attached_slot()])
+
+    assert hx_main.main(["cloud", "worker", "list", "--json"]) == 0
+    printed = capsys.readouterr().out
+    assert "sess-alpha" not in printed
+    payload = json.loads(printed)
+    row = payload["slots"][0]
+    assert row["status"] == "attached"
+    assert row["session_id"] is None
+    assert row["holder_terminal"] == "t80"
+    assert row["holder_name"] == "dev-cloud1"
+
+    assert hx_main.main(["cloud", "worker", "list"]) == 0
+    text = capsys.readouterr().out
+    assert "sess-alpha" not in text
+    assert "attached" in text
+    assert "t80" in text
+
+
+def test_default_holder_validator_requires_live_terminal_and_matching_member(worker_env):
+    detail = {
+        "address": "t80",
+        "name": "dev-cloud1",
+        "state": "live",
+        "labels": {"team": "dev", "role": "cloud1"},
+        "status": {"app": "devin", "state": "idle"},
+        "foreground": {"argv": [], "cwd": "", "name": "devin.exe", "pid": 10},
+        "pid": 10,
+        "created_ms": 1,
+    }
+
+    class FakeHc:
+        @staticmethod
+        def _detail(terminal):
+            assert terminal == "t80"
+            return dict(detail)
+
+    member = cloud_worker.validate_holder_terminal("t80", "dev-cloud1", FakeHc())
+    assert member["address"] == "t80"
+    assert member["name"] == "dev-cloud1"
+    detail["status"]["app"] = "codex"
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="Devin pane"):
+        cloud_worker.validate_holder_terminal("t80", "dev-cloud1", FakeHc())
+    detail["status"]["app"] = "devin"
+    detail["state"] = "finished"
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="not live"):
+        cloud_worker.validate_holder_terminal("t80", "dev-cloud1", FakeHc())
+
+
+def test_attached_session_id_cannot_be_replaced_while_pane_holds_it(worker_env):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_attached_slot()])
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="attached"):
+        cloud_worker.set_session("alpha", "sess-new", registry)
+    stored = cloud_worker.load_registry(registry)["slots"][0]
+    assert stored["status"] == "attached"
+    assert stored["session_id"] == "sess-alpha"
+    assert stored["holder_terminal"] == "t80"
+
+
+def test_ambiguous_pane_launch_cannot_expire_or_be_replaced(worker_env, monkeypatch):
+    root, policy, registry, prompt, calls = worker_env
+    _registry(registry, [_slot()])
+    held = cloud_worker.reserve_attachment("alpha", "dev-cloud1", registry)
+    monkeypatch.setattr(cloud_worker, "_utcnow", lambda: NOW + dt.timedelta(days=1))
+    cloud_worker.release_busy_slot("alpha", held["reservation"], registry)
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="attaching"):
+        cloud_worker.claim_slot("alpha", "Q-1957", registry)
+    with pytest.raises(cloud_worker.WorkerSlotRefusal, match="attaching"):
+        cloud_worker.set_session("alpha", "sess-replacement", registry)
+    stored = cloud_worker.load_registry(registry)["slots"][0]
+    assert stored["session_id"] == "sess-alpha"
+    assert stored["reservation"] == held["reservation"]
+    assert calls == []
