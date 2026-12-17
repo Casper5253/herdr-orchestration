@@ -24,10 +24,11 @@ POLICY = {
 }
 
 
-def _ownership(ref=TASK_REF, owner="cloud2", **overrides):
+def _ownership(ref=TASK_REF, owner="cloud2", repo=HERDR, **overrides):
     data = {
         "state": "current",
         "source": "task-ledger",
+        "repo": repo,
         "team": "dev",
         "branch": ref,
         "owners": [{"team": "dev", "role": owner}],
@@ -37,11 +38,12 @@ def _ownership(ref=TASK_REF, owner="cloud2", **overrides):
     return data
 
 
-def _fast_forward(ref=MAIN_REF, remote="origin", **overrides):
+def _fast_forward(ref=MAIN_REF, remote="origin", repo=HERDR, **overrides):
     branch = ref[len("refs/heads/"):]
     data = {
         "state": "current",
         "source": "remote-tracking",
+        "repo": repo,
         "remote": remote,
         "base_ref": f"refs/remotes/{remote}/{branch}",
         "target_ref": ref,
@@ -68,11 +70,13 @@ def _request(**overrides):
         "force": False,
         "delete": False,
     }
-    if ref in publish.PROTECTED_REFS:
-        request["fast_forward"] = overrides.pop("fast_forward", _fast_forward(ref, remote))
+    if ref.lower() in publish.PROTECTED_REFS:
+        request["fast_forward"] = overrides.pop(
+            "fast_forward", _fast_forward(ref, remote, repo=canonical)
+        )
     else:
         request["branch_ownership"] = overrides.pop(
-            "branch_ownership", _ownership(ref, role)
+            "branch_ownership", _ownership(ref, role, repo=canonical)
         )
     request.update(overrides)
     return request
@@ -177,6 +181,99 @@ def test_unavailable_stale_or_inconclusive_ownership_is_refused(evidence, code):
     )
 
     _assert_refused(result, code)
+
+
+@pytest.mark.parametrize("canonical", [TODO, HERDR])
+def test_ownership_evidence_must_bind_the_exact_repo(canonical):
+    other_repo = HERDR if canonical == TODO else TODO
+    evidence = _ownership(repo=other_repo)
+    result = publish.evaluate(
+        _request(role="cloud2", canonical=canonical, branch_ownership=evidence),
+        POLICY,
+    )
+
+    _assert_refused(result, "ownership_repo_mismatch")
+
+
+@pytest.mark.parametrize("canonical", [TODO, HERDR])
+def test_fast_forward_evidence_must_bind_the_exact_repo(canonical):
+    other_repo = HERDR if canonical == TODO else TODO
+    role = "lead" if canonical == HERDR else "astra"
+    evidence = _fast_forward(repo=other_repo)
+    result = publish.evaluate(
+        _request(ref=MAIN_REF, role=role, canonical=canonical, fast_forward=evidence),
+        POLICY,
+    )
+
+    _assert_refused(result, "fast_forward_repo_mismatch")
+
+
+def _without_key(record, key):
+    return {name: value for name, value in record.items() if name != key}
+
+
+def test_ownership_evidence_without_repo_is_refused():
+    evidence = _without_key(_ownership(), "repo")
+    result = publish.evaluate(
+        _request(role="cloud2", branch_ownership=evidence),
+        POLICY,
+    )
+
+    _assert_refused(result, "ownership_inconclusive")
+
+
+def test_fast_forward_evidence_without_repo_is_refused():
+    evidence = _without_key(_fast_forward(), "repo")
+    result = publish.evaluate(
+        _request(ref=MAIN_REF, role="lead", fast_forward=evidence),
+        POLICY,
+    )
+
+    _assert_refused(result, "fast_forward_inconclusive")
+
+
+@pytest.mark.parametrize("source", [[], {}, None, 7, ["task-ledger"]])
+def test_non_string_ownership_source_is_refused_without_error(source):
+    evidence = _ownership(source=source)
+    result = publish.evaluate(
+        _request(role="cloud2", branch_ownership=evidence),
+        POLICY,
+    )
+
+    _assert_refused(result, "ownership_inconclusive")
+
+
+@pytest.mark.parametrize("source", [[], {}, None, 7, ["remote-tracking"]])
+def test_non_string_fast_forward_source_is_refused_without_error(source):
+    evidence = _fast_forward(source=source)
+    result = publish.evaluate(
+        _request(ref=MAIN_REF, role="lead", fast_forward=evidence),
+        POLICY,
+    )
+
+    _assert_refused(result, "fast_forward_inconclusive")
+
+
+@pytest.mark.parametrize("repo", [[], {}, None, 7, f"{HERDR}.git"])
+def test_malformed_ownership_repo_is_refused_without_error(repo):
+    evidence = _ownership(repo=repo)
+    result = publish.evaluate(
+        _request(role="cloud2", branch_ownership=evidence),
+        POLICY,
+    )
+
+    _assert_refused(result, "ownership_inconclusive")
+
+
+@pytest.mark.parametrize("repo", [[], {}, None, 7, f"{HERDR}.git"])
+def test_malformed_fast_forward_repo_is_refused_without_error(repo):
+    evidence = _fast_forward(repo=repo)
+    result = publish.evaluate(
+        _request(ref=MAIN_REF, role="lead", fast_forward=evidence),
+        POLICY,
+    )
+
+    _assert_refused(result, "fast_forward_inconclusive")
 
 
 @pytest.mark.parametrize("refspec,code", [
