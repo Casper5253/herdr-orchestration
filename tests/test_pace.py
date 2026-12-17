@@ -192,6 +192,154 @@ def test_v1_seats_use_the_correct_quota_pools():
     assert pace.status_for({"pools": {"devin": {"status": "ahead"}, "cloud": {"status": "free"}}}, "dev-cloud2", "devin") == "free"
 
 
+WEEKLY_SECONDS = 7 * 24 * 3600
+RESET_47H = 47 * 3600
+
+
+def _weekly_snapshot(used_percent, reset_in_seconds, *, tag="measured", window_tag=None,
+                     include_reset=True):
+    weekly = {
+        "used_percent": used_percent,
+        "window_minutes": 10080,
+        "resets_at": int((NOW + dt.timedelta(seconds=reset_in_seconds)).timestamp()),
+    }
+    if not include_reset:
+        del weekly["resets_at"]
+    if window_tag:
+        weekly["tag"] = window_tag
+    snap = snapshot()
+    snap["codex"] = {
+        "tag": tag,
+        "rate_limits": {
+            "primary": None,
+            "secondary": weekly,
+        },
+    }
+    return snap
+
+
+def test_deep_verdict_is_eligible_at_exactly_15_points_under_elapsed():
+    # 4.9 days left of 7 = 30% elapsed; 15% used is exactly 15 points under.
+    elapsed_boundary = int(WEEKLY_SECONDS * 0.7)
+    report = pace.build(_weekly_snapshot(15.0, elapsed_boundary), POLICY, NOW)
+    deep = report["codex_deep"]
+    assert deep["status"] == "eligible"
+    assert deep["eligible"] is True
+    assert "at least 15 points under" in deep["reason"]
+    assert "codex deep session: eligible" in report["deep_line"]
+
+
+def test_deep_verdict_is_not_eligible_just_under_15_points_under_elapsed():
+    elapsed_boundary = int(WEEKLY_SECONDS * 0.7)
+    report = pace.build(_weekly_snapshot(15.01, elapsed_boundary), POLICY, NOW)
+    deep = report["codex_deep"]
+    assert deep["status"] == "not_eligible"
+    assert deep["eligible"] is False
+    assert "codex deep session: not eligible" in report["deep_line"]
+
+
+def test_deep_verdict_is_eligible_just_under_48_hours_with_more_than_20_percent_left():
+    report = pace.build(_weekly_snapshot(79.9, RESET_47H), POLICY, NOW)
+    deep = report["codex_deep"]
+    assert deep["status"] == "eligible"
+    assert deep["eligible"] is True
+    assert "weekly reset in 47.0h" in deep["reason"]
+    assert "left" in deep["reason"]
+
+
+def test_deep_verdict_is_not_eligible_at_exactly_20_percent_left():
+    report = pace.build(_weekly_snapshot(80.0, RESET_47H), POLICY, NOW)
+    deep = report["codex_deep"]
+    assert deep["status"] == "not_eligible"
+    assert deep["eligible"] is False
+
+
+def test_deep_verdict_is_not_eligible_at_exactly_48_hours():
+    # 60% used on a 48h reset: not 15 points under elapsed (71.4%) and not under 48h.
+    report = pace.build(_weekly_snapshot(60.0, 48 * 3600), POLICY, NOW)
+    deep = report["codex_deep"]
+    assert deep["status"] == "not_eligible"
+    assert deep["eligible"] is False
+
+
+def test_deep_verdict_is_eligible_just_under_48_hours_even_when_not_under_pace():
+    report = pace.build(_weekly_snapshot(60.0, 48 * 3600 - 1), POLICY, NOW)
+    deep = report["codex_deep"]
+    assert deep["status"] == "eligible"
+    assert deep["eligible"] is True
+    assert "weekly reset in" in deep["reason"]
+
+
+def test_deep_verdict_has_no_eligibility_on_a_normal_week():
+    report = pace.build(_weekly_snapshot(55.0, 3 * 24 * 3600), POLICY, NOW)
+    deep = report["codex_deep"]
+    assert deep["status"] == "not_eligible"
+    assert deep["eligible"] is False
+    assert "is not 15 points under" in deep["reason"]
+
+
+@pytest.mark.parametrize("snap,reason_part", [
+    ({"codex": {"tag": "unknown", "rate_limits": None}}, "usage unknown"),
+    ({"codex": {"tag": "stale", "rate_limits": {
+        "secondary": {"used_percent": 0.0, "window_minutes": 10080,
+                      "resets_at": int((NOW + dt.timedelta(hours=1)).timestamp())}}}}, "usage unknown"),
+    ({"codex": {"tag": "measured", "rate_limits": {}}}, "no weekly Codex window"),
+    ({"codex": {"tag": "measured", "rate_limits": {
+        "primary": {"used_percent": 0.0, "window_minutes": 300,
+                    "resets_at": int((NOW + dt.timedelta(hours=1)).timestamp())}}}}, "no weekly Codex window"),
+    (_weekly_snapshot(0.0, 3600, include_reset=False), "weekly reset missing"),
+    (_weekly_snapshot(0.0, -1), "expired"),
+    (_weekly_snapshot(0.0, WEEKLY_SECONDS + 1), "out of range"),
+    (_weekly_snapshot("bad", 3600), "usage missing"),
+    (_weekly_snapshot(0.0, 3600, window_tag="stale"), "untrusted"),
+    ({"codex": None}, "usage unknown"),
+    ({}, "usage unknown"),
+])
+def test_deep_verdict_missing_or_expired_telemetry_is_unknown(snap, reason_part):
+    report = pace.build(snap, POLICY, NOW)
+    deep = report["codex_deep"]
+    assert deep["status"] == "unknown"
+    assert deep["eligible"] is False
+    assert reason_part in deep["reason"]
+    assert "codex deep session: unknown" in report["deep_line"]
+
+
+def test_pace_command_prints_deep_verdict_and_never_launches(monkeypatch, capsys):
+    import subprocess
+
+    def boom(*args, **kwargs):
+        raise AssertionError("pace must never launch a session")
+
+    monkeypatch.setattr(pace.usage, "load_policy", lambda: POLICY)
+    monkeypatch.setattr(pace.usage, "usage_snapshot",
+                        lambda policy: _weekly_snapshot(15.0, int(WEEKLY_SECONDS * 0.7)))
+    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    monkeypatch.setattr(pace, "_utcnow", lambda: NOW)
+    monkeypatch.setattr("hx.usage._utcnow", lambda: NOW)
+
+    assert pace.command() == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("pace: ")
+    assert lines[1].startswith("codex deep session: eligible")
+    assert pace.pool_for_worker("dev-astra-deep") == "codex"
+
+
+def test_pace_json_report_includes_deep_verdict(monkeypatch, capsys):
+    import json
+
+    monkeypatch.setattr(pace.usage, "load_policy", lambda: POLICY)
+    monkeypatch.setattr(pace.usage, "usage_snapshot",
+                        lambda policy: _weekly_snapshot(55.0, 3 * 24 * 3600))
+    monkeypatch.setattr(pace, "_utcnow", lambda: NOW)
+
+    assert pace.command(as_json=True) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["codex_deep"]["status"] == "not_eligible"
+    assert report["codex_deep"]["eligible"] is False
+    assert report["deep_line"].startswith("codex deep session: not eligible")
+
+
 def test_pace_displays_free_cloud_pool_only_for_v1_roster():
     policy = {"team_v1": {"cloud1": {"kind": "devin"}}}
     flat = pace.build({"agents": {"agents": [{"role": "devin"}]}}, policy)

@@ -398,14 +398,13 @@ def _local_opencode_usage(
     }
 
 
-def _newest_codex_rollout(sessions_dir: Path, today: datetime.date) -> Path | None:
+def _codex_rollouts_newest_first(sessions_dir: Path, today: datetime.date) -> list[Path] | None:
     recent_dirs = [sessions_dir]
     for days_ago in range(_CODEX_LOOKBACK_DAYS):
         day = today - datetime.timedelta(days=days_ago)
         recent_dirs.extend((sessions_dir / day.strftime("%Y/%m/%d"), sessions_dir / day.strftime("%Y%m%d")))
 
-    newest: Path | None = None
-    newest_mtime = 0.0
+    found: list[tuple[float, Path]] = []
     remaining = _CODEX_SCAN_LIMIT
     for directory in recent_dirs:
         try:
@@ -418,13 +417,14 @@ def _newest_codex_rollout(sessions_dir: Path, today: datetime.date) -> Path | No
                         continue
                     try:
                         mtime = entry.stat().st_mtime
-                        if mtime > newest_mtime and entry.is_file():
-                            newest, newest_mtime = Path(entry.path), mtime
+                        if entry.is_file():
+                            found.append((mtime, Path(entry.path)))
                     except OSError:
                         continue
         except OSError:
             continue
-    return newest
+    found.sort(key=lambda item: item[0], reverse=True)
+    return [path for _, path in found]
 
 
 def _parse_iso_timestamp(ts: str) -> datetime.datetime | None:
@@ -450,39 +450,9 @@ def codex_weekly_window(limits: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def codex_usage(
-    policy: dict[str, Any],
-    sessions_dir: Path | None = None,
-    now: datetime.datetime | None = None,
-) -> dict[str, Any]:
-    if sessions_dir is None:
-        sessions_dir = default_codex_sessions_dir()
-    if now is None:
-        now = _utcnow()
-
-    if not sessions_dir.exists():
-        return {
-            "tag": "unknown",
-            "sample_age_seconds": None,
-            "sessions_dir": str(sessions_dir),
-            "rate_limits": None,
-            "context": None,
-            "available": "unknown",
-            "error": "Codex sessions directory not found",
-        }
-
-    rollout = _newest_codex_rollout(sessions_dir, now.astimezone().date())
-    if rollout is None:
-        return {
-            "tag": "unknown",
-            "sample_age_seconds": None,
-            "sessions_dir": str(sessions_dir),
-            "rate_limits": None,
-            "context": None,
-            "available": "unknown",
-            "error": "No Codex rollout JSONL found",
-        }
-
+def _codex_token_count_sample(
+    rollout: Path,
+) -> tuple[dict[str, Any] | None, datetime.datetime | None, str | None]:
     last_token_count: dict[str, Any] | None = None
     last_sample_ts: datetime.datetime | None = None
     try:
@@ -508,21 +478,73 @@ def codex_usage(
             if last_sample_ts:
                 break
     except Exception as exc:
+        return None, None, f"Failed to read rollout: {exc}"
+    return last_token_count, last_sample_ts, None
+
+
+def codex_usage(
+    policy: dict[str, Any],
+    sessions_dir: Path | None = None,
+    now: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    if sessions_dir is None:
+        sessions_dir = default_codex_sessions_dir()
+    if now is None:
+        now = _utcnow()
+
+    if not sessions_dir.exists():
         return {
             "tag": "unknown",
             "sample_age_seconds": None,
-            "rollout": str(rollout),
+            "sessions_dir": str(sessions_dir),
             "rate_limits": None,
             "context": None,
             "available": "unknown",
-            "error": f"Failed to read rollout: {exc}",
+            "error": "Codex sessions directory not found",
         }
 
-    if last_token_count is None:
+    rollouts = _codex_rollouts_newest_first(sessions_dir, now.astimezone().date())
+    if not rollouts:
         return {
             "tag": "unknown",
             "sample_age_seconds": None,
-            "rollout": str(rollout),
+            "sessions_dir": str(sessions_dir),
+            "rate_limits": None,
+            "context": None,
+            "available": "unknown",
+            "error": "No Codex rollout JSONL found",
+        }
+
+    rollout: Path | None = None
+    last_token_count: dict[str, Any] | None = None
+    last_sample_ts: datetime.datetime | None = None
+    read_error: tuple[Path, str] | None = None
+    for candidate in rollouts:
+        payload, sample_ts, error = _codex_token_count_sample(candidate)
+        if error is not None:
+            read_error = (candidate, error)
+            continue
+        if payload is None:
+            continue
+        rollout, last_token_count, last_sample_ts = candidate, payload, sample_ts
+        break
+
+    if rollout is None or last_token_count is None:
+        if read_error is not None:
+            failed, error = read_error
+            return {
+                "tag": "unknown",
+                "sample_age_seconds": None,
+                "rollout": str(failed),
+                "rate_limits": None,
+                "context": None,
+                "available": "unknown",
+                "error": error,
+            }
+        return {
+            "tag": "unknown",
+            "sample_age_seconds": None,
+            "rollout": str(rollouts[0]),
             "rate_limits": None,
             "context": None,
             "available": "unknown",

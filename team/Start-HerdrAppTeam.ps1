@@ -16,10 +16,12 @@ param(
     [string]$DevinCwd,
     [string]$Lead,
     [switch]$Muse,
+    [switch]$DeepAstra,
     [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
+if ($DeepAstra -and $Structure -ne 'v1') { throw '-DeepAstra is only supported with -Structure v1.' }
 if (-not $env:HC_TERMINAL_ID) { throw 'Run this from the lead terminal inside the Herdr app (HC_TERMINAL_ID is unset).' }
 $lead = if ($Lead) { $Lead } else { $env:HC_TERMINAL_ID }
 $Project = (Resolve-Path $Project).Path
@@ -306,6 +308,13 @@ if ($Structure -eq 'v1') {
             Argv = @('powershell', '-NoLogo', '-NoExit', '-Command',
                 "`$env:OPENCODE_CONFIG='$opencodeConfig'; opencode -m $opencodeModel")
             Provider = 'opencode'; Pod = $null; Slot = $null; Space = $v1Config.OpenCodeSpace; RootSpace = $true; Cloud = $false
+        }
+    }
+    if ($DeepAstra) {
+        $roles['astra-deep'] = @{
+            Cwd = $Project
+            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $astraCommand)
+            Provider = 'codex'; Pod = $null; Slot = $null; Space = $v1Config.LeadsSpace; RootSpace = $false; Cloud = $false
         }
     }
 } else {
@@ -639,6 +648,19 @@ if ($Structure -eq 'v1') {
         Place-AppTerminal $astraTerminal 'right'
         Wait-AppPane $astraTerminal
         Write-Output "astra $astraTerminal placed in right"
+    }
+
+    if ($roles.Contains('astra-deep')) {
+        $deepTerminal = $live['astra-deep']
+        if ($deepTerminal -in $panes) {
+            Write-Output "astra-deep $deepTerminal already has a pane"
+        } else {
+            Wait-AppPane $astraTerminal
+            Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $astraTerminal) | Out-Null
+            Place-AppTerminal $deepTerminal 'right'
+            Wait-AppPane $deepTerminal
+            Write-Output "astra-deep $deepTerminal placed in right"
+        }
     }
 
     $podSpaces = @(
