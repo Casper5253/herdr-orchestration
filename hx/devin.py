@@ -670,23 +670,86 @@ def cloud_slots_dir() -> Path:
     return state_dir() / "devin-cloud-slots"
 
 
+def _attached_free_cloud_holders() -> dict[str, str]:
+    """Holder terminal -> holder name for attached Free cloud slots.
+
+    The cloud registry is the identity source. A missing, unreadable, or
+    malformed registry, or a slot without an attached Free session and both
+    holder fields, proves nothing and yields no exclusion.
+    """
+    try:
+        from hx import cloud_worker
+
+        registry = cloud_worker.load_registry()
+    except Exception:
+        return {}
+    slots = registry.get("slots") if isinstance(registry, dict) else None
+    if not isinstance(slots, list):
+        return {}
+    holders: dict[str, str] = {}
+    conflicts: set[str] = set()
+    for entry in slots:
+        if not isinstance(entry, dict) or entry.get("status") != "attached":
+            continue
+        if not cloud_worker._is_free(entry):
+            continue
+        terminal = entry.get("holder_terminal")
+        holder = entry.get("holder_name")
+        if not cloud_worker._valid_terminal(terminal) or not cloud_worker._valid_holder_name(holder):
+            continue
+        if terminal in holders and holders[terminal] != holder:
+            conflicts.add(terminal)
+        holders[terminal] = holder
+    for terminal in conflicts:
+        holders.pop(terminal, None)
+    return holders
+
+
+def _is_verified_attached_free_cloud_pane(
+    member: host.Member, holders: dict[str, str]
+) -> bool:
+    if member.get("kind") != PROVIDER or member.get("process_mode") != "cloud":
+        return False
+    address = member.get("address")
+    name = member.get("name")
+    if not isinstance(address, str) or not address or not isinstance(name, str) or not name:
+        return False
+    return holders.get(address) == name
+
+
 def live_sessions(agents: list[host.Member] | None) -> list[dict[str, Any]] | None:
-    """Devin-kind host panes from the live agent list.
+    """Devin-kind host panes that count against the local concurrency pool.
 
     Any name counts: a Devin pane outside the team prefix still shares the
     account's concurrency. An unknown roster, or any entry whose provider kind
     is unresolved, makes the account-wide Devin count unknown: return ``None``
     so admission refuses until the entry resolves. A name never decides a kind.
+
+    Only a pane positively verified as an attached Free cloud holder is
+    excluded: its live foreground process is a Devin cloud resume and the
+    cloud registry attaches that exact Free slot to its terminal and name.
+    Every other Devin pane, including unverified cloud modes, stays counted.
     """
     if agents is None:
         return None
     if any(a.get("kind") == "unknown" for a in agents):
         return None
-    return [
-        {"name": a["name"] or None, "status": a["status"], "cwd": a["cwd"]}
-        for a in agents
-        if a.get("kind") == PROVIDER
-    ]
+    holders: dict[str, str] | None = None
+    sessions: list[dict[str, Any]] = []
+    for member in agents:
+        if member.get("kind") != PROVIDER:
+            continue
+        if member.get("process_mode") == "cloud":
+            if holders is None:
+                holders = _attached_free_cloud_holders()
+            if _is_verified_attached_free_cloud_pane(member, holders):
+                continue
+        sessions.append({
+            "name": member["name"] or None,
+            "status": member["status"],
+            "cwd": member["cwd"],
+        })
+    return sessions
 
 
 def _live_sessions_path() -> Path:
