@@ -1521,7 +1521,7 @@ def test_idle_report_observes_one_turn_or_flags_once_without_resending(
     for _ in range(2):
         say.handoff_check.observe(
             path, check, detected=hc, clock=lambda: now, sleep=sleep,
-            notify=lambda target, message: alerts.append((now, target, message)),
+            notify=lambda target, message, claim_enter: alerts.append((now, target, message)),
         )
     observed = json.loads((path.parent / "handoff-checks" / path.name).read_text(encoding="utf-8"))
     if advance:
@@ -1569,7 +1569,7 @@ def test_cloud_finish_checks_the_idle_parent_without_a_second_cloud_send(
 
     say.handoff_check.observe_cloud_finish(
         path, check, detected=hc, clock=lambda: now, sleep=sleep,
-        notify=lambda target, message: alerts.append((now, target, message)),
+        notify=lambda target, message, claim_enter: alerts.append((now, target, message)),
     )
     elapsed = 60 if finished_on_first_poll else 62
     assert [(round(when - check["sent_at"]), target) for when, target, _ in alerts] == [(elapsed, "lead")]
@@ -1578,9 +1578,9 @@ def test_cloud_finish_checks_the_idle_parent_without_a_second_cloud_send(
     assert hc.keys == []
 
 
-@pytest.mark.parametrize("sender_replaced", [False, True])
+@pytest.mark.parametrize("scenario", ["exact", "sender-replaced", "foreign", "missing", "busy", "existing-draft"])
 def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
-    monkeypatch, tmp_path, sender_replaced,
+    monkeypatch, tmp_path, scenario,
 ):
     terminal_pid = os.getpid() + 100000
     terminals = {
@@ -1590,16 +1590,41 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
         for i, (address, role) in enumerate((("t80", "sol2"), ("t7z", "sol1"), ("t7y", "astra")))
     }
     calls = []
+    screen = (f"\u203a existing operator draft\n\n{_CODEX_STATUS}"
+              if scenario == "existing-draft" else _CODEX_IDLE_EMPTY)
+    sent_draft = ""
 
     class DetachedHost(host.HcHost):
         def _detail(self, address):
             return terminals[address]
 
+        def all_members(self):
+            members = super().all_members()
+            for member in members:
+                if member["name"] == "dev-astra":
+                    member["session_id"] = "isolated-alert"
+            return members
+
         def _run(self, *args, **kwargs):
+            nonlocal screen, sent_draft
             if args[0] == "ls":
                 data = {"terminals": [{"address": address} for address in terminals]}
+            elif args[0] == "read":
+                data = {"text": screen}
             else:
                 calls.append(args)
+                if args[0] == "send":
+                    sender = "t81 dev-opencode" if scenario == "foreign" else "t80 dev-sol2"
+                    sent_draft = f'\u203a <hc from="{sender}">{args[2]}</hc>'
+                    if scenario != "missing":
+                        screen = f"{sent_draft}\n\n{_CODEX_STATUS}"
+                    if scenario == "busy":
+                        terminals["t7y"]["status"]["state"] = "working"
+                else:
+                    assert args[:3] == ("keys", "t7y", "enter")
+                    receipt = json.loads((tmp_path / "handoff-checks" / "report.json").read_text(encoding="utf-8"))
+                    assert receipt["notification_enter_attempted"] is True
+                    screen = f"{sent_draft}\n\n{_CODEX_IDLE_EMPTY}"
                 data = {"turn": 4, "started": True, "status": "idle"}
             return subprocess.CompletedProcess(args, 0, json.dumps(data), "")
 
@@ -1613,7 +1638,7 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
         parents.clear()
         with pytest.raises(host.IdentityError):
             detected.own()
-        if sender_replaced:
+        if scenario == "sender-replaced":
             terminals["t80"]["created_ms"] += 1
 
     def sleep(seconds):
@@ -1629,15 +1654,24 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
     receipt = json.loads((tmp_path / "handoff-checks" / path.name).read_text(encoding="utf-8"))
     assert receipt["outcome"] == "flagged"
     assert receipt["observed_at"] == 160
-    if sender_replaced:
+    if scenario == "sender-replaced":
         assert calls == []
         assert receipt["notification"] == "failed"
         assert "sender terminal changed" in receipt["notification_reason"]
+    elif scenario == "existing-draft":
+        assert calls == []
+        assert receipt["notification"] == "pending"
     else:
-        assert len(calls) == 1
         assert calls[0][:2] == ("send", "t7y")
         assert "Idle hand-off report" in calls[0][2]
-        assert receipt["notification"] == "delivered"
+        if scenario == "exact":
+            assert len(calls) == 2
+            assert calls[1][:3] == ("keys", "t7y", "enter")
+            assert receipt["notification"] == "delivered"
+        else:
+            assert len(calls) == 1
+            assert "notification_enter_attempted" not in receipt
+            assert receipt["notification"] == "uncertain"
 
 
 @pytest.mark.parametrize("scenario", [
