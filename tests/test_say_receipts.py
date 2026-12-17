@@ -1486,6 +1486,93 @@ def test_cloud_report_to_busy_sol2_steers_without_flags(v1_steering, monkeypatch
     assert capsys.readouterr().out.endswith("steered\n")
 
 
+@pytest.mark.parametrize(
+    "sender,advance,source",
+    [("dev-codex", False, "local report"), ("dev-cloud2", True, "cloud finish")],
+)
+def test_idle_report_observes_one_turn_or_flags_once_without_resending(
+    v1_steering, monkeypatch, sender, advance, source,
+):
+    hc = v1_steering
+    member = hc.members["dev-sol2"]
+    member["status"] = "idle"
+    monkeypatch.setattr(hc, "own", lambda: hc.members[sender])
+    checks = []
+    monkeypatch.setattr(say.handoff_check, "launch", lambda path, check: checks.append((path, check)))
+
+    report = f"[team report from {sender}] Q-1965 finished."
+    assert say.say("sol2", report) == 1
+    assert len(checks) == len(hc.sent) == 1
+    path, check = checks[0]
+    assert check["source"] == source
+    assert json.loads(path.read_text(encoding="utf-8"))["state"] == "accepted"
+
+    now = check["sent_at"]
+    alerts = []
+    def sleep(seconds):
+        nonlocal now
+        assert alerts == []
+        now += seconds
+        if advance:
+            member["turn"] = check["turn"] + 1
+
+    for _ in range(2):
+        say.handoff_check.observe(
+            path, check, detected=hc, clock=lambda: now, sleep=sleep,
+            notify=lambda target, message: alerts.append((now, target, message)),
+        )
+    observed = json.loads((path.parent / "handoff-checks" / path.name).read_text(encoding="utf-8"))
+    if advance:
+        assert observed["outcome"] == "started"
+        assert now < check["sent_at"] + 60
+        assert alerts == []
+    else:
+        assert observed["outcome"] == "flagged"
+        assert [(when, target) for when, target, _ in alerts] == [(check["sent_at"] + 60, "lead")]
+        assert path.stem in alerts[0][2]
+    assert len(hc.sent) == 1
+    assert hc.keys == []
+
+
+def test_cloud_finish_checks_the_idle_parent_without_a_second_cloud_send(
+    v1_steering, monkeypatch,
+):
+    hc = v1_steering
+    child = hc.members["dev-cloud2"]
+    parent = hc.members["dev-sol2"]
+    hc.views["dev-cloud2"] = (Path(__file__).parent / "fixtures" / "q1858-devin-idle.txt").read_text(encoding="utf-8")
+    monkeypatch.setattr(hc, "own", lambda: parent)
+    monkeypatch.setattr(say.team_structure, "cloud_pane_problem", lambda *args: None)
+    hc.advance = True
+    checks = []
+    monkeypatch.setattr(say.handoff_check, "launch", lambda path, check: checks.append((path, check)))
+
+    assert say.say("cloud2", "Cloud finish probe") == 0
+    assert len(checks) == len(hc.sent) == 1
+    path, check = checks[0]
+    assert check["child"] == child["name"]
+    assert check["recipient"] == parent["name"]
+    assert check["source"] == "cloud finish"
+
+    child.update(status="working", turn=check["child_turn"] + 1)
+    parent["status"] = "idle"
+    now = check["sent_at"]
+    alerts = []
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+        child["status"] = "idle"
+
+    say.handoff_check.observe_cloud_finish(
+        path, check, detected=hc, clock=lambda: now, sleep=sleep,
+        notify=lambda target, message: alerts.append((now, target, message)),
+    )
+    assert [(round(when - check["sent_at"]), target) for when, target, _ in alerts] == [(62, "lead")]
+    assert path.stem in alerts[0][2]
+    assert len(hc.sent) == 1
+    assert hc.keys == []
+
+
 def test_new_v1_brief_stays_held_even_if_marked_control(v1_steering, monkeypatch, capsys):
     hc = v1_steering
     monkeypatch.setattr(say, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
