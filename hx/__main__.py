@@ -34,7 +34,7 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument("message", nargs="*")
     parser.add_argument("--force", action="store_true", help="Send despite fresh worker context pressure and compaction admission (for recovery/control messages).")
     parser.add_argument("--control", action="store_true", help="Control message: never held by compaction admission.")
-    parser.add_argument("--now", action="store_true", help="Steer a running Codex turn with a lead or explicit control message.")
+    parser.add_argument("--now", action="store_true", help="As team lead, steer a running Codex turn, including new briefs.")
     parser.add_argument("--pending", nargs="?", const=True, metavar="ID",
                         help="Retry eligible pending messages, optionally only the specified outbox ID.")
     parser.add_argument("--cancel", metavar="ID",
