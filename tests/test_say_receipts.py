@@ -1521,7 +1521,7 @@ def test_idle_report_observes_one_turn_or_flags_once_without_resending(
     for _ in range(2):
         say.handoff_check.observe(
             path, check, detected=hc, clock=lambda: now, sleep=sleep,
-            notify=lambda target, message: alerts.append((now, target, message)),
+            notify=lambda target, message, claim_enter: alerts.append((now, target, message)),
         )
     observed = json.loads((path.parent / "handoff-checks" / path.name).read_text(encoding="utf-8"))
     if advance:
@@ -1569,7 +1569,7 @@ def test_cloud_finish_checks_the_idle_parent_without_a_second_cloud_send(
 
     say.handoff_check.observe_cloud_finish(
         path, check, detected=hc, clock=lambda: now, sleep=sleep,
-        notify=lambda target, message: alerts.append((now, target, message)),
+        notify=lambda target, message, claim_enter: alerts.append((now, target, message)),
     )
     elapsed = 60 if finished_on_first_poll else 62
     assert [(round(when - check["sent_at"]), target) for when, target, _ in alerts] == [(elapsed, "lead")]
@@ -1578,9 +1578,9 @@ def test_cloud_finish_checks_the_idle_parent_without_a_second_cloud_send(
     assert hc.keys == []
 
 
-@pytest.mark.parametrize("sender_replaced", [False, True])
+@pytest.mark.parametrize("scenario", ["exact", "sender-replaced", "foreign", "missing", "busy", "existing-draft"])
 def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
-    monkeypatch, tmp_path, sender_replaced,
+    monkeypatch, tmp_path, scenario,
 ):
     terminal_pid = os.getpid() + 100000
     terminals = {
@@ -1590,16 +1590,41 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
         for i, (address, role) in enumerate((("t80", "sol2"), ("t7z", "sol1"), ("t7y", "astra")))
     }
     calls = []
+    screen = (f"\u203a existing operator draft\n\n{_CODEX_STATUS}"
+              if scenario == "existing-draft" else _CODEX_IDLE_EMPTY)
+    sent_draft = ""
 
     class DetachedHost(host.HcHost):
         def _detail(self, address):
             return terminals[address]
 
+        def all_members(self):
+            members = super().all_members()
+            for member in members:
+                if member["name"] == "dev-astra":
+                    member["session_id"] = "isolated-alert"
+            return members
+
         def _run(self, *args, **kwargs):
+            nonlocal screen, sent_draft
             if args[0] == "ls":
                 data = {"terminals": [{"address": address} for address in terminals]}
+            elif args[0] == "read":
+                data = {"text": screen}
             else:
                 calls.append(args)
+                if args[0] == "send":
+                    sender = "t81 dev-opencode" if scenario == "foreign" else "t80 dev-sol2"
+                    sent_draft = f'\u203a <hc from="{sender}">{args[2]}</hc>'
+                    if scenario != "missing":
+                        screen = f"{sent_draft}\n\n{_CODEX_STATUS}"
+                    if scenario == "busy":
+                        terminals["t7y"]["status"]["state"] = "working"
+                else:
+                    assert args[:3] == ("keys", "t7y", "enter")
+                    receipt = json.loads((tmp_path / "handoff-checks" / "report.json").read_text(encoding="utf-8"))
+                    assert receipt["notification_enter_attempted"] is True
+                    screen = f"{sent_draft}\n\n{_CODEX_IDLE_EMPTY}"
                 data = {"turn": 4, "started": True, "status": "idle"}
             return subprocess.CompletedProcess(args, 0, json.dumps(data), "")
 
@@ -1613,7 +1638,7 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
         parents.clear()
         with pytest.raises(host.IdentityError):
             detected.own()
-        if sender_replaced:
+        if scenario == "sender-replaced":
             terminals["t80"]["created_ms"] += 1
 
     def sleep(seconds):
@@ -1629,15 +1654,103 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
     receipt = json.loads((tmp_path / "handoff-checks" / path.name).read_text(encoding="utf-8"))
     assert receipt["outcome"] == "flagged"
     assert receipt["observed_at"] == 160
-    if sender_replaced:
+    if scenario == "sender-replaced":
         assert calls == []
         assert receipt["notification"] == "failed"
         assert "sender terminal changed" in receipt["notification_reason"]
+    elif scenario == "existing-draft":
+        assert calls == []
+        assert receipt["notification"] == "pending"
     else:
-        assert len(calls) == 1
         assert calls[0][:2] == ("send", "t7y")
         assert "Idle hand-off report" in calls[0][2]
-        assert receipt["notification"] == "delivered"
+        if scenario == "exact":
+            assert len(calls) == 2
+            assert calls[1][:3] == ("keys", "t7y", "enter")
+            assert receipt["notification"] == "delivered"
+        else:
+            assert len(calls) == 1
+            assert "notification_enter_attempted" not in receipt
+            assert receipt["notification"] == "uncertain"
+
+
+@pytest.mark.parametrize("scenario", [
+    "exact", "other-sender", "edit", "space-edit", "new-session", "new-turn", "busy",
+    "popup", "no-session", "changed-on-recheck", "lost-press", "concurrent-replay",
+])
+def test_t80_kept_report_submits_only_its_exact_unchanged_idle_draft(
+    v1_steering, monkeypatch, scenario,
+):
+    hc = v1_steering
+    astra = _member("dev-astra", address="t7y")
+    hc.members["dev-astra"] = astra
+    monkeypatch.setattr(hc, "own", lambda: astra)
+    recipient = hc.members["dev-sol2"]
+    recipient.update(status="idle", session_id=None if scenario == "no-session" else "isolated-q1968", created_ms=42)
+    checks = []
+    monkeypatch.setattr(say.handoff_check, "launch", lambda path, check: checks.append(path))
+    report = ("[team report from dev-astra] Q-1965 live 20bcb54. Q-1966 reviewed PASS and merged abbde10. "
+              "Record the full seat RAM measurement once a normal v1 relaunch uses the new overrides, "
+              "no forced restart. Keep Q-1965 live trial separate and ensure Q-1967 receipt handoff starts when Cloud1 is free.")
+    middle = " RAM measurement"
+    top, tail = report.split(middle, 1)
+    draft = f'\u203a <hc from="t7y dev-astra">{top}\n  {middle.strip()}{tail}</hc>'
+    reads = 0
+
+    def on_send(name):
+        nonlocal draft
+        if scenario == "other-sender":
+            draft = draft.replace("t7y dev-astra", "t81 dev-opencode")
+        if scenario == "edit":
+            draft = draft.replace("Cloud1", "Cloud2")
+        if scenario == "space-edit":
+            draft = draft.replace("RAM measurement", "RAM  measurement")
+        if scenario == "new-session":
+            recipient["session_id"] = "different-session"
+        if scenario == "new-turn":
+            recipient["turn"] += 1
+        if scenario == "busy":
+            recipient["status"] = "working"
+        hc.views[name] = f"{draft}\n\n{_CODEX_STATUS}"
+        if scenario == "popup":
+            hc.views[name] += "\nApprove this action?"
+
+    def read(name, lines):
+        nonlocal reads
+        if hc.sent:
+            reads += 1
+        view = hc.views[name]
+        if scenario == "changed-on-recheck" and reads == 2:
+            return view.replace("Cloud1", "Cloud2")
+        return view
+
+    def press(member, *keys):
+        hc.keys.append(list(keys))
+        if scenario == "concurrent-replay":
+            ((path, current, _),) = say.records_for("dev__astra")
+            assert current["idle_enter_attempted"] is True
+            state, note, _ = say._deliver(hc, astra, "sol2", report, path, retry=True, roster=hc.members)
+            assert (state, note) == ("pending", "delivery in flight")
+        if scenario == "lost-press":
+            return False
+        recipient["status"] = "working"
+        hc.views[recipient["name"]] = f"{draft}\n\n{_CODEX_IDLE_EMPTY}"
+        return True
+
+    hc.on_send = on_send
+    hc.read = read
+    hc.press = press
+    expected_success = scenario in {"exact", "concurrent-replay"}
+    assert say.say("sol2", report) == int(not expected_success)
+    assert len(hc.sent) == 1
+    (path,) = say._outbox_dir("dev__astra").glob("*.json")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert checks == ([] if expected_success else [path])
+    assert record["state"] == ("delivered" if expected_success else "accepted")
+    assert hc.keys == ([["enter"]] if scenario in {"exact", "lost-press", "concurrent-replay"} else [])
+    if scenario == "lost-press":
+        assert record["idle_enter_attempted"] is True
+        assert "could not be confirmed" in record["note"]
 
 
 def test_new_v1_brief_stays_held_even_if_marked_control(v1_steering, monkeypatch, capsys):
