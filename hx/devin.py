@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime
 import errno
 import fnmatch
+import hashlib
 import json
 import math
 import os
@@ -43,6 +44,8 @@ from hx import host, paths, spawn
 PROVIDER = "devin"
 CLOUD_ROUTE = "ocrun-devin-cloud"
 FREE_TIER = "Free"
+LOCAL_RAM_FLOOR_GIB = 1.2
+DEFAULT_LOCAL_STAGE_PEAK_GIB = 0.5
 DEFAULT_KINDS = ("routine", "investigate", "feature", "debug", "refactor", "test")
 DEFAULT_MODELS = {"low": "swe-2-1-xhigh", "medium": "swe-2-1-xhigh", "high": "swe-2-1-xhigh", "max": "swe-2-1-max"}
 KNOWN_TOOLS = ("webfetch", "websearch", "browser", "notebook", "ask_user", "upload_secrets")
@@ -68,6 +71,22 @@ SCRUBBED_ENV = ("DEVIN_MODEL", "DEVIN_PERMISSION_MODE", "DEVIN_SANDBOX", "DEVIN_
 # Secrets in hx's environment would reach every shell command the worker runs.
 SECRET_ENV_RE = re.compile(r"TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL|PRIVATE_KEY", re.IGNORECASE)
 KEPT_SECRET_ENV = frozenset({"QUESTLOG_TOKEN_OPENCODE"})
+
+
+class LocalMemoryRefusal(RuntimeError):
+    """The machine has too little verified RAM for another local run."""
+
+
+def _positive_finite_gib(value: object) -> bool:
+    return (isinstance(value, (float, int)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)
+
+
+def local_stage_peak_gib(policy: dict[str, Any]) -> float:
+    value = settings(policy).get("local_stage_peak_gb", DEFAULT_LOCAL_STAGE_PEAK_GIB)
+    if not _positive_finite_gib(value):
+        raise ValueError("policy.devin.local_stage_peak_gb must be a positive finite number")
+    return float(value)
 
 
 def _utcnow() -> datetime.datetime:
@@ -670,23 +689,79 @@ def cloud_slots_dir() -> Path:
     return state_dir() / "devin-cloud-slots"
 
 
+def _attached_free_cloud_holders() -> dict[str, tuple[str, str]]:
+    """Map holder terminals to the name and resume fingerprint of a Free slot."""
+    from hx import cloud_worker
+
+    try:
+        registry = cloud_worker.load_registry()
+    except (OSError, ValueError):
+        return {}
+    holders: dict[str, tuple[str, str]] = {}
+    conflicts: set[str] = set()
+    for entry in registry["slots"]:
+        if entry.get("status") != "attached":
+            continue
+        if not cloud_worker._is_free(entry):
+            continue
+        terminal = entry.get("holder_terminal")
+        holder = entry.get("holder_name")
+        if not cloud_worker._valid_terminal(terminal) or not cloud_worker._valid_holder_name(holder):
+            continue
+        if terminal in holders:
+            conflicts.add(terminal)
+        fingerprint = hashlib.sha256(entry["session_id"].encode("utf-8")).hexdigest()
+        holders[terminal] = (holder, fingerprint)
+    for terminal in conflicts:
+        holders.pop(terminal, None)
+    return holders
+
+
+def _is_verified_attached_free_cloud_pane(
+    member: host.Member, holders: dict[str, tuple[str, str]]
+) -> bool:
+    if member.get("kind") != PROVIDER or member.get("process_mode") != "cloud":
+        return False
+    address = member.get("address")
+    name = member.get("name")
+    if not isinstance(address, str) or not address or not isinstance(name, str) or not name:
+        return False
+    return holders.get(address) == (name, member.get("devin_resume_fingerprint"))
+
+
 def live_sessions(agents: list[host.Member] | None) -> list[dict[str, Any]] | None:
-    """Devin-kind host panes from the live agent list.
+    """Devin-kind host panes that count against the local concurrency pool.
 
     Any name counts: a Devin pane outside the team prefix still shares the
     account's concurrency. An unknown roster, or any entry whose provider kind
     is unresolved, makes the account-wide Devin count unknown: return ``None``
     so admission refuses until the entry resolves. A name never decides a kind.
+
+    Only a pane positively verified as an attached Free cloud holder is
+    excluded: its live foreground process is a Devin cloud resume and the
+    cloud registry matches its terminal, name, and resumed session.
+    Every other Devin pane, including unverified cloud modes, stays counted.
     """
     if agents is None:
         return None
     if any(a.get("kind") == "unknown" for a in agents):
         return None
-    return [
-        {"name": a["name"] or None, "status": a["status"], "cwd": a["cwd"]}
-        for a in agents
-        if a.get("kind") == PROVIDER
-    ]
+    holders: dict[str, tuple[str, str]] | None = None
+    sessions: list[dict[str, Any]] = []
+    for member in agents:
+        if member.get("kind") != PROVIDER:
+            continue
+        if member.get("process_mode") == "cloud":
+            if holders is None:
+                holders = _attached_free_cloud_holders()
+            if _is_verified_attached_free_cloud_pane(member, holders):
+                continue
+        sessions.append({
+            "name": member["name"] or None,
+            "status": member["status"],
+            "cwd": member["cwd"],
+        })
+    return sessions
 
 
 def _live_sessions_path() -> Path:
@@ -748,6 +823,26 @@ def _slots_lock(directory: Path | None = None):
             pass
 
 
+def _require_local_ram(stage_peak_gib: float, active: list[Path]) -> None:
+    from hx.usage import free_memory_gb
+
+    free = free_memory_gb()
+    if free is None or not math.isfinite(free):
+        raise LocalMemoryRefusal("free RAM is unavailable; local Devin admission requires a measurement")
+    reserved = 0.0
+    for path in active:
+        try:
+            peak = json.loads(path.read_text(encoding="utf-8")).get("stage_peak_gb")
+        except (AttributeError, OSError, ValueError):
+            peak = None
+        reserved += float(peak) if _positive_finite_gib(peak) else DEFAULT_LOCAL_STAGE_PEAK_GIB
+    if free < math.fsum((LOCAL_RAM_FLOOR_GIB, reserved, stage_peak_gib)):
+        raise LocalMemoryRefusal(
+            f"{free:.2f} GiB free cannot leave {LOCAL_RAM_FLOOR_GIB:.2f} GiB after "
+            f"{stage_peak_gib:.2f} GiB for this stage and {reserved:.2f} GiB reserved by local Devin runs"
+        )
+
+
 def _acquire_slot_in(
     directory: Path,
     max_concurrent: int,
@@ -763,15 +858,18 @@ def _acquire_slot_in(
     payload = json.dumps({**info, "taken_at": now.isoformat(), "expires_at": expires.isoformat()})
     try:
         with _slots_lock(directory):
-            held = base_held
+            active: list[Path] = []
             free: Path | None = None
             for index in range(int(max_concurrent)):
                 slot = directory / f"slot-{index}.json"
                 if slot.exists() and not _slot_reclaimable(slot, now):
-                    held += 1
+                    active.append(slot)
                 elif free is None:
                     free = slot
-            if free is not None and held < int(max_concurrent):
+            if free is not None and base_held + len(active) < int(max_concurrent):
+                peak = info.get("stage_peak_gb")
+                if peak is not None:
+                    _require_local_ram(float(peak), active)
                 free.write_text(payload, encoding="utf-8")
                 return free
     except (TimeoutError, OSError):

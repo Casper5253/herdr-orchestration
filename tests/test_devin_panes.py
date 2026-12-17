@@ -573,3 +573,131 @@ def test_review_capability_failure_after_devin_max_still_uses_codex(route_policy
     decision = route(_task(kind="review", last_failure="capability", prev=prev), _route_usage([]), policy)
     assert decision["worker"] == "codex"
     assert decision["model"] == policy["codex"]["strong_model"]
+
+
+def _cloud_pane(address: str, name: str, foreground: dict) -> host.Member:
+    role = name.split("-", 1)[1] if "-" in name else name
+    return host.hc_member({
+        "address": address,
+        "labels": {"team": "dev", "role": role},
+        "status": {"app": "devin", "state": "idle"},
+        "foreground": foreground,
+    })
+
+
+def _write_cloud_registry(tmp_path: Path, slots: list[dict]) -> Path:
+    path = tmp_path / "devin-cloud-workers.json"
+    path.write_text(json.dumps({"slots": slots}), encoding="utf-8")
+    return path
+
+
+def _attached_slot(slot: str, terminal: str, holder: str, session: str) -> dict:
+    return {
+        "slot": slot, "session_id": session, "billing_mode": "free",
+        "status": "attached", "holder_terminal": terminal, "holder_name": holder,
+    }
+
+
+def test_two_attached_free_cloud_panes_leave_the_local_cap_free(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
+    registry = _write_cloud_registry(tmp_path, [
+        _attached_slot("DEVIN-CLOUD-01", "t-cloud2", "dev-cloud2", "session-secret-one"),
+        _attached_slot("DEVIN-CLOUD-02", "t-cloud1", "dev-cloud1", "session-secret-two"),
+    ])
+    monkeypatch.setenv("HX_DEVIN_CLOUD_WORKERS", str(registry))
+    cloud1 = _cloud_pane("t-cloud1", "dev-cloud1", {
+        "name": "devin.exe", "argv": ["C:\\devin\\devin.exe", "--cloud", "-r", "session-secret-two"],
+    })
+    cloud2 = _cloud_pane("t-cloud2", "dev-cloud2", {
+        "name": "devin.exe", "argv": ["C:\\devin\\devin.exe", "--cloud", "-r", "session-secret-one"],
+    })
+    monkeypatch.setattr(hx_usage, "live_members", lambda: [cloud1, cloud2])
+    info = devin.new_slot_info(tmp_path, "local-run", MODEL)
+
+    first = devin.acquire_slot(2, 60.0, info, now=NOW)
+    assert first is not None
+    status = devin.usage(_policy(tmp_path, max_concurrent=2), now=NOW, agents=[cloud1, cloud2])
+    assert status["live_sessions"] == []
+    assert status["status"] == "available"
+    assert status["active_runs"] == 1
+    assert "session-secret" not in json.dumps(status)
+
+    second = devin.acquire_slot(2, 60.0, info, now=NOW)
+    assert second is not None
+    assert devin.acquire_slot(2, 60.0, info, now=NOW) is None
+    assert devin._read_live_sessions() == []
+
+
+def test_other_local_devin_panes_still_fill_the_cap_with_attached_cloud(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
+    registry = _write_cloud_registry(tmp_path, [
+        _attached_slot("DEVIN-CLOUD-02", "t-cloud1", "dev-cloud1", "session-secret-two"),
+    ])
+    monkeypatch.setenv("HX_DEVIN_CLOUD_WORKERS", str(registry))
+    cloud = _cloud_pane("t-cloud1", "dev-cloud1", {
+        "name": "devin.exe", "argv": ["devin.exe", "--cloud", "-r", "session-secret-two"],
+    })
+    local = _cloud_pane("t-local", "dev-devin", {
+        "name": "devin.exe", "argv": ["devin.exe", "--model", "swe-2-1-xhigh"],
+    })
+    monkeypatch.setattr(hx_usage, "live_members", lambda: [cloud, local])
+
+    assert [s["name"] for s in devin.live_sessions([cloud, local])] == ["dev-devin"]
+    status = devin.usage(_policy(tmp_path, max_concurrent=1), now=NOW, agents=[cloud, local])
+    assert status["status"] == "busy"
+    assert [s["name"] for s in status["live_sessions"]] == ["dev-devin"]
+    info = devin.new_slot_info(tmp_path, "local-run", MODEL)
+    assert devin.acquire_slot(1, 60.0, info, now=NOW) is None
+
+
+@pytest.mark.parametrize("case", [
+    "missing-registry", "malformed-registry", "available", "paid",
+    "other-holder", "name-mismatch", "missing-holder-name", "local-mode",
+    "unknown-mode", "cloud-without-resume", "resume-mismatch",
+])
+def test_unmatched_or_unverified_devin_panes_still_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
+    registry = tmp_path / "devin-cloud-workers.json"
+    monkeypatch.setenv("HX_DEVIN_CLOUD_WORKERS", str(registry))
+    slot = _attached_slot("DEVIN-CLOUD-01", "t-cloud1", "dev-cloud1", "session-secret-one")
+    foreground = {"name": "devin.exe", "argv": ["devin.exe", "--cloud", "-r", "session-secret-one"]}
+    if case == "malformed-registry":
+        registry.write_text("not json", encoding="utf-8")
+    elif case != "missing-registry":
+        if case == "available":
+            slot["status"] = "available"
+        elif case == "paid":
+            slot["billing_mode"] = "paid"
+        elif case == "other-holder":
+            slot["holder_terminal"] = "t-other"
+        elif case == "name-mismatch":
+            slot["holder_name"] = "dev-cloud2"
+        elif case == "missing-holder-name":
+            del slot["holder_name"]
+        elif case == "local-mode":
+            foreground = {"name": "devin.exe", "argv": ["devin.exe", "--model", "swe-2-1-xhigh"]}
+        elif case == "unknown-mode":
+            foreground = {"name": "powershell.exe",
+                          "argv": ["powershell.exe", "-Command", "devin --cloud -r session-secret-one"]}
+        elif case == "cloud-without-resume":
+            foreground = {"name": "devin.exe", "argv": ["devin.exe", "--cloud"]}
+        elif case == "resume-mismatch":
+            slot["session_id"] = "session-secret-two"
+        registry.write_text(json.dumps({"slots": [slot]}), encoding="utf-8")
+    pane = _cloud_pane("t-cloud1", "dev-cloud1", foreground)
+    monkeypatch.setattr(hx_usage, "live_members", lambda: [pane])
+
+    sessions = devin.live_sessions([pane])
+    assert sessions == [{"name": "dev-cloud1", "status": "idle", "cwd": ""}]
+    assert "session-secret" not in json.dumps(sessions)
+    status = devin.usage(_policy(tmp_path, max_concurrent=1), now=NOW, agents=[pane])
+    assert status["status"] == "busy"
+    assert [s["name"] for s in status["live_sessions"]] == ["dev-cloud1"]
+    info = devin.new_slot_info(tmp_path, "local-run", MODEL)
+    assert devin.acquire_slot(1, 60.0, info, now=NOW) is None
