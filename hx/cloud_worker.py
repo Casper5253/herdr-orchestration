@@ -13,15 +13,16 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from hx import devin, ledger, ocrun, paths
+from hx import devin, host, ledger, ocrun, paths
 
-STATUSES = frozenset({"available", "busy", "unavailable"})
+STATUSES = frozenset({"available", "busy", "attaching", "attached", "unavailable"})
 REGISTRY_ENV = "HX_DEVIN_CLOUD_WORKERS"
 
 
@@ -46,6 +47,14 @@ def registry_path() -> Path:
 
 def _lock_path(path: Path) -> Path:
     return path.with_name(path.name + ".lock")
+
+
+def _valid_terminal(value: Any) -> bool:
+    return isinstance(value, str) and bool(value) and not value.startswith("-") and not any(map(str.isspace, value))
+
+
+def _valid_holder_name(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and not any(map(str.isspace, value.strip()))
 
 
 def load_registry(path: Path | None = None, *, missing_ok: bool = True) -> dict[str, Any]:
@@ -73,6 +82,8 @@ def load_registry(path: Path | None = None, *, missing_ok: bool = True) -> dict[
         status = entry.get("status")
         if not isinstance(status, str) or status not in STATUSES:
             raise ValueError(f"invalid Devin cloud worker registry {path}: slot {entry['slot']} has bad status {status!r}")
+        if status == "attached" and not _valid_terminal(entry.get("holder_terminal")):
+            raise ValueError(f"invalid Devin cloud worker registry {path}: attached slot {entry['slot']} needs a holder terminal")
     return data
 
 
@@ -188,7 +199,10 @@ def _owned(entry: dict[str, Any] | None, reservation: str) -> bool:
 
 def _clear_claim(entry: dict[str, Any], status: str, reason: str | None = None) -> None:
     entry.update(status=status, current_task=None)
-    for key in ("reservation", "dispatched", "unavailable_reason"):
+    for key in (
+        "reservation", "dispatched", "unavailable_reason", "holder_terminal",
+        "holder_name", "attached_at", "attach_reservation",
+    ):
         entry.pop(key, None)
     if reason:
         entry["unavailable_reason"] = reason
@@ -243,6 +257,8 @@ def set_session(slot: str, session_id: str, path: Path | None = None) -> dict[st
 
     def replace(data: dict[str, Any]) -> dict[str, Any]:
         entry = _require_slot(data, slot)
+        if entry["status"] in {"attaching", "attached"}:
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} is {entry['status']} to a Herdr pane")
         if entry["status"] != "available" and entry.get("session_id") == new_id:
             raise WorkerSlotRefusal(f"cloud worker slot {slot} needs a different session id")
         if any(other is not entry and other.get("session_id") == new_id for other in data["slots"]):
@@ -252,6 +268,198 @@ def set_session(slot: str, session_id: str, path: Path | None = None) -> dict[st
         return dict(entry)
 
     return mutate_registry(replace, path)
+
+
+def validate_holder_terminal(
+    holder_terminal: str,
+    holder_name: str | None = None,
+    hc_host: host.HcHost | None = None,
+) -> dict[str, Any]:
+    if not _valid_terminal(holder_terminal):
+        raise ValueError("holder terminal must be a non-empty terminal id")
+    hc_host = hc_host or host.HcHost()
+    try:
+        detail = hc_host._detail(holder_terminal)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise WorkerSlotRefusal(f"could not validate cloud worker holder terminal: {exc}") from exc
+    if detail.get("state") != "live":
+        raise WorkerSlotRefusal("cloud worker holder terminal is not live")
+    member = host.hc_member(detail)
+    if member.get("kind") != "devin":
+        raise WorkerSlotRefusal("cloud worker holder terminal is not a live Devin pane")
+    if holder_name and member.get("name") != holder_name:
+        raise WorkerSlotRefusal(
+            f"cloud worker holder terminal belongs to {member.get('name') or 'no team member'}, not {holder_name}"
+        )
+    return member
+
+
+def _validated_holder(
+    holder_terminal: str,
+    holder_name: str | None,
+    validator: Callable[[str, str | None], dict[str, Any]],
+) -> dict[str, Any]:
+    if not _valid_terminal(holder_terminal):
+        raise ValueError("holder terminal must be a non-empty terminal id")
+    try:
+        member = validator(holder_terminal, holder_name)
+    except WorkerSlotRefusal:
+        raise
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise WorkerSlotRefusal(f"could not validate cloud worker holder terminal: {exc}") from exc
+    if not isinstance(member, dict) or member.get("address") != holder_terminal:
+        raise WorkerSlotRefusal("cloud worker holder validation did not prove the holder terminal")
+    if holder_name and member.get("name") != holder_name:
+        raise WorkerSlotRefusal(f"cloud worker holder terminal does not belong to {holder_name}")
+    return member
+
+
+def reserve_attachment(slot: str, holder_name: str, path: Path | None = None) -> dict[str, Any]:
+    if not isinstance(holder_name, str):
+        raise ValueError("attach reservation requires a holder pane name")
+    holder_name = holder_name.strip()
+    if not _valid_holder_name(holder_name):
+        raise ValueError("attach reservation requires a holder pane name")
+
+    def reserve(data: dict[str, Any]) -> dict[str, Any]:
+        expire_pending(data["slots"])
+        entry = _require_slot(data, slot)
+        if entry["status"] != "available":
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} is {entry['status']}")
+        if not _is_free(entry):
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} needs a provisioned Free session")
+        for key in ("holder_terminal", "attached_at", "attach_reservation", "unavailable_reason"):
+            entry.pop(key, None)
+        entry.update(
+            status="attaching",
+            current_task=None,
+            reservation=uuid.uuid4().hex,
+            holder_name=holder_name,
+        )
+        _touch(entry)
+        return dict(entry)
+
+    return mutate_registry(reserve, path)
+
+
+def _pending_attachment(entry: dict[str, Any], reservation: str | None = None) -> str | None:
+    if entry.get("status") != "attaching" or entry.get("holder_terminal") or not entry.get("reservation"):
+        return None
+    if reservation is not None and entry.get("reservation") != reservation:
+        return None
+    holder = entry.get("holder_name")
+    return str(holder) if _valid_holder_name(holder) else None
+
+
+def finalize_attachment(
+    slot: str,
+    reservation: str,
+    holder_terminal: str,
+    *,
+    holder_validator: Callable[[str, str | None], dict[str, Any]] = validate_holder_terminal,
+    path: Path | None = None,
+) -> dict[str, Any]:
+    registry = (path or registry_path()).resolve()
+    initial = _require_slot(load_registry(registry, missing_ok=False), slot)
+    expected = _pending_attachment(initial, reservation)
+    if expected is None:
+        if initial.get("status") == "attached" and initial.get("attach_reservation") == reservation:
+            expected = str(initial.get("holder_name") or "") or None
+        if expected is None:
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} no longer has an unused attachment reservation")
+    _validated_holder(holder_terminal, expected, holder_validator)
+
+    def finish(data: dict[str, Any]) -> dict[str, Any]:
+        entry = _require_slot(data, slot)
+        if entry.get("status") == "attached" and entry.get("attach_reservation") == reservation:
+            if entry.get("holder_terminal") != holder_terminal or entry.get("holder_name") != expected:
+                raise WorkerSlotRefusal(f"cloud worker slot {slot} is attached to a different holder")
+            return dict(entry)
+        if _pending_attachment(entry, reservation) != expected:
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} no longer has an unused attachment reservation")
+        entry.update(
+            status="attached",
+            current_task=None,
+            holder_terminal=holder_terminal,
+            holder_name=expected,
+            attached_at=_utcnow().isoformat(),
+            attach_reservation=reservation,
+        )
+        entry.pop("reservation", None)
+        entry.pop("dispatched", None)
+        entry.pop("unavailable_reason", None)
+        _touch(entry)
+        return dict(entry)
+
+    return mutate_registry(finish, registry)
+
+
+def release_attachment_reservation(slot: str, reservation: str, path: Path | None = None) -> bool:
+    def release(data: dict[str, Any]) -> bool:
+        entry = _find_slot(data, slot)
+        if entry is None or _pending_attachment(entry, reservation) is None:
+            return False
+        _clear_claim(entry, "available")
+        return True
+
+    return mutate_registry(release, path)
+
+
+_LEGACY_ATTACHMENT = re.compile(r"^pane:(dev-cloud[12])$")
+
+
+def legacy_attachment_holder(entry: dict[str, Any]) -> str | None:
+    if entry.get("status") != "busy" or entry.get("reservation") or entry.get("holder_terminal"):
+        return None
+    match = _LEGACY_ATTACHMENT.fullmatch(str(entry.get("current_task") or ""))
+    return match.group(1) if match else None
+
+
+def migrate_legacy_attachment(
+    slot: str,
+    holder_terminal: str,
+    *,
+    holder_validator: Callable[[str, str | None], dict[str, Any]] = validate_holder_terminal,
+    path: Path | None = None,
+) -> dict[str, Any]:
+    registry = (path or registry_path()).resolve()
+    initial = _require_slot(load_registry(registry, missing_ok=False), slot)
+    expected = legacy_attachment_holder(initial)
+    if expected is None and initial.get("status") == "attached" and initial.get("holder_terminal") == holder_terminal:
+        holder = initial.get("holder_name")
+        expected = str(holder) if _valid_holder_name(holder) else None
+    if expected is None:
+        raise WorkerSlotRefusal(f"cloud worker slot {slot} has no legacy pane attachment to migrate")
+    _validated_holder(holder_terminal, expected, holder_validator)
+
+    def migrate(data: dict[str, Any]) -> dict[str, Any]:
+        entry = _require_slot(data, slot)
+        current = legacy_attachment_holder(entry)
+        if current != expected:
+            if (
+                entry.get("status") == "attached"
+                and entry.get("holder_terminal") == holder_terminal
+                and entry.get("holder_name") == expected
+            ):
+                return dict(entry)
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} legacy attachment changed during migration")
+        if not _is_free(entry):
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} needs a provisioned Free session")
+        entry.update(
+            status="attached",
+            current_task=None,
+            holder_terminal=holder_terminal,
+            holder_name=expected,
+            attached_at=_utcnow().isoformat(),
+            attach_reservation="legacy-migration",
+        )
+        entry.pop("reservation", None)
+        entry.pop("dispatched", None)
+        entry.pop("unavailable_reason", None)
+        _touch(entry)
+        return dict(entry)
+
+    return mutate_registry(migrate, registry)
 
 
 def replacement_request(slot: str, session_id: str, reason: str) -> str:
@@ -461,19 +669,23 @@ def run_job(slot: str, prompt_file: str, task_id: str, queued_job: str, reservat
     return 0 if result["ok"] else 1
 
 
+def public_slot(entry: dict[str, Any]) -> dict[str, Any]:
+    held = entry.get("status") in {"attaching", "attached"}
+    return {
+        "slot": entry.get("slot"),
+        "status": entry.get("status"),
+        "current_task": entry.get("current_task"),
+        "last_activity": entry.get("last_activity"),
+        "billing_mode": entry.get("billing_mode"),
+        "session_id": None if held else entry.get("session_id"),
+        "holder_name": entry.get("holder_name") if held else None,
+        "holder_terminal": entry.get("holder_terminal") if held else None,
+    }
+
+
 def list_command(as_json: bool = False) -> int:
     data = load_registry()
-    slots = [
-        {
-            "slot": entry.get("slot"),
-            "status": entry.get("status"),
-            "current_task": entry.get("current_task"),
-            "last_activity": entry.get("last_activity"),
-            "billing_mode": entry.get("billing_mode"),
-            "session_id": entry.get("session_id"),
-        }
-        for entry in data["slots"]
-    ]
+    slots = [public_slot(entry) for entry in data["slots"]]
     if as_json:
         print(json.dumps({"slots": slots}, indent=2))
         return 0
@@ -482,13 +694,16 @@ def list_command(as_json: bool = False) -> int:
         return 0
     print("Devin cloud workers:")
     for entry in slots:
-        print(
+        line = (
             f"  {entry['slot']} status={entry['status']} "
             f"current_task={entry['current_task'] or '-'} "
             f"last_activity={entry['last_activity'] or '-'} "
             f"billing_mode={entry['billing_mode'] or '-'} "
             f"session_id={entry['session_id'] or '-'}"
         )
+        if entry["status"] in {"attaching", "attached"}:
+            line += f" holder={entry['holder_name'] or '-'} holder_terminal={entry['holder_terminal'] or '-'}"
+        print(line)
     return 0
 
 
