@@ -1681,6 +1681,7 @@ def _deliver(
         cloud_parent = (isinstance(detected, host.HcHost) and cloud_seat.get("slot")
                         and sender_member.get("role") == cloud_seat.get("parent")
                         and status_before in {"idle", "done"} and not body.startswith("[team report"))
+        parent_at_dispatch = _host_member(detected, sender) if cloud_parent else None
         sent_ms = int(time.time() * 1000)
         transport_started = True
         try:
@@ -1781,8 +1782,11 @@ def _deliver(
                 release = False
                 return "uncertain", "outcome write failed; claim retained", (where, "uncertain")
             return "uncertain", "outcome write failed", (where, "uncertain")
-        if cloud_parent and state == "delivered" and type(result["turn"]) is int:
+        if (parent_at_dispatch and parent_at_dispatch["address"] == sender_member["address"]
+                and state == "delivered" and type(result["turn"]) is int):
             check = {
+                "parent_at_dispatch": {field: parent_at_dispatch.get(field)
+                                       for field in ("address", "created_ms", "turn", "status")},
                 "child": name, "child_address": where, "child_created_ms": destination.get("created_ms"),
                 "child_turn": result["turn"], "sender": name, "recipient": sender, "sent_at": sent_ms / 1000,
                 "source": "cloud finish", "flag_to": "astra" if roster and f"{sender_member['team']}-astra" in roster
@@ -1845,15 +1849,20 @@ def has_report_since_brief(worker: str, lead: str) -> bool:
 
 
 def notify(target: str, text: str) -> tuple[str, str | None]:
-    if not text or "\n" in text:
-        raise ValueError("a notice is one line")
     detected = host.detect()
     if detected is None:
         raise ValueError("hx notice runs only in a team host")
     sender_member = detected.own()
     if not sender_member:
         raise ValueError("hx notice has no live sender identity")
-    name, destination = resolve(sender_member, target)
+    return _notify_as(detected, sender_member, target, text)
+
+
+def _notify_as(detected: host.Host, sender_member: host.Member, target: str,
+               text: str) -> tuple[str, str | None]:
+    if not text or "\n" in text:
+        raise ValueError("a notice is one line")
+    name, destination = resolve(sender_member, target, detected.team(sender_member["team"] + "-"))
     if destination["status"] == "blocked":
         return "pending", "blocked"
     holder = "notice-" + uuid.uuid4().hex
