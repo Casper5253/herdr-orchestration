@@ -196,3 +196,32 @@ def test_cloud_attach_cli_reserves_and_adopts_a_verified_live_pane(tmp_path, mon
     assert attached["session_id"] is None
     assert hx_main.main([*args, "attach", "DEVIN-CLOUD-01", "--terminal", "t-cloud2", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "attached"
+
+
+def test_reserve_reuses_free_session_only_after_previous_pane_is_confirmed_finished(tmp_path, monkeypatch, capsys):
+    from hx import __main__ as hx_main
+
+    roster = _roster()
+    roster.pop("dev-cloud2")
+    policy = usage.load_policy()
+    registry = tmp_path / "devin-cloud-workers.json"
+    registry.write_text(json.dumps({"slots": [{
+        "slot": "DEVIN-CLOUD-01", "session_id": "only-test-id", "billing_mode": "free",
+        "status": "attached", "holder_name": "dev-cloud2", "holder_terminal": "t-old",
+        "attach_reservation": "old-reservation",
+    }]}), encoding="utf-8")
+    snapshot = {"state": "live", "address": "t-old"}
+    monkeypatch.setattr(host, "detect", lambda: host.HcHost("t-lead"))
+    monkeypatch.setattr(host.HcHost, "own", lambda self: roster["dev-lead"])
+    monkeypatch.setattr(host.HcHost, "team", lambda self, prefix: roster)
+    monkeypatch.setattr(host.HcHost, "_detail", lambda self, addr: snapshot)
+    monkeypatch.setattr(usage, "load_policy", lambda *args: policy)
+    args = ["cloud", "worker", "reserve", "DEVIN-CLOUD-01", "--role", "cloud2", "--json"]
+    assert hx_main.main(args) == 1
+    assert "is attached" in capsys.readouterr().err
+    snapshot["state"] = "finished"
+    assert hx_main.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    entry = json.loads(registry.read_text())["slots"][0]
+    assert entry["status"] == "attaching" and entry["session_id"] == "only-test-id"
+    assert result["reservation"] != "old-reservation"

@@ -73,7 +73,7 @@ def _attachment_team() -> tuple[host.HcHost, host.Member, dict[str, host.Member]
 
 
 def reserve_command(slot: str, role: str, as_json: bool = False) -> int:
-    _, own, roster, policy = _attachment_team()
+    detected, own, roster, policy = _attachment_team()
     spec, entry = _attachment_context(slot, role, own, policy)
     if not cloud_worker.enabled(policy):
         raise ValueError("Devin cloud is disabled by policy")
@@ -81,7 +81,13 @@ def reserve_command(slot: str, role: str, as_json: bool = False) -> int:
         raise ValueError(f"{role} already has a live pane; attach it instead")
     if not roster.get(own["team"] + "-" + spec["parent"]):
         raise ValueError(f"{spec['parent']} must be live before reserving {slot}")
-    reserved = cloud_worker.reserve_attachment(entry["slot"], own["team"] + "-" + role)
+    finished = None
+    if entry["status"] == "attached":
+        previous = detected._detail(entry["holder_terminal"])
+        if previous.get("state") == "finished" and previous.get("address") == entry["holder_terminal"]:
+            finished = (entry["holder_terminal"], entry.get("attach_reservation"))
+    reserved = cloud_worker.reserve_attachment(entry["slot"], own["team"] + "-" + role,
+                                               finished_attachment=finished)
     payload = {"slot": reserved["slot"], "reservation": reserved["reservation"]}
     print(json.dumps(payload) if as_json else f"{slot} reserved ({payload['reservation']})")
     return 0
