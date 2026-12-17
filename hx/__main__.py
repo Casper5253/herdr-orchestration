@@ -34,6 +34,7 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument("message", nargs="*")
     parser.add_argument("--force", action="store_true", help="Send despite fresh worker context pressure and compaction admission (for recovery/control messages).")
     parser.add_argument("--control", action="store_true", help="Control message: never held by compaction admission.")
+    parser.add_argument("--now", action="store_true", help="Steer a running Codex turn with a lead or explicit control message.")
     parser.add_argument("--pending", nargs="?", const=True, metavar="ID",
                         help="Retry eligible pending messages, optionally only the specified outbox ID.")
     parser.add_argument("--cancel", metavar="ID",
@@ -49,6 +50,8 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument("--supersedes", help="Id of the outbox record this message replaces.")
 
     def run(args: argparse.Namespace) -> int:
+        if args.now and (args.cancel is not None or args.pending is not None or args.list_only or args.dry_run):
+            parser.error("--now requires a new message")
         if args.cancel is not None:
             if args.dry_run or args.outbox_root is not None:
                 parser.error("--cancel cannot be combined with --dry-run or --outbox-root")
@@ -76,7 +79,7 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
             record_id = None if args.pending is True else args.pending
             return say.retry_pending(record_id=record_id, list_only=args.list_only)
         return say.say(args.target, " ".join(args.message), force=args.force, control=args.control,
-                       task=args.task, ttl=args.ttl, supersedes=args.supersedes)
+                       task=args.task, ttl=args.ttl, supersedes=args.supersedes, now=args.now)
 
     parser.set_defaults(func=run)
 
