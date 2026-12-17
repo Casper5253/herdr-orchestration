@@ -1,6 +1,7 @@
 # Builds the Herdr app team grid for one project from the lead's own hc terminal:
 # the lead (this terminal) top-left, codex to its right, devin below it, opencode in its own
 # tab (a small pane segfaults it). Members are found by their team/role labels, never a raw name.
+#   & team\Start-HerdrAppTeam.ps1 -Project C:\path\to\repo -Structure v1 [-Pod1Project <dir>]
 # Usage:
 #   & team\Start-HerdrAppTeam.ps1 -Project C:\path\to\repo [-Team dev] [-DevinCwd <dir>] [-Lead <terminal>] [-DryRun]
 # Safe to run twice: validated live roles are reused and missing panes are restored.
@@ -10,6 +11,8 @@
 param(
     [Parameter(Mandatory)][string]$Project,
     [ValidateSet('dev')][string]$Team = 'dev',
+    [ValidateSet('flat', 'v1')][string]$Structure = 'flat',
+    [string]$Pod1Project,
     [string]$DevinCwd,
     [string]$Lead,
     [switch]$Muse,
@@ -21,8 +24,14 @@ if (-not $env:HC_TERMINAL_ID) { throw 'Run this from the lead terminal inside th
 $lead = if ($Lead) { $Lead } else { $env:HC_TERMINAL_ID }
 $Project = (Resolve-Path $Project).Path
 if (-not (Test-Path (Join-Path $Project '.git'))) { throw "$Project is not a Git repository root." }
-if (-not $DevinCwd) { $DevinCwd = $Project }
-$DevinCwd = (Resolve-Path $DevinCwd).Path
+if ($Structure -eq 'v1') {
+    if (-not $Pod1Project) { $Pod1Project = Join-Path (Split-Path $Project -Parent) 'todo-rpg' }
+    $Pod1Project = (Resolve-Path $Pod1Project).Path
+    if (-not (Test-Path (Join-Path $Pod1Project '.git'))) { throw "$Pod1Project is not a Git repository root." }
+} else {
+    if (-not $DevinCwd) { $DevinCwd = $Project }
+    $DevinCwd = (Resolve-Path $DevinCwd).Path
+}
 $dir = Split-Path $PSCommandPath
 . (Join-Path $dir 'Resolve-HxPolicy.ps1')
 
@@ -30,17 +39,23 @@ $dir = Split-Path $PSCommandPath
 $policyPath = Resolve-HxPolicyPath -ScriptDir $dir
 $policy = Get-Content -Raw $policyPath | ConvertFrom-Json
 $leadRole = if ($policy.lead_role) { [string]$policy.lead_role } else { 'lead' }
-. (Join-Path $dir 'DevinModelGate.ps1')
-$devinUsability = Get-DevinUsability -Policy $policy
-$devinInPlan = $devinUsability.Usable
-if (-not $devinInPlan) {
-    if ($devinUsability.Kind -eq 'expired') {
-        Write-Output 'skipping devin pane: SWE-2.1 promotion ended'
-    } elseif ($devinUsability.Kind -eq 'disabled') {
-        throw 'policy.devin.enabled must be true.'
-    } else {
-        throw 'policy.devin.promo.ends_at must be a valid timestamp with an explicit time zone; re-verify pricing and get approval before starting a Devin pane.'
+$devinInPlan = $false
+$devinModel = $null
+if ($Structure -eq 'flat') {
+    . (Join-Path $dir 'DevinModelGate.ps1')
+    $devinUsability = Get-DevinUsability -Policy $policy
+    $devinInPlan = $devinUsability.Usable
+    if (-not $devinInPlan) {
+        if ($devinUsability.Kind -eq 'expired') {
+            Write-Output 'skipping devin pane: SWE-2.1 promotion ended'
+        } elseif ($devinUsability.Kind -eq 'disabled') {
+            throw 'policy.devin.enabled must be true.'
+        } else {
+            throw 'policy.devin.promo.ends_at must be a valid timestamp with an explicit time zone; re-verify pricing and get approval before starting a Devin pane.'
+        }
     }
+} elseif ($policy.devin -and $policy.devin.cloud -and $policy.devin.cloud.enabled -eq $false) {
+    throw 'policy.devin.cloud.enabled must be true.'
 }
 
 $model = $policy.persistent_opencode_model
@@ -48,7 +63,6 @@ if ($model -isnot [string] -or $model -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$') 
     throw 'policy.persistent_opencode_model must be a model ID without a provider prefix.'
 }
 $opencodeModel = "opencode-go/$model"
-$devinModel = $null
 if ($devinInPlan) {
     $devinModel = $policy.devin.models.medium
     if (-not $devinModel) { throw 'policy.devin.models.medium is not set.' }
@@ -61,10 +75,36 @@ if ($codexBin.StartsWith('~/') -or $codexBin.StartsWith('~\')) {
 $opencodeConfig = Join-Path $env:USERPROFILE '.herdr-team\opencode-trusted-dev.jsonc'
 $devinState = Join-Path $env:USERPROFILE ".herdr-team\state\$Team-devin"
 
-function Format-Command([string[]]$Argv) {
-    ($Argv | ForEach-Object {
-        if ($_ -match '^[A-Za-z0-9_./\\:=+-]+$') { $_ } else { "'" + ($_ -replace "'", "''") + "'" }
-    }) -join ' '
+$v1Config = @{
+    LeadsSpace = 'Leads'
+    Pod1Space = 'Pod 1'
+    Pod2Space = 'Pod 2'
+    OpenCodeSpace = 'OpenCode'
+    Cloud1Slot = 'DEVIN-CLOUD-02'
+    Cloud2Slot = 'DEVIN-CLOUD-01'
+    AstraModel = 'gpt-6.3-astra'
+    AstraEffort = 'medium'
+    SolModel = if ($policy.codex -and $policy.codex.strong_model) { [string]$policy.codex.strong_model } else { 'gpt-6.2-sol' }
+}
+if ($policy.team_v1) {
+    if ($policy.team_v1.astra -and $policy.team_v1.astra.model) { $v1Config.AstraModel = [string]$policy.team_v1.astra.model }
+    if ($policy.team_v1.astra -and $policy.team_v1.astra.effort) { $v1Config.AstraEffort = [string]$policy.team_v1.astra.effort }
+    if ($policy.team_v1.cloud1 -and $policy.team_v1.cloud1.slot) { $v1Config.Cloud1Slot = [string]$policy.team_v1.cloud1.slot }
+    if ($policy.team_v1.cloud2 -and $policy.team_v1.cloud2.slot) { $v1Config.Cloud2Slot = [string]$policy.team_v1.cloud2.slot }
+    if ($policy.team_v1.astra -and $policy.team_v1.astra.space) { $v1Config.LeadsSpace = [string]$policy.team_v1.astra.space }
+    if ($policy.team_v1.sol1 -and $policy.team_v1.sol1.space) { $v1Config.Pod1Space = [string]$policy.team_v1.sol1.space }
+    if ($policy.team_v1.sol2 -and $policy.team_v1.sol2.space) { $v1Config.Pod2Space = [string]$policy.team_v1.sol2.space }
+    if ($policy.team_v1.opencode -and $policy.team_v1.opencode.space) { $v1Config.OpenCodeSpace = [string]$policy.team_v1.opencode.space }
+}
+
+function Format-Command([string[]]$Argv, [switch]$RedactSession) {
+    $parts = @()
+    for ($i = 0; $i -lt $Argv.Count; $i++) {
+        $part = $Argv[$i]
+        if ($RedactSession -and $i -gt 0 -and $Argv[$i - 1] -eq '-r') { $part = '<redacted>' }
+        if ($part -match '^[A-Za-z0-9_./\\:=+-]+$') { $parts += $part } else { $parts += "'" + ($part -replace "'", "''") + "'" }
+    }
+    return ($parts -join ' ')
 }
 
 function Resolve-HostTool([string]$Name, [string]$Folder) {
@@ -100,13 +140,13 @@ $hostTools = @{
     hx = Resolve-HxTool
 }
 
-function Invoke-Planned([string[]]$Argv) {
-    if ($DryRun) { [Console]::WriteLine((Format-Command $Argv)); return }
+function Invoke-Planned([string[]]$Argv, [switch]$RedactSession) {
+    if ($DryRun) { [Console]::WriteLine((Format-Command $Argv -RedactSession:$RedactSession)); return }
     $rest = @($Argv | Select-Object -Skip 1)
     # herdr-app.exe is a windowed program: PowerShell neither waits for it nor captures its output
     # unless it sits in a pipeline, so every call pipes (9 Nov: a plain assignment returned nothing).
     $out = & $hostTools[$Argv[0]] @rest | Out-String
-    if ($LASTEXITCODE -ne 0) { throw "$(Format-Command $Argv) failed: $out" }
+    if ($LASTEXITCODE -ne 0) { throw "$(Format-Command $Argv -RedactSession:$RedactSession) failed: $out" }
     return $out
 }
 
@@ -146,7 +186,7 @@ function Resolve-MusePython {
 
 # A terminal has a pane once herdr-app ls lists it under a tab; a sub-agent without one sits in
 # its parent's sub_agents. pane.focus errors with "no such pane" before that.
-function Get-AppPanes {
+function Get-AppState {
     $out = & $hostTools['herdr-app'] ls | Out-String
     if ($LASTEXITCODE -ne 0) { throw 'herdr-app ls failed.' }
     $ls = try { $out | ConvertFrom-Json } catch { throw 'herdr-app ls returned no JSON.' }
@@ -157,8 +197,57 @@ function Get-AppPanes {
             if ($tab.terminals -isnot [array]) { throw 'Invalid herdr-app terminals.' }
             foreach ($t in $tab.terminals) {
                 if (-not $t.terminal) { throw 'Invalid herdr-app terminal.' }
+            }
+        }
+    }
+    return $ls
+}
+
+function Get-PanesFromState($State) {
+    foreach ($space in $State.spaces) {
+        foreach ($tab in $space.tabs) {
+            foreach ($t in $tab.terminals) {
                 if ($t.pane) { $t.terminal }
             }
+        }
+    }
+}
+
+function Get-AppPanes {
+    $ls = Get-AppState
+    Get-PanesFromState $ls
+}
+
+function Get-SpaceList($State, [string]$Name) {
+    return @($State.spaces | Where-Object { [string]$_.name -eq $Name })
+}
+
+function Get-SpaceOfTerminal($State, [string]$Terminal) {
+    foreach ($space in $State.spaces) {
+        foreach ($tab in $space.tabs) {
+            foreach ($t in $tab.terminals) {
+                if ($t.terminal -eq $Terminal) { return $space }
+            }
+        }
+    }
+    return $null
+}
+
+function Get-TerminalsInSpace($Space) {
+    $list = @()
+    foreach ($tab in $Space.tabs) {
+        foreach ($t in $tab.terminals) { $list += [string]$t.terminal }
+    }
+    return $list
+}
+
+function Place-AppTerminal([string]$Terminal, [string]$Place) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ($true) {
+        try { Invoke-Planned @('herdr-app', 'do', 'terminal.keep', '--terminal', $Terminal, '--place', $Place) | Out-Null; break }
+        catch {
+            if ("$_" -notmatch 'no running terminal' -or [DateTime]::UtcNow -gt $deadline) { throw }
+            Start-Sleep -Milliseconds 500
         }
     }
 }
@@ -180,27 +269,68 @@ $terminals = $roster.terminals
 foreach ($t in $terminals) {
     if (-not $t.address -or $t.state -notin @('live', 'finished')) { throw 'Invalid hc terminal.' }
 }
-$panes = @(Get-AppPanes)
+$appState = Get-AppState
+$panes = @(Get-PanesFromState $appState)
 if ($lead -notin $panes) { throw "Lead $lead has no app pane." }
 
-$roles = [ordered]@{
-    codex = @{
-        Cwd = $Project
-        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command',
-            "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev")
+if ($Structure -eq 'v1') {
+    $leanFlags = '-c mcp_servers.codedb.enabled=false -c mcp_servers.davinci_resolve.enabled=false'
+    $astraCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.AstraModel) -c model_reasoning_effort=$($v1Config.AstraEffort) $leanFlags"
+    $solCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.SolModel) $leanFlags"
+    $roles = [ordered]@{
+        astra = @{
+            Cwd = $Project
+            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $astraCommand)
+            Provider = 'codex'; Pod = $null; Slot = $null; Space = $v1Config.LeadsSpace; RootSpace = $false; Cloud = $false
+        }
+        sol1 = @{
+            Cwd = $Pod1Project
+            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $solCommand)
+            Provider = 'codex'; Pod = '1'; Slot = $null; Space = $v1Config.Pod1Space; RootSpace = $true; Cloud = $false
+        }
+        cloud1 = @{
+            Cwd = $Pod1Project; Argv = $null
+            Provider = 'devin'; Pod = '1'; Slot = $v1Config.Cloud1Slot; Space = $v1Config.Pod1Space; RootSpace = $false; Cloud = $true; Parent = 'sol1'
+        }
+        sol2 = @{
+            Cwd = $Project
+            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $solCommand)
+            Provider = 'codex'; Pod = '2'; Slot = $null; Space = $v1Config.Pod2Space; RootSpace = $true; Cloud = $false
+        }
+        cloud2 = @{
+            Cwd = $Project; Argv = $null
+            Provider = 'devin'; Pod = '2'; Slot = $v1Config.Cloud2Slot; Space = $v1Config.Pod2Space; RootSpace = $false; Cloud = $true; Parent = 'sol2'
+        }
+        opencode = @{
+            Cwd = $Project
+            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command',
+                "`$env:OPENCODE_CONFIG='$opencodeConfig'; opencode -m $opencodeModel")
+            Provider = 'opencode'; Pod = $null; Slot = $null; Space = $v1Config.OpenCodeSpace; RootSpace = $true; Cloud = $false
+        }
     }
-    devin = @{
-        Cwd = $DevinCwd
-        Argv = @('devin', '--model', $devinModel, '--config', (Join-Path $devinState 'config.json'),
-            '--permission-mode', 'dangerous', '--export', (Join-Path $devinState 'transcript.json'))
+} else {
+    $roles = [ordered]@{
+        codex = @{
+            Cwd = $Project
+            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command',
+                "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev")
+            Provider = 'codex'; Pod = $null; Slot = $null; Cloud = $false
+        }
+        devin = @{
+            Cwd = $DevinCwd
+            Argv = @('devin', '--model', $devinModel, '--config', (Join-Path $devinState 'config.json'),
+                '--permission-mode', 'dangerous', '--export', (Join-Path $devinState 'transcript.json'))
+            Provider = 'devin'; Pod = $null; Slot = $null; Cloud = $false
+        }
+        opencode = @{
+            Cwd = $Project
+            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command',
+                "`$env:OPENCODE_CONFIG='$opencodeConfig'; opencode -m $opencodeModel")
+            Provider = 'opencode'; Pod = $null; Slot = $null; Cloud = $false
+        }
     }
-    opencode = @{
-        Cwd = $Project
-        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command',
-            "`$env:OPENCODE_CONFIG='$opencodeConfig'; opencode -m $opencodeModel")
-    }
+    if (-not $devinInPlan) { $roles.Remove('devin') | Out-Null }
 }
-if (-not $devinInPlan) { $roles.Remove('devin') | Out-Null }
 
 # Details for every live terminal once: labels are the canonical identity (a raw
 # name is set at launch, cannot be renamed, and may be stale after a handover).
@@ -245,25 +375,32 @@ foreach ($role in $roles.Keys) {
     }
     if ($candidates.Count -eq 1) {
         $detail = $candidates[0]
+        $spec = $roles[$role]
         $address = $detail.address
         $sameCwd = $false
-        try { $sameCwd = (Resolve-Path $detail.cwd).Path -eq $roles[$role].Cwd } catch {}
+        try { $sameCwd = (Resolve-Path $detail.cwd).Path -eq $spec.Cwd } catch {}
         # status.app identifies the provider even when the terminal was opened by hand
         # and its argv is only the shell; a launcher-shaped argv is the fallback.
         $provider = Get-ProviderKind $detail
-        $programOK = $provider -eq $role
+        $programOK = $provider -eq $spec.Provider
         if (-not $programOK -and $null -eq $detail.status) {
             $argv = @($detail.argv)
-            if ($role -eq 'devin') {
+            if ($spec.Provider -eq 'devin') {
                 $programOK = $argv.Count -gt 0 -and [IO.Path]::GetFileNameWithoutExtension($argv[0]) -eq 'devin'
             } elseif ($argv.Count -ge 3 -and [IO.Path]::GetFileNameWithoutExtension($argv[0]) -in @('powershell', 'pwsh')) {
                 $commandIndex = [array]::IndexOf($argv, '-Command')
                 $programOK = $commandIndex -ge 0 -and $commandIndex + 1 -lt $argv.Count -and
-                    $argv[$commandIndex + 1] -match "(?:^|;)\s*$role(?:\s|$)"
+                    $argv[$commandIndex + 1] -match "(?:^|;)\s*$($spec.Provider)(?:\s|$)"
             }
         }
         if (-not $sameCwd -or -not $programOK) {
-            throw "Conflicting live terminal $address ($name); expected cwd $($roles[$role].Cwd), team=$Team, role=$role and program $role. Correct it before retrying."
+            throw "Conflicting live terminal $address ($name); expected cwd $($spec.Cwd), team=$Team, role=$role and program $($spec.Provider). Correct it before retrying."
+        }
+        if ($spec.Pod -and $detail.labels.pod -and [string]$detail.labels.pod -ne [string]$spec.Pod) {
+            throw "Conflicting live terminal $address ($name); expected pod=$($spec.Pod). Correct it before retrying."
+        }
+        if ($spec.Slot -and $detail.labels.slot -and [string]$detail.labels.slot -ne [string]$spec.Slot) {
+            throw "Conflicting live terminal $address ($name); expected slot=$($spec.Slot). Correct it before retrying."
         }
         $live[$role] = $address
     }
@@ -284,6 +421,53 @@ foreach ($t in @($details.Values)) {
     if ($t.address -eq $lead -or $t.address -in $live.Values) { continue }
     if ($t.labels.team -eq $Team -and $t.labels.role -eq $leadRole) {
         throw "$($t.address) already holds role=$leadRole on team $Team. Hand the seat over with Set-HerdrLead.ps1 first."
+    }
+}
+
+$v1CloudSessions = @{}
+$v1LeadSpace = $null
+if ($Structure -eq 'v1') {
+    $registryPath = if ($env:HX_DEVIN_CLOUD_WORKERS) { $env:HX_DEVIN_CLOUD_WORKERS } else { Join-Path $env:USERPROFILE '.herdr-team\devin-cloud-workers.json' }
+    if (-not (Test-Path -LiteralPath $registryPath -PathType Leaf)) { throw "Devin cloud worker registry is missing: $registryPath" }
+    $registry = try { Get-Content -LiteralPath $registryPath -Raw | ConvertFrom-Json } catch { throw "Invalid Devin cloud worker registry: $registryPath" }
+    if ($registry -isnot [pscustomobject] -or $registry.slots -isnot [array]) { throw "Invalid Devin cloud worker registry: $registryPath" }
+    $slots = @{}
+    $seenSessions = @{}
+    foreach ($entry in $registry.slots) {
+        if ($entry -isnot [pscustomobject] -or -not $entry.slot -or $entry.slot -isnot [string]) {
+            throw 'Invalid Devin cloud worker registry: every slot needs a non-empty slot name.'
+        }
+        $slotName = [string]$entry.slot
+        if ($slots.ContainsKey($slotName)) { throw "Invalid Devin cloud worker registry: duplicate slot $slotName." }
+        $slots[$slotName] = $entry
+    }
+    foreach ($role in @('cloud1', 'cloud2')) {
+        if (-not $roles.Contains($role)) { continue }
+        $slotName = [string]$roles[$role].Slot
+        if (-not $slots.ContainsKey($slotName)) { throw "cloud worker slot $slotName is not registered." }
+        $entry = $slots[$slotName]
+        if (([string]$entry.status) -ceq 'unavailable') { throw "cloud worker slot $slotName is unavailable; creator must replace its session." }
+        if (([string]$entry.billing_mode) -ine 'free') { throw "cloud worker slot $slotName is not a Free session; refusing to resume a metered session." }
+        $sessionId = [string]$entry.session_id
+        if (-not $sessionId -or $sessionId.StartsWith('-') -or $sessionId -match '\s') { throw "cloud worker slot $slotName has no valid provisioned session id." }
+        if ($seenSessions.ContainsKey($sessionId)) { throw "cloud worker slot $slotName shares its session id with another slot." }
+        $seenSessions[$sessionId] = $true
+        $v1CloudSessions[$slotName] = $sessionId
+    }
+    $v1LeadSpace = Get-SpaceOfTerminal $appState $lead
+    if (-not $v1LeadSpace) { throw "Lead $lead is not shown in a herdr-app space." }
+    $targetNames = @($v1Config.LeadsSpace, $v1Config.Pod1Space, $v1Config.Pod2Space, $v1Config.OpenCodeSpace)
+    foreach ($targetName in $targetNames) {
+        $found = @(Get-SpaceList $appState $targetName)
+        if ($found.Count -gt 1) { throw "Conflicting herdr-app spaces named '$targetName'; correct them before retrying." }
+    }
+    $leadsFound = @(Get-SpaceList $appState $v1Config.LeadsSpace)
+    if ($leadsFound.Count -eq 1) {
+        if ($leadsFound[0].id -ne $v1LeadSpace.id) {
+            throw "Lead $lead is in space '$([string]$v1LeadSpace.name)' but '$($v1Config.LeadsSpace)' already exists."
+        }
+    } elseif ([string]$v1LeadSpace.name -in @($v1Config.Pod1Space, $v1Config.Pod2Space, $v1Config.OpenCodeSpace)) {
+        throw "Lead $lead sits in reserved space '$([string]$v1LeadSpace.name)'; cannot make it '$($v1Config.LeadsSpace)'."
     }
 }
 
@@ -321,7 +505,7 @@ foreach ($role in $roles.Keys) {
 $museLaunchName = "$Team-muse"
 for ($n = 2; $takenNames.ContainsKey($museLaunchName); $n++) { $museLaunchName = "$Team-muse-$n" }
 
-if ($devinInPlan -and -not $live.ContainsKey('devin')) {
+if ($Structure -eq 'flat' -and $devinInPlan -and -not $live.ContainsKey('devin')) {
     Assert-DevinModelFree -Policy $policy -Model $devinModel
 }
 
@@ -358,6 +542,208 @@ if ($museService) {
     $museService = if ($DryRun) { 't-new-muse' } else { ($out | Out-String | ConvertFrom-Json).address }
     if (-not $museService) { throw "hc run returned no address for $museLaunchName." }
     if (-not $DryRun) { Write-Output "muse watcher $museService started with parent $lead" }
+}
+
+if ($Structure -eq 'v1') {
+    $v1SpaceIds = @{}
+    foreach ($targetName in @($v1Config.LeadsSpace, $v1Config.Pod1Space, $v1Config.Pod2Space, $v1Config.OpenCodeSpace)) {
+        $found = @(Get-SpaceList $appState $targetName)
+        if ($found.Count -eq 1) { $v1SpaceIds[$targetName] = [string]$found[0].id }
+    }
+    if (-not $v1SpaceIds.ContainsKey($v1Config.LeadsSpace)) {
+        Invoke-Planned @('herdr-app', 'do', 'space.rename', '--id', [string]$v1LeadSpace.id, '--name', $v1Config.LeadsSpace) | Out-Null
+        $v1SpaceIds[$v1Config.LeadsSpace] = [string]$v1LeadSpace.id
+        Write-Output "renamed space $($v1LeadSpace.id) to $($v1Config.LeadsSpace)"
+    }
+    $v1SpaceShells = @{}
+    $v1PendingCloud = @{}
+    foreach ($role in $roles.Keys) {
+        $spec = $roles[$role]
+        $name = "$Team-$role"
+        if ($spec.Cloud) {
+            if ($live.ContainsKey($role)) {
+                $address = $live[$role]
+                $v1PendingCloud[$role] = @{ Slot = $spec.Slot; Reservation = $null }
+                Write-Output "already live $address"
+                continue
+            }
+            $reservation = 'dry-run-reservation'
+            if ($DryRun) {
+                Invoke-Planned @('hx', 'cloud', 'worker', 'reserve', $spec.Slot, '--role', $role, '--json') | Out-Null
+            } else {
+                $out = Invoke-Planned @('hx', 'cloud', 'worker', 'reserve', $spec.Slot, '--role', $role, '--json')
+                $reservation = $null
+                try { $reservation = ($out | Out-String | ConvertFrom-Json).reservation } catch {}
+                if (-not $reservation -or $reservation -isnot [string]) { throw "hx cloud worker reserve returned no reservation for slot $($spec.Slot)." }
+            }
+            $parentAddress = $live[$spec.Parent]
+            if (-not $parentAddress) { throw "Cannot start $role without live parent $($spec.Parent)." }
+            $freshRegistry = try { Get-Content -LiteralPath $registryPath -Raw | ConvertFrom-Json } catch { throw "Invalid Devin cloud worker registry after reserve: $registryPath" }
+            if ($freshRegistry -isnot [pscustomobject] -or $freshRegistry.slots -isnot [array]) { throw "Invalid Devin cloud worker registry after reserve: $registryPath" }
+            $freshSlot = @($freshRegistry.slots | Where-Object { [string]$_.slot -ceq [string]$spec.Slot })
+            if ($freshSlot.Count -ne 1) { throw "cloud worker slot $($spec.Slot) is no longer registered after reserve." }
+            if (([string]$freshSlot[0].billing_mode) -ine 'free') { throw "cloud worker slot $($spec.Slot) is not a Free session after reserve." }
+            $sessionId = [string]$freshSlot[0].session_id
+            if (-not $sessionId -or $sessionId.StartsWith('-') -or $sessionId -match '\s') { throw "cloud worker slot $($spec.Slot) has no valid provisioned session id after reserve." }
+            $runArgv = @('hc', 'run', '--bg', '--outlive-parent', '--parent', $parentAddress, '--name', $name, '--cwd', $spec.Cwd,
+                '--label', "team=$Team", '--label', "role=$role", '--label', "pod=$($spec.Pod)", '--label', "slot=$($spec.Slot)",
+                '--json', '--', 'devin', '--cloud', '-r', $sessionId)
+            $out = Invoke-Planned $runArgv -RedactSession
+            $live[$role] = if ($DryRun) { "t-new-$role" } else { ($out | Out-String | ConvertFrom-Json).address }
+            if (-not $live[$role]) { throw "hc run returned no address for $name." }
+            if (-not $DryRun) { Write-Output "started $($live[$role])" }
+            $v1PendingCloud[$role] = @{ Slot = $spec.Slot; Reservation = $reservation }
+            continue
+        }
+        if ($spec.RootSpace) {
+            $spaceName = $spec.Space
+            if (-not $v1SpaceIds.ContainsKey($spaceName) -or -not $v1SpaceIds[$spaceName]) {
+                $out = Invoke-Planned @('herdr-app', 'do', 'space.new', '--name', $spaceName, '--folder', $spec.Cwd, '--tab', '1', '--focus', 'false')
+                $spaceId = "sp-new-$role"
+                $shellTerminal = "t-new-shell-$role"
+                if (-not $DryRun) {
+                    $created = $null
+                    try { $created = $out | Out-String | ConvertFrom-Json } catch {}
+                    if ($created -isnot [pscustomobject] -or -not $created.space -or -not $created.terminal) {
+                        throw "herdr-app space.new returned no space and terminal for $spaceName."
+                    }
+                    $spaceId = [string]$created.space
+                    $shellTerminal = [string]$created.terminal
+                }
+                $v1SpaceIds[$spaceName] = $spaceId
+                $v1SpaceShells[$spaceName] = $shellTerminal
+                Write-Output "created space $spaceName"
+            }
+        }
+        if ($live.ContainsKey($role)) {
+            Write-Output "already live $($live[$role])"
+            continue
+        }
+        $runArgv = @('hc', 'run', '--bg', '--outlive-parent', '--name', $name, '--cwd', $spec.Cwd,
+            '--label', "team=$Team", '--label', "role=$role")
+        if ($spec.Pod) { $runArgv += @('--label', "pod=$($spec.Pod)") }
+        $runArgv += @('--json', '--') + $spec.Argv
+        $out = Invoke-Planned $runArgv
+        $live[$role] = if ($DryRun) { "t-new-$role" } else { ($out | Out-String | ConvertFrom-Json).address }
+        if (-not $live[$role]) { throw "hc run returned no address for $name." }
+        if (-not $DryRun) { Write-Output "started $($live[$role])" }
+    }
+
+    $astraTerminal = $live['astra']
+    if ($astraTerminal -in $panes) {
+        Write-Output "astra $astraTerminal already has a pane"
+    } else {
+        Wait-AppPane $lead
+        Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $lead) | Out-Null
+        Place-AppTerminal $astraTerminal 'right'
+        Wait-AppPane $astraTerminal
+        Write-Output "astra $astraTerminal placed in right"
+    }
+
+    $podSpaces = @(
+        @{ Name = $v1Config.Pod1Space; Root = 'sol1'; Cloud = 'cloud1' },
+        @{ Name = $v1Config.Pod2Space; Root = 'sol2'; Cloud = 'cloud2' }
+    )
+    function Invoke-V1CloudAttach([string]$RoleKey, [string]$Terminal) {
+        $pending = $v1PendingCloud[$RoleKey]
+        if (-not $pending) { return }
+        Wait-AppPane $Terminal
+        if ($pending.Reservation) {
+            $attachArgv = @('hx', 'cloud', 'worker', 'attach', $pending.Slot, '--terminal', $Terminal, '--reservation', $pending.Reservation, '--json')
+            Invoke-Planned $attachArgv | Out-Null
+        } else {
+            $attachArgv = @('hx', 'cloud', 'worker', 'attach', $pending.Slot, '--terminal', $Terminal, '--json')
+            if ($DryRun) {
+                Invoke-Planned $attachArgv | Out-Null
+            } else {
+                try { Invoke-Planned $attachArgv | Out-Null }
+                catch { Write-Warning "cloud worker attach for $($pending.Slot) is not ready; a later run will reconcile it: $_" }
+            }
+        }
+    }
+    foreach ($pod in $podSpaces) {
+        $rootTerminal = $live[$pod.Root]
+        $cloudTerminal = $live[$pod.Cloud]
+        $shell = if ($v1SpaceShells.ContainsKey($pod.Name)) { $v1SpaceShells[$pod.Name] } else { $null }
+        if ($shell) {
+            if ($rootTerminal -in $panes) {
+                Write-Output "$($pod.Root) $rootTerminal already has a pane"
+            } else {
+                Wait-AppPane $shell
+                Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $shell) | Out-Null
+                Place-AppTerminal $rootTerminal 'right'
+                Wait-AppPane $rootTerminal
+                Write-Output "$($pod.Root) $rootTerminal placed in right"
+            }
+            if ($cloudTerminal -in $panes) {
+                Write-Output "$($pod.Cloud) $cloudTerminal already has a pane"
+            } else {
+                Wait-AppPane $rootTerminal
+                Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $rootTerminal) | Out-Null
+                Place-AppTerminal $cloudTerminal 'right'
+                Wait-AppPane $cloudTerminal
+                Write-Output "$($pod.Cloud) $cloudTerminal placed in right"
+            }
+            Invoke-V1CloudAttach $pod.Cloud $cloudTerminal
+            Invoke-Planned @('herdr-app', 'do', 'terminal.kill', '--terminal', $shell) | Out-Null
+            Write-Output "closed setup terminal $shell"
+        } else {
+            if ($rootTerminal -in $panes) {
+                Write-Output "$($pod.Root) $rootTerminal already has a pane"
+            } else {
+                $found = @(Get-SpaceList $appState $pod.Name)
+                $anchors = @()
+                if ($found.Count -eq 1) { $anchors = @(Get-TerminalsInSpace $found[0]) }
+                if ($anchors.Count -lt 1) { throw "Space '$($pod.Name)' has no pane to restore $($pod.Root)." }
+                $anchor = $anchors[0]
+                Wait-AppPane $anchor
+                Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $anchor) | Out-Null
+                Place-AppTerminal $rootTerminal 'right'
+                Wait-AppPane $rootTerminal
+                Write-Output "$($pod.Root) $rootTerminal placed in right"
+            }
+            if ($cloudTerminal -in $panes) {
+                Write-Output "$($pod.Cloud) $cloudTerminal already has a pane"
+            } else {
+                Wait-AppPane $rootTerminal
+                Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $rootTerminal) | Out-Null
+                Place-AppTerminal $cloudTerminal 'right'
+                Wait-AppPane $cloudTerminal
+                Write-Output "$($pod.Cloud) $cloudTerminal placed in right"
+            }
+            Invoke-V1CloudAttach $pod.Cloud $cloudTerminal
+        }
+    }
+
+    $ocTerminal = $live['opencode']
+    $ocShell = if ($v1SpaceShells.ContainsKey($v1Config.OpenCodeSpace)) { $v1SpaceShells[$v1Config.OpenCodeSpace] } else { $null }
+    if ($ocShell) {
+        if ($ocTerminal -in $panes) {
+            Write-Output "opencode $ocTerminal already has a pane"
+        } else {
+            Wait-AppPane $ocShell
+            Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $ocShell) | Out-Null
+            Place-AppTerminal $ocTerminal 'right'
+            Wait-AppPane $ocTerminal
+            Write-Output "opencode $ocTerminal placed in right"
+        }
+        Invoke-Planned @('herdr-app', 'do', 'terminal.kill', '--terminal', $ocShell) | Out-Null
+        Write-Output "closed setup terminal $ocShell"
+    } elseif ($ocTerminal -in $panes) {
+        Write-Output "opencode $ocTerminal already has a pane"
+    } else {
+        $found = @(Get-SpaceList $appState $v1Config.OpenCodeSpace)
+        $anchors = @()
+        if ($found.Count -eq 1) { $anchors = @(Get-TerminalsInSpace $found[0]) }
+        if ($anchors.Count -lt 1) { throw "Space '$($v1Config.OpenCodeSpace)' has no pane to restore opencode." }
+        $anchor = $anchors[0]
+        Wait-AppPane $anchor
+        Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $anchor) | Out-Null
+        Place-AppTerminal $ocTerminal 'right'
+        Wait-AppPane $ocTerminal
+        Write-Output "opencode $ocTerminal placed in right"
+    }
+    return
 }
 
 foreach ($role in $roles.Keys) {
