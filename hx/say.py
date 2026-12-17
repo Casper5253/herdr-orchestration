@@ -1227,7 +1227,8 @@ def _v1_admission(sender: host.Member, destination: host.Member, message: str,
         return None
     pointer = _is_brief_pointer_message(message)
     role = destination.get("role")
-    if role == "opencode" and (pointer or not control):
+    report = message.startswith(f"[team report from {sender['name']}]")
+    if role == "opencode" and (pointer or not (control or report)):
         try:
             ownership = fly.status(sender["team"], destination)
         except (OSError, ValueError, ledger.LockTimeout):
