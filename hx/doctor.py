@@ -24,11 +24,12 @@ import os
 import re
 import sqlite3
 import stat
+import subprocess
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from hx import capability, cloud_worker, context, host, paths, runtime, usage, worktree
+from hx import capability, cloud_worker, context, host, paths, runtime, team_structure, usage, worktree
 from hx import devin as devin_mod
 
 REQUIRED_SKILLS = ("herdr-team", "hx-router", "poteto-mode")
@@ -358,6 +359,42 @@ def _opencode_member_model(roots: dict[str, Path], sid: str, now: dt.datetime) -
     return _model_unknown(f"bound opencode session {sid} has no model row", str(db))
 
 
+def _v1_model(member: host.Member, spec: dict, selected: dict,
+              roots: dict, policy: dict, now: dt.datetime) -> tuple[dict, str | None]:
+    model = _member_model(member, roots, policy, now)
+    if spec and model["observed"] is None and member.get("launch_model"):
+        model = {"observed": member["launch_model"], "reason": None, "status": "ok",
+                 "source": "live foreground model option", "age_seconds": 0}
+    return model, spec.get("model") or selected.get(str(member.get("kind")))
+
+
+def _cloud_v1_problem(detected: host.Host, member: host.Member, spec: dict,
+                      roster: dict[str, host.Member]) -> str | None:
+    if not isinstance(detected, host.HcHost):
+        return "cloud pane requires the Herdr app"
+    address = member["address"]
+    try:
+        entry = next((row for row in cloud_worker.load_registry()["slots"]
+                      if row["slot"].casefold() == spec["slot"].casefold()), {})
+        if not cloud_worker._is_free(entry) or entry.get("status") == "unavailable":
+            return f"slot {spec['slot']} requires a provisioned Free session"
+        detail = detected._detail(address)
+        foreground = detail.get("foreground") or {}
+        argv = foreground.get("argv") or []
+        if detail.get("state") != "live" or "--cloud" not in argv or host.argv_option(
+                argv, "-r", "--resume") != entry["session_id"]:
+            return f"pane must resume Free slot {spec['slot']}"
+        parent = roster.get(f"{member['team']}-{spec['parent']}", {})
+        if not parent or detail.get("parent") != parent.get("address"):
+            return f"pane must be a child of {spec['parent']}"
+        screen = detected.read_address(address, 12)
+        if not any(re.match(r"^Cloud\s+\N{MIDDLE DOT}\s+Free\b", line.strip()) for line in screen.splitlines()):
+            return "live pane does not show the Cloud Free footer"
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return f"could not verify live Free slot {spec['slot']}"
+    return None
+
+
 def _check_members(policy: dict[str, Any], roots: dict[str, Path],
                    now: dt.datetime, detected: Any = None) -> dict[str, Any]:
     detected = detected if detected is not None else host.detect()
@@ -377,10 +414,18 @@ def _check_members(policy: dict[str, Any], roots: dict[str, Path],
     if not devin_active:
         selected.pop("devin", None)
     lead_role = str(policy.get("lead_role", "lead"))
+    specs = team_structure.v1_seats(policy, (member.get("role") for member in roster.values()))
     out: dict[str, Any] = {}
     for name, member in roster.items():
-        model = _member_model(member, roots, policy, moment)
-        want = selected.get(str(member.get("kind")))
+        spec = specs.get(member.get("role"), {})
+        if spec.get("slot"):
+            problem = _cloud_v1_problem(detected, member, spec, roster)
+            model = _model_unknown(problem) if problem else {
+                "observed": "Cloud Free", "source": spec["slot"], "reason": None, "age_seconds": 0,
+            }
+            want = "Cloud Free"
+        else:
+            model, want = _v1_model(member, spec, selected, roots, policy, moment)
         if model["observed"] is None or want is None:
             model["status"] = "unknown"
         else:
@@ -458,26 +503,40 @@ def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = 
     required = {lead_role} | {kind for kind, model in selected.items()
                               if model and kind != lead_kind}
     present_roles = {str(m.get("role") or "") for m in roster.values()}
+    specs = team_structure.v1_seats(policy, present_roles)
+    if specs:
+        required = {lead_role, *specs}
     for role in sorted(required - present_roles):
         missing.append(f"worker role missing from roster: {role}")
     for name, member in sorted(roster.items()):
-        if member.get("kind") == "devin" and not devin_active:
+        role = member.get("role")
+        spec = specs.get(role, {})
+        if specs and role != lead_role and not spec:
+            continue
+        if not specs and member.get("kind") == "devin" and not devin_active:
             continue
         if not member.get("status") or member.get("status") == "unknown":
             missing.append(f"worker {name}: status unknown")
+        if spec and member.get("kind") != spec["kind"]:
+            missing.append(f"worker {name}: expected provider {spec['kind']}")
+            continue
+        if spec.get("slot"):
+            problem = _cloud_v1_problem(detected, member, spec, roster)
+            if problem:
+                missing.append(f"worker {name}: {problem}")
+            continue
         sid = member.get("session_id")
         if not sid and member.get("kind") == "devin" and member.get("address"):
             # hx binds Devin panes itself: devin-pane:<address>.
             sid = f"devin-pane:{member['address']}"
-        if not sid:
+        if not sid and not (spec and member.get("launch_model")):
             missing.append(
                 f"worker {name}: no session binding "
                 f"({member.get('session_reason') or 'provider reports none'})")
             continue
         if member.get("role") == lead_role:
             continue
-        model = _member_model(member, roots, policy, moment)
-        want = selected.get(str(member.get("kind")))
+        model, want = _v1_model(member, spec, selected, roots, policy, moment)
         if model["observed"] is None:
             missing.append(f"worker {name}: live model unknown ({model['reason']})")
         elif want is None:

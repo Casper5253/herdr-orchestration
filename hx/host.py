@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Protocol, TypedDict
+from typing import Any, NotRequired, Protocol, TypedDict
 
 from hx import spawn
 
@@ -361,6 +361,10 @@ class Member(TypedDict):
     focused: bool | None
     turn: int | None
     created_ms: int | float | None
+    pid: NotRequired[int | None]
+    launch_model: NotRequired[str | None]
+    flying_holder: NotRequired[str | None]
+    flying_task: NotRequired[str | None]
 
 
 class SendResult(TypedDict):
@@ -930,6 +934,20 @@ def chat_ack_received(address: str, text: str, *, since_ms: int) -> bool:
     return ack.get("text_sha256") == digest
 
 
+def argv_option(argv: list, *options: str) -> str | None:
+    result = None
+    for index, word in enumerate(argv):
+        if not isinstance(word, str):
+            continue
+        flag, equals, value = word.partition("=")
+        if flag in options:
+            if not equals and index + 1 < len(argv):
+                value = argv[index + 1]
+            if isinstance(value, str) and value and not value.startswith("-"):
+                result = value
+    return result
+
+
 def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
               msys: _MsysParents | None = None) -> Member:
     """One `hc get` Terminal -> Member.
@@ -954,7 +972,16 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
         kind = "service"
     state = str(status_raw.get("state") or "")
     session, session_reason = _hc_binding(raw, parents, msys)
+    foreground = raw.get("foreground")
+    argv = foreground.get("argv") if isinstance(foreground, dict) else None
+    model = argv_option(argv, "-m", "--model") if isinstance(argv, list) and kind in {"codex", "opencode"} else None
+    if kind == "opencode" and model:
+        model = model.removeprefix("opencode-go/")
     return Member(
+        pid=_pid(raw.get("pid")),
+        launch_model=model,
+        flying_holder=_label(labels.get("held_by")) or None,
+        flying_task=labels.get("task") if _label(str(labels.get("task") or "").lower()) else None,
         name=name,
         team=team,
         role=role,
@@ -1335,6 +1362,9 @@ class HcHost:
         terminal = self._member_named(name)["address"]
         if not terminal:
             raise ValueError(f"terminal {name} has no address")
+        return self.read_address(terminal, lines)
+
+    def read_address(self, terminal: str, lines: int) -> ReadText:
         completed = self._run("read", terminal, "--json", "--lines", str(lines))
         data = self._json(completed)
         if (completed.returncode != 0 or not isinstance(data, dict)
