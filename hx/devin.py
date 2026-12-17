@@ -25,6 +25,7 @@ from __future__ import annotations
 import datetime
 import errno
 import fnmatch
+import hashlib
 import json
 import math
 import os
@@ -688,26 +689,18 @@ def cloud_slots_dir() -> Path:
     return state_dir() / "devin-cloud-slots"
 
 
-def _attached_free_cloud_holders() -> dict[str, str]:
-    """Holder terminal -> holder name for attached Free cloud slots.
+def _attached_free_cloud_holders() -> dict[str, tuple[str, str]]:
+    """Map holder terminals to the name and resume fingerprint of a Free slot."""
+    from hx import cloud_worker
 
-    The cloud registry is the identity source. A missing, unreadable, or
-    malformed registry, or a slot without an attached Free session and both
-    holder fields, proves nothing and yields no exclusion.
-    """
     try:
-        from hx import cloud_worker
-
         registry = cloud_worker.load_registry()
-    except Exception:
+    except (OSError, ValueError):
         return {}
-    slots = registry.get("slots") if isinstance(registry, dict) else None
-    if not isinstance(slots, list):
-        return {}
-    holders: dict[str, str] = {}
+    holders: dict[str, tuple[str, str]] = {}
     conflicts: set[str] = set()
-    for entry in slots:
-        if not isinstance(entry, dict) or entry.get("status") != "attached":
+    for entry in registry["slots"]:
+        if entry.get("status") != "attached":
             continue
         if not cloud_worker._is_free(entry):
             continue
@@ -715,16 +708,17 @@ def _attached_free_cloud_holders() -> dict[str, str]:
         holder = entry.get("holder_name")
         if not cloud_worker._valid_terminal(terminal) or not cloud_worker._valid_holder_name(holder):
             continue
-        if terminal in holders and holders[terminal] != holder:
+        if terminal in holders:
             conflicts.add(terminal)
-        holders[terminal] = holder
+        fingerprint = hashlib.sha256(entry["session_id"].encode("utf-8")).hexdigest()
+        holders[terminal] = (holder, fingerprint)
     for terminal in conflicts:
         holders.pop(terminal, None)
     return holders
 
 
 def _is_verified_attached_free_cloud_pane(
-    member: host.Member, holders: dict[str, str]
+    member: host.Member, holders: dict[str, tuple[str, str]]
 ) -> bool:
     if member.get("kind") != PROVIDER or member.get("process_mode") != "cloud":
         return False
@@ -732,7 +726,7 @@ def _is_verified_attached_free_cloud_pane(
     name = member.get("name")
     if not isinstance(address, str) or not address or not isinstance(name, str) or not name:
         return False
-    return holders.get(address) == name
+    return holders.get(address) == (name, member.get("devin_resume_fingerprint"))
 
 
 def live_sessions(agents: list[host.Member] | None) -> list[dict[str, Any]] | None:
@@ -745,14 +739,14 @@ def live_sessions(agents: list[host.Member] | None) -> list[dict[str, Any]] | No
 
     Only a pane positively verified as an attached Free cloud holder is
     excluded: its live foreground process is a Devin cloud resume and the
-    cloud registry attaches that exact Free slot to its terminal and name.
+    cloud registry matches its terminal, name, and resumed session.
     Every other Devin pane, including unverified cloud modes, stays counted.
     """
     if agents is None:
         return None
     if any(a.get("kind") == "unknown" for a in agents):
         return None
-    holders: dict[str, str] | None = None
+    holders: dict[str, tuple[str, str]] | None = None
     sessions: list[dict[str, Any]] = []
     for member in agents:
         if member.get("kind") != PROVIDER:

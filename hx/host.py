@@ -364,6 +364,7 @@ class Member(TypedDict):
     pid: NotRequired[int | None]
     launch_model: NotRequired[str | None]
     process_mode: NotRequired[str]
+    devin_resume_fingerprint: NotRequired[str | None]
     flying_holder: NotRequired[str | None]
     flying_task: NotRequired[str | None]
 
@@ -949,24 +950,21 @@ def argv_option(argv: list, *options: str) -> str | None:
     return result
 
 
-def _process_mode(raw: dict[str, Any]) -> str:
-    """The mode of the live Devin process when the foreground proves it.
-
-    Only a live foreground argv naming the Devin CLI counts. Cloud mode needs
-    both ``--cloud`` and a resume option with a value; a launch argv, a role,
-    or a name alone is not evidence. No value (including a session id) is
-    returned.
-    """
+def _devin_process(raw: dict[str, Any]) -> tuple[str, str | None]:
+    """Read the live Devin mode and fingerprint an explicit cloud resume ID."""
     foreground = raw.get("foreground")
     if not isinstance(foreground, dict) or _foreground_kind(foreground) != "devin":
-        return "unknown"
+        return "unknown", None
     argv = foreground.get("argv")
     if not isinstance(argv, list) or not argv or any(not isinstance(word, str) for word in argv):
-        return "unknown"
-    cloud = any(word == "--cloud" or word.startswith("--cloud=") for word in argv[1:])
-    if cloud:
-        return "cloud" if argv_option(argv, "-r", "--resume") else "unknown"
-    return "local"
+        return "unknown", None
+    options = argv[1:argv.index("--")] if "--" in argv else argv[1:]
+    if "--cloud" not in options:
+        return "local", None
+    resume = argv_option(options, "-r", "--resume")
+    if resume is None:
+        return "unknown", None
+    return "cloud", hashlib.sha256(resume.encode("utf-8")).hexdigest()
 
 
 def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
@@ -998,10 +996,12 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
     model = argv_option(argv, "-m", "--model") if isinstance(argv, list) and kind in {"codex", "opencode"} else None
     if kind == "opencode" and model:
         model = model.removeprefix("opencode-go/")
+    process_mode, devin_resume_fingerprint = _devin_process(raw)
     return Member(
         pid=_pid(raw.get("pid")),
         launch_model=model,
-        process_mode=_process_mode(raw),
+        process_mode=process_mode,
+        devin_resume_fingerprint=devin_resume_fingerprint,
         flying_holder=_label(labels.get("held_by")) or None,
         flying_task=labels.get("task") if _label(str(labels.get("task") or "").lower()) else None,
         name=name,

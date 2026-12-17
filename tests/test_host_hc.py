@@ -970,6 +970,7 @@ def test_outbox_records_are_written_atomically(fake: FakeHc, tmp_path: Path) -> 
     ({"name": "devin.exe", "argv": ["C:\\devin\\devin.exe", "--cloud", "-r", "secret-session"]}, "cloud"),
     ({"name": "devin.exe", "argv": ["devin.exe", "--cloud", "--resume=secret-session"]}, "cloud"),
     ({"name": "devin.exe", "argv": ["devin.exe", "--model", "swe-2-1-xhigh"]}, "local"),
+    ({"name": "devin.exe", "argv": ["devin.exe", "--", "--cloud", "-r", "secret-session"]}, "local"),
     ({"name": "devin.exe", "argv": ["devin.exe", "--cloud"]}, "unknown"),
     ({"name": "devin.exe", "argv": []}, "unknown"),
     ({"name": "powershell.exe", "argv": ["powershell.exe", "devin", "--cloud", "-r", "secret-session"]}, "unknown"),
