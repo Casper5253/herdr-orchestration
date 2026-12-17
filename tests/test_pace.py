@@ -238,6 +238,33 @@ def test_deep_verdict_is_not_eligible_just_under_15_points_under_elapsed():
     assert "codex deep session: not eligible" in report["deep_line"]
 
 
+def test_deep_verdict_is_eligible_at_exactly_15_points_at_realistic_ratios():
+    # 60% elapsed is 241920 seconds to reset; 45% used is exactly 15 points under.
+    report = pace.build(_weekly_snapshot(45.0, 241920), POLICY, NOW)
+    deep = report["codex_deep"]
+    assert deep["status"] == "eligible"
+    assert deep["eligible"] is True
+    assert "at least 15 points under" in deep["reason"]
+    assert deep["used"] == 0.45
+    assert deep["elapsed"] == 0.6
+
+
+def test_deep_verdict_is_not_eligible_just_below_15_points_at_realistic_ratios():
+    report = pace.build(_weekly_snapshot(45.01, 241920), POLICY, NOW)
+    deep = report["codex_deep"]
+    assert deep["status"] == "not_eligible"
+    assert deep["eligible"] is False
+
+
+def test_deep_verdict_expires_at_the_reset_instant():
+    report = pace.build(_weekly_snapshot(20.0, 0), POLICY, NOW)
+    deep = report["codex_deep"]
+    assert deep["status"] == "unknown"
+    assert deep["eligible"] is False
+    assert "expired" in deep["reason"]
+    assert "80%" not in deep["reason"]
+
+
 def test_deep_verdict_is_eligible_just_under_48_hours_with_more_than_20_percent_left():
     report = pace.build(_weekly_snapshot(79.9, RESET_47H), POLICY, NOW)
     deep = report["codex_deep"]

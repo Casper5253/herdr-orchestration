@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+from decimal import Decimal
 from typing import Any
 
 from hx import devin, team_structure, usage
@@ -338,14 +339,18 @@ def deep_verdict(snapshot: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
     if reset is None:
         return _deep_unknown("weekly reset missing; no deep session")
     seconds = (reset - now).total_seconds()
-    if seconds < 0 or seconds > SEVEN_DAYS:
+    if seconds <= 0 or seconds > SEVEN_DAYS:
         return _deep_unknown("weekly reset expired or out of range; no deep session")
-    used = float(used_pct) / 100.0
-    elapsed = 1.0 - seconds / SEVEN_DAYS
-    remaining = 1.0 - used
-    under = elapsed - used >= DEEP_UNDER
-    near_reset = seconds < DEEP_RESET_SECONDS and remaining > DEEP_MIN_REMAINING
+    used_exact = Decimal(str(used_pct)) / Decimal(100)
+    elapsed_exact = Decimal(1) - Decimal(str(seconds)) / Decimal(SEVEN_DAYS)
+    remaining_exact = Decimal(1) - used_exact
+    under = elapsed_exact - used_exact >= Decimal(str(DEEP_UNDER))
+    near_reset = (
+        seconds < DEEP_RESET_SECONDS
+        and remaining_exact > Decimal(str(DEEP_MIN_REMAINING))
+    )
     eligible = under or near_reset
+    used, elapsed, remaining = float(used_exact), float(elapsed_exact), float(remaining_exact)
     reasons = []
     if under:
         reasons.append(
