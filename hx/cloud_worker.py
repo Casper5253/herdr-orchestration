@@ -314,7 +314,8 @@ def _validated_holder(
     return member
 
 
-def reserve_attachment(slot: str, holder_name: str, path: Path | None = None) -> dict[str, Any]:
+def reserve_attachment(slot: str, holder_name: str, path: Path | None = None, *,
+                       finished_attachment: tuple[str, str | None] | None = None) -> dict[str, Any]:
     if not isinstance(holder_name, str):
         raise ValueError("attach reservation requires a holder pane name")
     holder_name = holder_name.strip()
@@ -324,7 +325,9 @@ def reserve_attachment(slot: str, holder_name: str, path: Path | None = None) ->
     def reserve(data: dict[str, Any]) -> dict[str, Any]:
         expire_pending(data["slots"])
         entry = _require_slot(data, slot)
-        if entry["status"] != "available":
+        holder = (entry.get("holder_terminal"), entry.get("attach_reservation"))
+        reclaiming = entry["status"] == "attached" and finished_attachment == holder
+        if entry["status"] != "available" and not reclaiming:
             raise WorkerSlotRefusal(f"cloud worker slot {slot} is {entry['status']}")
         if not _is_free(entry):
             raise WorkerSlotRefusal(f"cloud worker slot {slot} needs a provisioned Free session")
