@@ -18,13 +18,14 @@ POLICY = {
     },
 }
 RUNNER = r"""
-param($Project, $HomePath, $PolicyPath, $Launcher, $Recording, $HcLsFile, $AppLsFile, $CounterFile, $FaultFile, $ModelsFile, $HxStatusFile, [switch]$InHc, [switch]$Dry, [switch]$Muse, $Team = 'dev', $Lead = '')
+param($Project, $HomePath, $PolicyPath, $Launcher, $Recording, $HcLsFile, $AppLsFile, $CounterFile, $FaultFile, $ModelsFile, $HxStatusFile, [switch]$InHc, [switch]$Dry, [switch]$Muse, $Team = 'dev', $Lead = '', $Structure = 'flat', $Pod1Project = '')
 # The stub launcher uses only built-in cmdlets. Skipping module discovery and
 # progress rendering cuts roughly a third off each per-test PowerShell start.
 $ProgressPreference = 'SilentlyContinue'
 $env:PSModulePath = ''
 $env:USERPROFILE = $HomePath
 $env:HX_POLICY_PATH = $PolicyPath
+Remove-Item Env:HX_DEVIN_CLOUD_WORKERS -ErrorAction SilentlyContinue
 $global:LASTEXITCODE = 0
 if ($InHc) { $env:HC_TERMINAL_ID = 't1' } else { Remove-Item Env:HC_TERMINAL_ID -ErrorAction SilentlyContinue }
 function hc {
@@ -92,7 +93,11 @@ function devin {
     }
     Get-Content -Raw $ModelsFile
 }
-try { & $Launcher -Project $Project -Team $Team -DryRun:$Dry -Muse:$Muse -Lead $Lead } catch { Write-Output $_.Exception.Message; exit 1 }
+try {
+    $launchParams = @{ Project = $Project; Team = $Team; DryRun = $Dry; Muse = $Muse; Lead = $Lead; Structure = $Structure }
+    if ($Pod1Project) { $launchParams.Pod1Project = $Pod1Project }
+    & $Launcher @launchParams
+} catch { Write-Output $_.Exception.Message; exit 1 }
 """
 
 
@@ -139,8 +144,13 @@ class Stage:
     def __init__(self, tmp_path):
         project = self.project = tmp_path / "project"
         (project / ".git").mkdir(parents=True)
+        self.pod1 = tmp_path / "todo-rpg"
+        (self.pod1 / ".git").mkdir(parents=True)
         self.home = tmp_path / "home"
         self.home.mkdir()
+        (self.home / ".herdr-team").mkdir()
+        self.registry = self.home / ".herdr-team" / "devin-cloud-workers.json"
+        self.set_registry()
         runtime = self.home / ".hx-runtime" / "runtime-one"
         (runtime / "hx").mkdir(parents=True)
         (runtime / "hx" / "__main__.py").write_text("", encoding="utf-8")
@@ -177,6 +187,16 @@ class Stage:
             str(self.fault), str(self.models), str(self.hx_status),
         ]
 
+    def set_registry(self, *slots):
+        if not slots:
+            slots = (
+                {"slot": "DEVIN-CLOUD-01", "session_id": "fake-session-01-secret",
+                 "billing_mode": "free", "status": "available"},
+                {"slot": "DEVIN-CLOUD-02", "session_id": "fake-session-02-secret",
+                 "billing_mode": "free", "status": "available"},
+            )
+        self.registry.write_text(json.dumps({"slots": list(slots)}), encoding="utf-8")
+
     def set_watcher_lock(self, held, *, pid=None, legacy_tasks=(), config_ok=True, credentials="set"):
         self.hx_status.write_text(json.dumps({
             "watcher": {"held": held, "pid": pid},
@@ -185,7 +205,8 @@ class Stage:
             "credentials": credentials,
         }), encoding="utf-8")
 
-    def run(self, hc_roster, in_hc=True, dry=True, team="dev", lead=None, muse=True):
+    def run(self, hc_roster, in_hc=True, dry=True, team="dev", lead=None, muse=True,
+            structure="flat", pod1_project=None):
         for t in (hc_roster.get("terminals") or []) if isinstance(hc_roster, dict) else []:
             if t.get("state") == "live" and t.get("name"):
                 role = t["name"].rsplit("-", 1)[-1]
@@ -198,7 +219,9 @@ class Stage:
         if self._recording.exists():
             self._recording.unlink()
         args = list(self._args)
-        args.extend(["-Team", team])
+        args.extend(["-Team", team, "-Structure", structure])
+        if pod1_project:
+            args.extend(["-Pod1Project", str(pod1_project)])
         if lead:
             args.extend(["-Lead", lead])
         if in_hc:
@@ -713,3 +736,263 @@ $env:PATH = Join-Path $env:SystemRoot 'System32'
     assert "hc run --bg" in proc.stdout
     assert "--place tab" in proc.stdout
     assert calls == []
+
+
+def _v1_app_ls(*spaces):
+    return {
+        "spaces": [
+            {
+                "id": sid,
+                "name": name,
+                "folder": folder,
+                "tabs": [
+                    {
+                        "id": "tb-" + sid,
+                        "name": "1",
+                        "terminals": [
+                            {"terminal": addr, "pane": "p" + addr, "sub_agents": []}
+                            for addr in terminals
+                        ],
+                    }
+                ],
+            }
+            for sid, name, folder, terminals in spaces
+        ]
+    }
+
+
+def _v1_worker(addr, name, role, provider, cwd, **labels):
+    base = {"team": "dev", "role": role}
+    base.update(labels)
+    argv = {
+        "codex": ["powershell", "-NoLogo", "-NoExit", "-Command",
+                  "codex --no-daemon -p trusted-dev"],
+        "devin": ["devin", "--cloud", "-r", "fake-session-02-secret"],
+        "opencode": ["powershell", "-NoLogo", "-NoExit", "-Command",
+                     "opencode -m opencode-go/deepseek-v4.1-flash"],
+    }[provider]
+    return {
+        "address": addr, "name": name, "state": "live", "agent": provider,
+        "cwd": str(cwd), "labels": base,
+        "status": {"app": provider, "state": "done"}, "argv": argv,
+    }
+
+
+def _v1_fresh_app(stage):
+    return _v1_app_ls(("sp-old", "Old", str(stage.home), ("t1",)))
+
+
+def _v1_full_app(stage):
+    return _v1_app_ls(
+        ("sp-leads", "Leads", str(stage.home), ("t1", "t7")),
+        ("sp-pod1", "Pod 1", str(stage.pod1), ("t8", "t9")),
+        ("sp-pod2", "Pod 2", str(stage.project), ("t10", "t11")),
+        ("sp-opencode", "OpenCode", str(stage.project), ("t12",)),
+    )
+
+
+def _v1_full_roster(stage):
+    lead = {
+        "address": "t1", "name": None, "state": "live", "agent": "claude-code",
+        "status": {"app": "claude-code", "state": "done"},
+        "labels": {"team": "dev", "role": "lead"},
+        "cwd": str(stage.project), "argv": ["claude"],
+    }
+    workers = [
+        _v1_worker("t7", "dev-astra", "astra", "codex", stage.project),
+        _v1_worker("t8", "dev-sol1", "sol1", "codex", stage.pod1, pod="1"),
+        _v1_worker("t9", "dev-cloud1", "cloud1", "devin", stage.pod1,
+                   pod="1", slot="DEVIN-CLOUD-02"),
+        _v1_worker("t10", "dev-sol2", "sol2", "codex", stage.project, pod="2"),
+        _v1_worker("t11", "dev-cloud2", "cloud2", "devin", stage.project,
+                   pod="2", slot="DEVIN-CLOUD-01"),
+        _v1_worker("t12", "dev-opencode", "opencode", "opencode", stage.project),
+    ]
+    return {"hidden_finished": 0, "terminals": [lead, *workers]}
+
+
+def _v1_attached_registry(stage):
+    stage.set_registry(
+        {"slot": "DEVIN-CLOUD-01", "session_id": "fake-session-01-secret",
+         "billing_mode": "free", "status": "attached", "terminal": "t11"},
+        {"slot": "DEVIN-CLOUD-02", "session_id": "fake-session-02-secret",
+         "billing_mode": "free", "status": "attached", "terminal": "t9"},
+    )
+
+
+def test_v1_dry_run_prints_full_layout_without_real_session_ids(stage):
+    stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
+    stage.set_registry()
+
+    proc, calls = stage.run(_hc_ls(), structure="v1")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    out = proc.stdout
+    lines = out.splitlines()
+    assert "hc label t1 team=dev role=lead" in lines
+    assert "herdr-app do space.rename --id sp-old --name Leads" in lines
+    assert "fake-session-01-secret" not in out
+    assert "fake-session-02-secret" not in out
+
+    astra_run = next(line for line in lines
+                     if line.startswith("hc run --bg --outlive-parent --name dev-astra"))
+    assert "-m gpt-6.3-astra" in astra_run
+    assert "-c model_reasoning_effort=medium" in astra_run
+    assert "-c mcp_servers.codedb.enabled=false" in astra_run
+    assert "-c mcp_servers.davinci_resolve.enabled=false" in astra_run
+
+    assert out.count("-c mcp_servers.codedb.enabled=false") == 3
+    assert out.count("-c mcp_servers.davinci_resolve.enabled=false") == 3
+    assert out.count("-m gpt-6.2-sol") == 2
+
+    assert f"herdr-app do space.new --name 'Pod 1' --folder {stage.pod1}" in out
+    assert f"herdr-app do space.new --name 'Pod 2' --folder {stage.project}" in out
+    assert f"herdr-app do space.new --name OpenCode --folder {stage.project}" in out
+
+    sol1_run = next(line for line in lines
+                    if line.startswith("hc run --bg --outlive-parent --name dev-sol1"))
+    assert f"--cwd {stage.pod1}" in sol1_run
+    assert "--label pod=1" in sol1_run
+    assert "-m gpt-6.2-sol" in sol1_run
+
+    cloud1_run = next(line for line in lines
+                      if line.startswith("hc run --bg --outlive-parent --parent t-new-sol1 "
+                                         "--name dev-cloud1"))
+    assert f"--cwd {stage.pod1}" in cloud1_run
+    assert "--label role=cloud1" in cloud1_run
+    assert "--label pod=1" in cloud1_run
+    assert "--label slot=DEVIN-CLOUD-02" in cloud1_run
+    assert "-- devin --cloud -r '<redacted>'" in cloud1_run
+    cloud2_run = next(line for line in lines
+                      if line.startswith("hc run --bg --outlive-parent --parent t-new-sol2 "
+                                         "--name dev-cloud2"))
+    assert "--label slot=DEVIN-CLOUD-01" in cloud2_run
+    assert "-- devin --cloud -r '<redacted>'" in cloud2_run
+
+    assert "hx cloud worker reserve DEVIN-CLOUD-02 --role cloud1 --json" in lines
+    assert ("hx cloud worker attach DEVIN-CLOUD-02 --terminal t-new-cloud1 "
+            "--reservation dry-run-reservation --json") in lines
+    assert "hx cloud worker reserve DEVIN-CLOUD-01 --role cloud2 --json" in lines
+    assert ("hx cloud worker attach DEVIN-CLOUD-01 --terminal t-new-cloud2 "
+            "--reservation dry-run-reservation --json") in lines
+
+    keeps = [line for line in lines if line.startswith("herdr-app do terminal.keep")]
+    assert keeps == [
+        "herdr-app do terminal.keep --terminal t-new-astra --place right",
+        "herdr-app do terminal.keep --terminal t-new-sol1 --place right",
+        "herdr-app do terminal.keep --terminal t-new-cloud1 --place right",
+        "herdr-app do terminal.keep --terminal t-new-sol2 --place right",
+        "herdr-app do terminal.keep --terminal t-new-cloud2 --place right",
+        "herdr-app do terminal.keep --terminal t-new-opencode --place right",
+    ]
+    kills = [line for line in lines if line.startswith("herdr-app do terminal.kill")]
+    assert kills == [
+        "herdr-app do terminal.kill --terminal t-new-shell-sol1",
+        "herdr-app do terminal.kill --terminal t-new-shell-sol2",
+        "herdr-app do terminal.kill --terminal t-new-shell-opencode",
+    ]
+    assert "herdr-app do pane.focus --terminal t1" in lines
+    assert "herdr-app do pane.focus --terminal t-new-shell-sol1" in lines
+    assert "herdr-app do pane.focus --terminal t-new-sol1" in lines
+    assert calls == [["ls", "--json"], ["ls"], ["get", "t1", "--json"]]
+
+
+def test_v1_pod1_project_is_configurable(stage, tmp_path):
+    custom = tmp_path / "other-pod"
+    (custom / ".git").mkdir(parents=True)
+    stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
+
+    proc, _ = stage.run(_hc_ls(), structure="v1", pod1_project=custom)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert f"herdr-app do space.new --name 'Pod 1' --folder {custom}" in proc.stdout
+    assert f"--name dev-sol1 --cwd {custom}" in proc.stdout
+    assert f"--name dev-cloud1 --cwd {custom}" in proc.stdout
+
+
+def test_v1_repeated_dry_run_reuses_everything_and_adopts_cloud_panes(stage):
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+
+    proc, calls = stage.run(_v1_full_roster(stage), structure="v1")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    out = proc.stdout
+    lines = out.splitlines()
+    assert "hc label t1 team=dev role=lead" in lines
+    assert any(line.startswith("hc run ") for line in lines) is False
+    assert not [line for line in lines if line.startswith("herdr-app do ")]
+    assert "hx cloud worker attach DEVIN-CLOUD-02 --terminal t9 --json" in lines
+    assert "hx cloud worker attach DEVIN-CLOUD-01 --terminal t11 --json" in lines
+    assert all("--reservation" not in line for line in lines)
+    assert "fake-session-01-secret" not in out
+    assert "fake-session-02-secret" not in out
+    for role, terminal in (("astra", "t7"), ("sol1", "t8"), ("cloud1", "t9"),
+                           ("sol2", "t10"), ("cloud2", "t11"), ("opencode", "t12")):
+        assert f"{role} {terminal} already has a pane" in lines
+    assert "already live t7" in lines
+    assert "already live t9" in lines
+    assert not [c for c in calls if c[0] in {"run", "label", "do"}]
+
+
+def test_v1_muse_watcher_is_still_started_before_seats(stage):
+    stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
+    stage.set_watcher_lock(False)
+
+    proc, _ = stage.run(_hc_ls(), structure="v1")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    label_index = lines.index("hc label t1 team=dev role=lead")
+    muse_index = next(i for i, line in enumerate(lines)
+                      if line.startswith("hc run --bg --parent t1 --name dev-muse"))
+    assert label_index < muse_index
+    assert any(line.startswith("hc run --bg --outlive-parent --name dev-sol1")
+               for line in lines)
+
+
+@pytest.mark.parametrize("case,message", [
+    ("paid", "not a Free session"),
+    ("missing_session", "no valid provisioned session id"),
+    ("missing_slot", "not registered"),
+    ("unavailable", "unavailable"),
+])
+def test_v1_refuses_an_unusable_cloud_registry_before_mutation(stage, case, message):
+    stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
+    slots = [
+        {"slot": "DEVIN-CLOUD-01", "session_id": "fake-session-01-secret",
+         "billing_mode": "free", "status": "available"},
+        {"slot": "DEVIN-CLOUD-02", "session_id": "fake-session-02-secret",
+         "billing_mode": "free", "status": "available"},
+    ]
+    if case == "paid":
+        slots[0]["billing_mode"] = "paid"
+    elif case == "missing_session":
+        slots[0]["session_id"] = ""
+    elif case == "missing_slot":
+        slots = slots[:1]
+    elif case == "unavailable":
+        slots[0]["status"] = "unavailable"
+    stage.set_registry(*slots)
+
+    proc, calls = stage.run(_hc_ls(), structure="v1", dry=False)
+
+    assert proc.returncode != 0, proc.stdout
+    assert message in proc.stdout
+    assert "fake-session-01-secret" not in proc.stdout
+    assert not [line for line in proc.stdout.splitlines()
+                if line.startswith(("hc run ", "hc label ", "herdr-app do "))]
+    assert not [c for c in calls if c[0] in {"run", "label", "do"}]
+
+
+def test_v1_conflicting_live_roster_is_refused_before_mutation(stage):
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+    roster = _v1_full_roster(stage)
+    roster["terminals"][2]["cwd"] = str(stage.home)
+
+    proc, calls = stage.run(roster, structure="v1", dry=False)
+
+    assert proc.returncode != 0, proc.stdout
+    assert "Conflicting live terminal t8" in proc.stdout
+    assert not [c for c in calls if c[0] in {"run", "label", "do"}]
