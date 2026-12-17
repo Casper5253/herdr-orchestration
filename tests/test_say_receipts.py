@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -1484,6 +1486,158 @@ def test_cloud_report_to_busy_sol2_steers_without_flags(v1_steering, monkeypatch
     assert say.say("sol2", report) == 0
     assert hc.checked == [{"if_status": "working"}]
     assert capsys.readouterr().out.endswith("steered\n")
+
+
+@pytest.mark.parametrize(
+    "sender,advance,source",
+    [("dev-codex", False, "local report"), ("dev-cloud2", True, "cloud finish")],
+)
+def test_idle_report_observes_one_turn_or_flags_once_without_resending(
+    v1_steering, monkeypatch, sender, advance, source,
+):
+    hc = v1_steering
+    member = hc.members["dev-sol2"]
+    member["status"] = "idle"
+    monkeypatch.setattr(hc, "own", lambda: hc.members[sender])
+    checks = []
+    monkeypatch.setattr(say.handoff_check, "launch", lambda path, check: checks.append((path, check)))
+
+    report = f"[team report from {sender}] Q-1965 finished."
+    assert say.say("sol2", report) == 1
+    assert len(checks) == len(hc.sent) == 1
+    path, check = checks[0]
+    assert check["source"] == source
+    assert json.loads(path.read_text(encoding="utf-8"))["state"] == "accepted"
+
+    now = check["sent_at"]
+    alerts = []
+    def sleep(seconds):
+        nonlocal now
+        assert alerts == []
+        now += seconds
+        if advance:
+            member["turn"] = check["turn"] + 1
+
+    for _ in range(2):
+        say.handoff_check.observe(
+            path, check, detected=hc, clock=lambda: now, sleep=sleep,
+            notify=lambda target, message: alerts.append((now, target, message)),
+        )
+    observed = json.loads((path.parent / "handoff-checks" / path.name).read_text(encoding="utf-8"))
+    if advance:
+        assert observed["outcome"] == "started"
+        assert now < check["sent_at"] + 60
+        assert alerts == []
+    else:
+        assert observed["outcome"] == "flagged"
+        assert [(when, target) for when, target, _ in alerts] == [(check["sent_at"] + 60, "lead")]
+        assert path.stem in alerts[0][2]
+    assert len(hc.sent) == 1
+    assert hc.keys == []
+
+
+@pytest.mark.parametrize("finished_on_first_poll", [False, True])
+def test_cloud_finish_checks_the_idle_parent_without_a_second_cloud_send(
+    v1_steering, monkeypatch, finished_on_first_poll,
+):
+    hc = v1_steering
+    child = hc.members["dev-cloud2"]
+    parent = hc.members["dev-sol2"]
+    hc.views["dev-cloud2"] = (Path(__file__).parent / "fixtures" / "q1858-devin-idle.txt").read_text(encoding="utf-8")
+    monkeypatch.setattr(hc, "own", lambda: parent)
+    monkeypatch.setattr(say.team_structure, "cloud_pane_problem", lambda *args: None)
+    hc.advance = True
+    checks = []
+    monkeypatch.setattr(say.handoff_check, "launch", lambda path, check: checks.append((path, check)))
+
+    assert say.say("cloud2", "Cloud finish probe") == 0
+    assert len(checks) == len(hc.sent) == 1
+    path, check = checks[0]
+    assert check["child"] == child["name"]
+    assert check["recipient"] == parent["name"]
+    assert check["source"] == "cloud finish"
+
+    assert check["parent_at_dispatch"]["turn"] == parent["turn"]
+    child.update(status="idle" if finished_on_first_poll else "working", turn=check["child_turn"] + 1)
+    parent["status"] = "idle"
+    now = check["sent_at"]
+    alerts = []
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+        child["status"] = "idle"
+
+    say.handoff_check.observe_cloud_finish(
+        path, check, detected=hc, clock=lambda: now, sleep=sleep,
+        notify=lambda target, message: alerts.append((now, target, message)),
+    )
+    elapsed = 60 if finished_on_first_poll else 62
+    assert [(round(when - check["sent_at"]), target) for when, target, _ in alerts] == [(elapsed, "lead")]
+    assert path.stem in alerts[0][2]
+    assert len(hc.sent) == 1
+    assert hc.keys == []
+
+
+@pytest.mark.parametrize("sender_replaced", [False, True])
+def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
+    monkeypatch, tmp_path, sender_replaced,
+):
+    terminal_pid = os.getpid() + 100000
+    terminals = {
+        address: {"address": address, "pid": terminal_pid + i, "created_ms": 1, "state": "live",
+                  "labels": {"team": "dev", "role": role}, "turn": 4,
+                  "status": {"app": "codex", "state": "idle"}}
+        for i, (address, role) in enumerate((("t80", "sol2"), ("t7z", "sol1"), ("t7y", "astra")))
+    }
+    calls = []
+
+    class DetachedHost(host.HcHost):
+        def _detail(self, address):
+            return terminals[address]
+
+        def _run(self, *args, **kwargs):
+            if args[0] == "ls":
+                data = {"terminals": [{"address": address} for address in terminals]}
+            else:
+                calls.append(args)
+                data = {"turn": 4, "started": True, "status": "idle"}
+            return subprocess.CompletedProcess(args, 0, json.dumps(data), "")
+
+    detected = DetachedHost("t80")
+    parents = {os.getpid(): terminal_pid}
+    monkeypatch.setattr(host, "_process_parents", lambda: parents)
+    monkeypatch.setattr(host, "_detached_shell_hint", lambda _: "")
+    now = 100.0
+
+    def ready():
+        parents.clear()
+        with pytest.raises(host.IdentityError):
+            detected.own()
+        if sender_replaced:
+            terminals["t80"]["created_ms"] += 1
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    path = tmp_path / "report.json"
+    check = {"recipient": "dev-sol1", "sender": "dev-sol2", "source": "local report",
+             "sent_at": 100.0, "flag_to": "astra", "address": "t7z", "created_ms": 1, "turn": 4}
+    say.handoff_check.run(path, check, detected=detected, ready=ready, clock=lambda: now, sleep=sleep)
+    parents[os.getpid()] = terminal_pid
+    say.handoff_check.run(path, check, detected=detected, ready=ready, clock=lambda: now, sleep=sleep)
+    receipt = json.loads((tmp_path / "handoff-checks" / path.name).read_text(encoding="utf-8"))
+    assert receipt["outcome"] == "flagged"
+    assert receipt["observed_at"] == 160
+    if sender_replaced:
+        assert calls == []
+        assert receipt["notification"] == "failed"
+        assert "sender terminal changed" in receipt["notification_reason"]
+    else:
+        assert len(calls) == 1
+        assert calls[0][:2] == ("send", "t7y")
+        assert "Idle hand-off report" in calls[0][2]
+        assert receipt["notification"] == "delivered"
 
 
 def test_new_v1_brief_stays_held_even_if_marked_control(v1_steering, monkeypatch, capsys):
