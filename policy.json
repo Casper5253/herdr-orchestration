@@ -1,6 +1,14 @@
 {
   "team_prefix": "hx-",
   "lead_role": "lead",
+  "team_v1": {
+    "astra": {"kind": "codex", "model": "gpt-6.3-astra", "space": "Leads"},
+    "sol1": {"kind": "codex", "space": "Pod 1", "cloud": "cloud1"},
+    "cloud1": {"kind": "devin", "space": "Pod 1", "slot": "DEVIN-CLOUD-02", "parent": "sol1"},
+    "sol2": {"kind": "codex", "space": "Pod 2", "cloud": "cloud2"},
+    "cloud2": {"kind": "devin", "space": "Pod 2", "slot": "DEVIN-CLOUD-01", "parent": "sol2"},
+    "opencode": {"kind": "opencode", "space": "OpenCode"}
+  },
   "check_min_free_memory_gb": 4.0,
   "ocrun": {
     "require_idle_pane_check": true,

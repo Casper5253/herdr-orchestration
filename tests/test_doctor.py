@@ -813,3 +813,31 @@ def test_main_ready_exit_codes(tmp_path, monkeypatch, capsys):
         {}, own_error=doctor.host.IdentityError("gone")))
     assert doctor.main(["--ready"]) == 1
     assert "lead identity unavailable" in capsys.readouterr().out
+
+
+def test_v1_roles_have_independent_models_and_cloud_free_readiness(monkeypatch):
+    monkeypatch.setattr(doctor.host, "tool_path", lambda exe: exe)
+    policy = _policy()
+    policy["team_v1"] = {
+        "astra": {"kind": "codex", "model": "gpt-6.3-astra"},
+        "sol1": {"kind": "codex"}, "sol2": {"kind": "codex"},
+        "cloud1": {"kind": "devin", "slot": "DEVIN-CLOUD-02", "parent": "sol1"},
+        "cloud2": {"kind": "devin", "slot": "DEVIN-CLOUD-01", "parent": "sol2"},
+        "opencode": {"kind": "opencode"},
+    }
+    roster = {
+        f"dev-{role}": _member(f"dev-{role}", kind=spec["kind"], status="idle", address=f"t-{role}")
+        for role, spec in policy["team_v1"].items()
+    }
+    roster["dev-lead"] = _member("dev-lead", kind="claude", status="idle", sid="lead-session")
+    selected = doctor._selected_models(policy)
+    for role in ("astra", "sol1", "sol2", "opencode"):
+        roster[f"dev-{role}"]["launch_model"] = policy["team_v1"][role].get("model") or selected[roster[f"dev-{role}"]["kind"]]
+    monkeypatch.setattr(doctor, "_member_model", lambda *args: doctor._model_unknown("no binding"))
+    monkeypatch.setattr(doctor, "_cloud_v1_problem", lambda *args: None, raising=False)
+    assert doctor.ready(policy, {}, detected=FakeHost(roster)) == {"ready": True, "missing": []}
+
+    roster["dev-astra"]["launch_model"] = selected["codex"]
+    assert any("gpt-6.3-astra" in reason for reason in doctor.ready(policy, {}, detected=FakeHost(roster))["missing"])
+    del roster["dev-cloud2"]
+    assert "worker role missing from roster: cloud2" in doctor.ready(policy, {}, detected=FakeHost(roster))["missing"]

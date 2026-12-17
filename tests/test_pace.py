@@ -181,3 +181,12 @@ def test_policy_can_hold_on_the_weekly_window_again():
     policy = dict(POLICY, pace=dict(POLICY.get("pace") or {}, hold_windows=["5h", "7d"]))
     report = pace.build(snapshot(codex_primary=5.0, codex_secondary=95.0), policy, NOW)
     assert report["pools"]["codex"]["status"] == "ahead"
+
+
+def test_v1_seats_use_the_correct_quota_pools():
+    assert pace.pool_for_worker("dev-astra") == "codex"
+    assert pace.pool_for_worker("dev-sol1") == "codex"
+    assert pace.pool_for_worker("dev-sol2") == "codex"
+    assert pace.pool_for_worker("dev-cloud1", "devin") == "cloud"
+    assert pace.pool_for_worker("dev-cloud2") == "cloud"
+    assert pace.status_for({"pools": {"devin": {"status": "ahead"}, "cloud": {"status": "free"}}}, "dev-cloud2", "devin") == "free"

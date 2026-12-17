@@ -363,6 +363,11 @@ def build(
             pool_holds = (*holds, "7d")
         pools[name] = _pool(name, windows, source, pool_holds)
     pools["devin"] = _devin(snapshot, policy or {}, now)
+    if (policy or {}).get("team_v1"):
+        pools["cloud"] = {
+            "pool": "cloud", "label": "Devin Cloud Free", "status": "free",
+            "source": "provisioned slots", "reason": "Free slots only", "windows": [],
+        }
     report = {
         "generated_at": now.isoformat(),
         "policy": thresholds,
@@ -373,18 +378,22 @@ def build(
 
 
 def pool_for_worker(worker: Any, kind: str | None = None) -> str | None:
+    role = str(worker or "").rsplit("-", 1)[-1].lower()
+    if role in {"cloud1", "cloud2"}:
+        return "cloud"
     if kind in POOL_ORDER:
         return kind
-    role = str(worker or "").rsplit("-", 1)[-1].lower()
     if role.startswith("devin"):
         return "devin"
-    if role in ("astra", "luna"):
+    if role in ("astra", "luna", "sol1", "sol2"):
         return "codex"
     return role if role in ("claude", "codex", "opencode") else None
 
 
 def status_for(report: dict[str, Any] | None, worker: Any, kind: str | None = None) -> str:
     pool = pool_for_worker(worker, kind)
+    if pool == "cloud":
+        return "free"
     if not report or not pool:
         return "on_pace"
     entry = (report.get("pools") or {}).get(pool) or {}
