@@ -622,6 +622,7 @@ if ($Structure -eq 'v1') {
         $runArgv = @('hc', 'run', '--bg', '--outlive-parent', '--name', $name, '--cwd', $spec.Cwd,
             '--label', "team=$Team", '--label', "role=$role")
         if ($spec.Pod) { $runArgv += @('--label', "pod=$($spec.Pod)") }
+        if ($role -eq 'opencode') { $runArgv += @('--label', 'flying=1') }
         $runArgv += @('--json', '--') + $spec.Argv
         $out = Invoke-Planned $runArgv
         $live[$role] = if ($DryRun) { "t-new-$role" } else { ($out | Out-String | ConvertFrom-Json).address }
@@ -644,23 +645,6 @@ if ($Structure -eq 'v1') {
         @{ Name = $v1Config.Pod1Space; Root = 'sol1'; Cloud = 'cloud1' },
         @{ Name = $v1Config.Pod2Space; Root = 'sol2'; Cloud = 'cloud2' }
     )
-    function Invoke-V1CloudAttach([string]$RoleKey, [string]$Terminal) {
-        $pending = $v1PendingCloud[$RoleKey]
-        if (-not $pending) { return }
-        Wait-AppPane $Terminal
-        if ($pending.Reservation) {
-            $attachArgv = @('hx', 'cloud', 'worker', 'attach', $pending.Slot, '--terminal', $Terminal, '--reservation', $pending.Reservation, '--json')
-            Invoke-Planned $attachArgv | Out-Null
-        } else {
-            $attachArgv = @('hx', 'cloud', 'worker', 'attach', $pending.Slot, '--terminal', $Terminal, '--json')
-            if ($DryRun) {
-                Invoke-Planned $attachArgv | Out-Null
-            } else {
-                try { Invoke-Planned $attachArgv | Out-Null }
-                catch { Write-Warning "cloud worker attach for $($pending.Slot) is not ready; a later run will reconcile it: $_" }
-            }
-        }
-    }
     foreach ($pod in $podSpaces) {
         $rootTerminal = $live[$pod.Root]
         $cloudTerminal = $live[$pod.Cloud]
@@ -684,7 +668,6 @@ if ($Structure -eq 'v1') {
                 Wait-AppPane $cloudTerminal
                 Write-Output "$($pod.Cloud) $cloudTerminal placed in right"
             }
-            Invoke-V1CloudAttach $pod.Cloud $cloudTerminal
             Invoke-Planned @('herdr-app', 'do', 'terminal.kill', '--terminal', $shell) | Out-Null
             Write-Output "closed setup terminal $shell"
         } else {
@@ -711,7 +694,6 @@ if ($Structure -eq 'v1') {
                 Wait-AppPane $cloudTerminal
                 Write-Output "$($pod.Cloud) $cloudTerminal placed in right"
             }
-            Invoke-V1CloudAttach $pod.Cloud $cloudTerminal
         }
     }
 
@@ -723,9 +705,9 @@ if ($Structure -eq 'v1') {
         } else {
             Wait-AppPane $ocShell
             Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $ocShell) | Out-Null
-            Place-AppTerminal $ocTerminal 'right'
+            Place-AppTerminal $ocTerminal 'tab'
             Wait-AppPane $ocTerminal
-            Write-Output "opencode $ocTerminal placed in right"
+            Write-Output "opencode $ocTerminal placed in tab"
         }
         Invoke-Planned @('herdr-app', 'do', 'terminal.kill', '--terminal', $ocShell) | Out-Null
         Write-Output "closed setup terminal $ocShell"
@@ -739,10 +721,28 @@ if ($Structure -eq 'v1') {
         $anchor = $anchors[0]
         Wait-AppPane $anchor
         Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $anchor) | Out-Null
-        Place-AppTerminal $ocTerminal 'right'
+        Place-AppTerminal $ocTerminal 'tab'
         Wait-AppPane $ocTerminal
-        Write-Output "opencode $ocTerminal placed in right"
+        Write-Output "opencode $ocTerminal placed in tab"
     }
+    $attachErrors = @()
+    foreach ($pod in $podSpaces) {
+        $pending = $v1PendingCloud[$pod.Cloud]
+        $terminal = $live[$pod.Cloud]
+        Wait-AppPane $terminal
+        $attachArgv = @('hx', 'cloud', 'worker', 'attach', $pending.Slot, '--terminal', $terminal, '--json')
+        try {
+            if ($pending.Reservation) {
+                Invoke-Planned @('hc', 'wait', $terminal, '--timeout', '10', '--json') | Out-Null
+                $attachArgv += @('--reservation', $pending.Reservation)
+            }
+            Invoke-Planned $attachArgv | Out-Null
+        } catch {
+            $attachErrors += "cloud attachment for $($pending.Slot) failed: $_"
+        }
+    }
+    if ($attachErrors.Count) { throw ($attachErrors -join [Environment]::NewLine) }
+
     return
 }
 
