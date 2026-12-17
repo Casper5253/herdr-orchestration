@@ -834,7 +834,7 @@ def test_v1_roles_have_independent_models_and_cloud_free_readiness(monkeypatch):
     for role in ("astra", "sol1", "sol2", "opencode"):
         roster[f"dev-{role}"]["launch_model"] = policy["team_v1"][role].get("model") or selected[roster[f"dev-{role}"]["kind"]]
     monkeypatch.setattr(doctor, "_member_model", lambda *args: doctor._model_unknown("no binding"))
-    monkeypatch.setattr(doctor, "_cloud_v1_problem", lambda *args: None, raising=False)
+    monkeypatch.setattr(doctor.team_structure, "cloud_pane_problem", lambda *args: None)
     assert doctor.ready(policy, {}, detected=FakeHost(roster)) == {"ready": True, "missing": []}
 
     roster["dev-astra"]["launch_model"] = selected["codex"]

@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, board, boundary, check, checkpoint, cloud, cloud_worker, context, doctor, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, check, checkpoint, cloud, cloud_worker, context, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -246,6 +246,12 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_pace_parser(subparsers)
     _add_task_parser(subparsers)
     _add_say_parser(subparsers)
+    fly_parser = subparsers.add_parser("fly", help="Manage the v1 OpenCode flying seat.")
+    fly_sub = fly_parser.add_subparsers(dest="action", required=True)
+    fly_sub.add_parser("claim").add_argument("task")
+    fly_sub.add_parser("release")
+    fly_sub.add_parser("status")
+    fly_parser.set_defaults(func=lambda args: fly.command(args.action, getattr(args, "task", None)))
     _add_jotarium_parser(subparsers)
     _add_checkpoint_parser(subparsers)
     _add_step_parser(subparsers)
