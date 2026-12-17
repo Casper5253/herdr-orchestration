@@ -266,3 +266,51 @@ def test_lead_can_release_a_pod_claim_and_astra_can_take_the_flying_seat():
     assert fly.change("claim", roster["dev-astra"], flying, "Q-1959", "lead")["holder"] == "dev-astra"
     fly.change("release", roster["dev-astra"], flying, None, "lead")
     assert fly.change("claim", roster["dev-lead"], flying, "Q-1955", "lead")["holder"] == "dev-lead"
+
+
+def test_flying_seat_accepts_a_teammate_report_without_a_claim():
+    policy = usage.load_policy()
+    roster = _roster()
+    flying = roster["dev-opencode"]
+    fly.change("claim", roster["dev-sol1"], flying, "Q-1954", "lead")
+    reporter = roster["dev-sol2"]
+    report = "[team report from dev-sol2] Q-1954 tests passed."
+    assert say._v1_admission(reporter, flying, report, policy, roster, 4.0) is None
+    assert say._v1_admission(reporter, flying, "Take the next task", policy, roster, 4.0)[0] == "failed"
+
+
+def test_only_lead_can_assign_the_released_flying_seat_to_a_named_teammate(monkeypatch, capsys):
+    from hx import __main__ as hx_main
+
+    roster = _roster()
+    flying = roster["dev-opencode"]
+    lead, sol1, astra = (roster[f"dev-{role}"] for role in ("lead", "sol1", "astra"))
+
+    class Team(host.HcHost):
+        caller = sol1
+
+        def own(self):
+            return self.caller
+
+        def team(self, prefix):
+            assert prefix == "dev-"
+            return roster
+
+    team = Team("t-lead")
+    monkeypatch.setattr(host, "detect", lambda: team)
+    fly.change("claim", sol1, flying, "Q-1954", "lead")
+    assert hx_main.main(["fly", "claim", "Q-1959", "--for", "dev-astra"]) == 1
+    assert "only the team lead" in capsys.readouterr().err
+
+    team.caller = lead
+    assert hx_main.main(["fly", "claim", "Q-1959", "--for", "astra"]) == 1
+    assert "held by dev-sol1" in capsys.readouterr().err
+    assert hx_main.main(["fly", "release"]) == 0
+    assert hx_main.main(["fly", "claim", "Q-1959", "--for", "other-astra"]) == 1
+    assert "not a live seat" in capsys.readouterr().err
+    assert hx_main.main(["fly", "claim", "Q-1959", "--for", "dev-astra"]) == 0
+    held = fly.status("dev", flying)
+    assert fly.is_holder(astra, held)
+    assert not fly.is_holder(lead, held)
+    event = json.loads(fly._location("dev").read_text().splitlines()[-1])
+    assert event["by"] == "dev-lead" and event["terminal"] == astra["address"]
