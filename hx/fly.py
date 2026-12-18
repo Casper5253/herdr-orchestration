@@ -160,6 +160,10 @@ def _notice_state(events: list[dict], kind: str, lifecycle: str | None) -> str:
         if release_count == 1:
             if any(event["action"] == "release-notified" for event in legacy):
                 return "done"
+            latest = legacy[-1]
+            if (latest["action"] == "release-notify-failed"
+                    and _positive_unsent("pending", str(latest.get("reason") or ""))):
+                return "retryable"
             # The old failed state conflated positive no-attempt with uncertainty.
             return "uncertain"
     return "needed"
@@ -306,7 +310,9 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
             if state == "done":
                 return held
             if not lifecycle:
-                raise ValueError("legacy flying-seat allocation needs reconciliation before reuse")
+                # Q-2013 appended an allocation only after its notifier returned
+                # delivered, so the lifecycle record itself is positive proof.
+                return held
             if not _same_allocator(sender, active):
                 raise ValueError(
                     f"flying-seat allocation is owned by {active.get('by')} at {active.get('by_terminal')}; "
@@ -335,8 +341,6 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
                 _append(path, intent)
         else:
             if active is not None:
-                if not active.get("id"):
-                    raise ValueError("legacy flying-seat allocation needs reconciliation before reallocating")
                 old_state = _notice_state(events, "allocate", str(active.get("id") or ""))
                 if old_state == "uncertain":
                     raise ValueError("prior allocation notice is uncertain; reconcile it before reallocating")

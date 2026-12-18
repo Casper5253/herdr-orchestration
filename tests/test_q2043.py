@@ -447,3 +447,34 @@ def test_new_holder_can_release_new_lifecycle_while_old_holder_notice_remains_un
         fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead",
                                 notifier=lambda target, text: (_ for _ in ()).throw(AssertionError("replay")))
     assert old_calls == [("astra", "RELEASED opencode Q-9000 completed")]
+
+
+def test_pending_without_positive_pre_send_proof_is_uncertain_and_not_replayed(seats):
+    calls = []
+
+    def pending_then_delivered(target, text):
+        calls.append((target, text))
+        return ("pending", "receiver busy") if len(calls) == 1 else ("delivered", None)
+
+    with pytest.raises(ValueError, match="uncertain"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
+                     notifier=pending_then_delivered)
+    with pytest.raises(ValueError, match="matched proof"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
+                     notifier=pending_then_delivered)
+    assert calls == [("sol1", "ALLOCATE opencode pod1")]
+    assert not any(event["action"] == "allocate-notice-unsent" for event in log_events())
+
+
+def test_legacy_completed_allocation_is_not_notified_again(seats):
+    path = fly._location("dev")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "at": "2026-12-18T00:00:00+00:00", "action": "allocate",
+        "by": "dev-astra", "pod": "pod1",
+    }) + "\n", encoding="utf-8")
+    calls = []
+    held = fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
+                        notifier=lambda target, text: calls.append((target, text)) or ("delivered", None))
+    assert held["allocation"] == "pod1"
+    assert calls == []
