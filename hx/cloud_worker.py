@@ -671,7 +671,8 @@ def send(
         command, cwd, max_runtime, env=env,
     )
     reconnect = None
-    if exit_code not in (None, 0) and parse_worker_result(out) is None and server_closed_while_thinking(out, err):
+    if (not timed_out and exit_code not in (None, 0) and parse_worker_result(out) is None
+            and server_closed_while_thinking(out, err)):
         same, why = _same_free_slot_claim(slot, reservation, task_id, session_id, path)
         if same:
             # The close event is the trigger: one immediate reattach to the same

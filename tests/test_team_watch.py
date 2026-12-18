@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 from hx import host, team_watch
 
@@ -226,9 +225,35 @@ def test_a_finished_cloud_turn_wakes_its_pod_owner(monkeypatch):
     assert notices == [("dev-sol1", "[hx] dev-cloud1 finished turn 5 with status done")]
 
 
-def test_a_cloud_status_settling_after_foreground_work_still_wakes_its_owner(monkeypatch):
+def test_a_cloud_finish_still_wakes_a_waiting_owner(monkeypatch):
+    class SolHost(FakeHost):
+        def own(self):
+            return _member("dev-sol1", status="working", address="t40")
+
+    hc = SolHost()
+    hc.members["dev-cloud1"] = _member("dev-cloud1", "working", "t44", turn=4, kind="devin")
+
+    class Controller(FakeController):
+        policy = {"team_v1": {"cloud1": {"parent": "sol1", "slot": "DEVIN-CLOUD-02"}}}
+
+    notices = []
+    monkeypatch.setattr(
+        team_watch.say, "notify",
+        lambda target, text: notices.append((target, text)) or ("delivered", None))
+    monkeypatch.setattr(
+        team_watch.say, "retry_pending_for",
+        lambda detected, name: {"considered": 0, "delivered": 0, "pending": 0})
+    rc, events = _watch(hc, Controller(), [
+        lambda: hc.members["dev-cloud1"].update(status="done", turn=5)])
+
+    assert rc == 0
+    assert events[0]["owner_wake"] == {"target": "dev-sol1"}
+    assert notices == [("dev-sol1", "[hx] dev-cloud1 finished turn 5 with status done")]
+
+
+def test_a_cloud_turn_advancing_after_foreground_work_still_wakes_its_owner(monkeypatch):
     hc = FakeHost()
-    hc.members["dev-cloud2"] = _member("dev-cloud2", "working", "t45", turn=8, kind="devin")
+    hc.members["dev-cloud2"] = _member("dev-cloud2", "done", "t45", turn=8, kind="devin")
 
     class Controller(FakeController):
         policy = {"team_v1": {"cloud2": {"parent": "sol2", "slot": "DEVIN-CLOUD-01"}}}
@@ -241,18 +266,24 @@ def test_a_cloud_status_settling_after_foreground_work_still_wakes_its_owner(mon
         team_watch.say, "retry_pending_for",
         lambda detected, name: {"considered": 0, "delivered": 0, "pending": 0})
     rc, events = _watch(hc, Controller(), [
-        lambda: hc.members["dev-cloud2"].update(status="idle", turn=9)])
+        lambda: hc.members["dev-cloud2"].update(turn=9)])
 
     assert rc == 0
-    assert events[0]["to"] == "idle"
+    assert events[0]["to"] == "done"
+    assert events[0]["from"] == "done"
     assert notices and notices[0][0] == "dev-sol2"
 
 
-def test_a_held_accepted_report_wakes_the_team_wait(monkeypatch):
+def test_a_held_accepted_report_wakes_the_team_wait(monkeypatch, tmp_path):
     hc = FakeHost()
     hc.members["dev-codex"] = _member("dev-codex", "idle", "t24")
-    report = (Path("report-id.json"), {"id": "report-id", "sender": "dev-codex"})
-    monkeypatch.setattr(team_watch.say, "_lead_inbound_reports", lambda member: [report])
+    monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
+    report_path = team_watch.say._write_outbox(
+        "dev__codex", "dev-codex", "dev-lead",
+        "[team report from dev-codex] finished",
+        "[team report from dev-codex] finished",
+        message_id="report-id")
+    team_watch.say._write_state(report_path, "accepted")
     monkeypatch.setattr(
         team_watch.say, "retry_pending_for",
         lambda detected, name: {"considered": 0, "delivered": 0, "pending": 0})

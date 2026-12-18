@@ -296,6 +296,23 @@ def test_server_close_without_stuck_thinking_never_reconnects(worker_env, monkey
     assert "reconnect" not in result
 
 
+def test_server_close_evidence_does_not_retry_after_a_timeout(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        return 1, "Thinking\n", "connection closed by server", True, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["failure"]["kind"] == "tool"
+    assert "timeout" in result["failure"]["reason"]
+    assert len(calls) == 1
+    assert "reconnect" not in result
+
+
 def test_cloud_fill_uses_available_worker_slot_instead_of_new_session(worker_env, monkeypatch):
     root, policy, registry_path, prompt, calls = worker_env
     _registry(registry_path, [_slot()])
