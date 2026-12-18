@@ -320,6 +320,33 @@ def test_without_verified_no_input_resume_uncertain_send_is_held(worker_env, mon
     assert stored["current_task"] == "Q-1929"
 
 
+def test_claim_replacement_during_capability_check_blocks_resume_side_effect(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        return 1, "Thinking\n", "connection closed by server", False, True
+
+    def replacing_probe(bin_path):
+        data = json.loads(registry_path.read_text(encoding="utf-8"))
+        data["slots"][0]["session_id"] = "sess-replacement"
+        data["slots"][0]["reservation"] = "replacement-reservation"
+        registry_path.write_text(json.dumps(data), encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    monkeypatch.setattr(cloud_worker, "no_input_resume_supported", replacing_probe)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert len(calls) == 1, "a replaced claim must not resume the old session"
+    assert result["ok"] is False
+    assert result["attempts"] == 1
+    assert result["failure"]["kind"] == "uncertain"
+    assert result["reconnect"]["attempted"] is False
+    assert result["reconnect"]["reason"] == "slot session changed"
+
+
 def test_server_close_reconnect_refuses_changed_slot_identity(worker_env, monkeypatch):
     root, policy, registry_path, prompt, calls = worker_env
     _registry(registry_path, [_slot()])
