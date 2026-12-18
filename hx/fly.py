@@ -263,10 +263,11 @@ def _proof_verdict(proof, intent: dict | None, verifier=None) -> tuple[bool, str
         return False, None
     notice = proof.get("notice") or proof.get("notice_id")
     lifecycle = proof.get("lifecycle") or proof.get("lifecycle_id")
-    delivered = proof.get("delivered") is True or proof.get("state") == "delivered"
-    bound = (delivered and notice == intent["id"] and lifecycle == intent["lifecycle"]
-             and proof.get("target") == intent.get("target")
-             and proof.get("text") == intent.get("text"))
+    bound = notice == intent["id"] and lifecycle == intent["lifecycle"]
+    if proof.get("target") is not None and proof.get("target") != intent.get("target"):
+        bound = False
+    if proof.get("text") is not None and proof.get("text") != intent.get("text"):
+        bound = False
     if not bound:
         return False, None
     if verifier is None:

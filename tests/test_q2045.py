@@ -170,3 +170,19 @@ def test_claim_and_allocation_require_verified_provider_session_evidence(seats):
     with pytest.raises(ValueError, match="verified provider session"):
         fly.change("claim", sessionless_sol, seats["opencode"], "Q-9000", "lead")
     assert fly.status("dev", seats["opencode"])["holder"] is None
+
+
+def test_authority_receipt_need_not_repeat_self_asserted_delivery_state(seats):
+    with pytest.raises(ValueError, match="uncertain"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
+                     notifier=lambda target, text: ("uncertain", "acceptance unknown"))
+    intent = next(event for event in log_events() if event["action"] == "allocate-notice-intent")
+    receipt = {"notice": intent["id"], "lifecycle": intent["lifecycle"], "receipt": "authority-evidence"}
+    with pytest.raises(ValueError, match="proof capability unavailable"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
+                     notifier=lambda target, text: (_ for _ in ()).throw(AssertionError("replay")),
+                     proof=receipt)
+    fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
+                 notifier=lambda target, text: (_ for _ in ()).throw(AssertionError("replay")),
+                 proof=receipt, proof_verifier=lambda proof, intent: {"verified": True})
+    assert log_events()[-1]["action"] == "allocate-notice-delivered"
