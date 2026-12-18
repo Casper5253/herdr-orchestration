@@ -33,29 +33,39 @@ Creator, 18 Dec: "Leads (opus, astra) can communicate with eachother but not exc
 | DeepSeek (`dev-opencode`) | the Sol that claimed it | anyone else; unclaimed it waits |
 | Deep Astra | Astra | anyone else |
 
-- Pod leads report to the leads through Astra, the leads' inbox. Astra passes Opus only the reserved actions below.
+- Pod leads report to the lead who owns their repo: Pod 1 (todo-rpg and other product repos) to Astra, Pod 2 (herdr-orchestration) to Opus. Neither lead relays the other's pod.
 - Leads to leads: decisions and reserved actions only, batched, at most one message per subject. No progress updates, no copies.
 - DeepSeek lifecycle: a lead allocates it to a pod (`ALLOCATE opencode pod1|pod2` to that Sol). The Sol claims it with `hx fly claim <Q>`, briefs it, and gates its work exactly like the pod's Devin. When the work is done, the Sol runs `hx fly release` and tells Astra `RELEASED opencode <Q> <outcome>`. Only the holder briefs it.
 - Every worker brief's Report line names its pod lead (`hx say sol1` or `hx say sol2`), never `lead` or `astra`.
 - One-off and headless runs (`hx ocrun`) are a last resort: RAM is tight. A pod uses its own panes first. At most one headless run at a time across the team. Astra approves it and checks free RAM first.
 
-Astra answers the pod leads, resolves blockers across pods and allocates DeepSeek. Astra keeps routine decisions within the agreed scope, budget and RAM limits.
+Astra answers Pod 1 and allocates DeepSeek. Opus answers Pod 2.
+
+### Astra's time goes to its strengths (creator, 18 Dec)
+
+Creator, 18 Dec: "I want to also optimize astra towards its actual strengths (design, systems, deep thinking and research)".
+
+- Coordination is the tools' job, not Astra's: the seat supervisor (Q-2018) and the hx say route table (Q-2013) carry delivery, stalls and routing. Defect intake goes to Sol 2, whose pod owns the hx fixes; Astra sees a defect only when it needs a design decision.
+- Astra keeps one design track open at all times, with a named Jotarium item: systems design and reviews of the team's own tooling (Q-2018 shapes first), product and game design (couple planner directions, Q-2008), research, and horizon pages. Gate 2 for Pod 1 takes priority, then the design track. Routine relaying never does.
+- Larger bounded design work goes to the deep seat when RAM allows; Astra sets its brief and reviews its result.
+- Measure it: at the day report, split Astra's busy minutes into design and coordination. Target at least half design. If coordination wins, move the cause into a tool or to a Sol.
+
 
 ### Report setup failures to Astra
 
-Every seat reports each incident once, even after a workaround succeeds: workers to their pod lead, pod leads and leads to Astra. Include stuck messages, hand keypresses, crashes, holds, refused runs and wrong wakes. The pod lead relays its workers' lines to Astra.
+Every seat reports each incident once, even after a workaround succeeds: workers to their pod lead, pod leads and leads to Sol 2, who files it. Include stuck messages, hand keypresses, crashes, holds, refused runs and wrong wakes. The pod lead relays its workers' lines to Sol 2.
 
 `DEFECT <what> evidence=<path>`
 
-Astra checks open Jotarium defects first. Add repeat evidence to the existing item. Otherwise create a child of F-33 with the label `defect`. Record the impact, owner and whether the cause needs a fix now. Give the worker a regression that fails on the observed case before the fix. Keep the failing and passing results with the exact revision.
+Sol 2 checks open Jotarium defects first. Add repeat evidence to the existing item. Otherwise create a child of F-33 with the label `defect`. Record the impact, owner and whether the cause needs a fix now. Give the worker a regression that fails on the observed case before the fix. Keep the failing and passing results with the exact revision.
 
 At the day report, count manual keypresses needed for `hx say` and messages reaching Opus outside the reserved actions below, including automatic wakes. Both counts should be zero. Record missing observations as unknown.
 
 ### What reaches Opus
 
-Only Astra sends requests to Opus via `hx say lead`. Batch compatible actions in one message when possible. Keep the exact revision and evidence with each action. Never forward a progress report or transcript.
+Astra and Sol 2 send requests to Opus via `hx say lead` (Astra for Pod 1's reserved actions and design decisions, Sol 2 for Pod 2). Batch compatible actions in one message when possible. Keep the exact revision and evidence with each action. Never forward a progress report or transcript.
 
-- `MERGE herdr-orchestration <sha> receipt=<path> jotarium=<Q> defect=<Q> test=<name>` after Astra's spot check. Name the defect closed and the test that proves it. For unrelated work, use `defect=none` and name the check performed.
+- `MERGE herdr-orchestration <sha> receipt=<path> jotarium=<Q> defect=<Q> test=<name>` from Sol 2 after its gate 1. Name the defect closed and the test that proves it. For unrelated work, use `defect=none` and name the check performed.
 - `PUSH <repo> <sha>`, `GOLIVE todo-rpg <sha> receipt=<cloud browser receipt>` or a request for `hx activate` with the reviewed revision.
 - Something Casper must see or decide, or a genuine disagreement requiring Opus's final call. Give the decision needed, evidence and proposed tradeoff.
 
