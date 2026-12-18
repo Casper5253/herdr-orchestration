@@ -403,3 +403,21 @@ def test_mismatched_proof_does_not_reconcile_or_replay_uncertain_notice(seats):
                      notifier=forbidden, proof=wrong)
     assert calls == [("sol1", "ALLOCATE opencode pod1")]
     assert not any(event["action"] == "allocate-notice-delivered" for event in log_events())
+
+
+def test_allocation_claim_release_lifecycles_are_unique_and_linked(seats):
+    allocate_clean(seats)
+    fly.change("claim", seats["sol1"], seats["opencode"], "Q-9000", "lead")
+    fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead",
+                            notifier=lambda target, text: ("delivered", None))
+    rows = log_events()
+    allocation = next(event for event in rows if event["action"] == "allocate")
+    claim = next(event for event in rows if event["action"] == "claim")
+    release = next(event for event in rows if event["action"] == "release")
+    assert len({allocation["id"], claim["id"], release["id"]}) == 3
+    assert claim["allocation_id"] == allocation["id"]
+    assert release["claim_id"] == claim["id"]
+    assert release["allocation_id"] == allocation["id"]
+    intents = [event for event in rows if event["action"].endswith("notice-intent")]
+    assert {event["lifecycle"] for event in intents} == {allocation["id"], release["id"]}
+    assert len({event["id"] for event in intents}) == 2

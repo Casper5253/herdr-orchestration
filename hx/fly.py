@@ -188,7 +188,13 @@ def _positive_unsent(state: str | None, reason: str | None) -> bool:
     if state in {"refused", "unsent", "not-attempted"}:
         return True
     clean = str(reason or "")
-    if state == "pending" and clean in _POSITIVE_UNSENT_REASONS:
+    try:
+        from hx import say
+
+        unsent_reasons = say.UNSENT_REASONS
+    except (ImportError, AttributeError):
+        unsent_reasons = _POSITIVE_UNSENT_REASONS
+    if state == "pending" and clean in unsent_reasons:
         return True
     return state == "failed" and clean.startswith("not attempted")
 
