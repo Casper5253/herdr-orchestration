@@ -142,3 +142,19 @@ def test_legacy_claim_requires_explicit_verified_reclaim_before_release(seats):
                             notifier=lambda target, text: calls.append((target, text))
                             or ("delivered", None))
     assert calls == [("lead", "RELEASED opencode Q-9002 completed")]
+
+
+def test_legacy_release_notice_can_be_recovered_only_before_any_transport(seats):
+    allocate_clean(seats, "pod2")
+    path = fly._location("dev")
+    with path.open("a", encoding="utf-8") as rows:
+        rows.write(json.dumps({
+            "at": "2026-12-18T00:00:00+00:00", "action": "claim", "id": "legacy-claim",
+            "by": "dev-sol2", "holder": "dev-sol2", "task": "Q-9002", "terminal": "t8r",
+        }) + "\n")
+    fly.change("release", seats["lead"], seats["opencode"], None, "lead")
+    calls = []
+    fly.release_with_notice(seats["sol2"], seats["opencode"], "completed", "lead",
+                            notifier=lambda target, text: calls.append((target, text))
+                            or ("delivered", None))
+    assert calls == [("lead", "RELEASED opencode Q-9002 completed")]

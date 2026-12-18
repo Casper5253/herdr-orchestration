@@ -517,6 +517,15 @@ def _same_release_holder(sender: dict, release: dict) -> bool:
     return sender.get("session_id") is None
 
 
+def _can_recover_release_identity(sender: dict, release: dict, state: str) -> bool:
+    if state not in {"needed", "retryable"} or not sender.get("session_id"):
+        return False
+    if release.get("holder_session") or sender["name"] != release.get("holder"):
+        return False
+    terminal = release.get("holder_terminal") or release.get("terminal")
+    return terminal == sender.get("address")
+
+
 def _release_notice_text(release: dict, outcome: str) -> str:
     task = release.get("task") or "unknown-task"
     clean_outcome = " ".join(str(outcome or "completed").split()) or "completed"
@@ -535,7 +544,8 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
             lifecycle = str(release.get("id") or "")
             if not lifecycle:
                 raise ValueError("legacy flying-seat release needs reconciliation before reuse")
-            if not _same_release_holder(sender, release):
+            if (not _same_release_holder(sender, release)
+                    and not _can_recover_release_identity(sender, release, state)):
                 raise ValueError(
                     f"release notice is owned by {release.get('holder')} at "
                     f"{release.get('holder_terminal') or release.get('terminal')}; "
