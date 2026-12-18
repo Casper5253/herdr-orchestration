@@ -310,6 +310,7 @@ def test_hx_fly_allocate_command_is_lead_only_and_gates_claim(v1_host, capsys):
     v1_host.own_role = "lead"
     assert hx_main.main(["fly", "allocate", "pod1"]) == 0
     assert "allocated to pod1" in capsys.readouterr().out
+    assert v1_host.sent[-1] == ("dev-sol1", "ALLOCATE opencode pod1")
     v1_host.own_role = "sol2"
     assert hx_main.main(["fly", "claim", "Q-2013"]) == 1
     assert "allocated to pod1" in capsys.readouterr().err
@@ -352,3 +353,12 @@ def test_unspecified_opencode_followup_is_bound_to_the_claim_at_send_time(v1_hos
     records = say._all_records(say._sender_key(sender))
     record = next(record for record in records if record.get("target") == target["name"])
     assert record["task_id"] == "Q-2013"
+
+
+def test_worker_brief_without_a_report_owner_is_refused_before_delivery(v1_host, tmp_path):
+    brief = valid_brief(tmp_path, "")
+    v1_host.own_role = "sol1"
+    with pytest.raises(briefs.BriefError) as exc:
+        say.say("cloud1", f"New brief: read {brief} and do exactly that.")
+    assert "Report: hx say sol1" in str(exc.value)
+    assert v1_host.sent == []

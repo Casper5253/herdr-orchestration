@@ -1466,7 +1466,9 @@ def _report_owner_error(message: str, destination: host.Member, policy: dict,
             text = briefs._brief_text(path)
         except briefs.BriefError:
             continue
+        found = False
         for match in _REPORT_OWNER_LINE.finditer(text):
+            found = True
             actual = match.group(1)
             if actual not in accepted:
                 return (
@@ -1474,6 +1476,11 @@ def _report_owner_error(message: str, destination: host.Member, policy: dict,
                     f"actual Report: hx say {actual}. To fix it, change the Report line to "
                     f"`Report: hx say {expected}` or send the brief to the worker owned by {actual}."
                 )
+        if not found:
+            return (
+                f"Brief {path} names no Report owner for receiver {destination.get('role')}. "
+                f"To fix it, add `Report: hx say {expected}`."
+            )
     return None
 
 

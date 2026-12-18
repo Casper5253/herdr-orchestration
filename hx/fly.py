@@ -76,7 +76,7 @@ def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
-def allocate(sender: dict, seat: dict, pod: str, lead_role: str) -> dict:
+def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=None) -> dict:
     if sender["role"] not in {lead_role, "astra"}:
         raise ValueError("only the team lead (Opus or Astra) can allocate the flying seat")
     if pod not in {"pod1", "pod2"}:
@@ -87,6 +87,11 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str) -> dict:
         if held["holder"] and held.get("allocation") != pod:
             raise ValueError(f"flying seat held by {held['holder']}; release it before reallocating")
         if held.get("allocation") != pod:
+            if notifier is not None:
+                target = f"sol{pod[-1]}"
+                state, reason = notifier(target, f"ALLOCATE opencode {pod}")
+                if state != "delivered":
+                    raise ValueError(f"allocation notice to {target} was not delivered: {reason or state}")
             _append(path, {"at": _now(), "action": "allocate", "by": sender["name"], "pod": pod})
         held["allocation"] = pod
         return held
@@ -213,7 +218,7 @@ def command(action: str, task: str | None = None, *, for_seat: str | None = None
         sol = roster.get(f"{team}-sol{task[-1]}")
         if sol is None:
             raise ValueError(f"allocated pod has no live sol{task[-1]} seat")
-        held = allocate(sender, seat, task, lead_role)
+        held = allocate(sender, seat, task, lead_role, notifier=_notify_release)
     elif action == "release":
         held = release_with_notice(sender, seat, outcome or "completed", lead_role,
                                    notifier=_notify_release)
