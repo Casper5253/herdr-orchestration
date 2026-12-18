@@ -236,6 +236,34 @@ def test_transient_network_is_disconnected_without_resending_prompt(worker_env, 
     assert stored["current_task"] == "Q-1929"
 
 
+def test_server_close_during_thinking_never_replays_the_prompt(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+    executed_prompts = []
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        executed_prompts.append(command[command.index("-p") + 1] if "-p" in command else None)
+        if len(calls) == 1:
+            return 1, "Thinking\n⬝⬝⬝⬝■■■■  esc interrupt\n", "websocket connection closed by server", False, True
+        return 0, RESULT_LINE + "\n1 passed in 0.01s", "", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    prompt_text = prompt.read_text(encoding="utf-8")
+    assert executed_prompts == [prompt_text], "the first prompt may have reached the provider"
+    assert result["ok"] is False
+    assert result["attempts"] == 1
+    assert result["failure"]["kind"] == "uncertain"
+    assert "prompt acceptance is uncertain" in result["failure"]["reason"]
+    assert "no prompt was replayed" in result["failure"]["reason"]
+    assert result["reconnect"]["attempted"] is False
+    stored = json.loads(registry_path.read_text(encoding="utf-8"))["slots"][0]
+    assert stored["status"] == "busy"
+    assert stored["current_task"] == "Q-1929"
+
+
 def test_server_close_during_thinking_reattaches_the_same_free_slot_once(worker_env, monkeypatch):
     root, policy, registry_path, prompt, calls = worker_env
     _registry(registry_path, [_slot()])
