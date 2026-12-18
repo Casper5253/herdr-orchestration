@@ -1,4 +1,10 @@
-"""Observe a v1 idle report after its single delivery attempt."""
+"""Observe v1 hand-offs after their single delivery attempt.
+
+Cloud observers survive the sending foreground command, tolerate a bounded
+same-session reconnect, and wake the current owning Sol once when the cloud
+pane is replaced, stays closed while Thinking, or misses its bounded deadline.
+Uncertain wake delivery is durable: a restarted observer never replays it.
+"""
 
 from __future__ import annotations
 
@@ -15,6 +21,7 @@ from hx import spawn
 DEADLINE_SECONDS = 60
 POLL_SECONDS = 2
 CLOUD_WATCH_SECONDS = 3600
+CLOUD_RECONNECT_GRACE_SECONDS = 30
 AUTH_TIMEOUT_SECONDS = 8
 
 
@@ -120,6 +127,52 @@ def run(path: Path, check: dict, *, detected=None, ready=None, clock=time.time, 
     observer(path, check, detected=detected, clock=clock, sleep=sleep, notify=notify)
 
 
+def _closed_thinking_screen(detected, child: str) -> str | None:
+    from hx import cloud_worker, team_stalls
+
+    try:
+        screen = str(detected.read(child, 80))
+    except Exception:
+        return None
+    if not cloud_worker.server_closed_while_thinking(screen, screen):
+        return None
+    return team_stalls.digest(screen)
+
+
+def _write_cloud_failure_once(path: Path, check: dict, reason: str, now: float, notify) -> bool:
+    from hx import ledger
+
+    observation = path.parent / "handoff-checks" / path.name
+    receipt = {**check, "outcome": "failed", "reason": reason,
+               "observed_at": now, "id": path.stem}
+    observation.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with observation.open("x", encoding="utf-8") as log:
+            json.dump(receipt, log)
+    except FileExistsError:
+        return False
+
+    message = (f"Cloud hand-off {path.stem} for {check['recipient']} stopped: {reason}. "
+               "Inspect the existing verified Free slot and held report. No new session was "
+               "started and the original prompt was not resent.")
+
+    def claim_enter():
+        if receipt.get("notification_enter_attempted"):
+            raise ValueError("cloud handoff notification already attempted Enter")
+        receipt["notification_enter_attempted"] = True
+        ledger._atomic_write_json(observation, receipt)
+
+    try:
+        delivery = notify(check["recipient"], message, claim_enter)
+        if delivery is not None:
+            receipt["notification"], receipt["notification_reason"] = delivery
+    except Exception as exc:
+        receipt["notification"] = "uncertain"
+        receipt["notification_reason"] = f"{exc}; delivery is not retried"
+    ledger._atomic_write_json(observation, receipt)
+    return True
+
+
 def observe_cloud_finish(path: Path, check: dict, *, detected=None, clock=time.time, sleep=time.sleep,
                          notify=None) -> None:
     from hx import host, say
@@ -127,24 +180,70 @@ def observe_cloud_finish(path: Path, check: dict, *, detected=None, clock=time.t
     detected = detected if detected is not None else host.detect()
     if detected is None:
         return
+    if notify is None:
+        def notify(target, message, claim_enter):
+            return say.notify(target, message)
+    observation = path.parent / "handoff-checks" / path.name
+    if observation.exists():
+        return
     deadline = check["sent_at"] + CLOUD_WATCH_SECONDS
     previous_parent = check["parent_at_dispatch"]
+    unreadable_since = None
+    unchanged_disconnect = None
+    expected_session = check.get("child_session_id")
+    expected_resume = check.get("child_resume_fingerprint")
     while clock() < deadline:
+        if observation.exists():
+            return
+        now = clock()
         child = say._host_member(detected, check["child"])
         parent = say._host_member(detected, check["recipient"])
-        if not child or str(child["address"]) != check["child_address"]:
+        unreadable = child is None or child.get("status") == "unknown"
+        if child is not None and expected_session and child.get("session_id") is None:
+            unreadable = True
+        if child is not None and expected_resume and child.get("devin_resume_fingerprint") is None:
+            unreadable = True
+        if unreadable:
+            unreadable_since = now if unreadable_since is None else unreadable_since
+            if now - unreadable_since >= CLOUD_RECONNECT_GRACE_SECONDS:
+                _write_cloud_failure_once(
+                    path, check, "the cloud pane or provider session was unreadable through the reconnect grace",
+                    now, notify)
+                return
+            sleep(min(POLL_SECONDS, max(0.0, deadline - now)))
+            continue
+        unreadable_since = None
+        if str(child["address"]) != check["child_address"]:
+            _write_cloud_failure_once(path, check, "the cloud pane address changed", now, notify)
             return
         if child.get("created_ms") != check["child_created_ms"]:
+            _write_cloud_failure_once(path, check, "the cloud pane was replaced", now, notify)
             return
+        if expected_session and child.get("session_id") != expected_session:
+            _write_cloud_failure_once(path, check, "the cloud provider session changed", now, notify)
+            return
+        if expected_resume and child.get("devin_resume_fingerprint") != expected_resume:
+            _write_cloud_failure_once(path, check, "the cloud provider session changed", now, notify)
+            return
+        disconnected = _closed_thinking_screen(detected, check["child"])
+        if disconnected and disconnected == unchanged_disconnect:
+            _write_cloud_failure_once(
+                path, check, "the unchanged pane shows Thinking after the connection closed by server",
+                now, notify)
+            return
+        unchanged_disconnect = disconnected
         if child["status"] in {"idle", "done"} and say._turn_advanced(child, check["child_turn"]):
-            baseline = previous_parent
-            if baseline and (baseline["status"] in {"idle", "done"}
-                             or (parent and parent["status"] in {"idle", "done"})):
+            baseline = previous_parent or parent
+            if baseline:
                 observe(
-                    path, {**check, "sent_at": clock(), "address": str(baseline["address"]),
-                           "created_ms": baseline.get("created_ms"), "turn": baseline.get("turn")},
+                    path, {**check, "sent_at": now, "address": str(baseline["address"]),
+                           "created_ms": baseline.get("created_ms"), "turn": baseline.get("turn"),
+                           "flag_to": check["recipient"]},
                     detected=detected, clock=clock, sleep=sleep, notify=notify,
                 )
             return
-        previous_parent = parent
-        sleep(min(POLL_SECONDS, max(0.0, deadline - clock())))
+        previous_parent = parent or previous_parent
+        sleep(min(POLL_SECONDS, max(0.0, deadline - now)))
+    _write_cloud_failure_once(
+        path, check, "the cloud turn did not finish before the bounded watch deadline",
+        clock(), notify)

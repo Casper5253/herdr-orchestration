@@ -1543,6 +1543,7 @@ def test_cloud_finish_checks_the_idle_parent_without_a_second_cloud_send(
     hc = v1_steering
     child = hc.members["dev-cloud2"]
     parent = hc.members["dev-sol2"]
+    child.update(session_id="cloud-session", devin_resume_fingerprint="cloud-resume")
     hc.views["dev-cloud2"] = (Path(__file__).parent / "fixtures" / "q1858-devin-idle.txt").read_text(encoding="utf-8")
     monkeypatch.setattr(hc, "own", lambda: parent)
     monkeypatch.setattr(say.team_structure, "cloud_pane_problem", lambda *args: None)
@@ -1556,6 +1557,8 @@ def test_cloud_finish_checks_the_idle_parent_without_a_second_cloud_send(
     assert check["child"] == child["name"]
     assert check["recipient"] == parent["name"]
     assert check["source"] == "cloud finish"
+    assert check["child_session_id"] == "cloud-session"
+    assert check["child_resume_fingerprint"] == "cloud-resume"
 
     assert check["parent_at_dispatch"]["turn"] == parent["turn"]
     child.update(status="idle" if finished_on_first_poll else "working", turn=check["child_turn"] + 1)
@@ -1572,10 +1575,288 @@ def test_cloud_finish_checks_the_idle_parent_without_a_second_cloud_send(
         notify=lambda target, message, claim_enter: alerts.append((now, target, message)),
     )
     elapsed = 60 if finished_on_first_poll else 62
-    assert [(round(when - check["sent_at"]), target) for when, target, _ in alerts] == [(elapsed, "lead")]
+    assert [(round(when - check["sent_at"]), target) for when, target, _ in alerts] == [(elapsed, parent["name"])]
     assert path.stem in alerts[0][2]
     assert len(hc.sent) == 1
     assert hc.keys == []
+
+
+def test_the_ordinary_cloud_send_trigger_detaches_its_live_observer(monkeypatch, tmp_path):
+    calls = []
+
+    class Ready:
+        def readline(self):
+            return b"ready\n"
+
+        def close(self):
+            pass
+
+    class Process:
+        stdout = Ready()
+
+        def kill(self):
+            raise AssertionError("a verified observer must not be killed")
+
+    def popen(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return Process()
+
+    monkeypatch.setattr(say.handoff_check.spawn, "Popen", popen)
+    say.handoff_check.launch(tmp_path / "report.json", {"sender": "dev-sol2"})
+
+    argv, kwargs = calls[0]
+    assert "handoff_check" in argv[4]
+    if os.name == "posix":
+        assert kwargs["start_new_session"] is True
+    assert kwargs["stdin"] is subprocess.DEVNULL
+    assert kwargs["stdout"] is subprocess.PIPE
+
+
+def _cloud_handoff_check(path: Path, child, parent, *, sent_at=100.0):
+    child["created_ms"] = 11
+    child["session_id"] = "cloud-session"
+    child["devin_resume_fingerprint"] = "cloud-resume"
+    parent["created_ms"] = 22
+    return {
+        "parent_at_dispatch": {
+            "address": parent["address"], "created_ms": parent["created_ms"],
+            "turn": parent["turn"], "status": parent["status"],
+        },
+        "child": child["name"], "child_address": child["address"],
+        "child_created_ms": child["created_ms"], "child_turn": child["turn"],
+        "child_session_id": child["session_id"],
+        "child_resume_fingerprint": child["devin_resume_fingerprint"],
+        "sender": child["name"], "recipient": parent["name"],
+        "sent_at": sent_at, "source": "cloud finish", "flag_to": "lead",
+    }
+
+
+def test_cloud_unchanged_thinking_disconnect_wakes_the_current_owner_once(v1_steering, tmp_path):
+    hc = v1_steering
+    child = hc.members["dev-cloud2"]
+    parent = hc.members["dev-sol2"]
+    child.update(status="working", turn=5)
+    parent.update(status="working", turn=4)
+    path = tmp_path / "report-disconnect.json"
+    path.write_text("{}", encoding="utf-8")
+    check = _cloud_handoff_check(path, child, parent)
+    hc.views[child["name"]] = (
+        "Thinking\n"
+        "⬝⬝⬝⬝■■■■  esc interrupt  12s\n"
+        "websocket connection closed by server\n"
+    )
+    now = check["sent_at"]
+    alerts = []
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+        hc.views[child["name"]] = (
+            "Thinking\n"
+            "■■⬝⬝⬝⬝■■  esc interrupt  13s\n"
+            "websocket connection closed by server\n"
+        )
+
+    def notify(target, message, claim_enter):
+        alerts.append((target, message))
+        return "uncertain", "unknown delivery"
+
+    say.handoff_check.observe_cloud_finish(
+        path, check, detected=hc, clock=lambda: now, sleep=sleep, notify=notify)
+    receipt = json.loads((tmp_path / "handoff-checks" / path.name).read_text(encoding="utf-8"))
+
+    assert receipt["outcome"] == "failed"
+    assert "closed by server" in receipt["reason"]
+    assert len(alerts) == 1
+    assert alerts[0][0] == parent["name"]
+    assert "no new session" in alerts[0][1].lower() and "not resent" in alerts[0][1]
+    assert receipt["notification"] == "uncertain"
+
+    say.handoff_check.observe_cloud_finish(
+        path, check, detected=hc, clock=lambda: now, sleep=sleep, notify=notify)
+    assert len(alerts) == 1, "an uncertain owner wake must survive restart without replay"
+
+
+def test_cloud_completion_during_reconnect_with_the_same_session_is_not_a_failure(v1_steering, tmp_path):
+    hc = v1_steering
+    child = hc.members.pop("dev-cloud2")
+    parent = hc.members["dev-sol2"]
+    child.update(status="working", turn=5)
+    parent.update(status="working", turn=4)
+    path = tmp_path / "report-reconnect.json"
+    path.write_text("{}", encoding="utf-8")
+    check = _cloud_handoff_check(path, child, parent)
+    now = check["sent_at"]
+    polls = 0
+    alerts = []
+
+    def sleep(seconds):
+        nonlocal now, polls
+        now += seconds
+        polls += 1
+        if polls == 2:
+            child.update(status="idle", turn=check["child_turn"] + 1)
+            hc.members["dev-cloud2"] = child
+            parent["turn"] += 1
+
+    say.handoff_check.observe_cloud_finish(
+        path, check, detected=hc, clock=lambda: now, sleep=sleep,
+        notify=lambda target, message, claim_enter: alerts.append((target, message)))
+    receipt = json.loads((tmp_path / "handoff-checks" / path.name).read_text(encoding="utf-8"))
+
+    assert receipt["outcome"] == "started"
+    assert alerts == []
+
+
+def test_a_replaced_cloud_session_wakes_the_owner_once_without_recovery(v1_steering, tmp_path):
+    hc = v1_steering
+    child = hc.members["dev-cloud2"]
+    parent = hc.members["dev-sol2"]
+    child.update(status="working", turn=5)
+    parent.update(status="working", turn=4)
+    path = tmp_path / "report-replaced.json"
+    path.write_text("{}", encoding="utf-8")
+    check = _cloud_handoff_check(path, child, parent)
+    child["devin_resume_fingerprint"] = "replacement-resume"
+    now = check["sent_at"]
+    alerts = []
+
+    say.handoff_check.observe_cloud_finish(
+        path, check, detected=hc, clock=lambda: now, sleep=lambda seconds: None,
+        notify=lambda target, message, claim_enter: alerts.append((target, message)) or ("delivered", None))
+    receipt = json.loads((tmp_path / "handoff-checks" / path.name).read_text(encoding="utf-8"))
+
+    assert receipt["outcome"] == "failed"
+    assert "session changed" in receipt["reason"]
+    assert len(alerts) == 1 and alerts[0][0] == parent["name"]
+    assert hc.sent == [] and hc.keys == []
+
+
+def test_a_cloud_report_held_for_a_busy_owner_is_observed_until_their_next_turn(v1_steering, tmp_path):
+    hc = v1_steering
+    child = hc.members["dev-cloud2"]
+    parent = hc.members["dev-sol2"]
+    child.update(status="working", turn=5)
+    parent.update(status="working", turn=4)
+    path = tmp_path / "report-busy-owner.json"
+    path.write_text("{}", encoding="utf-8")
+    check = _cloud_handoff_check(path, child, parent)
+    now = check["sent_at"]
+    alerts = []
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+        if child["status"] == "working":
+            child.update(status="idle", turn=check["child_turn"] + 1)
+        elif now >= check["sent_at"] + 12:
+            parent["turn"] += 1
+
+    say.handoff_check.observe_cloud_finish(
+        path, check, detected=hc, clock=lambda: now, sleep=sleep,
+        notify=lambda target, message, claim_enter: alerts.append((target, message)))
+    receipt = json.loads((tmp_path / "handoff-checks" / path.name).read_text(encoding="utf-8"))
+
+    assert receipt["outcome"] == "started"
+    assert alerts == []
+
+
+def test_a_replaced_owner_terminal_still_gets_the_logical_owner_wake_once(v1_steering, tmp_path):
+    hc = v1_steering
+    child = hc.members["dev-cloud2"]
+    parent = hc.members["dev-sol2"]
+    child.update(status="working", turn=5)
+    parent.update(status="working", turn=4)
+    path = tmp_path / "report-owner-replaced.json"
+    path.write_text("{}", encoding="utf-8")
+    check = _cloud_handoff_check(path, child, parent)
+    now = check["sent_at"]
+    alerts = []
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+        if child["status"] == "working":
+            child.update(status="idle", turn=check["child_turn"] + 1)
+            parent["created_ms"] += 1
+
+    say.handoff_check.observe_cloud_finish(
+        path, check, detected=hc, clock=lambda: now, sleep=sleep,
+        notify=lambda target, message, claim_enter: alerts.append((target, message)) or ("uncertain", "unknown"))
+    receipt = json.loads((tmp_path / "handoff-checks" / path.name).read_text(encoding="utf-8"))
+
+    assert receipt["outcome"] == "flagged"
+    assert len(alerts) == 1 and alerts[0][0] == parent["name"]
+
+    say.handoff_check.observe_cloud_finish(
+        path, check, detected=hc, clock=lambda: now, sleep=sleep,
+        notify=lambda target, message, claim_enter: alerts.append((target, message)) or ("uncertain", "unknown"))
+    assert len(alerts) == 1
+
+
+def test_a_cloud_turn_that_never_finishes_wakes_sol_at_the_bounded_deadline(v1_steering, tmp_path):
+    hc = v1_steering
+    child = hc.members["dev-cloud2"]
+    parent = hc.members["dev-sol2"]
+    child.update(status="working", turn=5)
+    parent.update(status="working", turn=4)
+    path = tmp_path / "report-deadline.json"
+    path.write_text("{}", encoding="utf-8")
+    check = _cloud_handoff_check(path, child, parent)
+    now = check["sent_at"]
+    alerts = []
+
+    def sleep(seconds):
+        nonlocal now
+        now += say.handoff_check.CLOUD_WATCH_SECONDS
+
+    say.handoff_check.observe_cloud_finish(
+        path, check, detected=hc, clock=lambda: now, sleep=sleep,
+        notify=lambda target, message, claim_enter: alerts.append((target, message)) or ("delivered", None))
+    receipt = json.loads((tmp_path / "handoff-checks" / path.name).read_text(encoding="utf-8"))
+
+    assert receipt["outcome"] == "failed"
+    assert "bounded watch deadline" in receipt["reason"]
+    assert len(alerts) == 1 and alerts[0][0] == parent["name"]
+
+
+def test_two_consecutive_cloud_completions_each_get_one_bounded_owner_wake(v1_steering, tmp_path):
+    hc = v1_steering
+    child = hc.members["dev-cloud2"]
+    parent = hc.members["dev-sol2"]
+    child.update(status="working", turn=5)
+    parent.update(status="working", turn=4)
+    alerts = []
+
+    def run_one(index, base_turn):
+        path = tmp_path / f"report-{index}.json"
+        path.write_text("{}", encoding="utf-8")
+        check = _cloud_handoff_check(path, child, parent, sent_at=100.0 + index * 1000)
+        check["child_turn"] = base_turn
+        now = check["sent_at"]
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+            if child["status"] == "working":
+                child.update(status="idle", turn=base_turn + 1)
+
+        say.handoff_check.observe_cloud_finish(
+            path, check, detected=hc, clock=lambda: now, sleep=sleep,
+            notify=lambda target, message, claim_enter: alerts.append((path.stem, target)) or ("uncertain", "unknown"))
+        child.update(status="working", turn=base_turn + 1)
+        return path
+
+    paths = [run_one(1, 5), run_one(2, 6)]
+    assert sorted(alerts) == sorted([(path.stem, parent["name"]) for path in paths])
+    for index, base_turn in ((1, 5), (2, 6)):
+        path = tmp_path / f"report-{index}.json"
+        check = _cloud_handoff_check(path, child, parent, sent_at=100.0 + index * 1000)
+        check["child_turn"] = base_turn
+        say.handoff_check.observe_cloud_finish(
+            path, check, detected=hc, clock=lambda: 9999.0, sleep=lambda seconds: None,
+            notify=lambda target, message, claim_enter: alerts.append((path.stem, target)) or ("uncertain", "unknown"))
+    assert len(alerts) == 2, "restart after uncertain delivery must not replay either wake"
 
 
 @pytest.mark.parametrize("scenario", ["exact", "sender-replaced", "foreign", "missing", "busy", "existing-draft"])
