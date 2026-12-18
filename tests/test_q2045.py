@@ -158,3 +158,15 @@ def test_legacy_release_notice_can_be_recovered_only_before_any_transport(seats)
                             notifier=lambda target, text: calls.append((target, text))
                             or ("delivered", None))
     assert calls == [("lead", "RELEASED opencode Q-9002 completed")]
+
+
+def test_claim_and_allocation_require_verified_provider_session_evidence(seats):
+    sessionless_allocator = dict(seats["astra"], session_id=None)
+    with pytest.raises(ValueError, match="verified provider session"):
+        fly.allocate(sessionless_allocator, seats["opencode"], "pod1", "lead",
+                     notifier=lambda target, text: ("delivered", None))
+    allocate_clean(seats)
+    sessionless_sol = dict(seats["sol1"], session_id=None)
+    with pytest.raises(ValueError, match="verified provider session"):
+        fly.change("claim", sessionless_sol, seats["opencode"], "Q-9000", "lead")
+    assert fly.status("dev", seats["opencode"])["holder"] is None

@@ -314,6 +314,8 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
              proof_verifier=None) -> dict:
     if sender["role"] not in {lead_role, "astra"}:
         raise ValueError("only the team lead (Opus or Astra) can allocate the flying seat")
+    if not sender.get("session_id"):
+        raise ValueError("fly allocate needs verified provider session evidence")
     if pod not in {"pod1", "pod2"}:
         raise ValueError("fly allocation must be pod1 or pod2")
     path = _location(sender["team"])
@@ -425,6 +427,8 @@ def change(action: str, sender: dict, seat: dict, task: str | None, lead_role: s
         events = _events(path)
         held = _ownership(events, seat)
         if action == "claim":
+            if not assignee.get("session_id"):
+                raise ValueError("fly claim needs verified provider session evidence")
             allocation = held.get("allocation")
             if allocation not in {"pod1", "pod2"}:
                 raise ValueError("flying seat is unallocated; the team lead must run hx fly allocate pod1|pod2")
