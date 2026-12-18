@@ -421,6 +421,29 @@ def _first_unresolved_release(events: list[dict]) -> tuple[dict | None, str | No
     return None, None
 
 
+def release_route(sender: dict, seat: dict) -> str | None:
+    """Return the recorded release recipient when this exact holder may report a release."""
+    path = _location(sender["team"])
+    with ledger.LeaseLock(path.with_suffix(".lock")):
+        events = _events(path)
+        held = _ownership(events, seat)
+        allocation = _latest(events, "allocate")
+        release = _latest(events, "release")
+        release_index = _latest_index(events, "release")
+        claim_index = _latest_index(events, "claim")
+        allocation_index = _latest_index(events, "allocate")
+        if (release is not None and release_index is not None
+                and (claim_index is None or release_index > claim_index)
+                and (allocation_index is None or release_index > allocation_index)
+                and _same_release_holder(sender, release)):
+            return _release_target(release)
+        if (is_holder(sender, held) and allocation is not None
+                and (held.get("session") is None or held.get("session") == sender.get("session_id"))):
+            role = str(allocation.get("by_role") or "")
+            return role if role in {"lead", "astra"} else "astra"
+        return None
+
+
 def _release_target(release: dict) -> str:
     allocator = str(release.get("allocator_role") or "")
     return allocator if allocator in {"lead", "astra"} else "astra"

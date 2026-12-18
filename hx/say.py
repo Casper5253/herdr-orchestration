@@ -1635,9 +1635,17 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
             return None
         if target == lead_role and purpose in {"report", "merge"}:
             return None
+        if target == lead_role and purpose == "release":
+            seat = roster.get(f"{sender['team']}-opencode")
+            if seat is not None:
+                try:
+                    if fly.release_route(sender, seat) == lead_role:
+                        return None
+                except (OSError, ValueError, ledger.LockTimeout):
+                    pass
         if target == "astra" and purpose in {"release", "ram"}:
             return None
-        correct = "`hx say lead` for reports/merge or `hx say astra` only for RELEASED/RAM"
+        correct = "`hx say lead` for reports/merge, recorded Pod2 RELEASED, or `hx say astra` only for RELEASED/RAM"
     else:
         return None
     return _route_error(sender, destination, correct)
