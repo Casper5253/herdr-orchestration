@@ -20,7 +20,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from hx import devin, host, ledger, ocrun, paths
+from hx import devin, host, ledger, ocrun, paths, spawn
 
 STATUSES = frozenset({"available", "busy", "attaching", "attached", "unavailable"})
 REGISTRY_ENV = "HX_DEVIN_CLOUD_WORKERS"
@@ -484,6 +484,26 @@ def build_worker_command(bin_path: Path, session_id: str, prompt: str) -> list[s
     return [str(bin_path), "--cloud", "-r", session_id, "-p", prompt]
 
 
+def build_resume_command(bin_path: Path, session_id: str) -> list[str]:
+    # Bare optional `--print` is safe only because execution closes stdin.
+    return [str(bin_path), "--cloud", "-r", session_id, "-p"]
+
+
+def no_input_resume_supported(bin_path: Path, *, runner=None) -> bool:
+    runner = runner or spawn.run
+    try:
+        completed = runner(
+            [str(bin_path), "--help"], capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if completed.returncode != 0:
+        return False
+    text = f"{completed.stdout}\n{completed.stderr}"
+    return (re.search(r"--print\s+\[PROMPT\]", text, re.IGNORECASE) is not None
+            and "print response and exit" in text.lower())
+
+
 def parse_worker_result(text: str) -> dict[str, Any] | None:
     for line in reversed(text.splitlines()):
         if not line.startswith("CLOUD-RESULT "):
@@ -507,6 +527,17 @@ def parse_worker_result(text: str) -> dict[str, Any] | None:
             result["test_summary"] = values["tests"]
         return result
     return None
+
+
+def matching_worker_result(text: str, task_id: str, session_id: str) -> dict[str, Any] | None:
+    parsed = parse_worker_result(text)
+    if parsed is None:
+        return None
+    if parsed.get("session_id") not in (None, session_id):
+        return None
+    if parsed.get("branch") != worker_branch(task_id):
+        return None
+    return parsed
 
 
 def cli_error_text(stdout: str, stderr: str) -> str:
@@ -553,9 +584,43 @@ def transient_network_error(text: str) -> bool:
         "network", "connection reset", "connection refused", "connection aborted",
         "dns", "temporary failure", "timed out", "timeout", "bad gateway",
         "service unavailable", "temporarily unavailable", "502", "503", "504",
-        "websocket", "eof", "disconnected",
+        "websocket", "eof", "disconnected", "closed by server",
     )
     return any(marker in lowered for marker in markers)
+
+
+_CLOUD_STDOUT_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-_])")
+
+
+def _thinking_line(stdout: str) -> bool:
+    for line in stdout.splitlines():
+        clean = _CLOUD_STDOUT_ANSI.sub("", line)
+        clean = re.sub(r"^[^A-Za-z]+", "", clean).lower()
+        if re.match(r"^thinking(?:\s*(?:[·|()]|\d|$))", clean):
+            return True
+    return False
+
+
+def server_closed_while_thinking(stdout: str, stderr: str) -> bool:
+    """Exact reconnect evidence: the server closed the attach while Devin was Thinking."""
+    diagnostic = f"{stdout}\n{stderr}".lower()
+    return "closed by server" in diagnostic and _thinking_line(stdout)
+
+
+def _same_free_slot_claim(
+    slot: str, reservation: str, task_id: str, session_id: str, path: Path
+) -> tuple[bool, str | None]:
+    try:
+        entry = _require_slot(load_registry(path, missing_ok=False), slot)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return False, str(exc)
+    if not _is_free(entry):
+        return False, "slot no longer holds a provisioned Free session"
+    if entry.get("session_id") != session_id:
+        return False, "slot session changed"
+    if not _owned(entry, reservation) or entry.get("current_task") != task_id or entry.get("dispatched") is not True:
+        return False, "slot claim changed"
+    return True, None
 
 
 def _finish_slot(
@@ -636,12 +701,35 @@ def send(
     exit_code, out, err, timed_out, terminated = ocrun.execute(
         command, cwd, max_runtime, env=env,
     )
-    parsed = parse_worker_result(out)
-    if parsed and (
-        parsed.get("session_id") not in (None, session_id)
-        or (queued_job is not None and parsed["branch"] != worker_branch(task_id))
-    ):
-        parsed = None
+    reconnect = None
+    ambiguous_acceptance = (not timed_out and exit_code not in (None, 0)
+                            and matching_worker_result(out, task_id, session_id) is None
+                            and server_closed_while_thinking(out, err))
+    if ambiguous_acceptance:
+        same, why = _same_free_slot_claim(slot, reservation, task_id, session_id, path)
+        supported = False
+        if same:
+            supported = no_input_resume_supported(bin_path)
+            if supported:
+                same, why = _same_free_slot_claim(slot, reservation, task_id, session_id, path)
+        if same and supported:
+            # One bounded no-input reattach. Ownership of the same Free slot
+            # proves authority only; the prompt itself is never repeated.
+            exit_code, out, err, timed_out, terminated = ocrun.execute(
+                build_resume_command(bin_path, session_id), cwd, max_runtime, env=env,
+                close_stdin=True,
+            )
+            result["attempts"] = 2
+            reconnect = {"attempted": True, "session_id": session_id, "input": "none"}
+        else:
+            reconnect = {
+                "attempted": False,
+                "reason": (why if not same else
+                           "no verified no-input non-interactive resume; prompt not replayed"),
+            }
+    if reconnect is not None:
+        result["reconnect"] = reconnect
+    parsed = matching_worker_result(out, task_id, session_id)
     diagnostic = cli_error_text(out, err)
     reason = unusable_reason(diagnostic)
     if timed_out:
@@ -662,6 +750,20 @@ def send(
             except OSError:
                 result["replacement_log_error"] = "could not append request log; doctor reads the slot reason"
         failure = {"kind": "unusable", "reason": reason}
+    elif ambiguous_acceptance:
+        if same:
+            ownership = (f"slot {slot} and task {task_id} remain held. "
+                         "Inspect the existing Free cloud session before completing or replacing the slot")
+        else:
+            ownership = f"slot ownership could not be proven before inspection ({why})"
+        failure = {
+            "kind": "uncertain",
+            "reason": (
+                "connection closed while Devin was Thinking; prompt acceptance is uncertain. "
+                f"no prompt was replayed; {ownership}; "
+                "do not resend the prompt or start a new session."
+            ),
+        }
     elif transient_network_error(diagnostic or err):
         failure = {"kind": "disconnected", "reason": "disconnected; slot left busy"}
     elif exit_code not in (None, 0):
