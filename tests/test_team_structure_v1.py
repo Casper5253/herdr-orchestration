@@ -15,7 +15,7 @@ from tools.teamboard import collect
 def _roster():
     return {
         f"dev-{role}": {"team": "dev", "role": role, "name": f"dev-{role}", "address": f"t-{role}",
-                         "terminal": f"t-{role}", "status": "idle"}
+                         "terminal": f"t-{role}", "status": "idle", "session_id": f"session-{role}"}
         for role in ("lead", "astra", "sol1", "cloud1", "sol2", "cloud2", "opencode")
     }
 

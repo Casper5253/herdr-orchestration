@@ -121,12 +121,7 @@ def is_holder(sender: dict, ownership: dict) -> bool:
             and ownership["terminal"] == sender["address"]):
         return False
     session = ownership.get("session")
-    if session is not None:
-        return session == sender.get("session_id")
-    # A pre-session legacy claim can continue only for an equally legacy
-    # caller.  A caller with verified session evidence must explicitly reclaim
-    # it first, which records that binding instead of silently upgrading.
-    return sender.get("session_id") is None
+    return session is not None and session == sender.get("session_id")
 
 
 def _append(path: Path, event: dict) -> None:
@@ -300,7 +295,7 @@ def _recorded_sender(sender: dict, event: dict, prefix: str) -> bool:
     session = event.get(f"{prefix}_session")
     if session is not None and session != sender.get("session_id"):
         return False
-    if session is None and sender.get("session_id") is not None:
+    if session is None:
         return False
     return terminal == sender.get("address")
 
@@ -512,9 +507,7 @@ def _same_release_holder(sender: dict, release: dict) -> bool:
     if terminal != sender.get("address"):
         return False
     session = release.get("holder_session")
-    if session is not None:
-        return session == sender.get("session_id")
-    return sender.get("session_id") is None
+    return session is not None and session == sender.get("session_id")
 
 
 def _can_recover_release_identity(sender: dict, release: dict, state: str) -> bool:
