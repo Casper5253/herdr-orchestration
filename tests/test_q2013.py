@@ -390,3 +390,18 @@ def test_opencode_brief_pointer_keeps_its_own_task_for_exact_replay_validation(v
     assert record["task_id"] == "Q-999"
     assert record["state"] == "failed"
     assert v1_host.sent == []
+
+
+def test_rejected_allocation_notice_does_not_allocate_or_drop_the_request(v1_host):
+    seat = v1_host.members["dev-opencode"]
+
+    def rejected(target, text):
+        assert (target, text) == ("sol2", "ALLOCATE opencode pod2")
+        return "pending", "receiver busy"
+
+    with pytest.raises(ValueError, match="receiver busy"):
+        fly.allocate(v1_host.members["dev-lead"], seat, "pod2", "lead", notifier=rejected)
+    assert fly.status("dev", seat)["allocation"] is None
+    fly.allocate(v1_host.members["dev-lead"], seat, "pod2", "lead",
+             notifier=lambda target, text: ("delivered", None))
+    assert fly.status("dev", seat)["allocation"] == "pod2"
