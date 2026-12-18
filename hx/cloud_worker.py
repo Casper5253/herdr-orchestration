@@ -20,7 +20,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from hx import devin, host, ledger, ocrun, paths
+from hx import devin, host, ledger, ocrun, paths, spawn
 
 STATUSES = frozenset({"available", "busy", "attaching", "attached", "unavailable"})
 REGISTRY_ENV = "HX_DEVIN_CLOUD_WORKERS"
@@ -484,6 +484,27 @@ def build_worker_command(bin_path: Path, session_id: str, prompt: str) -> list[s
     return [str(bin_path), "--cloud", "-r", session_id, "-p", prompt]
 
 
+def build_resume_command(bin_path: Path, session_id: str) -> list[str]:
+    # `--print` is documented as taking an optional prompt. At the end of argv
+    # it supplies no input while making the resumed session non-interactive.
+    return [str(bin_path), "--cloud", "-r", session_id, "-p"]
+
+
+def no_input_resume_supported(bin_path: Path, *, runner=None) -> bool:
+    runner = runner or spawn.run
+    try:
+        completed = runner(
+            [str(bin_path), "--help"], capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if completed.returncode != 0:
+        return False
+    text = f"{completed.stdout}\n{completed.stderr}"
+    return (re.search(r"--print\s+\[PROMPT\]", text, re.IGNORECASE) is not None
+            and "print response and exit" in text.lower())
+
+
 def parse_worker_result(text: str) -> dict[str, Any] | None:
     for line in reversed(text.splitlines()):
         if not line.startswith("CLOUD-RESULT "):
@@ -676,11 +697,20 @@ def send(
                             and server_closed_while_thinking(out, err))
     if ambiguous_acceptance:
         same, why = _same_free_slot_claim(slot, reservation, task_id, session_id, path)
-        reconnect = {
-            "attempted": False,
-            "reason": (why if not same else
-                       "no verified no-input non-interactive resume; prompt not replayed"),
-        }
+        if same and no_input_resume_supported(bin_path):
+            # One bounded no-input reattach. Ownership of the same Free slot
+            # proves authority only; the prompt itself is never repeated.
+            exit_code, out, err, timed_out, terminated = ocrun.execute(
+                build_resume_command(bin_path, session_id), cwd, max_runtime, env=env,
+            )
+            result["attempts"] = 2
+            reconnect = {"attempted": True, "session_id": session_id, "input": "none"}
+        else:
+            reconnect = {
+                "attempted": False,
+                "reason": (why if not same else
+                           "no verified no-input non-interactive resume; prompt not replayed"),
+            }
     if reconnect is not None:
         result["reconnect"] = reconnect
     parsed = parse_worker_result(out)
