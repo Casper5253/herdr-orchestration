@@ -421,3 +421,29 @@ def test_allocation_claim_release_lifecycles_are_unique_and_linked(seats):
     intents = [event for event in rows if event["action"].endswith("notice-intent")]
     assert {event["lifecycle"] for event in intents} == {allocation["id"], release["id"]}
     assert len({event["id"] for event in intents}) == 2
+
+
+def test_new_holder_can_release_new_lifecycle_while_old_holder_notice_remains_uncertain(seats):
+    allocate_clean(seats)
+    fly.change("claim", seats["sol1"], seats["opencode"], "Q-9000", "lead")
+    old_calls = []
+
+    with pytest.raises(ValueError, match="uncertain"):
+        fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead",
+                                notifier=lambda target, text: old_calls.append((target, text))
+                                or ("uncertain", "acceptance unknown"))
+
+    fly.allocate(seats["lead"], seats["opencode"], "pod2", "lead",
+                 notifier=lambda target, text: ("delivered", None))
+    fly.change("claim", seats["sol2"], seats["opencode"], "Q-9002", "lead")
+    new_calls = []
+    fly.release_with_notice(seats["sol2"], seats["opencode"], "accepted", "lead",
+                            notifier=lambda target, text: new_calls.append((target, text))
+                            or ("delivered", None))
+    assert new_calls == [("lead", "RELEASED opencode Q-9002 accepted")]
+    assert fly.status("dev", seats["opencode"])["holder"] is None
+
+    with pytest.raises(ValueError, match="matched proof"):
+        fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead",
+                                notifier=lambda target, text: (_ for _ in ()).throw(AssertionError("replay")))
+    assert old_calls == [("astra", "RELEASED opencode Q-9000 completed")]

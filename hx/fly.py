@@ -423,9 +423,9 @@ def change(action: str, sender: dict, seat: dict, task: str | None, lead_role: s
         return _ownership(events + [event], seat)
 
 
-def _first_unresolved_release(events: list[dict]) -> tuple[dict | None, str | None]:
-    for event in events:
-        if event["action"] != "release":
+def _unresolved_release_for(events: list[dict], sender: dict) -> tuple[dict | None, str | None]:
+    for event in reversed(events):
+        if event["action"] != "release" or event.get("holder") != sender.get("name"):
             continue
         lifecycle = str(event.get("id") or "")
         state = _notice_state(events, "release", lifecycle)
@@ -485,7 +485,7 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
     with ledger.LeaseLock(path.with_suffix(".lock")):
         events = _events(path)
         held = _ownership(events, seat)
-        release, state = _first_unresolved_release(events)
+        release, state = _unresolved_release_for(events, sender)
         if release is not None:
             lifecycle = str(release.get("id") or "")
             if not lifecycle:
