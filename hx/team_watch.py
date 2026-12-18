@@ -22,7 +22,7 @@ import json
 import time
 from typing import Any
 
-from hx import context, devin, host, say, usage
+from hx import context, devin, host, ledger, say, usage
 
 SETTLED = frozenset({"idle", "done", "blocked", "error"})
 BUSY = frozenset({"working", "unknown"})
@@ -103,6 +103,83 @@ def _deliver_pending(detected: host.Host, name: str) -> dict[str, Any]:
         return {"error": str(exc)}
 
 
+def _cloud_pod_owner(policy: dict[str, Any], team: str, member: host.Member) -> str | None:
+    if str(member.get("kind") or "") != devin.PROVIDER:
+        return None
+    role = str(member.get("role") or "")
+    spec = (policy.get("team_v1") or {}).get(role)
+    if not isinstance(spec, dict):
+        return None
+    parent = str(spec.get("parent") or "")
+    if not parent or parent == role:
+        return None
+    return f"{team}-{parent}"
+
+
+def _cloud_finished_notice(event: dict[str, Any]) -> str:
+    turn = event.get("turn")
+    suffix = f" turn {turn}" if isinstance(turn, int) else ""
+    return f"[hx] {event['name']} finished{suffix} with status {event['to']}"
+
+
+def _open_owned_tasks(controller: context.Controller, owners: set[str]) -> list[dict[str, Any]]:
+    ledger_obj = getattr(controller, "ledger", None)
+    if ledger_obj is None or not hasattr(ledger_obj, "list_tasks"):
+        return []
+    try:
+        tasks = ledger_obj.list_tasks()
+    except Exception:
+        return []
+    owned = []
+    for task in tasks:
+        owner = str(task.get("owner") or "")
+        if owner in owners and task.get("status") in ledger.Ledger.OPEN_STATUSES:
+            owned.append({
+                "id": str(task.get("id") or ""),
+                "owner": owner,
+                "title": str(task.get("title") or ""),
+                "status": str(task.get("status") or ""),
+            })
+    return sorted(owned, key=lambda task: (task["owner"], task["id"]))
+
+
+def _all_idle_stuck(
+    controller: context.Controller,
+    members: dict[str, host.Member],
+    *,
+    own_name: str | None,
+    lead: str,
+) -> list[dict[str, Any]]:
+    watched = {
+        name: member for name, member in members.items()
+        if name not in {own_name, lead}
+    }
+    if not watched or any(str(member.get("status") or "") not in usage.READY for member in watched.values()):
+        return []
+    return _open_owned_tasks(controller, set(watched))
+
+
+def _held_lead_reports(
+    members: dict[str, host.Member], team: str, lead: str, policy: dict[str, Any]
+) -> list[dict[str, str]]:
+    member = members.get(lead) or {
+        "name": lead,
+        "team": team,
+        "role": str(policy.get("lead_role", "lead")),
+    }
+    try:
+        reports = say._lead_inbound_reports(member)
+    except Exception:
+        return []
+    held = []
+    for path, record in reports:
+        held.append({
+            "id": str(record.get("id") or path.stem),
+            "sender": str(record.get("sender") or ""),
+        })
+    return held
+
+
 def watch(
     team: str | None = None,
     *,
@@ -128,12 +205,15 @@ def watch(
         team = str(own["team"])
     own_name = str(own["name"]) if own else None
     prefix = team.rstrip("-")
+    team = prefix
     lead = usage.lead_name(getattr(controller, "policy", None) or {}, prefix + "-")
 
     seen: dict[str, dict[str, Any]] = {}
     retried: set[str] = set()
     delivery_retried: set[str] = set()
-    notices: list[tuple[str, str]] = []
+    notices: list[tuple[str, str, str]] = []
+    all_idle_alerted: tuple[tuple[str, str], ...] | None = None
+    held_report_alerted: tuple[str, ...] | None = None
     event_seen = False
     deadline = clock() + timeout if timeout else None
     while True:
@@ -196,6 +276,10 @@ def watch(
                     notice = _blocked_notice(detected, name, member, lead)
                     if notice:
                         event["notice"] = notice
+                if status in usage.READY:
+                    owner = _cloud_pod_owner(getattr(controller, "policy", None) or {}, team, member)
+                    if owner:
+                        event["owner_wake"] = {"target": owner}
                 if delivery is not None:
                     event["delivery"] = delivery
                 if status in usage.READY and name not in retried:
@@ -220,13 +304,57 @@ def watch(
                 "at": dt.datetime.now(dt.timezone.utc).isoformat(),
             })
             del seen[name]
+        stuck_tasks = _all_idle_stuck(controller, members, own_name=own_name, lead=lead)
+        if stuck_tasks:
+            fingerprint = tuple((task["owner"], task["id"]) for task in stuck_tasks)
+            if fingerprint != all_idle_alerted:
+                all_idle_alerted = fingerprint
+                wakes = []
+                for owner in sorted({task["owner"] for task in stuck_tasks}):
+                    owned = [task for task in stuck_tasks if task["owner"] == owner]
+                    summary = ", ".join(task["id"] for task in owned)
+                    wakes.append({
+                        "target": owner,
+                        "text": f"[hx] all teammates are idle but {owner} still owns open work: {summary}",
+                    })
+                events.append({
+                    "type": "all-idle-stuck",
+                    "name": "team",
+                    "role": "team",
+                    "tasks": stuck_tasks,
+                    "wake_targets": wakes,
+                    "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                })
+        else:
+            all_idle_alerted = None
+        held_reports = _held_lead_reports(
+            members, team, lead, getattr(controller, "policy", None) or {})
+        if held_reports:
+            report_fingerprint = tuple(report["id"] for report in held_reports)
+            if report_fingerprint != held_report_alerted:
+                held_report_alerted = report_fingerprint
+                events.append({
+                    "type": "held-report",
+                    "name": lead,
+                    "role": str((getattr(controller, "policy", None) or {}).get("lead_role", "lead")),
+                    "reports": held_reports,
+                    "at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                })
+        else:
+            held_report_alerted = None
         if events:
             event_seen = True
             for event in events:
                 emit(json.dumps(event))
                 notice = event.get("notice")
                 if notice:
-                    notices.append((event["name"], notice))
+                    notices.append((lead, event["name"], notice))
+                owner_wake = event.get("owner_wake")
+                if isinstance(owner_wake, dict) and owner_wake.get("target"):
+                    notices.append((str(owner_wake["target"]), event["name"], _cloud_finished_notice(event)))
+                for wake in event.get("wake_targets") or []:
+                    if isinstance(wake, dict) and wake.get("target") and wake.get("text"):
+                        notices.append((str(wake["target"]), event["name"], str(wake["text"])))
             for name, decision in pending:
                 recovery = {
                     "type": "recovery",
@@ -238,15 +366,15 @@ def watch(
                 if result.get("action") == "compacted":
                     recovery["delivery"] = _deliver_pending(detected, name)
                 emit(json.dumps(recovery))
-        for name, notice in notices[:]:
+        for target, name, notice in notices[:]:
             try:
-                outcome, reason = say.notify(lead, notice)
+                outcome, reason = say.notify(target, notice)
             except Exception as exc:
                 outcome, reason = "pending", str(exc)
             if outcome == "delivered":
-                notices.remove((name, notice))
+                notices.remove((target, name, notice))
             else:
-                emit(json.dumps({"type": "notice-pending", "name": name,
+                emit(json.dumps({"type": "notice-pending", "name": name, "target": target,
                                  "outcome": outcome, "reason": reason}))
         if event_seen and not notices:
             return 0

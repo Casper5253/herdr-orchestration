@@ -236,6 +236,66 @@ def test_transient_network_is_disconnected_without_resending_prompt(worker_env, 
     assert stored["current_task"] == "Q-1929"
 
 
+def test_server_close_during_thinking_reattaches_the_same_free_slot_once(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+    attempts = []
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        attempts.append(list(command))
+        if len(attempts) == 1:
+            return 1, "Thinking\n⬝⬝⬝⬝■■■■  esc interrupt\n", "websocket connection closed by server", False, True
+        return 0, RESULT_LINE + "\n1 passed in 0.01s", "", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["ok"] is True
+    assert result["attempts"] == 2
+    assert result["reconnect"] == {"attempted": True, "session_id": "sess-alpha"}
+    assert len(attempts) == 2
+    assert attempts[1] == attempts[0]
+    assert "--model" not in attempts[1]
+
+
+def test_server_close_reconnect_refuses_changed_slot_identity(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        data = json.loads(registry_path.read_text(encoding="utf-8"))
+        data["slots"][0]["session_id"] = "sess-other"
+        registry_path.write_text(json.dumps(data), encoding="utf-8")
+        return 1, "Thinking\n", "connection closed by server", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["ok"] is False
+    assert result["failure"]["kind"] == "disconnected"
+    assert result["attempts"] == 1
+    assert result["reconnect"]["attempted"] is False
+    assert result["reconnect"]["reason"] == "slot session changed"
+    assert len(calls) == 1
+
+
+def test_server_close_without_stuck_thinking_never_reconnects(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        return 1, "thinking about the provider acknowledgement\n", "connection closed by server", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["failure"]["kind"] == "disconnected"
+    assert len(calls) == 1
+    assert "reconnect" not in result
+
+
 def test_cloud_fill_uses_available_worker_slot_instead_of_new_session(worker_env, monkeypatch):
     root, policy, registry_path, prompt, calls = worker_env
     _registry(registry_path, [_slot()])

@@ -553,9 +553,43 @@ def transient_network_error(text: str) -> bool:
         "network", "connection reset", "connection refused", "connection aborted",
         "dns", "temporary failure", "timed out", "timeout", "bad gateway",
         "service unavailable", "temporarily unavailable", "502", "503", "504",
-        "websocket", "eof", "disconnected",
+        "websocket", "eof", "disconnected", "closed by server",
     )
     return any(marker in lowered for marker in markers)
+
+
+_CLOUD_STDOUT_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-_])")
+
+
+def _thinking_line(stdout: str) -> bool:
+    for line in stdout.splitlines():
+        clean = _CLOUD_STDOUT_ANSI.sub("", line)
+        clean = re.sub(r"^[^A-Za-z]+", "", clean).lower()
+        if re.match(r"^thinking(?:\s*(?:[·|()]|\d|$))", clean):
+            return True
+    return False
+
+
+def server_closed_while_thinking(stdout: str, stderr: str) -> bool:
+    """Exact reconnect evidence: the server closed the attach while Devin was Thinking."""
+    diagnostic = f"{stdout}\n{stderr}".lower()
+    return "closed by server" in diagnostic and _thinking_line(stdout)
+
+
+def _same_free_slot_claim(
+    slot: str, reservation: str, task_id: str, session_id: str, path: Path
+) -> tuple[bool, str | None]:
+    try:
+        entry = _require_slot(load_registry(path, missing_ok=False), slot)
+    except (OSError, ValueError, RuntimeError) as exc:
+        return False, str(exc)
+    if not _is_free(entry):
+        return False, "slot no longer holds a provisioned Free session"
+    if entry.get("session_id") != session_id:
+        return False, "slot session changed"
+    if not _owned(entry, reservation) or entry.get("current_task") != task_id or entry.get("dispatched") is not True:
+        return False, "slot claim changed"
+    return True, None
 
 
 def _finish_slot(
@@ -636,6 +670,21 @@ def send(
     exit_code, out, err, timed_out, terminated = ocrun.execute(
         command, cwd, max_runtime, env=env,
     )
+    reconnect = None
+    if exit_code not in (None, 0) and parse_worker_result(out) is None and server_closed_while_thinking(out, err):
+        same, why = _same_free_slot_claim(slot, reservation, task_id, session_id, path)
+        if same:
+            # The close event is the trigger: one immediate reattach to the same
+            # verified Free session, never a new session and never a polling loop.
+            exit_code, out, err, timed_out, terminated = ocrun.execute(
+                command, cwd, max_runtime, env=env,
+            )
+            result["attempts"] = 2
+            reconnect = {"attempted": True, "session_id": session_id}
+        else:
+            reconnect = {"attempted": False, "reason": why}
+    if reconnect is not None:
+        result["reconnect"] = reconnect
     parsed = parse_worker_result(out)
     if parsed and (
         parsed.get("session_id") not in (None, session_id)

@@ -1252,9 +1252,9 @@ class HcHost:
         if not address:
             raise SendNotAttempted("the member's terminal has no address")
         kind = str(resolved.get("kind") or "")
-        opencode_fingerprint = None
+        opencode_baseline = None
         if kind == "opencode":
-            opencode_fingerprint, refusal = self._opencode_empty_composer(address)
+            opencode_baseline, refusal = self._opencode_empty_composer(address)
             if refusal is not None:
                 raise SendNotAttempted(refusal)
         if self._run("keys", address, *command, timeout=30).returncode != 0:
@@ -1266,14 +1266,14 @@ class HcHost:
                 raise SendNotAttempted(refusal)
         elif kind == "opencode":
             time.sleep(SLASH_ENTER_SETTLE_SECONDS)
-            refusal = self._opencode_enter_refusal(address, command, opencode_fingerprint)
+            refusal = self._opencode_enter_refusal(address, command, opencode_baseline)
             if refusal is not None:
                 raise SendNotAttempted(refusal)
         if self._run("keys", address, "enter", timeout=30).returncode != 0:
             return False
         time.sleep(SLASH_ENTER_SETTLE_SECONDS)
         if kind == "opencode":
-            outcome = self._opencode_after_enter(address, command)
+            outcome = self._opencode_after_enter(address, command, opencode_baseline)
             if outcome == "submitted":
                 return True
             if outcome != "staged":
@@ -1287,36 +1287,59 @@ class HcHost:
             if refusal is not None:
                 raise SendNotAttempted(refusal)
         elif kind == "opencode":
-            refusal = self._opencode_enter_refusal(address, command, opencode_fingerprint)
+            refusal = self._opencode_enter_refusal(address, command, opencode_baseline)
             if refusal is not None:
                 return False
         if self._run("keys", address, "enter", timeout=30).returncode != 0:
             return False
         time.sleep(SLASH_ENTER_SETTLE_SECONDS)
         if kind == "opencode":
-            return self._opencode_after_enter(address, command) == "submitted"
+            return self._opencode_after_enter(address, command, opencode_baseline) == "submitted"
         return self._staged_command(address, command, kind) is False
 
-    def _opencode_after_enter(self, address: str, command: str) -> str:
-        observed, refusal = self._opencode_composer(address)
+    def _opencode_after_enter(
+        self, address: str, command: str, baseline: dict[str, object] | None
+    ) -> str:
+        observed, refusal = self._opencode_composer(address, allow_transition=True)
         if refusal is not None:
             return "unknown"
-        _, staged = observed
+        staged = str(observed["staged"])
         if staged == command:
             return "staged"
         if _composer_empty(staged, "opencode"):
+            if baseline is not None and observed["identity"] != baseline["identity"]:
+                return "changed"
             return "submitted"
         return "unrelated"
 
-    def _opencode_composer(self, address: str) -> tuple[tuple[tuple[object, ...], str] | None, str | None]:
+    def _opencode_composer(
+        self, address: str, *, allow_transition: bool = False
+    ) -> tuple[dict[str, object] | None, str | None]:
         try:
             detail = self._detail(address)
             completed = self._run("read", address, "--json", "--lines", "12")
         except (OSError, ValueError, subprocess.SubprocessError):
             return None, "the OpenCode pane could not be read; what Enter would accept is unproven"
+        if detail.get("state") != "live":
+            return None, f"the OpenCode pane is {detail.get('state') or 'not live'}; Enter is unproven"
+        if str(detail.get("address") or "") != address:
+            return None, "the OpenCode pane identity does not match its address; Enter is unproven"
+        created_ms = detail.get("created_ms")
+        pid = _pid(detail.get("pid"))
+        if (not isinstance(created_ms, int) or isinstance(created_ms, bool)
+                or created_ms <= 0 or pid is None or pid <= 0):
+            return None, "the OpenCode pane identity is insufficient; Enter is unproven"
+        try:
+            session, session_reason = _hc_binding(detail, None)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None, "the OpenCode session could not be verified; Enter is unproven"
+        if not isinstance(session, str) or not session:
+            return None, (f"no verified nonempty OpenCode provider session binding"
+                          + (f" ({session_reason})" if session_reason else ""))
         state = detail.get("status") if isinstance(detail, dict) else None
         observed = state.get("state") if isinstance(state, dict) else None
-        if observed not in SETTLED:
+        transition = allow_transition and observed == "working"
+        if observed not in SETTLED and not transition:
             return None, f"the OpenCode pane is {observed or 'unknown'}; a pending prompt may hold it"
         data = self._json(completed)
         if completed.returncode != 0 or not isinstance(data, dict):
@@ -1332,37 +1355,36 @@ class HcHost:
         staged = _composer_text(text, "opencode")
         if staged is None:
             return None, "no OpenCode composer is on screen; a pending prompt may hold the pane"
-        try:
-            session, session_reason = _hc_binding(detail, None)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return None, "the OpenCode session could not be verified; Enter is unproven"
         labels = detail.get("labels")
         labels = labels if isinstance(labels, dict) else {}
         label_fingerprint = tuple(sorted((str(key), str(value)) for key, value in labels.items()))
-        fingerprint = (
-            detail.get("address"), detail.get("name"), detail.get("created_ms"),
-            detail.get("pid"), label_fingerprint, detail.get("turn"),
-            state.get("app"), observed, session, session_reason)
-        return (fingerprint, staged), None
+        identity = (
+            detail.get("address"), detail.get("name"), created_ms, pid,
+            label_fingerprint, state.get("app"), session)
+        return {
+            "identity": identity,
+            "state": identity + (detail.get("turn"), observed),
+            "staged": staged,
+        }, None
 
-    def _opencode_empty_composer(self, address: str) -> tuple[tuple[object, ...] | None, str | None]:
+    def _opencode_empty_composer(self, address: str) -> tuple[dict[str, object] | None, str | None]:
         observed, refusal = self._opencode_composer(address)
         if refusal is not None:
             return None, refusal
-        fingerprint, staged = observed
+        staged = str(observed["staged"])
         if not _composer_empty(staged, "opencode"):
             return None, (f"the OpenCode composer holds {staged[:80]!r}; "
                           "only a positively empty composer may receive watcher keys")
-        return fingerprint, None
+        return {"identity": observed["identity"], "state": observed["state"]}, None
 
     def _opencode_enter_refusal(
-        self, address: str, command: str, fingerprint: tuple[object, ...] | None
+        self, address: str, command: str, baseline: dict[str, object] | None
     ) -> str | None:
         observed, refusal = self._opencode_composer(address)
         if refusal is not None:
             return refusal
-        current, staged = observed
-        if fingerprint is not None and current != fingerprint:
+        staged = str(observed["staged"])
+        if baseline is not None and observed["state"] != baseline["state"]:
             return "the OpenCode pane changed while the command was typed; Enter is unproven"
         if staged != command:
             return (f"the OpenCode composer holds {staged[:80]!r}, not the typed "

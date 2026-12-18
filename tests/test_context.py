@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from hx import __main__ as cli
-from hx import checkpoint, context, host, ledger
+from hx import checkpoint, context, host, ledger, say, usage
 
 # The controller fixture fakes context.telemetry; tests that measure the real
 _REAL_TELEMETRY = context.telemetry
@@ -101,6 +101,24 @@ def test_boundary_and_pressure_decisions(controller):
     assert decision["pressure"] is True
     assert decision["mid_task"] is True
     assert decision["reason"] == "idle under context pressure during active task"
+
+
+@pytest.mark.parametrize(("utilisation", "held", "pressure"), [
+    (.749, False, False),
+    (.75, True, True),
+])
+def test_held_brief_pressure_boundary_agrees_with_decide(controller, monkeypatch, utilisation, held, pressure):
+    controller.ledger.set_status("t", "in_progress")
+    controller.sample["utilisation"] = utilisation
+    monkeypatch.setattr(usage, "load_policy", lambda: {
+        "team_prefix": "hx-", "lead_role": "lead",
+        "context": {"pressure_threshold": .75},
+    })
+
+    assert say._under_pressure("hx-codex") is held
+    decision = controller.decide("hx-codex", related=True)
+    assert decision.get("pressure", False) is pressure
+    assert decision["action"] == ("compact" if pressure else "keep")
 
 
 def test_pressure_compaction_runs_for_registered_in_progress_task(controller):

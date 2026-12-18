@@ -152,8 +152,20 @@ _OPENCODE_STAGED = "┃  /compact\nBuild · opencode"
 _OPENCODE_UNRELATED = "┃  unfinished user draft\nBuild · opencode"
 
 
-def _opencode_host(fake: FakeHc) -> None:
+def _opencode_host(fake: FakeHc, *, session: str | None = "ses-opencode") -> Path | None:
     fake.terminals["t8"]["status"] = {"app": "opencode", "state": "idle"}
+    if session is None:
+        return None
+    directory = Path(os.environ["HX_STATE_DIR"]) / "hc-bindings"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "t8.json"
+    path.write_text(json.dumps({
+        "terminal": "t8",
+        "session_id": session,
+        "pid": fake.terminals["t8"]["pid"],
+        "cwd": fake.terminals["t8"]["cwd"],
+    }), encoding="utf-8")
+    return path
 
 
 def _opencode_slash_reads(fake: FakeHc, monkeypatch, screen_for) -> tuple[list[bool], list[int]]:
@@ -342,7 +354,7 @@ def test_send_slash_retries_enter_for_the_opencode_input_box(
 ) -> None:
     """`┃  /compact` inside the input box directly above `Build` is the staged
     composer — the OpenCode menu needs the second Enter."""
-    fake.terminals["t8"]["status"] = {"app": "opencode", "state": "idle"}
+    _opencode_host(fake)
     _opencode_slash_reads(
         fake, monkeypatch,
         lambda typed, enters: (
@@ -494,21 +506,136 @@ def test_send_slash_opencode_never_retries_enter_after_pane_identity_change(
 def test_send_slash_opencode_never_retries_enter_after_session_change(
     fake: FakeHc, monkeypatch
 ) -> None:
-    _opencode_host(fake)
-    session = ["ses-a"]
-    monkeypatch.setattr(
-        host, "_hc_binding",
-        lambda raw, parents=None, msys=None: (session[0], "test binding"))
+    binding = _opencode_host(fake)
     wrapped_run = _staged_opencode_after_first_enter(fake, monkeypatch)
 
     def session_changed(argv, **kwargs):
         result = wrapped_run(argv, **kwargs)
         if argv[1] == "keys" and argv[3:] == ["enter"]:
-            session[0] = "ses-b"
+            data = json.loads(binding.read_text(encoding="utf-8"))
+            data["session_id"] = "ses-other"
+            binding.write_text(json.dumps(data), encoding="utf-8")
         return result
 
     monkeypatch.setattr(host.subprocess, "run", session_changed)
     assert host.HcHost().send_slash("dev-opencode", "/compact") is False
+    enters = [run for run in fake.keys if run[3:] == ["enter"]]
+    assert len(enters) == 1
+
+
+def test_send_slash_opencode_never_types_without_a_session_binding(
+    fake: FakeHc, monkeypatch
+) -> None:
+    _opencode_host(fake, session=None)
+    fake.read_payload = {"how": "screen", "complete": True, "text": _OPENCODE_EMPTY}
+    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+    with pytest.raises(host.SendNotAttempted, match="session"):
+        host.HcHost().send_slash("dev-opencode", "/compact")
+    assert fake.keys == []
+
+
+@pytest.mark.parametrize("broken", [
+    {"terminal": "t-other"},
+    {"pid": 999},
+    {"session_id": ""},
+])
+def test_send_slash_opencode_never_types_with_an_invalid_session_binding(
+    fake: FakeHc, monkeypatch, broken: dict
+) -> None:
+    binding = _opencode_host(fake)
+    data = json.loads(binding.read_text(encoding="utf-8"))
+    data.update(broken)
+    binding.write_text(json.dumps(data), encoding="utf-8")
+    fake.read_payload = {"how": "screen", "complete": True, "text": _OPENCODE_EMPTY}
+    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+    with pytest.raises(host.SendNotAttempted, match="session"):
+        host.HcHost().send_slash("dev-opencode", "/compact")
+    assert fake.keys == []
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("state", "finished"),
+    ("created_ms", None),
+    ("created_ms", 0),
+    ("pid", None),
+    ("pid", 0),
+])
+def test_send_slash_opencode_never_types_without_positive_live_pane_identity(
+    fake: FakeHc, monkeypatch, field: str, value
+) -> None:
+    _opencode_host(fake)
+    fake.terminals["t8"][field] = value
+    fake.read_payload = {"how": "screen", "complete": True, "text": _OPENCODE_EMPTY}
+    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+    with pytest.raises(host.SendNotAttempted, match="pane"):
+        host.HcHost().send_slash("dev-opencode", "/compact")
+    assert fake.keys == []
+
+
+def _empty_opencode_after_first_enter(fake: FakeHc, monkeypatch):
+    _opencode_slash_reads(
+        fake, monkeypatch,
+        lambda typed, enters: (
+            _OPENCODE_EMPTY if not typed
+            else _OPENCODE_STAGED if enters == 0
+            else _OPENCODE_EMPTY))
+    return host.subprocess.run
+
+
+def test_send_slash_opencode_rejects_empty_composer_after_pane_identity_change(
+    fake: FakeHc, monkeypatch
+) -> None:
+    _opencode_host(fake)
+    wrapped_run = _empty_opencode_after_first_enter(fake, monkeypatch)
+
+    def pane_changed(argv, **kwargs):
+        result = wrapped_run(argv, **kwargs)
+        if argv[1] == "keys" and argv[3:] == ["enter"]:
+            fake.terminals["t8"]["created_ms"] += 1
+        return result
+
+    monkeypatch.setattr(host.subprocess, "run", pane_changed)
+    assert host.HcHost().send_slash("dev-opencode", "/compact") is False
+    enters = [run for run in fake.keys if run[3:] == ["enter"]]
+    assert len(enters) == 1
+
+
+def test_send_slash_opencode_rejects_empty_composer_after_session_change(
+    fake: FakeHc, monkeypatch
+) -> None:
+    binding = _opencode_host(fake)
+    wrapped_run = _empty_opencode_after_first_enter(fake, monkeypatch)
+
+    def session_changed(argv, **kwargs):
+        result = wrapped_run(argv, **kwargs)
+        if argv[1] == "keys" and argv[3:] == ["enter"]:
+            data = json.loads(binding.read_text(encoding="utf-8"))
+            data["session_id"] = "ses-other"
+            binding.write_text(json.dumps(data), encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(host.subprocess, "run", session_changed)
+    assert host.HcHost().send_slash("dev-opencode", "/compact") is False
+    enters = [run for run in fake.keys if run[3:] == ["enter"]]
+    assert len(enters) == 1
+
+
+def test_send_slash_opencode_accepts_expected_transition_with_same_identity(
+    fake: FakeHc, monkeypatch
+) -> None:
+    _opencode_host(fake)
+    fake.terminals["t8"]["turn"] = 7
+    wrapped_run = _empty_opencode_after_first_enter(fake, monkeypatch)
+
+    def compaction_started(argv, **kwargs):
+        result = wrapped_run(argv, **kwargs)
+        if argv[1] == "keys" and argv[3:] == ["enter"]:
+            fake.terminals["t8"]["turn"] = 8
+            fake.terminals["t8"]["status"]["state"] = "working"
+        return result
+
+    monkeypatch.setattr(host.subprocess, "run", compaction_started)
+    assert host.HcHost().send_slash("dev-opencode", "/compact") is True
     enters = [run for run in fake.keys if run[3:] == ["enter"]]
     assert len(enters) == 1
 

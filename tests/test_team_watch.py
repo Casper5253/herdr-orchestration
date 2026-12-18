@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from hx import host, team_watch
 
@@ -201,6 +202,121 @@ def test_a_turn_advance_between_scans_is_an_event():
     (event,) = events
     assert event["name"] == "dev-codex" and event["turn"] == 5
     assert controller.decisions == ["dev-codex"]
+
+
+def test_a_finished_cloud_turn_wakes_its_pod_owner(monkeypatch):
+    hc = FakeHost()
+    hc.members["dev-cloud1"] = _member("dev-cloud1", "working", "t44", turn=4, kind="devin")
+
+    class Controller(FakeController):
+        policy = {"team_v1": {"cloud1": {"parent": "sol1", "slot": "DEVIN-CLOUD-02"}}}
+
+    notices = []
+    monkeypatch.setattr(
+        team_watch.say, "notify",
+        lambda target, text: notices.append((target, text)) or ("delivered", None))
+    monkeypatch.setattr(
+        team_watch.say, "retry_pending_for",
+        lambda detected, name: {"considered": 0, "delivered": 0, "pending": 0})
+    rc, events = _watch(hc, Controller(), [
+        lambda: hc.members["dev-cloud1"].update(status="done", turn=5)])
+
+    assert rc == 0
+    assert events[0]["owner_wake"] == {"target": "dev-sol1"}
+    assert notices == [("dev-sol1", "[hx] dev-cloud1 finished turn 5 with status done")]
+
+
+def test_a_cloud_status_settling_after_foreground_work_still_wakes_its_owner(monkeypatch):
+    hc = FakeHost()
+    hc.members["dev-cloud2"] = _member("dev-cloud2", "working", "t45", turn=8, kind="devin")
+
+    class Controller(FakeController):
+        policy = {"team_v1": {"cloud2": {"parent": "sol2", "slot": "DEVIN-CLOUD-01"}}}
+
+    notices = []
+    monkeypatch.setattr(
+        team_watch.say, "notify",
+        lambda target, text: notices.append((target, text)) or ("delivered", None))
+    monkeypatch.setattr(
+        team_watch.say, "retry_pending_for",
+        lambda detected, name: {"considered": 0, "delivered": 0, "pending": 0})
+    rc, events = _watch(hc, Controller(), [
+        lambda: hc.members["dev-cloud2"].update(status="idle", turn=9)])
+
+    assert rc == 0
+    assert events[0]["to"] == "idle"
+    assert notices and notices[0][0] == "dev-sol2"
+
+
+def test_a_held_accepted_report_wakes_the_team_wait(monkeypatch):
+    hc = FakeHost()
+    hc.members["dev-codex"] = _member("dev-codex", "idle", "t24")
+    report = (Path("report-id.json"), {"id": "report-id", "sender": "dev-codex"})
+    monkeypatch.setattr(team_watch.say, "_lead_inbound_reports", lambda member: [report])
+    monkeypatch.setattr(
+        team_watch.say, "retry_pending_for",
+        lambda detected, name: {"considered": 0, "delivered": 0, "pending": 0})
+
+    rc, events = _watch(hc, FakeController(), [lambda: None] * 2)
+
+    assert rc == 0
+    assert events == [event for event in events if event.get("type") == "held-report"]
+    assert events[0]["name"] == "dev-lead"
+    assert events[0]["reports"] == [{"id": "report-id", "sender": "dev-codex"}]
+
+
+def test_all_idle_open_owned_work_is_identified_and_wakes_its_owner_once(monkeypatch):
+    hc = FakeHost()
+    hc.members["dev-codex"] = _member("dev-codex", "idle", "t24")
+
+    class Tasks:
+        def list_tasks(self):
+            return [{"id": "Q-2000", "owner": "dev-codex", "status": "in_progress", "title": "wake work"}]
+
+    class Controller(FakeController):
+        ledger = Tasks()
+
+    outcomes = iter([("pending", "busy"), ("delivered", None)])
+    notices = []
+    monkeypatch.setattr(
+        team_watch.say, "notify",
+        lambda target, text: notices.append((target, text)) or next(outcomes))
+    monkeypatch.setattr(
+        team_watch.say, "retry_pending_for",
+        lambda detected, name: {"considered": 0, "delivered": 0, "pending": 0})
+    rc, events = _watch(hc, Controller(), [lambda: None] * 3)
+
+    assert rc == 0
+    stuck = [event for event in events if event.get("type") == "all-idle-stuck"]
+    assert len(stuck) == 1
+    assert stuck[0]["tasks"] == [{
+        "id": "Q-2000", "owner": "dev-codex", "status": "in_progress", "title": "wake work",
+    }]
+    assert len(notices) == 2
+    assert len(set(notices)) == 1
+    assert notices[0] == (
+        "dev-codex",
+        "[hx] all teammates are idle but dev-codex still owns open work: Q-2000",
+    )
+
+
+def test_all_idle_stuck_ignores_busy_workers_and_closed_tasks(monkeypatch):
+    hc = FakeHost()
+    hc.members["dev-codex"] = _member("dev-codex", "working", "t24")
+
+    class Tasks:
+        def list_tasks(self):
+            return [{"id": "Q-2000", "owner": "dev-codex", "status": "closed", "title": "done"}]
+
+    class Controller(FakeController):
+        ledger = Tasks()
+
+    monkeypatch.setattr(
+        team_watch.say, "retry_pending_for",
+        lambda detected, name: {"considered": 0, "delivered": 0, "pending": 0})
+    rc, events = _watch(hc, Controller(), [lambda: None] * 3)
+    assert rc == 0
+    assert events == []
 
 
 def test_a_task_starting_does_not_wake_the_lead():
