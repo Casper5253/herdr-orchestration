@@ -142,7 +142,7 @@ def test_v1_owner_reports():
                 assert result is None, f"{sender_role} must reach {destination_role}: {result}"
             else:
                 assert result, f"{sender_role} must not use ordinary delivery to {destination_role}"
-    assert checked == len(TERMINALS) ** 2 - len(TERMINALS) - 2 * (len(TERMINALS) - 1)
+    assert checked == (len(TERMINALS) - 1) ** 2
 
 
 def purpose(sender_role, destination_role, text):
@@ -181,6 +181,7 @@ def test_exact_allocated_sol_claim_and_opencode_pair(v1_host):
     assert route(rows["dev-opencode"], rows["dev-sol1"], "[team report from dev-opencode] done") is None
     assert route(rows["dev-sol2"], rows["dev-opencode"], "Take this task")
     assert route(rows["dev-opencode"], rows["dev-sol2"], "[team report from dev-opencode] wrong Sol")
+    assert route(rows["dev-opencode"], rows["dev-sol1"], "[team report from dev-opencode] Q-999 stale")
     assert route(rows["dev-lead"], rows["dev-opencode"], "direct worker command")
 
 
@@ -253,6 +254,7 @@ def test_fly_allocate_is_lead_only_and_only_allocated_sol_can_claim(v1_host):
     with pytest.raises(ValueError, match="only the team lead"):
         allocate(v1_host.members["dev-sol1"], seat, "pod1", "lead")
     allocate(v1_host.members["dev-lead"], seat, "pod1", "lead")
+    allocate(v1_host.members["dev-astra"], seat, "pod1", "lead")
     with pytest.raises(ValueError, match="allocated to pod1"):
         fly.change("claim", v1_host.members["dev-sol2"], seat, "Q-2013", "lead")
     held = fly.change("claim", v1_host.members["dev-sol1"], seat, "Q-2013", "lead")
@@ -273,3 +275,80 @@ def test_release_notifies_astra_once_and_repeated_release_does_not_duplicate(v1_
                     notifier=lambda target, text: v1_host.sent.append((target, text)) or ("delivered", None))
     assert first["holder"] is None and second["holder"] is None
     assert v1_host.sent == [("astra", "RELEASED opencode Q-2013 accepted")]
+
+
+def test_rejected_release_notice_retries_without_double_release(v1_host):
+    allocate_and_claim(v1_host)
+    v1_host.own_role = "sol1"
+    attempts = []
+
+    def notifier(target, text):
+        attempts.append((target, text))
+        return ("pending", "blocked") if len(attempts) == 1 else ("delivered", None)
+
+    with pytest.raises(ValueError, match="not delivered"):
+        fly.release_with_notice(v1_host.members["dev-sol1"], v1_host.members["dev-opencode"],
+                                "accepted", "lead", notifier=notifier)
+    result = fly.release_with_notice(v1_host.members["dev-sol1"], v1_host.members["dev-opencode"],
+                                     "accepted", "lead", notifier=notifier)
+    assert result["holder"] is None
+    assert attempts == [
+        ("astra", "RELEASED opencode Q-2013 accepted"),
+        ("astra", "RELEASED opencode Q-2013 accepted"),
+    ]
+    actions = [json.loads(line)["action"] for line in fly._location("dev").read_text().splitlines()]
+    assert actions.count("release") == 1
+    assert actions.count("release-notified") == 1
+
+
+def test_hx_fly_allocate_command_is_lead_only_and_gates_claim(v1_host, capsys):
+    from hx import __main__ as hx_main
+
+    v1_host.own_role = "sol1"
+    assert hx_main.main(["fly", "allocate", "pod1"]) == 1
+    assert "only the team lead" in capsys.readouterr().err
+    v1_host.own_role = "lead"
+    assert hx_main.main(["fly", "allocate", "pod1"]) == 0
+    assert "allocated to pod1" in capsys.readouterr().out
+    v1_host.own_role = "sol2"
+    assert hx_main.main(["fly", "claim", "Q-2013"]) == 1
+    assert "allocated to pod1" in capsys.readouterr().err
+    v1_host.own_role = "sol1"
+    assert hx_main.main(["fly", "claim", "Q-2013"]) == 0
+    assert "held by dev-sol1" in capsys.readouterr().out
+
+
+def test_opencode_delivery_requires_the_exact_claimed_task(v1_host):
+    allocate_and_claim(v1_host)
+    v1_host.own_role = "sol1"
+    assert say.say("opencode", "Continue the wrong task", task="Q-999") == 1
+    assert v1_host.sent == []
+    assert say.say("opencode", "Continue the claimed task", task="Q-2013") == 0
+    assert [name for name, _ in v1_host.sent] == ["dev-opencode"]
+
+
+def test_hx_fly_release_command_notifies_astra_once(v1_host, capsys):
+    from hx import __main__ as hx_main
+
+    allocate_and_claim(v1_host)
+    v1_host.own_role = "sol1"
+    assert hx_main.main(["fly", "release", "--outcome", "accepted"]) == 0
+    assert "Flying seat available" in capsys.readouterr().out
+    assert len(v1_host.sent) == 1
+    target, text = v1_host.sent[0]
+    assert target == "dev-astra"
+    assert "RELEASED opencode Q-2013 accepted" in text
+    assert hx_main.main(["fly", "release", "--outcome", "accepted"]) == 0
+    capsys.readouterr()
+    assert len(v1_host.sent) == 1
+
+
+def test_unspecified_opencode_followup_is_bound_to_the_claim_at_send_time(v1_host):
+    allocate_and_claim(v1_host)
+    v1_host.own_role = "sol1"
+    sender = v1_host.members["dev-sol1"]
+    target = v1_host.members["dev-opencode"]
+    assert say.say("opencode", "Follow up without repeating the task") == 0
+    records = say._all_records(say._sender_key(sender))
+    record = next(record for record in records if record.get("target") == target["name"])
+    assert record["task_id"] == "Q-2013"
