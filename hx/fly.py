@@ -9,7 +9,28 @@ from uuid import uuid4
 
 from hx import host, ledger, team_structure, usage
 
-_ACTIONS = {"allocate", "claim", "release", "release-notify-claim", "release-notified", "release-notify-failed"}
+_NOTICE_KINDS = {"allocate", "release"}
+_ACTIONS = {
+    "allocate", "claim", "release",
+    # Q-2013 names are retained so an existing log remains readable.  They are
+    # legacy uncertain state, never positive proof that a retry is safe.
+    "release-notify-claim", "release-notified", "release-notify-failed",
+}
+for _kind in _NOTICE_KINDS:
+    _ACTIONS.update({
+        f"{_kind}-notice-intent",
+        f"{_kind}-notice-unsent",
+        f"{_kind}-notice-delivered",
+        f"{_kind}-notice-uncertain",
+    })
+
+# These are the host's explicit before-transport refusals.  A bare "pending" or
+# an unknown reason is not enough: only these reasons prove no keys were sent.
+_POSITIVE_UNSENT_REASONS = frozenset({
+    "blocked", "finished", "unavailable", "status_mismatch", "not_found",
+    "machine_unknown", "invalid_params", "config", "stalled",
+    "agent_blocked", "agent_prompt_stalled",
+})
 
 
 def _location(team: str) -> Path:
@@ -39,15 +60,50 @@ def _events(path: Path) -> list[dict]:
     return rows
 
 
+def _latest(events: list[dict], action: str) -> dict | None:
+    return next((event for event in reversed(events) if event["action"] == action), None)
+
+
+def _latest_index(events: list[dict], action: str) -> int | None:
+    return next((index for index in range(len(events) - 1, -1, -1)
+                 if events[index]["action"] == action), None)
+
+
+def _allocation_fields(event: dict | None) -> dict:
+    if event is None:
+        return {"allocation": None, "allocation_id": None, "allocator": None,
+                "allocator_role": None, "allocator_terminal": None, "allocator_session": None}
+    return {
+        "allocation": event.get("pod"),
+        "allocation_id": event.get("id"),
+        "allocator": event.get("by"),
+        "allocator_role": event.get("by_role"),
+        "allocator_terminal": event.get("by_terminal"),
+        "allocator_session": event.get("by_session"),
+    }
+
+
 def _ownership(events: list[dict], seat: dict) -> dict:
     lifecycle = next((event for event in reversed(events) if event["action"] in {"claim", "release"}), None)
-    allocation = next((event["pod"] for event in reversed(events) if event["action"] == "allocate"), None)
+    allocation_event = _latest(events, "allocate")
+    allocation_index = _latest_index(events, "allocate")
+    release_index = _latest_index(events, "release")
+    if allocation_index is not None and release_index is not None and release_index > allocation_index:
+        allocation_event = None
+    allocation = _allocation_fields(allocation_event)
     if lifecycle is None:
         return {"holder": seat.get("flying_holder"), "task": seat.get("flying_task"),
-                "terminal": None, "allocation": allocation}
+                "terminal": None, "claim_id": None, "release_id": None, **allocation}
     if lifecycle["action"] == "release":
-        return {"holder": None, "task": None, "terminal": None, "allocation": allocation}
-    return {**{key: lifecycle[key] for key in ("holder", "task", "terminal")}, "allocation": allocation}
+        return {"holder": None, "task": None, "terminal": None,
+                "claim_id": lifecycle.get("claim_id"), "release_id": lifecycle.get("id"), **allocation}
+    return {
+        **{key: lifecycle[key] for key in ("holder", "task", "terminal")},
+        "session": lifecycle.get("session"),
+        "claim_id": lifecycle.get("id"),
+        "release_id": None,
+        **allocation,
+    }
 
 
 def _status(path: Path, seat: dict) -> dict:
@@ -76,25 +132,242 @@ def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
-def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=None) -> dict:
+def _notice_rows(events: list[dict], kind: str, lifecycle: str | None) -> list[dict]:
+    if not lifecycle:
+        return []
+    prefix = f"{kind}-notice-"
+    return [event for event in events
+            if event["action"].startswith(prefix) and event.get("lifecycle") == lifecycle]
+
+
+def _legacy_release_rows(events: list[dict]) -> list[dict]:
+    names = {"release-notify-claim", "release-notified", "release-notify-failed"}
+    return [event for event in events if event["action"] in names]
+
+
+def _notice_state(events: list[dict], kind: str, lifecycle: str | None) -> str:
+    rows = _notice_rows(events, kind, lifecycle)
+    if rows:
+        if any(event["action"] == f"{kind}-notice-delivered" for event in rows):
+            return "done"
+        latest = rows[-1]["action"]
+        if latest == f"{kind}-notice-unsent":
+            return "retryable"
+        return "uncertain"
+    if kind == "release" and _legacy_release_rows(events):
+        legacy = _legacy_release_rows(events)
+        release_count = sum(1 for event in events if event["action"] == "release")
+        if release_count == 1:
+            if any(event["action"] == "release-notified" for event in legacy):
+                return "done"
+            # The old failed state conflated positive no-attempt with uncertainty.
+            return "uncertain"
+    return "needed"
+
+
+def _open_intent(rows: list[dict], kind: str) -> dict | None:
+    return next((event for event in reversed(rows)
+                 if event["action"] == f"{kind}-notice-intent"), None)
+
+
+def _notice_intent(kind: str, lifecycle: str, sender: dict, target: str, text: str) -> dict:
+    return {
+        "at": _now(),
+        "action": f"{kind}-notice-intent",
+        "id": uuid4().hex,
+        "lifecycle": lifecycle,
+        "by": sender["name"],
+        "by_terminal": sender.get("address"),
+        "by_session": sender.get("session_id"),
+        "target": target,
+        "text": text,
+    }
+
+
+def _positive_unsent(state: str | None, reason: str | None) -> bool:
+    if state in {"refused", "unsent", "not-attempted"}:
+        return True
+    clean = str(reason or "")
+    if state == "pending" and clean in _POSITIVE_UNSENT_REASONS:
+        return True
+    return state == "failed" and clean.startswith("not attempted")
+
+
+def _outcome_action(kind: str, state: str | None, reason: str | None) -> str:
+    if state == "delivered":
+        return f"{kind}-notice-delivered"
+    if _positive_unsent(state, reason):
+        return f"{kind}-notice-unsent"
+    return f"{kind}-notice-uncertain"
+
+
+def _append_notice_outcome(path: Path, intent: dict, outcome: str, reason: str | None) -> None:
+    kind = intent["action"].split("-notice-", 1)[0]
+    with ledger.LeaseLock(path.with_suffix(".lock")):
+        _append(path, {"at": _now(), "action": f"{kind}-notice-{outcome}",
+                       "lifecycle": intent["lifecycle"], "notice": intent["id"],
+                       "reason": reason or outcome})
+
+
+def _send_notice(path: Path, intent: dict, notifier) -> None:
+    kind = intent["action"].split("-notice-", 1)[0]
+    try:
+        state, reason = notifier(intent["target"], intent["text"])
+    except BaseException:
+        try:
+            _append_notice_outcome(path, intent, "uncertain", "notifier raised")
+        finally:
+            raise
+    outcome = _outcome_action(kind, state, reason).rsplit("-", 1)[-1]
+    _append_notice_outcome(path, intent, outcome, reason)
+    if state == "delivered":
+        return
+    if outcome == "unsent":
+        raise ValueError(f"{kind} notice to {intent['target']} was refused before transport: {reason or state}")
+    raise ValueError(
+        f"{kind} notice to {intent['target']} is uncertain: {reason or state}; "
+        f"reconcile notice {intent['id']} with matched proof before retrying"
+    )
+
+
+def _proof_matches(proof, intent: dict | None) -> bool:
+    if intent is None or proof is None:
+        return False
+    if isinstance(proof, str):
+        return proof == intent["id"]
+    if not isinstance(proof, dict):
+        return False
+    notice = proof.get("notice") or proof.get("notice_id")
+    lifecycle = proof.get("lifecycle") or proof.get("lifecycle_id")
+    delivered = proof.get("delivered") is True or proof.get("state") == "delivered"
+    if not delivered or notice != intent["id"] or lifecycle != intent["lifecycle"]:
+        return False
+    if proof.get("text") is not None and proof.get("text") != intent.get("text"):
+        return False
+    if proof.get("target") is not None and proof.get("target") != intent.get("target"):
+        return False
+    return True
+
+
+def _recorded_sender(sender: dict, event: dict, prefix: str) -> bool:
+    if sender["name"] != event.get(prefix):
+        return False
+    terminal = event.get(f"{prefix}_terminal")
+    if terminal is not None and terminal != sender.get("address"):
+        return False
+    session = event.get(f"{prefix}_session")
+    if session is not None and session != sender.get("session_id"):
+        return False
+    return terminal == sender.get("address")
+
+
+def _same_allocator(sender: dict, allocation: dict) -> bool:
+    return _recorded_sender(sender, allocation, "by")
+
+
+def _allocation_closed(events: list[dict]) -> bool:
+    allocation = _latest_index(events, "allocate")
+    release = _latest_index(events, "release")
+    return allocation is not None and release is not None and release > allocation
+
+
+def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=None, proof=None) -> dict:
     if sender["role"] not in {lead_role, "astra"}:
         raise ValueError("only the team lead (Opus or Astra) can allocate the flying seat")
     if pod not in {"pod1", "pod2"}:
         raise ValueError("fly allocation must be pod1 or pod2")
     path = _location(sender["team"])
+    intent = None
     with ledger.LeaseLock(path.with_suffix(".lock")):
-        held = _status(path, seat)
-        if held["holder"] and held.get("allocation") != pod:
+        events = _events(path)
+        held = _ownership(events, seat)
+        allocation_event = _latest(events, "allocate")
+        active = allocation_event if allocation_event is not None and not _allocation_closed(events) else None
+        if held["holder"] and (active is None or active.get("pod") != pod):
             raise ValueError(f"flying seat held by {held['holder']}; release it before reallocating")
-        if held.get("allocation") != pod:
+
+        if active is not None and active.get("pod") == pod:
+            lifecycle = str(active.get("id") or "")
+            state = _notice_state(events, "allocate", lifecycle)
+            rows = _notice_rows(events, "allocate", lifecycle)
+            open_intent = _open_intent(rows, "allocate")
+            if state == "done":
+                return held
+            if not lifecycle:
+                raise ValueError("legacy flying-seat allocation needs reconciliation before reuse")
+            if not _same_allocator(sender, active):
+                raise ValueError(
+                    f"flying-seat allocation is owned by {active.get('by')} at {active.get('by_terminal')}; "
+                    "that verified allocator must reconcile it"
+                )
+            if state == "uncertain":
+                if _proof_matches(proof, open_intent):
+                    _append(path, {"at": _now(), "action": "allocate-notice-delivered",
+                                   "lifecycle": lifecycle, "notice": open_intent["id"],
+                                   "reason": "matched proof"})
+                    return held
+                raise ValueError(
+                    f"allocation notice is uncertain; reconcile notice {open_intent['id'] if open_intent else lifecycle} "
+                    "with matched proof before retrying"
+                )
+            # `needed` means no intent exists, so no transport can have started
+            # in this lifecycle. `retryable` is positive before-transport proof.
+            target = f"sol{pod[-1]}"
+            text = f"ALLOCATE opencode {pod}"
+            if open_intent is not None and state == "retryable":
+                target = str(open_intent.get("target") or target)
+                text = str(open_intent.get("text") or text)
+            if notifier is not None:
+                intent = _notice_intent("allocate", lifecycle, sender, target, text)
+                _append(path, intent)
+        else:
+            if active is not None:
+                if not active.get("id"):
+                    raise ValueError("legacy flying-seat allocation needs reconciliation before reallocating")
+                old_state = _notice_state(events, "allocate", str(active.get("id") or ""))
+                if old_state == "uncertain":
+                    raise ValueError("prior allocation notice is uncertain; reconcile it before reallocating")
+            lifecycle = uuid4().hex
+            allocation = {
+                "at": _now(), "action": "allocate", "id": lifecycle,
+                "by": sender["name"], "by_terminal": sender.get("address"),
+                "by_session": sender.get("session_id"), "by_role": sender.get("role"), "pod": pod,
+            }
+            _append(path, allocation)
+            events.append(allocation)
             if notifier is not None:
                 target = f"sol{pod[-1]}"
-                state, reason = notifier(target, f"ALLOCATE opencode {pod}")
-                if state != "delivered":
-                    raise ValueError(f"allocation notice to {target} was not delivered: {reason or state}")
-            _append(path, {"at": _now(), "action": "allocate", "by": sender["name"], "pod": pod})
+                intent = _notice_intent("allocate", lifecycle, sender, target, f"ALLOCATE opencode {pod}")
+                _append(path, intent)
         held["allocation"] = pod
-        return held
+
+    if intent is not None and notifier is not None:
+        _send_notice(path, intent, notifier)
+    return status(sender["team"], seat)
+
+
+def _claim_event(sender: dict, task: str, allocation_event: dict | None) -> dict:
+    fields = _allocation_fields(allocation_event)
+    return {
+        "at": _now(), "action": "claim", "id": uuid4().hex,
+        "by": sender["name"], "holder": sender["name"], "task": task,
+        "terminal": sender["address"], "session": sender.get("session_id"),
+        "allocation_id": fields["allocation_id"],
+        "allocator": fields["allocator"], "allocator_role": fields["allocator_role"],
+        "allocator_terminal": fields["allocator_terminal"], "allocator_session": fields["allocator_session"],
+    }
+
+
+def _release_event(sender: dict, held: dict) -> dict:
+    return {
+        "at": _now(), "action": "release", "id": uuid4().hex,
+        "by": sender["name"], "holder": held["holder"], "task": held["task"],
+        "terminal": sender["address"], "session": sender.get("session_id"),
+        "holder_terminal": held.get("terminal"), "holder_session": held.get("session"),
+        "claim_id": held.get("claim_id"), "allocation_id": held.get("allocation_id"),
+        "allocator": held.get("allocator"), "allocator_role": held.get("allocator_role"),
+        "allocator_terminal": held.get("allocator_terminal"), "allocator_session": held.get("allocator_session"),
+    }
 
 
 def change(action: str, sender: dict, seat: dict, task: str | None, lead_role: str,
@@ -105,7 +378,8 @@ def change(action: str, sender: dict, seat: dict, task: str | None, lead_role: s
     assignee = sender
     path = _location(team)
     with ledger.LeaseLock(path.with_suffix(".lock")):
-        held = _status(path, seat)
+        events = _events(path)
+        held = _ownership(events, seat)
         if action == "claim":
             allocation = held.get("allocation")
             if allocation not in {"pod1", "pod2"}:
@@ -123,82 +397,110 @@ def change(action: str, sender: dict, seat: dict, task: str | None, lead_role: s
                 return held
             if held["holder"] and held["task"] and held["task"] != task:
                 raise ValueError(f"release the flying seat from {held['task']} before claiming it for {task}")
+            event = _claim_event(assignee, task, _latest(events, "allocate"))
         elif action == "release":
             if not held["holder"]:
                 return held
             if not is_holder(sender, held) and sender["role"] != lead_role:
                 raise ValueError(f"only {held['holder']} or the team lead can release it")
+            event = _release_event(sender, held)
         else:
             raise ValueError("expected claim or release")
-        event = {"at": _now(), "action": action,
-                 "by": sender["name"], "holder": assignee["name"] if action == "claim" else held["holder"],
-                 "task": task if action == "claim" else held["task"], "terminal": assignee["address"]}
         _append(path, event)
-        return _status(path, seat)
+        return _ownership(events + [event], seat)
 
 
-def _release_notice_state(events: list[dict]) -> str:
-    release_index = next((index for index in range(len(events) - 1, -1, -1)
-                          if events[index]["action"] == "release"), None)
-    if release_index is None:
-        return "none"
-    notices = [event for event in events[release_index + 1:]
-               if event["action"] in {"release-notify-claim", "release-notified", "release-notify-failed"}]
-    if not notices:
-        return "needed"
-    latest = notices[-1]["action"]
-    if latest == "release-notified":
-        return "done"
-    if latest == "release-notify-failed":
-        return "retry"
-    return "uncertain"
+def _first_unresolved_release(events: list[dict]) -> tuple[dict | None, str | None]:
+    for event in events:
+        if event["action"] != "release":
+            continue
+        lifecycle = str(event.get("id") or "")
+        state = _notice_state(events, "release", lifecycle)
+        if state != "done":
+            return event, state
+    return None, None
 
 
-def _notice_claim(path: Path, sender: dict, task: str) -> str:
-    nonce = uuid4().hex
-    with ledger.LeaseLock(path.with_suffix(".lock")):
-        state = _release_notice_state(_events(path))
-        if state == "done":
-            return ""
-        if state == "uncertain":
-            raise ValueError("flying-seat release notice is uncertain; reconcile before retrying")
-        _append(path, {"at": _now(), "action": "release-notify-claim", "by": sender["name"],
-                       "task": task, "nonce": nonce})
-    return nonce
+def _release_target(release: dict) -> str:
+    allocator = str(release.get("allocator_role") or "")
+    return allocator if allocator in {"lead", "astra"} else "astra"
 
 
-def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, *, notifier) -> dict:
-    path = _location(sender["team"])
-    result = change("release", sender, seat, None, lead_role)
-    events = _events(path)
-    release = next((event for event in reversed(events) if event["action"] == "release"), None)
-    if (release is None or release.get("holder") != sender["name"]
-            or release.get("terminal") != sender["address"]):
-        return result
+def _same_release_holder(sender: dict, release: dict) -> bool:
+    if sender["name"] != release.get("holder"):
+        return False
+    terminal = release.get("holder_terminal") or release.get("terminal")
+    if terminal != sender.get("address"):
+        return False
+    session = release.get("holder_session")
+    return session is None or session == sender.get("session_id")
+
+
+def _release_notice_text(release: dict, outcome: str) -> str:
     task = release.get("task") or "unknown-task"
     clean_outcome = " ".join(str(outcome or "completed").split()) or "completed"
-    text = f"RELEASED opencode {task} {clean_outcome}"
-    nonce = _notice_claim(path, sender, task)
-    if not nonce:
-        return result
-    try:
-        state, reason = notifier("astra", text)
-    except BaseException:
-        with ledger.LeaseLock(path.with_suffix(".lock")):
-            _append(path, {"at": _now(), "action": "release-notify-failed", "task": task,
-                           "nonce": nonce, "reason": "notifier raised"})
-        raise
-    action = "release-notified" if state == "delivered" else "release-notify-failed"
+    return f"RELEASED opencode {task} {clean_outcome}"
+
+
+def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, *, notifier,
+                        proof=None) -> dict:
+    path = _location(sender["team"])
+    intent = None
     with ledger.LeaseLock(path.with_suffix(".lock")):
-        _append(path, {"at": _now(), "action": action, "task": task,
-                       "nonce": nonce, "reason": reason or state})
-    if state != "delivered":
-        raise ValueError(f"release notice to Astra was not delivered: {reason or state}")
-    return result
+        events = _events(path)
+        held = _ownership(events, seat)
+        release, state = _first_unresolved_release(events)
+        if release is not None:
+            lifecycle = str(release.get("id") or "")
+            if not lifecycle:
+                raise ValueError("legacy flying-seat release needs reconciliation before reuse")
+            if not _same_release_holder(sender, release):
+                raise ValueError(
+                    f"release notice is owned by {release.get('holder')} at "
+                    f"{release.get('holder_terminal') or release.get('terminal')}; "
+                    "that verified holder must reconcile it"
+                )
+            rows = _notice_rows(events, "release", lifecycle)
+            open_intent = _open_intent(rows, "release")
+            if state == "uncertain":
+                if _proof_matches(proof, open_intent):
+                    _append(path, {"at": _now(), "action": "release-notice-delivered",
+                                   "lifecycle": lifecycle, "notice": open_intent["id"],
+                                   "reason": "matched proof"})
+                    return _ownership(events, seat)
+                raise ValueError(
+                    f"release notice is uncertain; reconcile notice {open_intent['id'] if open_intent else lifecycle} "
+                    "with matched proof before retrying"
+                )
+            target = _release_target(release)
+            text = _release_notice_text(release, outcome)
+            if open_intent is not None:
+                target = str(open_intent.get("target") or target)
+                text = str(open_intent.get("text") or text)
+            intent = _notice_intent("release", lifecycle, sender, target, text)
+            _append(path, intent)
+
+        if intent is None:
+            if not held["holder"]:
+                return held
+            if not is_holder(sender, held) and sender["role"] != lead_role:
+                raise ValueError(f"only {held['holder']} or the team lead can release it")
+            release = _release_event(sender, held)
+            _append(path, release)
+            events.append(release)
+            if is_holder(sender, held):
+                target = _release_target(release)
+                text = _release_notice_text(release, outcome)
+                intent = _notice_intent("release", str(release["id"]), sender, target, text)
+                _append(path, intent)
+
+    if intent is not None:
+        _send_notice(path, intent, notifier)
+    return status(sender["team"], seat)
 
 
 def command(action: str, task: str | None = None, *, for_seat: str | None = None,
-            outcome: str | None = None) -> int:
+            outcome: str | None = None, proof: str | None = None) -> int:
     detected = host.detect()
     sender = detected.own() if detected else None
     if not sender or not sender.get("team"):
@@ -218,10 +520,10 @@ def command(action: str, task: str | None = None, *, for_seat: str | None = None
         sol = roster.get(f"{team}-sol{task[-1]}")
         if sol is None:
             raise ValueError(f"allocated pod has no live sol{task[-1]} seat")
-        held = allocate(sender, seat, task, lead_role, notifier=_notify_release)
+        held = allocate(sender, seat, task, lead_role, notifier=_notify_release, proof=proof)
     elif action == "release":
         held = release_with_notice(sender, seat, outcome or "completed", lead_role,
-                                   notifier=_notify_release)
+                                   notifier=_notify_release, proof=proof)
     else:
         holder = None
         if for_seat is not None:

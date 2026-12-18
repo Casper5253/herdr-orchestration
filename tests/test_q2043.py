@@ -1,3 +1,6 @@
+import json
+import threading
+
 import pytest
 
 from hx import fly, host, team_structure
@@ -19,6 +22,7 @@ def seats(monkeypatch, tmp_path):
         "lead": member("lead", "t5n"),
         "astra": member("astra", "t8m"),
         "sol1": member("sol1", "t8n"),
+        "sol2": member("sol2", "t8r"),
         "opencode": host.Member(
             name="dev-opencode", team="dev", role="opencode", kind="opencode", status="idle",
             cwd="C:\\repo", address="t8w", session_id="session-opencode",
@@ -28,7 +32,7 @@ def seats(monkeypatch, tmp_path):
 
 
 def allocate_clean(seats):
-    return fly.allocate(seats["lead"], seats["opencode"], "pod1", "lead",
+    return fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
                         notifier=lambda target, text: ("delivered", None))
 
 
@@ -64,3 +68,246 @@ def test_uncertain_allocation_notice_is_not_replayed_as_a_new_intent(seats):
         fly.allocate(seats["lead"], seats["opencode"], "pod1", "lead",
                      notifier=uncertain_then_delivered)
     assert calls == [("sol1", "ALLOCATE opencode pod1")]
+
+
+def log_events():
+    path = fly._location("dev")
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def latest_intent(kind):
+    prefix = f"{kind}-notice-intent"
+    return next(event for event in reversed(log_events()) if event["action"] == prefix)
+
+
+def delivered_proof(intent):
+    return {"notice": intent["id"], "lifecycle": intent["lifecycle"], "delivered": True,
+            "target": intent["target"], "text": intent["text"], "state": "delivered"}
+
+
+def test_positive_no_attempt_allocation_retry_is_allowed_once(seats):
+    calls = []
+
+    def blocked_then_delivered(target, text):
+        calls.append((target, text))
+        return ("pending", "blocked") if len(calls) == 1 else ("delivered", None)
+
+    with pytest.raises(ValueError, match="refused before transport"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=blocked_then_delivered)
+    fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=blocked_then_delivered)
+    assert calls == [("sol1", "ALLOCATE opencode pod1"), ("sol1", "ALLOCATE opencode pod1")]
+    actions = [event["action"] for event in log_events()]
+    assert actions.count("allocate") == 1
+    assert actions.count("allocate-notice-unsent") == 1
+    assert actions.count("allocate-notice-delivered") == 1
+
+
+def test_uncertain_allocation_reconciles_with_matching_late_proof_without_replay(seats):
+    calls = []
+
+    def uncertain(target, text):
+        calls.append((target, text))
+        return "uncertain", "acceptance unknown"
+
+    with pytest.raises(ValueError, match="uncertain"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=uncertain)
+    intent = latest_intent("allocate")
+
+    def forbidden(target, text):
+        raise AssertionError("uncertain notice was replayed")
+
+    with pytest.raises(ValueError, match="matched proof"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=forbidden)
+    fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
+                 notifier=forbidden, proof=delivered_proof(intent))
+    assert calls == [("sol1", "ALLOCATE opencode pod1")]
+    assert log_events()[-1]["action"] == "allocate-notice-delivered"
+
+
+def test_replaced_allocator_identity_cannot_retry_even_a_known_no_attempt(seats):
+    calls = []
+
+    def blocked_then_delivered(target, text):
+        calls.append((target, text))
+        return ("pending", "blocked") if len(calls) == 1 else ("delivered", None)
+
+    with pytest.raises(ValueError, match="refused before transport"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=blocked_then_delivered)
+    replaced = dict(seats["astra"], session_id="replacement-session")
+    with pytest.raises(ValueError, match="verified allocator"):
+        fly.allocate(replaced, seats["opencode"], "pod1", "lead", notifier=blocked_then_delivered)
+    fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=blocked_then_delivered)
+    assert len(calls) == 2
+
+
+def test_replaced_holder_identity_cannot_retry_even_a_known_no_attempt(seats):
+    allocate_clean(seats)
+    fly.change("claim", seats["sol1"], seats["opencode"], "Q-9000", "lead")
+    calls = []
+
+    def blocked_then_delivered(target, text):
+        calls.append((target, text))
+        return ("pending", "blocked") if len(calls) == 1 else ("delivered", None)
+
+    with pytest.raises(ValueError, match="refused before transport"):
+        fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead",
+                                notifier=blocked_then_delivered)
+    replaced = dict(seats["sol1"], session_id="replacement-session")
+    with pytest.raises(ValueError, match="verified holder"):
+        fly.release_with_notice(replaced, seats["opencode"], "completed", "lead",
+                                notifier=blocked_then_delivered)
+    fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead",
+                            notifier=blocked_then_delivered)
+    assert len(calls) == 2
+
+
+def test_opus_pod2_allocation_records_verified_lead_as_release_recipient(seats):
+    fly.allocate(seats["lead"], seats["opencode"], "pod2", "lead",
+                 notifier=lambda target, text: ("delivered", None))
+    fly.change("claim", seats["sol2"], seats["opencode"], "Q-9002", "lead")
+    calls = []
+    fly.release_with_notice(seats["sol2"], seats["opencode"], "accepted", "lead",
+                            notifier=lambda target, text: calls.append((target, text)) or ("delivered", None))
+    assert calls == [("lead", "RELEASED opencode Q-9002 accepted")]
+
+
+def test_late_release_proof_is_fenced_to_old_lifecycle_and_does_not_release_new_claim(seats):
+    allocate_clean(seats)
+    fly.change("claim", seats["sol1"], seats["opencode"], "Q-9000", "lead")
+    calls = []
+
+    def uncertain(target, text):
+        calls.append((target, text))
+        return "uncertain", "acceptance unknown"
+
+    with pytest.raises(ValueError, match="uncertain"):
+        fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead", notifier=uncertain)
+    old_intent = latest_intent("release")
+
+    allocate_clean(seats)
+    fly.change("claim", seats["sol1"], seats["opencode"], "Q-9001", "lead")
+
+    def forbidden(target, text):
+        raise AssertionError("late proof caused a transport replay")
+
+    fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead",
+                            notifier=forbidden, proof=delivered_proof(old_intent))
+    held = fly.status("dev", seats["opencode"])
+    assert held["holder"] == "dev-sol1"
+    assert held["task"] == "Q-9001"
+    assert calls == [("astra", "RELEASED opencode Q-9000 completed")]
+
+
+def test_safe_release_retry_after_reallocation_does_not_release_the_new_claim(seats):
+    allocate_clean(seats)
+    fly.change("claim", seats["sol1"], seats["opencode"], "Q-9000", "lead")
+    calls = []
+
+    def blocked_then_delivered(target, text):
+        calls.append((target, text))
+        return ("pending", "blocked") if len(calls) == 1 else ("delivered", None)
+
+    with pytest.raises(ValueError, match="refused before transport"):
+        fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead",
+                                notifier=blocked_then_delivered)
+    allocate_clean(seats)
+    fly.change("claim", seats["sol1"], seats["opencode"], "Q-9001", "lead")
+    fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead",
+                            notifier=blocked_then_delivered)
+    held = fly.status("dev", seats["opencode"])
+    assert held["holder"] == "dev-sol1"
+    assert held["task"] == "Q-9001"
+    assert calls[-1] == ("astra", "RELEASED opencode Q-9000 completed")
+
+    fly.release_with_notice(seats["sol1"], seats["opencode"], "done", "lead",
+                            notifier=lambda target, text: calls.append((target, text)) or ("delivered", None))
+    assert fly.status("dev", seats["opencode"])["holder"] is None
+    assert calls[-1] == ("astra", "RELEASED opencode Q-9001 done")
+
+
+def test_notifier_exception_is_uncertain_not_a_safe_retry(seats):
+    calls = []
+
+    def raises(target, text):
+        calls.append((target, text))
+        raise RuntimeError("transport crashed")
+
+    with pytest.raises(RuntimeError, match="transport crashed"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=raises)
+
+    def forbidden(target, text):
+        raise AssertionError("crashed notice was replayed")
+
+    with pytest.raises(ValueError, match="matched proof"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=forbidden)
+    assert calls == [("sol1", "ALLOCATE opencode pod1")]
+    assert any(event["action"] == "allocate-notice-uncertain" for event in log_events())
+
+
+def test_concurrent_allocate_calls_have_one_transport(seats):
+    started = threading.Event()
+    finish = threading.Event()
+    calls = []
+    errors = []
+
+    def slow_delivered(target, text):
+        calls.append((target, text))
+        started.set()
+        assert finish.wait(2)
+        return "delivered", None
+
+    def run():
+        try:
+            fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=slow_delivered)
+        except ValueError as exc:
+            errors.append(str(exc))
+
+    first = threading.Thread(target=run)
+    second = threading.Thread(target=run)
+    first.start()
+    assert started.wait(2)
+    second.start()
+    second.join(2)
+    finish.set()
+    first.join(2)
+    assert not first.is_alive() and not second.is_alive()
+    assert calls == [("sol1", "ALLOCATE opencode pod1")]
+    assert len(errors) == 1 and "uncertain" in errors[0]
+
+
+def test_concurrent_release_calls_have_one_transport_and_one_release(seats):
+    allocate_clean(seats)
+    fly.change("claim", seats["sol1"], seats["opencode"], "Q-9000", "lead")
+    started = threading.Event()
+    finish = threading.Event()
+    calls = []
+    errors = []
+
+    def slow_delivered(target, text):
+        calls.append((target, text))
+        started.set()
+        assert finish.wait(2)
+        return "delivered", None
+
+    def run():
+        try:
+            fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead",
+                                    notifier=slow_delivered)
+        except ValueError as exc:
+            errors.append(str(exc))
+
+    first = threading.Thread(target=run)
+    second = threading.Thread(target=run)
+    first.start()
+    assert started.wait(2)
+    second.start()
+    second.join(2)
+    finish.set()
+    first.join(2)
+    assert not first.is_alive() and not second.is_alive()
+    assert calls == [("astra", "RELEASED opencode Q-9000 completed")]
+    assert len(errors) == 1 and "uncertain" in errors[0]
+    actions = [event["action"] for event in log_events()]
+    assert actions.count("release") == 1

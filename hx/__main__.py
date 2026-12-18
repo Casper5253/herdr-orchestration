@@ -257,15 +257,18 @@ def _build_parser() -> argparse.ArgumentParser:
                            help="Claim for a live teammate as the team lead.")
     fly_allocate = fly_sub.add_parser("allocate")
     fly_allocate.add_argument("pod", choices=("pod1", "pod2"))
+    fly_allocate.add_argument("--notice-proof", default=None)
     fly_release = fly_sub.add_parser("release")
     fly_release.add_argument("outcome_words", nargs="*")
     fly_release.add_argument("--outcome", default=None)
+    fly_release.add_argument("--notice-proof", default=None)
     fly_sub.add_parser("status")
     fly_parser.set_defaults(func=lambda args: fly.command(
         args.action, getattr(args, "task", getattr(args, "pod", None)),
         for_seat=getattr(args, "for_seat", None),
         outcome=(getattr(args, "outcome", None)
-                 or " ".join(getattr(args, "outcome_words", []) or []) or None)))
+                 or " ".join(getattr(args, "outcome_words", []) or []) or None),
+        proof=getattr(args, "notice_proof", None)))
     _add_jotarium_parser(subparsers)
     _add_checkpoint_parser(subparsers)
     _add_step_parser(subparsers)

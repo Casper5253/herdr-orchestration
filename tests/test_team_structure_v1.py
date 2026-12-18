@@ -348,7 +348,7 @@ def test_lead_can_release_a_pod_claim_but_cannot_claim_or_reassign_it():
         fly.change("claim", roster["dev-astra"], flying, "Q-1959", "lead")
     fly.change("release", roster["dev-lead"], flying, None, "lead")
     assert fly.status("dev", flying)["holder"] is None
-    with pytest.raises(ValueError, match="allocated to pod1; only sol1 can claim"):
+    with pytest.raises(ValueError, match="unallocated"):
         fly.change("claim", roster["dev-sol2"], flying, "Q-1955", "lead")
 
 

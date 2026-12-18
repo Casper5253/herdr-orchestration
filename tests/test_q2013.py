@@ -168,7 +168,7 @@ def allocate_and_claim(hc, pod="pod1", task="Q-2013"):
     hc.own_role = "lead"
     allocate = getattr(fly, "allocate", None)
     assert callable(allocate), "hx fly needs lead-only allocation before claims"
-    allocate(hc.members["dev-lead"], hc.members["dev-opencode"], pod, "lead")
+    allocate(hc.members["dev-astra"], hc.members["dev-opencode"], pod, "lead")
     sol = hc.members[f"dev-sol{pod[-1]}"]
     return fly.change("claim", sol, hc.members["dev-opencode"], task, "lead")
 
@@ -253,7 +253,7 @@ def test_fly_allocate_is_lead_only_and_only_allocated_sol_can_claim(v1_host):
     assert callable(allocate), "hx fly needs lead-only allocation"
     with pytest.raises(ValueError, match="only the team lead"):
         allocate(v1_host.members["dev-sol1"], seat, "pod1", "lead")
-    allocate(v1_host.members["dev-lead"], seat, "pod1", "lead")
+    allocate(v1_host.members["dev-lead"], seat, "pod2", "lead")
     allocate(v1_host.members["dev-astra"], seat, "pod1", "lead")
     with pytest.raises(ValueError, match="allocated to pod1"):
         fly.change("claim", v1_host.members["dev-sol2"], seat, "Q-2013", "lead")
@@ -286,7 +286,7 @@ def test_rejected_release_notice_retries_without_double_release(v1_host):
         attempts.append((target, text))
         return ("pending", "blocked") if len(attempts) == 1 else ("delivered", None)
 
-    with pytest.raises(ValueError, match="not delivered"):
+    with pytest.raises(ValueError, match="refused before transport"):
         fly.release_with_notice(v1_host.members["dev-sol1"], v1_host.members["dev-opencode"],
                                 "accepted", "lead", notifier=notifier)
     result = fly.release_with_notice(v1_host.members["dev-sol1"], v1_host.members["dev-opencode"],
@@ -298,7 +298,7 @@ def test_rejected_release_notice_retries_without_double_release(v1_host):
     ]
     actions = [json.loads(line)["action"] for line in fly._location("dev").read_text().splitlines()]
     assert actions.count("release") == 1
-    assert actions.count("release-notified") == 1
+    assert actions.count("release-notice-delivered") == 1
 
 
 def test_hx_fly_allocate_command_is_lead_only_and_gates_claim(v1_host, capsys):
@@ -399,9 +399,10 @@ def test_rejected_allocation_notice_does_not_allocate_or_drop_the_request(v1_hos
         assert (target, text) == ("sol2", "ALLOCATE opencode pod2")
         return "pending", "receiver busy"
 
-    with pytest.raises(ValueError, match="receiver busy"):
+    with pytest.raises(ValueError, match="uncertain"):
         fly.allocate(v1_host.members["dev-lead"], seat, "pod2", "lead", notifier=rejected)
-    assert fly.status("dev", seat)["allocation"] is None
-    fly.allocate(v1_host.members["dev-lead"], seat, "pod2", "lead",
-             notifier=lambda target, text: ("delivered", None))
+    assert fly.status("dev", seat)["allocation"] == "pod2"
+    with pytest.raises(ValueError, match="uncertain"):
+        fly.allocate(v1_host.members["dev-lead"], seat, "pod2", "lead",
+                     notifier=lambda target, text: ("delivered", None))
     assert fly.status("dev", seat)["allocation"] == "pod2"
