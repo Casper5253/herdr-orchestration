@@ -1702,7 +1702,7 @@ def test_cloud_completion_during_reconnect_with_the_same_session_is_not_a_failur
         if polls == 2:
             reattached = dict(child)
             reattached.update(address="t94", created_ms=99,
-                              status="idle", turn=check["child_turn"] + 1)
+                              status="idle", turn=1)
             hc.members["dev-cloud2"] = reattached
             parent["turn"] += 1
         if polls == 3:

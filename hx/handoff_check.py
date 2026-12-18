@@ -277,7 +277,10 @@ def observe_cloud_finish(path: Path, check: dict, *, detected=None, clock=time.t
                 now, notify)
             return
         unchanged_disconnect = disconnected
-        if child["status"] in {"idle", "done"} and say._turn_advanced(child, check["child_turn"]):
+        # A verified reattachment can restart the terminal-local turn counter;
+        # its idle provider state is completion evidence for the resumed session.
+        if (child["status"] in {"idle", "done"}
+                and (say._turn_advanced(child, check["child_turn"]) or check.get("reattached"))):
             baseline = previous_parent or parent
             if baseline:
                 observe(
