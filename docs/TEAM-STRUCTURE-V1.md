@@ -33,11 +33,21 @@ Astra is the default inbox for the whole team. Use `hx say astra` for progress, 
 
 Astra answers the sender, resolves blockers across pods and assigns the next available worker. Astra keeps routine decisions within the agreed scope, budget and RAM limits. When a request exceeds those limits, hold the affected work and find an alternative within them.
 
+### Report setup failures to Astra
+
+Every seat sends Astra one line per incident, even after a workaround succeeds. Include stuck messages, hand keypresses, crashes, holds, refused runs and wrong wakes. Cloud workers include the line in their result for the owning Sol to relay.
+
+`DEFECT <what> evidence=<path>`
+
+Astra checks open Jotarium defects first. Add repeat evidence to the existing item. Otherwise create a child of F-33 with the label `defect`. Record the impact, owner and whether the cause needs a fix now. Give the worker a regression that fails on the observed case before the fix. Keep the failing and passing results with the exact revision.
+
+At the day report, count manual keypresses needed for `hx say` and messages reaching Opus outside the reserved actions below, including automatic wakes. Both counts should be zero. Record missing observations as unknown.
+
 ### What reaches Opus
 
 Only Astra sends requests to Opus via `hx say lead`. Batch compatible actions in one message when possible. Keep the exact revision and evidence with each action. Never forward a progress report or transcript.
 
-- `MERGE herdr-orchestration <sha> receipt=<path> jotarium=<Q>` after Astra's spot check.
+- `MERGE herdr-orchestration <sha> receipt=<path> jotarium=<Q> defect=<Q> test=<name>` after Astra's spot check. Name the defect closed and the test that proves it. For unrelated work, use `defect=none` and name the check performed.
 - `PUSH <repo> <sha>`, `GOLIVE todo-rpg <sha> receipt=<cloud browser receipt>` or a request for `hx activate` with the reviewed revision.
 - Something Casper must see or decide, or a genuine disagreement requiring Opus's final call. Give the decision needed, evidence and proposed tradeoff.
 
