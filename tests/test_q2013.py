@@ -201,11 +201,11 @@ def test_normal_send_enforces_ownership_even_with_force_and_control(v1_host):
     assert [name for name, _ in v1_host.sent] == ["dev-cloud1"]
 
 
-def valid_brief(tmp_path, report_line):
-    brief = tmp_path / ".hx" / "briefs" / "Q-2013.md"
+def valid_brief(tmp_path, report_line, *, name="Q-2013.md", ref="Q-2013"):
+    brief = tmp_path / ".hx" / "briefs" / name
     brief.parent.mkdir(parents=True, exist_ok=True)
     brief.write_text(
-        "Jotarium: Q-2013\n"
+        f"Jotarium: {ref}\n"
         "Outside check: focused tests pass.\n"
         "Invariants: existing safeguards pass.\n"
         "Blast radius: hx/say.py.\n"
@@ -361,4 +361,32 @@ def test_worker_brief_without_a_report_owner_is_refused_before_delivery(v1_host,
     with pytest.raises(briefs.BriefError) as exc:
         say.say("cloud1", f"New brief: read {brief} and do exactly that.")
     assert "Report: hx say sol1" in str(exc.value)
+    assert v1_host.sent == []
+
+
+def test_unbound_legacy_opencode_replay_fails_closed(v1_host):
+    allocate_and_claim(v1_host)
+    sender = v1_host.members["dev-sol1"]
+    target = v1_host.members["dev-opencode"]
+    path = say._write_outbox(say._sender_key(sender), sender["name"], target["name"],
+                             "legacy unbound followup", "[team from dev-sol1] legacy unbound followup")
+    say._write_state(path, "queued-busy")
+    outcome, note, _ = say._deliver(v1_host, sender, "opencode", "legacy unbound followup", path,
+                                    retry=True, roster=v1_host.team("dev-"), ram={"free_gb": 4.0})
+    assert outcome == "failed"
+    assert "unbound message" in note
+    assert v1_host.sent == []
+
+
+def test_opencode_brief_pointer_keeps_its_own_task_for_exact_replay_validation(v1_host, tmp_path):
+    allocate_and_claim(v1_host)
+    other = valid_brief(tmp_path, "Report: hx say sol1\n", name="Q-999-other.md", ref="Q-999")
+    v1_host.own_role = "sol1"
+    sender = v1_host.members["dev-sol1"]
+    target = v1_host.members["dev-opencode"]
+    assert say.say("opencode", f"New brief: read {other} and do exactly that.") == 1
+    record = next(record for record in say._all_records(say._sender_key(sender))
+                  if record.get("target") == target["name"])
+    assert record["task_id"] == "Q-999"
+    assert record["state"] == "failed"
     assert v1_host.sent == []

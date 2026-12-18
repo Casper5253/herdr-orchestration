@@ -1850,9 +1850,9 @@ def _deliver(
                 note = "refused: flying seat ownership unavailable"
                 _write_state(path, "failed", note=note)
                 return "failed", note, (where, "failed")
-            if record_task and claim_task.casefold() != record_task.casefold():
+            if not record_task or claim_task.casefold() != record_task.casefold():
                 note = (f"refused: flying seat claim is for {claim_task or 'no task'}, "
-                        f"not {record_task}; claim the exact task before replay")
+                        f"not {record_task or 'an unbound message'}; claim the exact task before replay")
                 _write_state(path, "failed", note=note)
                 return "failed", note, (where, "failed")
         try:
@@ -2820,7 +2820,8 @@ def say(target: str | None, message: str, *, force: bool = False,
     if (task is None and destination.get("role") == "opencode" and roster
             and team_structure.v1_seats(policy, (member.get("role") for member in roster.values()))):
         ownership, problem = _opencode_ownership(sender_member, roster, destination)
-        if ownership is not None and fly.is_holder(sender_member, ownership):
+        if (ownership is not None and fly.is_holder(sender_member, ownership)
+                and _task_from_brief_pointer(message) is None):
             task = ownership.get("task")
     if path is None:
         path = _write_outbox(key, sender, name, message, text,
