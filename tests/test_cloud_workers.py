@@ -265,9 +265,11 @@ def test_server_close_during_thinking_never_replays_the_prompt(worker_env, monke
     root, policy, registry_path, prompt, calls = worker_env
     _registry(registry_path, [_slot()])
     executed_prompts = []
+    execute_kwargs = []
 
     def execute(command, cwd, timeout, env=None, **kwargs):
         calls.append(list(command))
+        execute_kwargs.append(dict(kwargs))
         prompt_index = command.index("-p") if "-p" in command else None
         executed_prompts.append(
             command[prompt_index + 1]
@@ -284,9 +286,31 @@ def test_server_close_during_thinking_never_replays_the_prompt(worker_env, monke
     prompt_text = prompt.read_text(encoding="utf-8")
     assert executed_prompts == [prompt_text, None], "the first prompt may have reached the provider"
     assert calls[1] == [str(root / "devin.exe"), "--cloud", "-r", "sess-alpha", "-p"]
+    assert execute_kwargs[1]["close_stdin"] is True
     assert result["ok"] is True
     assert result["attempts"] == 2
     assert result["reconnect"] == {"attempted": True, "session_id": "sess-alpha", "input": "none"}
+
+
+def test_no_input_resume_never_completes_from_an_old_cloud_result(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        if len(calls) == 1:
+            return 1, "Thinking\n", "connection closed by server", False, True
+        return 0, RESULT_LINE.replace("cloud/Q-1929", "cloud/Q-1928"), "", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    monkeypatch.setattr(cloud_worker, "no_input_resume_supported", lambda bin_path: True)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["ok"] is False
+    assert result["failure"]["kind"] == "uncertain"
+    stored = json.loads(registry_path.read_text(encoding="utf-8"))["slots"][0]
+    assert stored["status"] == "busy"
+    assert stored["current_task"] == "Q-1929"
 
 
 def test_without_verified_no_input_resume_uncertain_send_is_held(worker_env, monkeypatch):

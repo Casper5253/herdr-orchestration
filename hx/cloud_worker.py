@@ -485,8 +485,7 @@ def build_worker_command(bin_path: Path, session_id: str, prompt: str) -> list[s
 
 
 def build_resume_command(bin_path: Path, session_id: str) -> list[str]:
-    # `--print` is documented as taking an optional prompt. At the end of argv
-    # it supplies no input while making the resumed session non-interactive.
+    # Bare optional `--print` is safe only because execution closes stdin.
     return [str(bin_path), "--cloud", "-r", session_id, "-p"]
 
 
@@ -528,6 +527,17 @@ def parse_worker_result(text: str) -> dict[str, Any] | None:
             result["test_summary"] = values["tests"]
         return result
     return None
+
+
+def matching_worker_result(text: str, task_id: str, session_id: str) -> dict[str, Any] | None:
+    parsed = parse_worker_result(text)
+    if parsed is None:
+        return None
+    if parsed.get("session_id") not in (None, session_id):
+        return None
+    if parsed.get("branch") != worker_branch(task_id):
+        return None
+    return parsed
 
 
 def cli_error_text(stdout: str, stderr: str) -> str:
@@ -693,15 +703,21 @@ def send(
     )
     reconnect = None
     ambiguous_acceptance = (not timed_out and exit_code not in (None, 0)
-                            and parse_worker_result(out) is None
+                            and matching_worker_result(out, task_id, session_id) is None
                             and server_closed_while_thinking(out, err))
     if ambiguous_acceptance:
         same, why = _same_free_slot_claim(slot, reservation, task_id, session_id, path)
-        if same and no_input_resume_supported(bin_path):
+        supported = False
+        if same:
+            supported = no_input_resume_supported(bin_path)
+            if supported:
+                same, why = _same_free_slot_claim(slot, reservation, task_id, session_id, path)
+        if same and supported:
             # One bounded no-input reattach. Ownership of the same Free slot
             # proves authority only; the prompt itself is never repeated.
             exit_code, out, err, timed_out, terminated = ocrun.execute(
                 build_resume_command(bin_path, session_id), cwd, max_runtime, env=env,
+                close_stdin=True,
             )
             result["attempts"] = 2
             reconnect = {"attempted": True, "session_id": session_id, "input": "none"}
@@ -713,12 +729,7 @@ def send(
             }
     if reconnect is not None:
         result["reconnect"] = reconnect
-    parsed = parse_worker_result(out)
-    if parsed and (
-        parsed.get("session_id") not in (None, session_id)
-        or (queued_job is not None and parsed["branch"] != worker_branch(task_id))
-    ):
-        parsed = None
+    parsed = matching_worker_result(out, task_id, session_id)
     diagnostic = cli_error_text(out, err)
     reason = unusable_reason(diagnostic)
     if timed_out:
