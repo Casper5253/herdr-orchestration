@@ -3,6 +3,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -234,6 +235,195 @@ def test_transient_network_is_disconnected_without_resending_prompt(worker_env, 
     stored = json.loads(registry_path.read_text(encoding="utf-8"))["slots"][0]
     assert stored["status"] == "busy"
     assert stored["current_task"] == "Q-1929"
+
+
+def test_no_input_resume_requires_cli_proof_of_optional_print(tmp_path):
+    binary = tmp_path / "devin.exe"
+    calls = []
+
+    def runner(argv, **kwargs):
+        calls.append((list(argv), kwargs))
+        return subprocess.CompletedProcess(
+            argv, 0,
+            "--print [PROMPT]  Print response and exit (non-interactive mode).", "",
+        )
+
+    assert cloud_worker.no_input_resume_supported(binary, runner=runner) is True
+    assert calls[0][0] == [str(binary), "--help"]
+    assert calls[0][1]["timeout"] == 5
+    assert cloud_worker.build_resume_command(binary, "sess-alpha") == [
+        str(binary), "--cloud", "-r", "sess-alpha", "-p",
+    ]
+
+    def unproven(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, "--print <PROMPT>  Print response and exit.", "")
+
+    assert cloud_worker.no_input_resume_supported(binary, runner=unproven) is False
+
+
+def test_server_close_during_thinking_never_replays_the_prompt(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+    executed_prompts = []
+    execute_kwargs = []
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        execute_kwargs.append(dict(kwargs))
+        prompt_index = command.index("-p") if "-p" in command else None
+        executed_prompts.append(
+            command[prompt_index + 1]
+            if prompt_index is not None and prompt_index + 1 < len(command) else None
+        )
+        if len(calls) == 1:
+            return 1, "Thinking\n⬝⬝⬝⬝■■■■  esc interrupt\n", "websocket connection closed by server", False, True
+        return 0, RESULT_LINE + "\n1 passed in 0.01s", "", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    monkeypatch.setattr(cloud_worker, "no_input_resume_supported", lambda bin_path: True)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    prompt_text = prompt.read_text(encoding="utf-8")
+    assert executed_prompts == [prompt_text, None], "the first prompt may have reached the provider"
+    assert calls[1] == [str(root / "devin.exe"), "--cloud", "-r", "sess-alpha", "-p"]
+    assert execute_kwargs[1]["close_stdin"] is True
+    assert result["ok"] is True
+    assert result["attempts"] == 2
+    assert result["reconnect"] == {"attempted": True, "session_id": "sess-alpha", "input": "none"}
+
+
+def test_no_input_resume_never_completes_from_an_old_cloud_result(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        if len(calls) == 1:
+            return 1, "Thinking\n", "connection closed by server", False, True
+        return 0, RESULT_LINE.replace("cloud/Q-1929", "cloud/Q-1928"), "", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    monkeypatch.setattr(cloud_worker, "no_input_resume_supported", lambda bin_path: True)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["ok"] is False
+    assert result["failure"]["kind"] == "uncertain"
+    stored = json.loads(registry_path.read_text(encoding="utf-8"))["slots"][0]
+    assert stored["status"] == "busy"
+    assert stored["current_task"] == "Q-1929"
+
+
+def test_without_verified_no_input_resume_uncertain_send_is_held(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+    attempts = []
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        attempts.append(list(command))
+        if len(attempts) == 1:
+            return 1, "Thinking\n⬝⬝⬝⬝■■■■  esc interrupt\n", "websocket connection closed by server", False, True
+        return 0, RESULT_LINE + "\n1 passed in 0.01s", "", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    monkeypatch.setattr(cloud_worker, "no_input_resume_supported", lambda bin_path: False)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["ok"] is False
+    assert result["failure"]["kind"] == "uncertain"
+    assert "prompt acceptance is uncertain" in result["failure"]["reason"]
+    assert "no prompt was replayed" in result["failure"]["reason"]
+    assert result["attempts"] == 1
+    assert result["reconnect"] == {
+        "attempted": False,
+        "reason": "no verified no-input non-interactive resume; prompt not replayed",
+    }
+    assert len(attempts) == 1
+    assert "--model" not in attempts[0]
+    stored = json.loads(registry_path.read_text(encoding="utf-8"))["slots"][0]
+    assert stored["status"] == "busy"
+    assert stored["current_task"] == "Q-1929"
+
+
+def test_claim_replacement_during_capability_check_blocks_resume_side_effect(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        return 1, "Thinking\n", "connection closed by server", False, True
+
+    def replacing_probe(bin_path):
+        data = json.loads(registry_path.read_text(encoding="utf-8"))
+        data["slots"][0]["session_id"] = "sess-replacement"
+        data["slots"][0]["reservation"] = "replacement-reservation"
+        registry_path.write_text(json.dumps(data), encoding="utf-8")
+        return True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    monkeypatch.setattr(cloud_worker, "no_input_resume_supported", replacing_probe)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert len(calls) == 1, "a replaced claim must not resume the old session"
+    assert result["ok"] is False
+    assert result["attempts"] == 1
+    assert result["failure"]["kind"] == "uncertain"
+    assert result["reconnect"]["attempted"] is False
+    assert result["reconnect"]["reason"] == "slot session changed"
+
+
+def test_server_close_reconnect_refuses_changed_slot_identity(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        data = json.loads(registry_path.read_text(encoding="utf-8"))
+        data["slots"][0]["session_id"] = "sess-other"
+        registry_path.write_text(json.dumps(data), encoding="utf-8")
+        return 1, "Thinking\n", "connection closed by server", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["ok"] is False
+    assert result["failure"]["kind"] == "uncertain"
+    assert result["attempts"] == 1
+    assert result["reconnect"]["attempted"] is False
+    assert result["reconnect"]["reason"] == "slot session changed"
+    assert len(calls) == 1
+
+
+def test_server_close_without_stuck_thinking_never_reconnects(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        return 1, "thinking about the provider acknowledgement\n", "connection closed by server", False, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["failure"]["kind"] == "disconnected"
+    assert len(calls) == 1
+    assert "reconnect" not in result
+
+
+def test_server_close_evidence_does_not_retry_after_a_timeout(worker_env, monkeypatch):
+    root, policy, registry_path, prompt, calls = worker_env
+    _registry(registry_path, [_slot()])
+
+    def execute(command, cwd, timeout, env=None, **kwargs):
+        calls.append(list(command))
+        return 1, "Thinking\n", "connection closed by server", True, True
+
+    monkeypatch.setattr(ocrun, "execute", execute)
+    result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
+
+    assert result["failure"]["kind"] == "tool"
+    assert "timeout" in result["failure"]["reason"]
+    assert len(calls) == 1
+    assert "reconnect" not in result
 
 
 def test_cloud_fill_uses_available_worker_slot_instead_of_new_session(worker_env, monkeypatch):

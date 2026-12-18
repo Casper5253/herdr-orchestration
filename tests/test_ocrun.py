@@ -712,6 +712,20 @@ def test_write_run_script_variant_only_when_declared(tmp_path: Path, monkeypatch
     assert "--variant 'medium'" in script
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows worker stdin is closed by the job bootstrap")
+def test_execute_can_close_child_stdin(monkeypatch, tmp_path) -> None:
+    seen = {}
+
+    def popen(cmd, **kwargs):
+        seen.update(kwargs)
+        raise OSError("stop before launch")
+
+    monkeypatch.setattr(ocrun.spawn, "Popen", popen)
+    ocrun.execute(["worker"], tmp_path, 1.0, close_stdin=True)
+
+    assert seen["stdin"] is subprocess.DEVNULL
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows job and detached process")
 @pytest.mark.parametrize("worker_times_out", [False, True])
 def test_headless_worker_reaps_detached_descendants(worker_times_out) -> None:

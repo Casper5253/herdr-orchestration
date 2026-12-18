@@ -1249,6 +1249,7 @@ def execute(
     *,
     activity: ActivityWatch | None = None,
     stop_state: dict[str, Any] | None = None,
+    close_stdin: bool = False,
 ) -> tuple[int | None, str, str, bool, bool]:
     popen_kwargs: dict[str, Any] = {
         "cwd": str(cwd),
@@ -1259,6 +1260,8 @@ def execute(
         "errors": "replace",
         "env": env,
     }
+    if close_stdin and sys.platform != "win32":
+        popen_kwargs["stdin"] = subprocess.DEVNULL
     tracker = (
         _ActivityTracker(cwd, activity.prompt, activity.extra_files)
         if activity is not None
