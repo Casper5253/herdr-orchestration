@@ -254,17 +254,18 @@ def _send_notice(path: Path, intent: dict, notifier) -> None:
     )
 
 
-def _proof_matches(proof, intent: dict | None, verifier=None) -> bool:
-    """Verify a proof through the shared authority; never trust bare claims.
+def _proof_verdict(proof, intent: dict | None, verifier=None) -> tuple[bool, str | None]:
+    """Verify proof through the shared authority; never trust bare claims.
 
-    The verifier is deliberately external: Q-2018 owns provider evidence.  A
-    bare notice id or a self-asserted delivered state is only an identifier or
-    claim, never delivery proof.
+    The verifier is deliberately external: Q-2018 owns provider evidence.  It
+    receives the bound proof and intent and must return True or a mapping with
+    ``verified=True``.  A bare notice id or self-asserted delivered state is
+    only an identifier or claim, never delivery proof.
     """
     if isinstance(proof, str):
-        raise ValueError("bare notice id is not verified delivery proof; proof capability unavailable")
+        return False, "bare notice id is not verified delivery proof; proof capability unavailable"
     if intent is None or proof is None or not isinstance(proof, dict):
-        return False
+        return False, None
     notice = proof.get("notice") or proof.get("notice_id")
     lifecycle = proof.get("lifecycle") or proof.get("lifecycle_id")
     delivered = proof.get("delivered") is True or proof.get("state") == "delivered"
@@ -272,16 +273,22 @@ def _proof_matches(proof, intent: dict | None, verifier=None) -> bool:
              and proof.get("target") == intent.get("target")
              and proof.get("text") == intent.get("text"))
     if not bound:
-        return False
+        return False, None
     if verifier is None:
         verifier = getattr(host, "verify_notice_receipt", None)
     if verifier is None:
-        raise ValueError("proof capability unavailable: no verified notice receipt authority")
+        return False, "proof capability unavailable: no verified notice receipt authority"
     try:
         verified = verifier(proof, intent)
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
-        raise ValueError(f"proof capability unavailable: {exc}") from exc
-    return verified is True or (isinstance(verified, dict) and verified.get("verified") is True)
+        return False, f"proof capability unavailable: {exc}"
+    matched = verified is True or (isinstance(verified, dict) and verified.get("verified") is True)
+    return matched, None if matched else "verified proof authority rejected the receipt"
+
+
+def _proof_matches(proof, intent: dict | None, verifier=None) -> bool:
+    matched, _error = _proof_verdict(proof, intent, verifier)
+    return matched
 
 
 def _recorded_sender(sender: dict, event: dict, prefix: str) -> bool:
@@ -341,11 +348,14 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
                     "that verified allocator must reconcile it"
                 )
             if state == "uncertain":
-                if _proof_matches(proof, open_intent, proof_verifier):
+                proof_matched, proof_error = _proof_verdict(proof, open_intent, proof_verifier)
+                if proof_matched:
                     _append(path, {"at": _now(), "action": "allocate-notice-delivered",
                                    "lifecycle": lifecycle, "notice": open_intent["id"],
                                    "reason": "matched proof"})
                     return held
+                if proof_error:
+                    raise ValueError(proof_error)
                 notice = open_intent["id"] if open_intent else lifecycle
                 raise ValueError(
                     f"allocation notice is uncertain; reconcile notice {notice} "
@@ -534,13 +544,17 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
             rows = _notice_rows(events, "release", lifecycle)
             open_intent = _open_intent(rows, "release")
             if state == "uncertain":
-                if _proof_matches(proof, open_intent, proof_verifier):
+                proof_matched, proof_error = _proof_verdict(proof, open_intent, proof_verifier)
+                if proof_matched:
                     _append(path, {"at": _now(), "action": "release-notice-delivered",
                                    "lifecycle": lifecycle, "notice": open_intent["id"],
                                    "reason": "matched proof"})
                     return _ownership(events, seat)
+                if proof_error:
+                    raise ValueError(proof_error)
+                notice = open_intent["id"] if open_intent else lifecycle
                 raise ValueError(
-                    f"release notice is uncertain; reconcile notice {open_intent['id'] if open_intent else lifecycle} "
+                    f"release notice is uncertain; reconcile notice {notice} "
                     "with matched proof before retrying"
                 )
             target = _release_target(release)
