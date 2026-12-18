@@ -196,6 +196,12 @@ def _positive_unsent(state: str | None, reason: str | None) -> bool:
         unsent_reasons = _POSITIVE_UNSENT_REASONS
     if state == "pending" and clean in unsent_reasons:
         return True
+    if state == "pending" and (
+            clean in {"delivery in flight", "compaction active"}
+            or clean.startswith("compaction ")
+            or clean.startswith("reset ")
+            or clean.startswith("cannot verify an empty idle composer")):
+        return True
     return state == "failed" and clean.startswith("not attempted")
 
 
@@ -312,8 +318,9 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
                                    "lifecycle": lifecycle, "notice": open_intent["id"],
                                    "reason": "matched proof"})
                     return held
+                notice = open_intent["id"] if open_intent else lifecycle
                 raise ValueError(
-                    f"allocation notice is uncertain; reconcile notice {open_intent['id'] if open_intent else lifecycle} "
+                    f"allocation notice is uncertain; reconcile notice {notice} "
                     "with matched proof before retrying"
                 )
             # `needed` means no intent exists, so no transport can have started
