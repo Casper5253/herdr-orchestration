@@ -20,22 +20,30 @@ Team seats run Codex without the `codedb` and `davinci_resolve` MCP servers (`-c
 
 Opus sets portfolio priorities with Casper. Each lead chooses outcomes, order and acceptance within that scope for one pod. Each Sol decides how to deliver them.
 
-### Send team reports to Astra
+### Who talks to whom (creator, 18 Dec)
 
-Astra is the default inbox for the whole team. Use `hx say astra` for progress, questions, blockers, `RUN-DEVIN` requests and results. This replaces earlier instructions to report to Opus, including those in active briefs. Never copy Opus on progress.
+Creator, 18 Dec: "Leads (opus, astra) can communicate with eachother but not excessively. Leads talk to pod leads. Pod leads talk to workers (devin). Pod workers ONLY talk to pod leads. Pod leads report to leads. Opencode is allocated to pod, pod lead picks them up, from that point on, rules apply to deepseek similar to devin worker. When opencode is done, its explicitly released back to available resource by the pod lead to the leads."
 
-| Sender | Route |
-|---|---|
-| Sol 1 and Sol 2 | Send Astra the outcome, evidence and any decision needed. Send every merge request to Astra, regardless of repo. |
-| Cloud 1 and Cloud 2 | Return the result to the owning Sol for gate 1. Sol reports to Astra. |
-| Flying seat and one-off runs | Report to Astra. For pod work, Astra gives the owning Sol the evidence for gate 1. |
-| Deep Astra | Send the work and open questions to Astra. Astra reviews the result and turns accepted work into pod items. |
+| From | May message | Never |
+|---|---|---|
+| Opus | Astra, Sol 1, Sol 2 | a worker |
+| Astra | Opus, Sol 1, Sol 2 | a worker |
+| Sol 1, Sol 2 | their own workers; Astra (reports, merge requests, releases) | the other pod's workers, Opus |
+| Cloud 1, Cloud 2 | their own Sol | anyone else |
+| DeepSeek (`dev-opencode`) | the Sol that claimed it | anyone else; unclaimed it waits |
+| Deep Astra | Astra | anyone else |
 
-Astra answers the sender, resolves blockers across pods and assigns the next available worker. Astra keeps routine decisions within the agreed scope, budget and RAM limits. When a request exceeds those limits, hold the affected work and find an alternative within them.
+- Pod leads report to the leads through Astra, the leads' inbox. Astra passes Opus only the reserved actions below.
+- Leads to leads: decisions and reserved actions only, batched, at most one message per subject. No progress updates, no copies.
+- DeepSeek lifecycle: a lead allocates it to a pod (`ALLOCATE opencode pod1|pod2` to that Sol). The Sol claims it with `hx fly claim <Q>`, briefs it, and gates its work exactly like the pod's Devin. When the work is done, the Sol runs `hx fly release` and tells Astra `RELEASED opencode <Q> <outcome>`. Only the holder briefs it.
+- Every worker brief's Report line names its pod lead (`hx say sol1` or `hx say sol2`), never `lead` or `astra`.
+- One-off and headless runs (`hx ocrun`) are a last resort: RAM is tight. A pod uses its own panes first. At most one headless run at a time across the team. Astra approves it and checks free RAM first.
+
+Astra answers the pod leads, resolves blockers across pods and allocates DeepSeek. Astra keeps routine decisions within the agreed scope, budget and RAM limits.
 
 ### Report setup failures to Astra
 
-Every seat sends Astra one line per incident, even after a workaround succeeds. Include stuck messages, hand keypresses, crashes, holds, refused runs and wrong wakes. Cloud workers include the line in their result for the owning Sol to relay.
+Every seat reports each incident once, even after a workaround succeeds: workers to their pod lead, pod leads and leads to Astra. Include stuck messages, hand keypresses, crashes, holds, refused runs and wrong wakes. The pod lead relays its workers' lines to Astra.
 
 `DEFECT <what> evidence=<path>`
 
@@ -67,7 +75,7 @@ At the daily report, compare the board's shares with accepted outcomes and rewor
 - For an already pushed Jotarium release, verify the Linux browser receipt against the exact release commit. Send only the go-live request once it passes.
 - Pod operations
   - A pod lead's turn is a gate, not a build: brief, check, send. Implementation and long test runs go to the pod's cloud pane or the flying seat. A pod lead busy for more than 20 minutes on one item is building; it hands the rest to a worker.
-  - Astra chooses the next ready flying unit with the Sol who owns it. Either Astra or that Sol claims it. Only the holder briefs and releases the seat. The worker reports to Astra.
+  - A lead allocates DeepSeek to a pod; that pod's Sol claims, briefs, gates and releases it (see Who talks to whom). DeepSeek reports to that Sol only.
   - Every unit gets its own Jotarium child item, created by whoever starts it (creator, 17 Dec: "I havent seen a lot of jotarium tasks come in recently"; kickoff rule: one item per unit, not one per project). A pod lead creates one under the parent item for each worker brief, fix round, review and live proof, names it in the message to the worker (`Jotarium: Q-…`), sets it `in_progress` with the label `seat:<seat>` for the seat doing the work (`seat:dev-cloud1`, `seat:dev-opencode`, `seat:dev-sol1` …) and swaps that label at each hand-off (the assignee field cannot hold a seat: agent tokens may only assign their own family), and closes it with `review: none` when its gate passes. Leads and Astra do the same for their own work (`seat:dev-lead`, `seat:dev-astra`). Jotarium's Agent work boxes read exactly this (Q-1974), so an item without the right seat label and status makes the creator's view wrong. Leads close the parent at merge.
   - Opus faces the creator and runs no waiter. If Opus runs low on usage, Astra keeps reversible work moving. When Opus will be out for more than an hour while a push, go-live or creator card waits, Astra takes the lead seat with `Set-HerdrLead.ps1 -To <astra terminal>` and resumes from `.hx/checkpoints/lead.md`. Opus never routes around a Sol to its worker.
 - No raw hc writes for pod leads (creator, 17 Dec: "sol 2 keeps running into permission requests. can we solve this structurally"). Codex applies the strictest matching rule, so `hc keys|label|put|send|run ...`, even with `--help`, always prompts. Read `~/.herdr-team/hc-help.txt` for hc help. Use `hx fly claim|release` for the flying seat and `hx cloud worker keys cloud2 ctrl+u` for your own cloud pane (use your pane role). Team Codex launchers disable both computer-use plugins. Capture browsers headless.
@@ -96,9 +104,9 @@ Creator, 17 Dec: "we need to create an alley where we can enable astra to do the
 
 ## The flying DeepSeek seat
 
-1. Check availability with `hx fly status`, then claim the seat with `hx fly claim Q-123` using the current task reference.
+1. A lead allocates the seat to a pod. That pod's Sol checks `hx fly status`, then claims it with `hx fly claim Q-123` using the current task reference.
 2. Brief it with `hx say opencode 'New brief: read <abs path> and do exactly that.'`. Only the holder briefs it.
-3. Release with `hx fly release` when its report is in.
+3. When its work passes gate 1, the Sol runs `hx fly release` and tells Astra `RELEASED opencode <Q> <outcome>`.
 
 ## RAM (16 GB laptop, measured 17 Dec)
 
