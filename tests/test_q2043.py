@@ -478,3 +478,26 @@ def test_legacy_completed_allocation_is_not_notified_again(seats):
                         notifier=lambda target, text: calls.append((target, text)) or ("delivered", None))
     assert held["allocation"] == "pod1"
     assert calls == []
+
+
+def test_notice_intent_is_durable_before_allocation_and_release_transport(seats):
+    observed = []
+
+    def allocation_notifier(target, text):
+        observed.append(("allocate", any(
+            event["action"] == "allocate-notice-intent" and event.get("text") == text
+            for event in log_events())))
+        return "delivered", None
+
+    fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=allocation_notifier)
+    fly.change("claim", seats["sol1"], seats["opencode"], "Q-9000", "lead")
+
+    def release_notifier(target, text):
+        observed.append(("release", any(
+            event["action"] == "release-notice-intent" and event.get("text") == text
+            for event in log_events())))
+        return "delivered", None
+
+    fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead",
+                            notifier=release_notifier)
+    assert observed == [("allocate", True), ("release", True)]
