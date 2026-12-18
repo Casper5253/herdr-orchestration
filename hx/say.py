@@ -1947,6 +1947,7 @@ def _deliver(
                 "child": name, "child_address": where, "child_created_ms": destination.get("created_ms"),
                 "child_turn": result["turn"], "child_session_id": destination.get("session_id"),
                 "child_resume_fingerprint": destination.get("devin_resume_fingerprint"),
+                "child_slot": cloud_seat.get("slot"),
                 "sender": name, "recipient": sender, "sent_at": sent_ms / 1000,
                 "source": "cloud finish", "flag_to": "astra" if roster and f"{sender_member['team']}-astra" in roster
                                                      else str(policy.get("lead_role", "lead")),

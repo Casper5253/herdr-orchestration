@@ -8,6 +8,7 @@ Uncertain wake delivery is durable: a restarted observer never replays it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from queue import Empty, Queue
@@ -139,6 +140,33 @@ def _closed_thinking_screen(detected, child: str) -> str | None:
     return team_stalls.digest(screen)
 
 
+def _verified_same_session_reattachment(check: dict, child) -> bool:
+    from hx import cloud_worker
+
+    slot = check.get("child_slot")
+    fingerprint = check.get("child_resume_fingerprint")
+    if not slot or not fingerprint or child is None:
+        return False
+    try:
+        registry = cloud_worker.load_registry(missing_ok=False)
+    except Exception:
+        return False
+    entry = next((row for row in registry.get("slots", [])
+                  if row.get("slot") == slot), None)
+    if not isinstance(entry, dict) or not cloud_worker._is_free(entry):
+        return False
+    if entry.get("status") != "attached" or entry.get("holder_name") != check["child"]:
+        return False
+    if entry.get("holder_terminal") != child.get("address"):
+        return False
+    session = entry.get("session_id")
+    if not isinstance(session, str) or not session:
+        return False
+    if hashlib.sha256(session.encode("utf-8")).hexdigest() != fingerprint:
+        return False
+    return child.get("devin_resume_fingerprint") == fingerprint
+
+
 def _write_cloud_failure_once(path: Path, check: dict, reason: str, now: float, notify) -> bool:
     from hx import ledger
 
@@ -183,6 +211,7 @@ def observe_cloud_finish(path: Path, check: dict, *, detected=None, clock=time.t
     if notify is None:
         def notify(target, message, claim_enter):
             return say.notify(target, message)
+    check = dict(check)
     observation = path.parent / "handoff-checks" / path.name
     if observation.exists():
         return
@@ -213,18 +242,34 @@ def observe_cloud_finish(path: Path, check: dict, *, detected=None, clock=time.t
             sleep(min(POLL_SECONDS, max(0.0, deadline - now)))
             continue
         unreadable_since = None
-        if str(child["address"]) != check["child_address"]:
-            _write_cloud_failure_once(path, check, "the cloud pane address changed", now, notify)
-            return
-        if child.get("created_ms") != check["child_created_ms"]:
-            _write_cloud_failure_once(path, check, "the cloud pane was replaced", now, notify)
-            return
         if expected_session and child.get("session_id") != expected_session:
             _write_cloud_failure_once(path, check, "the cloud provider session changed", now, notify)
             return
         if expected_resume and child.get("devin_resume_fingerprint") != expected_resume:
             _write_cloud_failure_once(path, check, "the cloud provider session changed", now, notify)
             return
+        if (str(child["address"]) != check["child_address"]
+                or child.get("created_ms") != check["child_created_ms"]):
+            if _verified_same_session_reattachment(check, child):
+                check["child_address"] = str(child["address"])
+                check["child_created_ms"] = child.get("created_ms")
+                check["reattached"] = True
+                unreadable_since = None
+            elif expected_resume and child.get("devin_resume_fingerprint") == expected_resume:
+                unreadable_since = now if unreadable_since is None else unreadable_since
+                if now - unreadable_since >= CLOUD_RECONNECT_GRACE_SECONDS:
+                    _write_cloud_failure_once(
+                        path, check, "the same-session cloud reattachment could not be verified",
+                        now, notify)
+                    return
+                sleep(min(POLL_SECONDS, max(0.0, deadline - now)))
+                continue
+            else:
+                reason = ("the cloud pane address changed"
+                          if str(child["address"]) != check["child_address"]
+                          else "the cloud pane was replaced")
+                _write_cloud_failure_once(path, check, reason, now, notify)
+                return
         disconnected = _closed_thinking_screen(detected, check["child"])
         if disconnected and disconnected == unchanged_disconnect:
             _write_cloud_failure_once(

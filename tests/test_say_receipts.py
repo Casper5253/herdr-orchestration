@@ -1559,6 +1559,7 @@ def test_cloud_finish_checks_the_idle_parent_without_a_second_cloud_send(
     assert check["source"] == "cloud finish"
     assert check["child_session_id"] == "cloud-session"
     assert check["child_resume_fingerprint"] == "cloud-resume"
+    assert check["child_slot"] == "DEVIN-CLOUD-01"
 
     assert check["parent_at_dispatch"]["turn"] == parent["turn"]
     child.update(status="idle" if finished_on_first_poll else "working", turn=check["child_turn"] + 1)
@@ -1615,7 +1616,7 @@ def test_the_ordinary_cloud_send_trigger_detaches_its_live_observer(monkeypatch,
 def _cloud_handoff_check(path: Path, child, parent, *, sent_at=100.0):
     child["created_ms"] = 11
     child["session_id"] = "cloud-session"
-    child["devin_resume_fingerprint"] = "cloud-resume"
+    child["devin_resume_fingerprint"] = hashlib.sha256(b"cloud-session").hexdigest()
     parent["created_ms"] = 22
     return {
         "parent_at_dispatch": {
@@ -1626,6 +1627,7 @@ def _cloud_handoff_check(path: Path, child, parent, *, sent_at=100.0):
         "child_created_ms": child["created_ms"], "child_turn": child["turn"],
         "child_session_id": child["session_id"],
         "child_resume_fingerprint": child["devin_resume_fingerprint"],
+        "child_slot": "DEVIN-CLOUD-01",
         "sender": child["name"], "recipient": parent["name"],
         "sent_at": sent_at, "source": "cloud finish", "flag_to": "lead",
     }
@@ -1677,7 +1679,8 @@ def test_cloud_unchanged_thinking_disconnect_wakes_the_current_owner_once(v1_ste
     assert len(alerts) == 1, "an uncertain owner wake must survive restart without replay"
 
 
-def test_cloud_completion_during_reconnect_with_the_same_session_is_not_a_failure(v1_steering, tmp_path):
+def test_cloud_completion_during_reconnect_with_the_same_session_is_not_a_failure(
+        v1_steering, tmp_path, monkeypatch):
     hc = v1_steering
     child = hc.members.pop("dev-cloud2")
     parent = hc.members["dev-sol2"]
@@ -1686,6 +1689,8 @@ def test_cloud_completion_during_reconnect_with_the_same_session_is_not_a_failur
     path = tmp_path / "report-reconnect.json"
     path.write_text("{}", encoding="utf-8")
     check = _cloud_handoff_check(path, child, parent)
+    registry = tmp_path / "workers.json"
+    monkeypatch.setenv("HX_DEVIN_CLOUD_WORKERS", str(registry))
     now = check["sent_at"]
     polls = 0
     alerts = []
@@ -1695,9 +1700,17 @@ def test_cloud_completion_during_reconnect_with_the_same_session_is_not_a_failur
         now += seconds
         polls += 1
         if polls == 2:
-            child.update(status="idle", turn=check["child_turn"] + 1)
-            hc.members["dev-cloud2"] = child
+            reattached = dict(child)
+            reattached.update(address="t94", created_ms=99,
+                              status="idle", turn=check["child_turn"] + 1)
+            hc.members["dev-cloud2"] = reattached
             parent["turn"] += 1
+        if polls == 3:
+            registry.write_text(json.dumps({"slots": [{
+                "slot": "DEVIN-CLOUD-01", "status": "attached",
+                "billing_mode": "Free", "session_id": "cloud-session",
+                "holder_name": "dev-cloud2", "holder_terminal": "t94",
+            }]}), encoding="utf-8")
 
     say.handoff_check.observe_cloud_finish(
         path, check, detected=hc, clock=lambda: now, sleep=sleep,
@@ -1708,7 +1721,8 @@ def test_cloud_completion_during_reconnect_with_the_same_session_is_not_a_failur
     assert alerts == []
 
 
-def test_a_replaced_cloud_session_wakes_the_owner_once_without_recovery(v1_steering, tmp_path):
+def test_a_replaced_cloud_session_wakes_the_owner_once_without_recovery(
+        v1_steering, tmp_path, monkeypatch):
     hc = v1_steering
     child = hc.members["dev-cloud2"]
     parent = hc.members["dev-sol2"]
@@ -1717,7 +1731,17 @@ def test_a_replaced_cloud_session_wakes_the_owner_once_without_recovery(v1_steer
     path = tmp_path / "report-replaced.json"
     path.write_text("{}", encoding="utf-8")
     check = _cloud_handoff_check(path, child, parent)
-    child["devin_resume_fingerprint"] = "replacement-resume"
+    replacement = dict(child)
+    replacement.update(address="t95", created_ms=95,
+                       devin_resume_fingerprint=hashlib.sha256(b"replacement-session").hexdigest())
+    hc.members["dev-cloud2"] = replacement
+    registry = tmp_path / "workers.json"
+    registry.write_text(json.dumps({"slots": [{
+        "slot": "DEVIN-CLOUD-01", "status": "attached",
+        "billing_mode": "Free", "session_id": "replacement-session",
+        "holder_name": "dev-cloud2", "holder_terminal": "t95",
+    }]}), encoding="utf-8")
+    monkeypatch.setenv("HX_DEVIN_CLOUD_WORKERS", str(registry))
     now = check["sent_at"]
     alerts = []
 
