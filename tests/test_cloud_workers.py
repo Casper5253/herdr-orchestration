@@ -264,7 +264,7 @@ def test_server_close_during_thinking_never_replays_the_prompt(worker_env, monke
     assert stored["current_task"] == "Q-1929"
 
 
-def test_server_close_during_thinking_reattaches_the_same_free_slot_once(worker_env, monkeypatch):
+def test_same_free_slot_claim_does_not_authorize_prompt_replay(worker_env, monkeypatch):
     root, policy, registry_path, prompt, calls = worker_env
     _registry(registry_path, [_slot()])
     attempts = []
@@ -278,12 +278,14 @@ def test_server_close_during_thinking_reattaches_the_same_free_slot_once(worker_
     monkeypatch.setattr(ocrun, "execute", execute)
     result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
 
-    assert result["ok"] is True
-    assert result["attempts"] == 2
-    assert result["reconnect"] == {"attempted": True, "session_id": "sess-alpha"}
-    assert len(attempts) == 2
-    assert attempts[1] == attempts[0]
-    assert "--model" not in attempts[1]
+    assert result["ok"] is False
+    assert result["attempts"] == 1
+    assert result["reconnect"] == {
+        "attempted": False,
+        "reason": "no verified no-input non-interactive resume; prompt not replayed",
+    }
+    assert len(attempts) == 1
+    assert "--model" not in attempts[0]
 
 
 def test_server_close_reconnect_refuses_changed_slot_identity(worker_env, monkeypatch):
@@ -301,7 +303,7 @@ def test_server_close_reconnect_refuses_changed_slot_identity(worker_env, monkey
     result = cloud_worker.send("alpha", prompt, "Q-1929", policy=policy, cwd=root)
 
     assert result["ok"] is False
-    assert result["failure"]["kind"] == "disconnected"
+    assert result["failure"]["kind"] == "uncertain"
     assert result["attempts"] == 1
     assert result["reconnect"]["attempted"] is False
     assert result["reconnect"]["reason"] == "slot session changed"

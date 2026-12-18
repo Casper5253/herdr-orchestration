@@ -671,19 +671,16 @@ def send(
         command, cwd, max_runtime, env=env,
     )
     reconnect = None
-    if (not timed_out and exit_code not in (None, 0) and parse_worker_result(out) is None
-            and server_closed_while_thinking(out, err)):
+    ambiguous_acceptance = (not timed_out and exit_code not in (None, 0)
+                            and parse_worker_result(out) is None
+                            and server_closed_while_thinking(out, err))
+    if ambiguous_acceptance:
         same, why = _same_free_slot_claim(slot, reservation, task_id, session_id, path)
-        if same:
-            # The close event is the trigger: one immediate reattach to the same
-            # verified Free session, never a new session and never a polling loop.
-            exit_code, out, err, timed_out, terminated = ocrun.execute(
-                command, cwd, max_runtime, env=env,
-            )
-            result["attempts"] = 2
-            reconnect = {"attempted": True, "session_id": session_id}
-        else:
-            reconnect = {"attempted": False, "reason": why}
+        reconnect = {
+            "attempted": False,
+            "reason": (why if not same else
+                       "no verified no-input non-interactive resume; prompt not replayed"),
+        }
     if reconnect is not None:
         result["reconnect"] = reconnect
     parsed = parse_worker_result(out)
@@ -712,6 +709,20 @@ def send(
             except OSError:
                 result["replacement_log_error"] = "could not append request log; doctor reads the slot reason"
         failure = {"kind": "unusable", "reason": reason}
+    elif ambiguous_acceptance:
+        if same:
+            ownership = (f"slot {slot} and task {task_id} remain held. "
+                         "Inspect the existing Free cloud session before completing or replacing the slot")
+        else:
+            ownership = f"slot ownership could not be proven before inspection ({why})"
+        failure = {
+            "kind": "uncertain",
+            "reason": (
+                "connection closed while Devin was Thinking; prompt acceptance is uncertain. "
+                f"no prompt was replayed; {ownership}; "
+                "do not resend the prompt or start a new session."
+            ),
+        }
     elif transient_network_error(diagnostic or err):
         failure = {"kind": "disconnected", "reason": "disconnected; slot left busy"}
     elif exit_code not in (None, 0):
