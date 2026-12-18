@@ -87,6 +87,10 @@ def delivered_proof(intent):
             "target": intent["target"], "text": intent["text"], "state": "delivered"}
 
 
+def proof_authority(proof, intent):
+    return True
+
+
 def test_positive_no_attempt_allocation_retry_is_allowed_once(seats):
     calls = []
 
@@ -121,7 +125,7 @@ def test_uncertain_allocation_reconciles_with_matching_late_proof_without_replay
     with pytest.raises(ValueError, match="matched proof"):
         fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=forbidden)
     fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
-                 notifier=forbidden, proof=delivered_proof(intent))
+                 notifier=forbidden, proof=delivered_proof(intent), proof_verifier=proof_authority)
     assert calls == [("sol1", "ALLOCATE opencode pod1")]
     assert log_events()[-1]["action"] == "allocate-notice-delivered"
 
@@ -193,7 +197,7 @@ def test_late_release_proof_is_fenced_to_old_lifecycle_and_does_not_release_new_
         raise AssertionError("late proof caused a transport replay")
 
     fly.release_with_notice(seats["sol1"], seats["opencode"], "completed", "lead",
-                            notifier=forbidden, proof=delivered_proof(old_intent))
+                            notifier=forbidden, proof=delivered_proof(old_intent), proof_verifier=proof_authority)
     held = fly.status("dev", seats["opencode"])
     assert held["holder"] == "dev-sol1"
     assert held["task"] == "Q-9001"

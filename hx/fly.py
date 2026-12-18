@@ -117,8 +117,16 @@ def status(team: str, seat: dict) -> dict:
 
 
 def is_holder(sender: dict, ownership: dict) -> bool:
-    return (ownership["holder"] == sender["name"] and ownership["terminal"] is not None
-            and ownership["terminal"] == sender["address"])
+    if not (ownership["holder"] == sender["name"] and ownership["terminal"] is not None
+            and ownership["terminal"] == sender["address"]):
+        return False
+    session = ownership.get("session")
+    if session is not None:
+        return session == sender.get("session_id")
+    # A pre-session legacy claim can continue only for an equally legacy
+    # caller.  A caller with verified session evidence must explicitly reclaim
+    # it first, which records that binding instead of silently upgrading.
+    return sender.get("session_id") is None
 
 
 def _append(path: Path, event: dict) -> None:
@@ -246,23 +254,34 @@ def _send_notice(path: Path, intent: dict, notifier) -> None:
     )
 
 
-def _proof_matches(proof, intent: dict | None) -> bool:
-    if intent is None or proof is None:
-        return False
+def _proof_matches(proof, intent: dict | None, verifier=None) -> bool:
+    """Verify a proof through the shared authority; never trust bare claims.
+
+    The verifier is deliberately external: Q-2018 owns provider evidence.  A
+    bare notice id or a self-asserted delivered state is only an identifier or
+    claim, never delivery proof.
+    """
     if isinstance(proof, str):
-        return proof == intent["id"]
-    if not isinstance(proof, dict):
+        raise ValueError("bare notice id is not verified delivery proof; proof capability unavailable")
+    if intent is None or proof is None or not isinstance(proof, dict):
         return False
     notice = proof.get("notice") or proof.get("notice_id")
     lifecycle = proof.get("lifecycle") or proof.get("lifecycle_id")
     delivered = proof.get("delivered") is True or proof.get("state") == "delivered"
-    if not delivered or notice != intent["id"] or lifecycle != intent["lifecycle"]:
+    bound = (delivered and notice == intent["id"] and lifecycle == intent["lifecycle"]
+             and proof.get("target") == intent.get("target")
+             and proof.get("text") == intent.get("text"))
+    if not bound:
         return False
-    if proof.get("text") is not None and proof.get("text") != intent.get("text"):
-        return False
-    if proof.get("target") is not None and proof.get("target") != intent.get("target"):
-        return False
-    return True
+    if verifier is None:
+        verifier = getattr(host, "verify_notice_receipt", None)
+    if verifier is None:
+        raise ValueError("proof capability unavailable: no verified notice receipt authority")
+    try:
+        verified = verifier(proof, intent)
+    except (OSError, ValueError, TypeError, RuntimeError) as exc:
+        raise ValueError(f"proof capability unavailable: {exc}") from exc
+    return verified is True or (isinstance(verified, dict) and verified.get("verified") is True)
 
 
 def _recorded_sender(sender: dict, event: dict, prefix: str) -> bool:
@@ -273,6 +292,8 @@ def _recorded_sender(sender: dict, event: dict, prefix: str) -> bool:
         return False
     session = event.get(f"{prefix}_session")
     if session is not None and session != sender.get("session_id"):
+        return False
+    if session is None and sender.get("session_id") is not None:
         return False
     return terminal == sender.get("address")
 
@@ -287,7 +308,8 @@ def _allocation_closed(events: list[dict]) -> bool:
     return allocation is not None and release is not None and release > allocation
 
 
-def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=None, proof=None) -> dict:
+def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=None, proof=None,
+             proof_verifier=None) -> dict:
     if sender["role"] not in {lead_role, "astra"}:
         raise ValueError("only the team lead (Opus or Astra) can allocate the flying seat")
     if pod not in {"pod1", "pod2"}:
@@ -319,7 +341,7 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
                     "that verified allocator must reconcile it"
                 )
             if state == "uncertain":
-                if _proof_matches(proof, open_intent):
+                if _proof_matches(proof, open_intent, proof_verifier):
                     _append(path, {"at": _now(), "action": "allocate-notice-delivered",
                                    "lifecycle": lifecycle, "notice": open_intent["id"],
                                    "reason": "matched proof"})
@@ -408,9 +430,16 @@ def change(action: str, sender: dict, seat: dict, task: str | None, lead_role: s
                 raise ValueError("the holder must be a live seat on the same team")
             if not task or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}", task):
                 raise ValueError("fly claim needs a task reference")
-            if held["holder"] and not is_holder(assignee, held):
+            legacy_reclaim = (
+                held["holder"] == assignee["name"]
+                and held.get("terminal") == assignee.get("address")
+                and not held.get("session")
+                and held.get("task") == task
+                and bool(assignee.get("session_id"))
+            )
+            if held["holder"] and not is_holder(assignee, held) and not legacy_reclaim:
                 raise ValueError(f"flying seat held by {held['holder']} for {held['task'] or 'an unspecified task'}")
-            if held["terminal"] and held["task"] == task:
+            if held["terminal"] and held["task"] == task and is_holder(assignee, held):
                 return held
             if held["holder"] and held["task"] and held["task"] != task:
                 raise ValueError(f"release the flying seat from {held['task']} before claiming it for {task}")
@@ -473,7 +502,9 @@ def _same_release_holder(sender: dict, release: dict) -> bool:
     if terminal != sender.get("address"):
         return False
     session = release.get("holder_session")
-    return session is None or session == sender.get("session_id")
+    if session is not None:
+        return session == sender.get("session_id")
+    return sender.get("session_id") is None
 
 
 def _release_notice_text(release: dict, outcome: str) -> str:
@@ -483,7 +514,7 @@ def _release_notice_text(release: dict, outcome: str) -> str:
 
 
 def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, *, notifier,
-                        proof=None) -> dict:
+                        proof=None, proof_verifier=None) -> dict:
     path = _location(sender["team"])
     intent = None
     with ledger.LeaseLock(path.with_suffix(".lock")):
@@ -503,7 +534,7 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
             rows = _notice_rows(events, "release", lifecycle)
             open_intent = _open_intent(rows, "release")
             if state == "uncertain":
-                if _proof_matches(proof, open_intent):
+                if _proof_matches(proof, open_intent, proof_verifier):
                     _append(path, {"at": _now(), "action": "release-notice-delivered",
                                    "lifecycle": lifecycle, "notice": open_intent["id"],
                                    "reason": "matched proof"})

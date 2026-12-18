@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from hx import fly, host
+from hx import fly, host, say, usage
 
 
 def member(role, terminal, session="session-2045"):
@@ -71,7 +71,7 @@ def test_replacement_session_cannot_use_claim_idempotence_or_release(seats):
 
     with pytest.raises(ValueError, match="held|session|verified holder"):
         fly.change("claim", replacement, seats["opencode"], "Q-9002", "lead")
-    with pytest.raises(ValueError, match="held|session|verified holder"):
+    with pytest.raises(ValueError, match="held|session|verified holder|only dev-sol2"):
         fly.release_with_notice(replacement, seats["opencode"], "completed", "lead",
                                 notifier=lambda target, text: calls.append((target, text))
                                 or ("delivered", None))
@@ -79,3 +79,66 @@ def test_replacement_session_cannot_use_claim_idempotence_or_release(seats):
     held = fly.status("dev", seats["opencode"])
     assert held["holder"] == "dev-sol2"
     assert held["task"] == "Q-9002"
+
+
+def test_fully_bound_dict_still_requires_verified_proof_authority(seats):
+    calls = []
+
+    def uncertain(target, text):
+        calls.append((target, text))
+        return "uncertain", "acceptance unknown"
+
+    with pytest.raises(ValueError, match="uncertain"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=uncertain)
+    intent = next(event for event in log_events() if event["action"] == "allocate-notice-intent")
+    proof = {"notice": intent["id"], "lifecycle": intent["lifecycle"], "delivered": True,
+             "target": intent["target"], "text": intent["text"], "state": "delivered"}
+
+    def forbidden(target, text):
+        raise AssertionError("proof attempt replayed transport")
+
+    with pytest.raises(ValueError, match="proof capability unavailable"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
+                     notifier=forbidden, proof=proof)
+    fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
+                 notifier=forbidden, proof=proof, proof_verifier=lambda proof, intent: True)
+    assert calls == [("sol1", "ALLOCATE opencode pod1")]
+    assert log_events()[-1]["action"] == "allocate-notice-delivered"
+
+
+def test_replacement_session_cannot_use_flying_seat_route_or_replay_ownership(seats):
+    allocate_clean(seats, "pod2")
+    claimed = dict(seats["sol2"], session_id="old-session")
+    fly.change("claim", claimed, seats["opencode"], "Q-9002", "lead")
+    replacement = dict(seats["sol2"], session_id="replacement-session")
+    rows = {row["name"]: row for row in seats.values()}
+    policy = usage.load_policy()
+    assert say._v1_route_refusal(claimed, seats["opencode"], "Continue Q-9002", policy, rows) is None
+    refusal = say._v1_route_refusal(replacement, seats["opencode"], "Continue Q-9002", policy, rows)
+    assert refusal and "cannot message" in refusal
+
+
+def test_legacy_claim_requires_explicit_verified_reclaim_before_release(seats):
+    allocate_clean(seats, "pod2")
+    path = fly._location("dev")
+    with path.open("a", encoding="utf-8") as rows:
+        rows.write(json.dumps({
+            "at": "2026-12-18T00:00:00+00:00", "action": "claim", "id": "legacy-claim",
+            "by": "dev-sol2", "holder": "dev-sol2", "task": "Q-9002", "terminal": "t8r",
+        }) + "\n")
+    calls = []
+    with pytest.raises(ValueError, match="session|verified holder|only dev-sol2"):
+        fly.release_with_notice(seats["sol2"], seats["opencode"], "completed", "lead",
+                                notifier=lambda target, text: calls.append((target, text))
+                                or ("delivered", None))
+    assert calls == []
+    rows = {row["name"]: row for row in seats.values()}
+    policy = usage.load_policy()
+    assert say._v1_route_refusal(seats["sol2"], seats["opencode"], "Continue Q-9002", policy, rows)
+
+    fly.change("claim", seats["sol2"], seats["opencode"], "Q-9002", "lead")
+    assert say._v1_route_refusal(seats["sol2"], seats["opencode"], "Continue Q-9002", policy, rows) is None
+    fly.release_with_notice(seats["sol2"], seats["opencode"], "completed", "lead",
+                            notifier=lambda target, text: calls.append((target, text))
+                            or ("delivered", None))
+    assert calls == [("lead", "RELEASED opencode Q-9002 completed")]
