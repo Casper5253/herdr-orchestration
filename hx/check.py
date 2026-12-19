@@ -341,11 +341,11 @@ def _free_memory_gib(reader: Callable[[], float | None] | None = None) -> float 
     return None
 
 
-def _memory_problem(free: float | None, required: float) -> str | None:
+def _memory_problem(free: float | None, required: float, *, kind: str = "minimum") -> str | None:
     if free is None:
         return "free RAM is unknown"
     if free < required:
-        return f"only {free} GiB free, below the {required} GiB minimum"
+        return f"only {free} GiB free, below the {required} GiB {kind}"
     return None
 
 
@@ -354,6 +354,7 @@ def wait_for_memory(*, threshold_gb: float | None = None,
                     poll: float = _MEMORY_POLL_SECONDS,
                     reader: Any = None, now: Any = None, sleep: Any = None,
                     stream: Any = None, label: str = "hx check") -> bool:
+    """Wait for the policy target. A timeout still requires a fresh floor check."""
     threshold = _min_free_memory_gb() if threshold_gb is None else threshold_gb
     clock = time.monotonic if now is None else now
     pause = time.sleep if sleep is None else sleep
@@ -363,11 +364,12 @@ def wait_for_memory(*, threshold_gb: float | None = None,
     announced = False
     while True:
         free = _free_memory_gib(reader)
-        reason = _memory_problem(free, threshold)
+        reason = _memory_problem(free, threshold, kind="wait target")
         remaining = timeout - (clock() - started)
         if remaining <= 0 and (announced or reason):
-            detail = reason or f"deadline elapsed before recovery ({free} GiB now)"
-            print(f"{label}: refused after {minutes} minutes, {detail}", file=err)
+            reading = "free RAM unknown" if free is None else f"{free} GiB free"
+            print(f"{label}: warning, wait for {threshold} GiB timed out after {minutes} minutes "
+                  f"({reading}). Rechecking the {_HARD_FLOOR_GIB} GiB floor", file=err)
             return False
         if not reason:
             if announced:
@@ -383,9 +385,9 @@ def wait_for_memory(*, threshold_gb: float | None = None,
 def status(lock: Path | None = None) -> int:
     info = lock_holder(lock)
     free = _free_memory_gib()
-    required = max(_HARD_FLOOR_GIB, _min_free_memory_gb())
-    problem = _memory_problem(free, required)
-    memory = problem or f"{free} GiB free, {required} GiB required"
+    target = _min_free_memory_gb()
+    problem = _memory_problem(free, _HARD_FLOOR_GIB)
+    memory = problem or f"{free} GiB free, {_HARD_FLOOR_GIB} GiB required"
     if info is not None:
         if not info:
             print(f"hx check: busy (holder unreadable), {memory}")
@@ -400,6 +402,10 @@ def status(lock: Path | None = None) -> int:
     if problem:
         print(f"hx check: refused, {problem}")
         return 1
+    if free is not None and free < target:
+        print(f"hx check: lock free. RAM warning, {free} GiB available, "
+              f"{target} GiB wait target, {_HARD_FLOOR_GIB} GiB launch floor")
+        return 0
     print(f"hx check: free, {memory}")
     return 0
 
@@ -423,11 +429,12 @@ def run_locked(command: Sequence[str], *, cwd: Path | None = None,
         lock_wait_s = clock() - lock_started
         memory_started = clock()
         threshold = _min_free_memory_gb() if memory_threshold_gb is None else memory_threshold_gb
-        if not wait_for_memory(threshold_gb=threshold, reader=memory_reader,
-                               label=label, now=now, sleep=sleep):
-            return 1
+        timed_out = not wait_for_memory(threshold_gb=threshold, reader=memory_reader,
+                                        label=label, now=now, sleep=sleep)
         memory_wait_s = clock() - memory_started
-        required = max(_HARD_FLOOR_GIB, threshold)
+        # Only an expired wait relaxes the target. Neither a timeout nor a
+        # lower policy setting can waive the hard floor.
+        required = _HARD_FLOOR_GIB if timed_out else max(_HARD_FLOOR_GIB, threshold)
 
         def admit(*, announce: bool = True) -> float | None:
             free = _free_memory_gib(memory_reader)
@@ -442,7 +449,7 @@ def run_locked(command: Sequence[str], *, cwd: Path | None = None,
         # Refuse before any potentially expensive tree preparation.
         if admit(announce=False) is None:
             return 1
-        waits = WaitStats(lock_wait_s, memory_wait_s)
+        waits = WaitStats(lock_wait_s, memory_wait_s, memory_wait_timed_out=timed_out)
         return run(command, cwd=cwd, stream=stream, waits=waits, record=record,
                    label=label, recheck_memory=admit)
     finally:
