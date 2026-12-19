@@ -103,9 +103,10 @@ def reset_pending(name: str, session_id: str, policy: dict[str, Any], *,
 
 
 def _reset_member_matches(agent: host.Member, name: str) -> bool:
-    team, sep, role = str(name or "").partition("-")
+    team, role = host._split_name(str(name or ""), team=str(agent.get("team") or ""),
+                                  role=str(agent.get("role") or ""))
     return bool(
-        sep and agent.get("name") == name and agent.get("team") == team
+        team and role and agent.get("name") == name and agent.get("team") == team
         and agent.get("role") == role and agent.get("address")
     )
 
@@ -1996,7 +1997,10 @@ class Controller:
         return {**decision, **result, "watch_checkpoint": str(path)}
 
     def recover(self, name: str, session_id: str | None = None, token: str | None = None) -> dict[str, Any]:
-        agent = self._agent(name)
+        try:
+            agent = self._agent(name)
+        except host.IdentityError:
+            return {"action": "keep", "reason": "current seat identity is not positively verified"}
         live_sid = _session(agent)
         sample = telemetry(agent, self.policy)
         now = _now()

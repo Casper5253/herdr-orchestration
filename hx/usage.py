@@ -694,9 +694,12 @@ def team_prefix(policy: dict[str, Any]) -> str:
     env = os.environ.get("HX_HERDR_PREFIX")
     if env:
         return env
-    name = own_agent_name()
-    if name:
-        return TEAM_AGENT.fullmatch(name)[1]
+    own = _own_agent_member()
+    if own:
+        team, role = host._split_name(own["name"], team=own["team"], role=own["role"])
+        if not team or not role:
+            raise host.IdentityError("own seat labels do not match its name")
+        return team + "-"
     return str(policy.get("team_prefix", "hx-"))
 
 
@@ -707,6 +710,11 @@ def own_agent_name() -> str | None:
     member (finished terminal, foreign pid, stale label): that must surface,
     never collapse into the policy-prefix fallback.
     """
+    found = _own_agent_member()
+    return found["name"] if found else None
+
+
+def _own_agent_member() -> host.Member | None:
     detected = host.detect()
     if detected is None:
         return None
@@ -716,7 +724,7 @@ def own_agent_name() -> str | None:
         raise host.IdentityError(f"lead identity unavailable: {exc}") from exc
     except Exception:
         return None
-    return found["name"] if found else None
+    return found
 
 
 def agents_usage(
