@@ -530,10 +530,29 @@ def test_q2089_held_control_cannot_rebind_to_replacement_same_task(cloud_host, m
     assert say.say("cloud2", "Control: stop Q-2090", control=True) == 1
     old = next(record for _, record, state in say.records_for("dev__sol2") if state == "pending")
     held_turn = member["turn"]
+    original = next(record for record in say._all_records("dev__sol2") if record.get("body") == _Q2089_POINTER)
+    assert old["cloud_control_receipt"] == original["id"]
+    assert old["cloud_control_binding"]["turn"] == held_turn
     detected.read_screen = DEVIN_IDLE
     member["status"] = "idle"
     assert say.say("cloud2", _Q2089_POINTER) == 0
     member["status"] = "working"
     assert member["turn"] != held_turn
     assert main(["say", "--pending", old["id"], *flags]) == 1
+    assert len(detected.sent) == 2
+
+
+def test_q2089_held_control_can_retry_same_published_receipt(cloud_host, monkeypatch):
+    from hx.__main__ import main
+
+    _published_brief_git(monkeypatch)
+    detected = cloud_host.host
+    assert say.say("cloud2", _Q2089_POINTER) == 0
+    detected.members["dev-cloud2"]["status"] = "working"
+    detected.read_screen = DEVIN_IDLE.replace("Guide Devin while it works", "Creator draft")
+    assert say.say("cloud2", "Control: continue Q-2090", control=True) == 1
+    old = next(record for _, record, state in say.records_for("dev__sol2") if state == "pending")
+    assert old["cloud_control_receipt"]
+    detected.read_screen = DEVIN_IDLE
+    assert main(["say", "--pending", old["id"], "--force"]) == 0
     assert len(detected.sent) == 2

@@ -191,7 +191,7 @@ def _prompt_policy_line(
 
 
 def _bound_cloud_control(sender: host.Member, destination: host.Member | None,
-                         body: str, current: dict) -> str:
+                         body: str, current: dict) -> tuple[str, str, dict]:
     task = cloud_brief.control_task(body)
     if not task:
         raise ValueError("short cloud controls must use Control: continue|status|pause|stop|resume Q-ID")
@@ -208,6 +208,12 @@ def _bound_cloud_control(sender: host.Member, destination: host.Member | None,
     latest = max(published, key=lambda record: str(record.get("created_at") or ""), default=None)
     if not latest or latest.get("task_id") != task:
         raise ValueError("cloud control requires a delivered published brief for the current task")
+    receipt_id = str(latest.get("id") or "")
+    if not re.fullmatch(r"[a-f0-9]{32}", receipt_id):
+        raise ValueError("cloud control requires a durable published brief receipt identity")
+    if ("cloud_control_receipt" in current or "cloud_control_binding" in current) and (
+            current.get("cloud_control_receipt") != receipt_id or current.get("cloud_control_binding") != binding):
+        raise ValueError("cloud control was bound to a different published brief receipt or turn")
     evidence = latest.get("receipt_evidence") or {}
     if (evidence.get("cloud_task_binding") != binding
             or evidence.get("cloud_policy_digest") != cloud_brief.policy_digest()):
@@ -219,7 +225,7 @@ def _bound_cloud_control(sender: host.Member, destination: host.Member | None,
         raise ValueError("cloud control has a later unresolved or different task delivery")
     if _jotarium_status(task) != "in_progress":
         raise ValueError("cloud control requires an in-progress Jotarium task")
-    return task
+    return task, receipt_id, binding
 
 
 def _host_member(detected: host.Host, name: str) -> host.Member | None:
@@ -2013,7 +2019,14 @@ def _deliver(
                     raise ValueError("cloud message too long; prepare and publish a brief, then use hx cloud worker send --published-ref")
                 if attached_cloud:
                     if (force or control or current.get("control")) and not brief:
-                        compact_task = _bound_cloud_control(sender_member, destination, body, current)
+                        if retry and not current.get("cloud_control_receipt"):
+                            raise ValueError("pending cloud control has no original published brief receipt binding")
+                        compact_task, receipt_id, binding = _bound_cloud_control(sender_member, destination, body, current)
+                        if not current.get("cloud_control_receipt"):
+                            pin = {"cloud_control_receipt": receipt_id, "cloud_control_binding": binding,
+                                   "task_id": compact_task}
+                            _write_state(path, current_state, **pin)
+                            current.update(pin)
                         cloud_line = cloud_brief.control_policy()
                     else:
                         cloud_line = devin.cloud_pane_denied_line() or _denied_line_for(destination)
