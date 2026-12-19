@@ -195,60 +195,81 @@ def watch_pass(ready: dict[str, int], log: Callable[[dict], None], *, peer_lead=
             log(dict(type="context-error", seat=name, error=type(exc).__name__))
 
 
-def run_peer(ready, log, *, lock_path, runtime_current, interval, heartbeat_min) -> int:
-    """Run synchronously under the peer's live terminal for the entire watch.
-
-    A detached child can pass own() until its launching shell exits. Never
-    inherit trust from that first sample, even on passes with no idle seats.
-    """
-    def inactive(reason):
+def run_peer(ready, log, *, lock_path, runtime_current, interval, heartbeat_min,
+             restart=None) -> int:
+    """Keep the original foreground process and kernel lock across activations."""
+    with ledger._recovery_guard(lock_path) as acquired:
+        if not acquired:
+            reason = "peer-already-running"
+        else:
+            state = {"owner": None, "deadline": None}
+            session = _peer_session
+            while True:
+                reason = session(ready, log, runtime_current, interval, heartbeat_min, state)
+                if reason is None:
+                    return 0
+                if reason != "runtime-changed" or restart is None:
+                    break
+                # The previous pass, including any leased operation, has
+                # unwound. Only now may the launcher import a new runtime.
+                session = restart()
+                if not callable(session):
+                    break
         log(dict(type="context-inactive", mode="peer", reason=reason))
         return 1
 
-    with ledger._recovery_guard(lock_path) as acquired:
-        if not acquired:
-            return inactive("peer-already-running")
-        hc = host.detect()
-        if not hc or not hasattr(hc, "read_address"):
-            return inactive("owner-unverified")
-        policy = usage.load_policy()
-        role = policy.get("context", {}).get("lead_peer")
-        led = ledger.default_ledger()
-        if not (led.repo_root / ".hx").is_dir():
-            return inactive("missing-project")
-        pinned = None
-        failure = None
 
-        def verify(owner):
-            nonlocal pinned, failure
-            if not runtime_current():
-                failure = "runtime-changed"
-            elif not owner:
-                failure = "owner-unverified"
-            elif (not role or owner.get("role") != role or not owner.get("team")
-                  or not owner.get("address") or owner.get("created_ms") is None
-                  or owner.get("name") != owner["team"] + "-" + role
-                  or (pinned and pinned != _identity(owner))):
-                failure = "owner-changed" if pinned else "owner-unverified"
-            if failure:
-                raise host.IdentityError(failure)
-            pinned = _identity(owner)
+class _PeerInactive(ValueError):
+    """A failed peer check, distinct from a host ancestry failure."""
 
-        try:
-            verify(hc.own())
+
+def _peer_session(ready, log, runtime_current, interval, heartbeat_min, state):
+    """Run one runtime generation. Only owner identity and deadline survive."""
+    hc = host.detect()
+    if not hc or not hasattr(hc, "read_address"):
+        return "owner-unverified"
+    policy = usage.load_policy()
+    role = policy.get("context", {}).get("lead_peer")
+    led = ledger.default_ledger()
+    if not (led.repo_root / ".hx").is_dir():
+        return "missing-project"
+    failure = None
+
+    def verify(owner):
+        nonlocal failure
+        pinned = state["owner"]
+        if not owner:
+            failure = "owner-unverified"
+        elif (not role or owner.get("role") != role or not owner.get("team")
+              or not owner.get("address") or owner.get("created_ms") is None
+              or owner.get("name") != owner["team"] + "-" + role
+              or (pinned and pinned != _identity(owner))):
+            failure = "owner-changed" if pinned else "owner-unverified"
+        elif not failure and not runtime_current():
+            failure = "runtime-changed"
+        if failure:
+            raise _PeerInactive(failure)
+        state["owner"] = _identity(owner)
+
+    try:
+        verify(hc.own())
+        if state["deadline"] is None:
             time.sleep(5)  # let a short-lived launcher exit before any dispatch
             verify(hc.own())
+            state["deadline"] = time.monotonic() + heartbeat_min * 60
             log(dict(type="context-active", mode="peer", role=role))
-            deadline = time.monotonic() + heartbeat_min * 60
-            while True:
-                watch_pass(ready(), log, peer_lead=True, detected=hc, led=led,
-                           policy=policy, verify=verify)
-                # Run even if the pass was empty or a preflight refusal was
-                # consumed by the controller while releasing its reservation.
-                verify(hc.own())
-                if time.monotonic() >= deadline:
-                    log(dict(type="heartbeat", mode="peer"))
-                    return 0
-                time.sleep(interval)
-        except host.IdentityError:
-            return inactive(failure or "owner-unverified")
+        else:
+            log(dict(type="context-restarted", mode="peer", role=role))
+        while True:
+            watch_pass(ready(), log, peer_lead=True, detected=hc, led=led,
+                       policy=policy, verify=verify)
+            # Even an empty pass or a refused preflight must recheck the owner.
+            verify(hc.own())
+            if time.monotonic() >= state["deadline"]:
+                log(dict(type="heartbeat", mode="peer"))
+                return None
+            time.sleep(interval)
+    except _PeerInactive:
+        return failure
+    except host.IdentityError:
+        return "owner-unverified"
