@@ -3,10 +3,11 @@
 import hashlib
 import json
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
-from hx import cloud_brief
+from hx import cloud_brief, cloud_env
 from hx.__main__ import main
 
 
@@ -88,6 +89,8 @@ def invoke_gate(root, proof_path, brief_commit, result_commit, capsys, monkeypat
 
 @pytest.mark.parametrize("change,expected", [
     ({"packages": {**PACKAGES, "requests": "2.32.5"}}, "extra"),
+    ({"packages": {**PACKAGES, "pip": "25.3"}}, "extra"),
+    ({"packages": {**PACKAGES, "colorama": "0.4.6"}}, "extra"),
     ({"packages": {**PACKAGES, "pytest": "9.0.0"}}, "mismatch"),
     ({"packages": {name: v for name, v in PACKAGES.items() if name != "pygments"}}, "missing"),
     ({"lock_sha256": "0" * 64}, "lock"),
@@ -122,3 +125,57 @@ def test_python_result_gate_accepts_exact_lock_and_refuses_missing_proof(tmp_pat
                                "packages": PACKAGES}), encoding="utf-8")
     rc, output = invoke_gate(root, path, brief_commit, brief_commit, capsys, monkeypatch)
     assert rc == 0 and "verified" in output.out.lower()
+
+
+def test_result_gate_refuses_missing_or_changed_committed_lock(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path, None)
+    cloud_brief.prepare(root / "source.md", "Q-2014")
+    brief_without_lock = commit(root)
+    path = root / "proof.json"
+    path.write_text("{}", encoding="utf-8")
+    rc, output = invoke_gate(root, path, brief_without_lock, brief_without_lock, capsys, monkeypatch)
+    assert rc == 1 and "missing authoritative" in output.err
+
+    locked_root = tmp_path / "with-lock"
+    locked_root.mkdir()
+    root = repo(locked_root)
+    cloud_brief.prepare(root / "source.md", "Q-2014")
+    brief_commit = commit(root)
+    (root / "requirements-test.txt").write_text(LOCK.replace("9.1.1", "9.0.0"), encoding="utf-8", newline="\n")
+    changed = commit(root)
+    rc, output = invoke_gate(root, path, brief_commit, changed, capsys, monkeypatch)
+    assert rc == 1 and "candidate Python test lock differs" in output.err
+
+
+def test_gate_rejects_duplicate_inventory_key(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path)
+    cloud_brief.prepare(root / "source.md", "Q-2014")
+    brief_commit = commit(root)
+    path = root / "proof.json"
+    path.write_text('{"packages": {"pytest": "9.1.1", "pytest": "9.0.0"}}', encoding="utf-8")
+    rc, output = invoke_gate(root, path, brief_commit, brief_commit, capsys, monkeypatch)
+    assert rc == 1 and "malformed environment proof" in output.err
+
+
+def test_capture_records_inventory_and_rejects_system_site_packages(tmp_path, monkeypatch):
+    root = repo(tmp_path)
+    candidate = git(root, "rev-parse", "HEAD")
+    venv = root / ".artifacts/cloud-env/Q-2014"
+    venv.mkdir(parents=True)
+    cfg = venv / "pyvenv.cfg"
+    cfg.write_text("include-system-site-packages = false\n", encoding="utf-8")
+    lock = cloud_env.committed_lock(root, candidate)
+    monkeypatch.setattr(cloud_brief, "repository_root", lambda _: root)
+    monkeypatch.setattr(cloud_brief, "_git", lambda *_: candidate)
+    monkeypatch.setattr(cloud_env, "committed_lock", lambda *_: lock)
+    monkeypatch.setattr(cloud_env.sys, "prefix", str(venv))
+    monkeypatch.setattr(cloud_env.sys, "platform", "linux")
+    monkeypatch.setattr(cloud_env.sys, "version_info", (3, 11, 9))
+    monkeypatch.setattr(cloud_env.importlib.metadata, "distributions", lambda: [
+        SimpleNamespace(metadata={"Name": name}, version=version)
+        for name, version in PACKAGES.items()
+    ])
+    assert cloud_env.capture("Q-2014")["packages"] == PACKAGES
+    cfg.write_text("include-system-site-packages = true\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="isolated"):
+        cloud_env.capture("Q-2014")

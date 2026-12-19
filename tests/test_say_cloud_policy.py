@@ -281,7 +281,7 @@ _Q2089_POINTER = (f"Cloud brief Q-2090: `git fetch {_Q2089_REPO} {_Q2089_REF}` t
 
 
 def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None, repo=_Q2089_REPO, owner="sol2"):
-    from hx import spawn
+    from hx import cloud_env, spawn
 
     calls = []
 
@@ -291,6 +291,8 @@ def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None,
             return SimpleNamespace(returncode=0, stdout=str(root) + "\n", stderr="")
         if root is not None:
             assert Path(kwargs["cwd"]).resolve() == root.resolve()
+        if argv == ["git", "ls-tree", "HEAD", "--", cloud_env.LOCK_PATH] and root is not None:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
         if argv == ["git", "remote", "get-url", "origin"]:
             return SimpleNamespace(returncode=0, stdout=repo + "\n", stderr="")
         if argv == ["git", "ls-remote", "--exit-code", "origin", _Q2089_REF]:
@@ -298,6 +300,8 @@ def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None,
         if argv == ["git", "show", f"{_Q2089_SHA}:{_Q2089_PATH}"]:
             text = f"Jotarium: Q-2090\nSynthetic scoped brief.\nReport: {owner}\n"
             if policy:
+                if root is not None:
+                    text = text.rstrip() + cloud_env.section(None, "Q-2090") + "\n"
                 text += "\n## Cloud policy\n" + CLOUD_LINE + "\n"
             return SimpleNamespace(returncode=0, stdout=text, stderr="")
         raise AssertionError(f"unexpected git command {argv}")
