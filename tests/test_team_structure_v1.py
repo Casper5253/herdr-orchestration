@@ -141,6 +141,8 @@ def test_cloud_pane_must_resume_the_mapped_free_slot(monkeypatch):
     ("sol2", "tab", "idle", "t-cloud2", "plain", "key must be one of"),
     ("sol2", "ctrl+o", "idle", "t-cloud2", "truncated", None),
     ("sol2", "q", "idle", "t-cloud2", "pager", None),
+    ("sol2", "ctrl+o", "idle", "t-cloud2", "pager", "requires a truncated draft"),
+    ("sol2", "q", "idle", "t-cloud2", "metered_pager", "live view does not show the Cloud Free footer"),
     ("sol2", "q", "idle", "t-cloud2", "truncated", "requires an open pager"),
     ("sol2", "ctrl+o", "idle", "t-cloud2", "plain", "requires a truncated draft"),
     ("sol2", "q", "idle", "t-cloud2", "plain", "requires an open pager"),
@@ -179,6 +181,7 @@ def test_cloud_pane_keys_validate_authority_and_exact_attachment(
                 "plain": empty + footer,
                 "truncated": truncated + footer,
                 "pager": truncated + footer + "\n" + pager,
+                "metered_pager": (footer + "\n" + truncated + "Cloud \N{MIDDLE DOT} Metered\n" + pager),
                 "pager_in_history": pager + "\n" + empty + footer,
                 "truncation_in_history": truncated + "\n" + empty + footer,
             }[screen_mode]
