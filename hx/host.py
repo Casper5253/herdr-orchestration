@@ -402,6 +402,19 @@ class Member(TypedDict):
     flying_task: NotRequired[str | None]
 
 
+def _same_bound_member(before: Member, after: Member | None) -> bool:
+    """Require positive terminal generation and PID for a bound transport."""
+    if after is None:
+        return False
+    fields = ("name", "team", "role", "kind", "address", "created_ms", "session_id", "pid")
+    return bool(
+        before.get("address") and before.get("session_id")
+        and all(type(row.get(field)) is int and row[field] > 0
+                for row in (before, after) for field in ("created_ms", "pid"))
+        and all(before.get(field) == after.get(field) for field in fields)
+    )
+
+
 class SendResult(TypedDict):
 
     started: bool | None
@@ -1447,8 +1460,9 @@ class HcHost:
                 current = self._member_named(name)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 raise SendNotAttempted(str(exc)) from exc
-            fields = ("name", "team", "role", "kind", "address", "created_ms", "session_id", "turn", "status")
-            if any(current.get(field) != expected_member.get(field) for field in fields):
+            if (not _same_bound_member(expected_member, current)
+                    or current.get("turn") != expected_member.get("turn")
+                    or current.get("status") != expected_member.get("status")):
                 raise SendNotAttempted("receiver changed before conditional send")
             terminal = str(current.get("address") or "")
             if not terminal:
