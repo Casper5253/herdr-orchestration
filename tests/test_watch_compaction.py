@@ -100,3 +100,36 @@ def test_the_lead_is_never_compacted(controller):
     assert result["action"] == "keep"
     assert "never compacts the lead" in result["reason"]
     assert controller.calls == []
+
+
+@pytest.mark.parametrize("kind", ["codex", "claude"])
+@pytest.mark.parametrize("value,action", [(.599, "keep"), (.60, "compacted"), (.65, "compacted")])
+def test_provider_boundary_drives_decide_and_idle_watch(controller, kind, value, action):
+    controller.agent["kind"] = kind
+    controller.policy["context"]["boundary_thresholds"] = {kind: .6}
+    controller.sample["utilisation"] = value
+    expected = "keep" if action == "keep" else "compact-needed"
+    assert controller.decide("hx-codex")["action"] == expected
+    assert controller.compact_watch("hx-codex")["action"] == action
+    assert len(controller.calls) == int(action == "compacted")
+
+
+def test_pressure_is_deferred_mid_turn_even_above_the_boundary(controller):
+    controller.policy["context"]["boundary_thresholds"] = {"codex": .60}
+    controller.agent["status"] = "working"
+    controller.sample["utilisation"] = .93
+    result = controller.compact_watch("hx-codex")
+    assert result["disposition"] == "defer" and controller.calls == []
+
+
+def test_watch_rechecks_utilisation_before_reserving(controller, monkeypatch):
+    controller.policy["context"]["boundary_thresholds"] = {"codex": .60}
+    write = controller._write_watch_checkpoint
+
+    def raced(*args):
+        controller.sample["utilisation"] = .12
+        return write(*args)
+
+    monkeypatch.setattr(controller, "_write_watch_checkpoint", raced)
+    assert controller.compact_watch("hx-codex")["action"] == "keep"
+    assert controller.calls == []

@@ -36,6 +36,25 @@ def lead(tmp_path, monkeypatch):
     return c
 
 
+def test_idle_lead_peer_requires_a_recognized_checkpoint(lead):
+    lead.policy["context"].update(boundary_thresholds={"claude": .60}, lead_peer="astra")
+    lead.agent["status"] = "done"
+    lead.checkpoint.write_text("arbitrary draft", encoding="utf-8")
+    assert lead.decide("test-claude")["action"] == "keep"
+    lead.checkpoint.write_text("Live: release\nSeats: assigned\nIn flight:\nValidate build", encoding="utf-8")
+    result = lead.decide("test-claude")
+    assert result["action"] == "compact-needed"
+    assert result["work_item"].startswith("handoff:")
+    assert "Validate build" not in repr(result)
+
+
+def test_peer_policy_defers_when_lead_is_working(lead):
+    lead.policy["context"]["lead_peer"] = "astra"
+    result = lead.decide("test-claude")
+    assert result["action"] == "keep" and result["disposition"] == "defer"
+    assert not lead.recovery_path.exists()
+
+
 def _set_lead_usage(lead, tokens, when):
     lead.status["timestamp"] = when.isoformat()
     lead.status["context_window"]["current_usage"] = {"input_tokens": tokens}
