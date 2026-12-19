@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import host, say
+from hx import host, say, say_outbox
 from hx.__main__ import main
 
 
@@ -205,7 +205,7 @@ def seed_benchmark_outbox(root: Path) -> dict[str, int]:
 
 def test_sender_scan_is_bounded_and_benchmark_is_under_five_seconds(env, capsys) -> None:
     seeded = seed_benchmark_outbox(env.tmp)
-    original_read = say._read_record
+    original_read = say_outbox._read_record
     reads = {"count": 0}
 
     def slow_read(path: Path):
@@ -213,7 +213,7 @@ def test_sender_scan_is_bounded_and_benchmark_is_under_five_seconds(env, capsys)
         time.sleep(0.0015)
         return original_read(path)
 
-    env.monkeypatch.setattr(say, "_read_record", slow_read)
+    env.monkeypatch.setattr(say_outbox, "_read_record", slow_read)
 
     def measure():
         before = reads["count"]
@@ -321,18 +321,17 @@ def test_explicit_alternate_outbox_root_is_isolated_from_the_default_project(env
 def write_real_brief_record(root: Path, brief: Path, *, message_id: str, created_at: str,
                             state: str = "pending") -> Path:
     body = f"New brief: read {brief.as_posix()} and do exactly that."
-    import hx.say as say_module
-    original_now = say_module._now
-    say_module._now = lambda: created_at
+    original_now = say_outbox._now
+    say_outbox._now = lambda: created_at
     try:
-        path = say_module._write_outbox(
+        path = say_outbox._write_outbox(
             "dev__codex", "dev-codex", "dev-opencode", body,
             f"[team from dev-codex] {body}", task_id="Q-2140",
             session_id="ses-dev-opencode", expires_at=iso(3600), message_id=message_id)
     finally:
-        say_module._now = original_now
+        say_outbox._now = original_now
     if state != "pending":
-        say_module._write_state(path, state, receipt="submitted")
+        say_outbox._write_state(path, state, receipt="submitted")
     return path
 
 
@@ -405,14 +404,14 @@ def test_dry_run_outbox_uses_one_sender_scan_per_root_and_writes_nothing(env) ->
                          message_id=f"{key}-{index}", task_id=f"Q-4{index}")
             total += 1
     before = tree_digests(env.tmp)
-    original_read = say._read_record
+    original_read = say_outbox._read_record
     reads = {"count": 0}
 
     def counting_read(path: Path):
         reads["count"] += 1
         return original_read(path)
 
-    env.monkeypatch.setattr(say, "_read_record", counting_read)
+    env.monkeypatch.setattr(say_outbox, "_read_record", counting_read)
     counts = say.dry_run_outbox(env.tmp / ".hx" / "outbox")
     assert counts["resend"] == total
     assert reads["count"] <= total * 2, (
@@ -427,8 +426,8 @@ def test_normal_pending_keeps_41_unchanged_uncertain_without_claim_or_rescan(env
         write_record(env.tmp, message_id=f"uncertain-{index:02d}", state="uncertain",
                      task_id=f"Q-{4000 + index}")
     before = tree_digests(env.tmp)
-    original_read = say._read_record
-    original_claim = say._claim
+    original_read = say_outbox._read_record
+    original_claim = say_outbox._claim
     counts = {"reads": 0, "claims": 0}
 
     def counted_read(path):
@@ -439,8 +438,8 @@ def test_normal_pending_keeps_41_unchanged_uncertain_without_claim_or_rescan(env
         counts["claims"] += 1
         return original_claim(path)
 
-    env.monkeypatch.setattr(say, "_read_record", counted_read)
-    env.monkeypatch.setattr(say, "_claim", counted_claim)
+    env.monkeypatch.setattr(say_outbox, "_read_record", counted_read)
+    env.monkeypatch.setattr(say_outbox, "_claim", counted_claim)
     assert main(["say", "--pending"]) == 1
     assert "41 older uncertain records kept" in capsys.readouterr().out
     assert counts == {"reads": 41, "claims": 0}
@@ -450,7 +449,7 @@ def test_normal_pending_keeps_41_unchanged_uncertain_without_claim_or_rescan(env
 
 def test_uncertain_snapshot_expire_requires_fresh_claim_revalidation(env):
     path = write_record(env.tmp, message_id="uncertain-expired", state="uncertain", expires_at=iso(-1))
-    original_claim = say._claim
+    original_claim = say_outbox._claim
     claims = []
 
     def claim_after_extension(target):
@@ -460,7 +459,7 @@ def test_uncertain_snapshot_expire_requires_fresh_claim_revalidation(env):
         path.write_text(json.dumps(record), encoding="utf-8")
         return original_claim(target)
 
-    env.monkeypatch.setattr(say, "_claim", claim_after_extension)
+    env.monkeypatch.setattr(say_outbox, "_claim", claim_after_extension)
     assert say.retry_pending() == 1
     assert claims == [path]
     assert json.loads(path.read_text(encoding="utf-8"))["state"] == "uncertain"
@@ -470,7 +469,7 @@ def test_uncertain_snapshot_expire_requires_fresh_claim_revalidation(env):
 def test_uncertain_snapshot_keep_defers_new_expiry_until_next_sweep(env):
     path = write_record(env.tmp, message_id="uncertain-race", state="uncertain")
     original_classify = say._classify_sweep
-    original_claim = say._claim
+    original_claim = say_outbox._claim
     claims = []
     changed = False
 
@@ -489,7 +488,7 @@ def test_uncertain_snapshot_keep_defers_new_expiry_until_next_sweep(env):
         return original_claim(target)
 
     env.monkeypatch.setattr(say, "_classify_sweep", classify_then_expire)
-    env.monkeypatch.setattr(say, "_claim", counted_claim)
+    env.monkeypatch.setattr(say_outbox, "_claim", counted_claim)
     assert say.retry_pending() == 1
     assert claims == []
     assert json.loads(path.read_text(encoding="utf-8"))["state"] == "uncertain"
