@@ -1400,17 +1400,17 @@ class HcHost:
             if original.get(field) is None:
                 raise SendNotAttempted(
                     f"the member's {field} is unknown; the OpenCode binding is unproven")
+        original_session = original.get("session_id")
+        if not isinstance(original_session, str) or not original_session:
+            raise SendNotAttempted(
+                "the member carries no positive session proof; a fresh session is never adopted")
         observed, refusal = self._opencode_observe(address)
         if refusal is not None:
             raise SendNotAttempted(refusal)
         detail, session, staged = observed
-        mismatch = self._opencode_identity_mismatch(original, detail)
+        mismatch = self._opencode_identity_mismatch(original, detail, session)
         if mismatch is not None:
             raise SendNotAttempted(mismatch)
-        original_session = original.get("session_id")
-        if original_session and original_session != session:
-            raise SendNotAttempted(
-                "the verified OpenCode session is not the member's bound session")
         if detail.get("turn") != original.get("turn"):
             raise SendNotAttempted(
                 "the OpenCode turn is not the member's bound turn; the pane did work")
@@ -1418,41 +1418,50 @@ class HcHost:
             raise SendNotAttempted(
                 f"the OpenCode composer holds {staged[:80]!r}; "
                 "only a positively empty composer may receive typed keys")
-        fingerprint = self._opencode_fingerprint(original, detail, session)
-        if self._run("keys", address, *command, timeout=30).returncode != 0:
+        try:
+            typed = self._run("keys", address, *command, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if typed.returncode != 0:
             return False
         time.sleep(SLASH_ENTER_SETTLE_SECONDS)
-        refusal = self._opencode_pre_enter(address, command, fingerprint)
+        refusal = self._opencode_pre_enter(address, command, original)
         if refusal is not None:
             raise SendNotAttempted(refusal)
-        if self._run("keys", address, "enter", timeout=30).returncode != 0:
+        try:
+            first = self._run("keys", address, "enter", timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if first.returncode != 0:
             return False
         time.sleep(SLASH_ENTER_SETTLE_SECONDS)
         # From here the first Enter may have been attempted: every failure or
         # ambiguity is uncertain — False, never SendNotAttempted, never retry.
-        outcome = self._opencode_after_enter(address, command, fingerprint)
+        outcome = self._opencode_after_enter(address, command, original)
         if outcome == "submitted":
             return True
         if outcome != "staged":
             return False
-        refusal = self._opencode_pre_enter(address, command, fingerprint)
+        refusal = self._opencode_pre_enter(address, command, original)
         if refusal is not None:
             return False
-        if self._run("keys", address, "enter", timeout=30).returncode != 0:
+        try:
+            retry = self._run("keys", address, "enter", timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if retry.returncode != 0:
             return False
         time.sleep(SLASH_ENTER_SETTLE_SECONDS)
-        return self._opencode_after_enter(address, command, fingerprint) == "submitted"
+        return self._opencode_after_enter(address, command, original) == "submitted"
 
-    def _opencode_fingerprint(self, original: Member, detail: dict, session: str) -> tuple:
-        return (
-            str(original.get("name") or ""), str(original.get("team") or ""),
-            str(original.get("role") or ""), str(original.get("address") or ""),
-            _pid(detail.get("pid")), detail.get("created_ms"),
-            detail.get("turn"), session,
-        )
+    def _opencode_identity_mismatch(self, original: Member, detail: dict, session: str) -> str | None:
+        """Why this fresh observation is not the original member, or None.
 
-    def _opencode_identity_mismatch(self, original: Member, detail: dict) -> str | None:
-        """Why this fresh pane detail is not the original member, or None."""
+        Every comparison is against the original supplied or name-resolved
+        member — never against values copied out of an earlier observation:
+        exact logical identity, address, kind, pid, generation and the
+        positively verified session.
+        """
         try:
             fresh = hc_member(detail)
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -1461,28 +1470,51 @@ class HcHost:
             if str(fresh.get(field) or "") != str(original.get(field) or ""):
                 return (f"the pane {field} is now {fresh.get(field)!r}, not the "
                         f"original {original.get(field)!r}")
+        if str(detail.get("address") or "") != str(original.get("address") or ""):
+            return "the pane address changed; this is not the original terminal"
         if _pid(detail.get("pid")) != original.get("pid"):
             return "the pane pid changed; this is not the original terminal"
         if detail.get("created_ms") != original.get("created_ms"):
             return "the pane generation changed; this is not the original terminal"
         if fresh.get("kind") != "opencode":
             return "the pane is no longer verifiably an OpenCode terminal"
+        if session != original.get("session_id"):
+            return "the verified session is not the original member's bound session"
         return None
 
     def _opencode_observe(self, address: str):
         """One fresh verified observation: (detail, session, composer) or a refusal.
 
-        Settled state, a complete readable screen, an identifiable composer and
-        a positively verified session binding are all required; anything less
-        is no evidence at all.
+        The raw terminal detail is validated before AND again after the read:
+        identity, generation, turn, labels or state that mutate during the
+        observation are contradictory evidence, not proof. Settled state, a
+        complete readable screen, an identifiable composer and a positively
+        verified session binding are all required.
         """
         try:
-            detail = self._detail(address)
+            before = self._detail(address)
             completed = self._run("read", address, "--json", "--lines", "12")
+            after = self._detail(address)
         except (OSError, ValueError, subprocess.SubprocessError):
             return None, "the OpenCode pane could not be read; what Enter would accept is unproven"
-        state = detail.get("status") if isinstance(detail, dict) else None
-        observed = state.get("state") if isinstance(state, dict) else None
+        for field in ("pid", "created_ms", "turn", "name"):
+            if before.get(field) != after.get(field):
+                return None, f"the OpenCode pane {field} changed during the observation"
+        if before.get("labels") != after.get("labels"):
+            return None, "the OpenCode pane labels changed during the observation"
+        before_state = before.get("status") if isinstance(before.get("status"), dict) else {}
+        after_state = after.get("status") if isinstance(after.get("status"), dict) else {}
+        if before_state != after_state:
+            return None, "the OpenCode pane status changed during the observation"
+        try:
+            session_before, _ = _hc_binding(before, None)
+            session_after, _ = _hc_binding(after, None)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None, "the OpenCode session binding could not be verified"
+        if session_before != session_after:
+            return None, "the OpenCode session binding changed during the observation"
+        detail = after
+        observed = after_state.get("state")
         if observed not in SETTLED:
             return None, (f"the OpenCode pane is {observed or 'unknown'}; "
                           "a pending prompt may hold it")
@@ -1500,57 +1532,50 @@ class HcHost:
         staged = _composer_text(text, "opencode")
         if staged is None:
             return None, "no OpenCode composer is on screen; a pending prompt may hold the pane"
-        try:
-            session, reason = _hc_binding(detail, None)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return None, "the OpenCode session binding could not be verified"
+        session = session_after
         if not session:
-            return None, f"the OpenCode session is unproven ({reason})"
+            return None, "the OpenCode session is unproven (no verified binding)"
         return (detail, session, staged), None
 
-    def _opencode_pre_enter(self, address: str, command: str, fingerprint: tuple) -> str | None:
+    def _opencode_pre_enter(self, address: str, command: str, original: Member) -> str | None:
         """Why Enter must not be pressed on this OpenCode pane, or None when safe."""
         observed, refusal = self._opencode_observe(address)
         if refusal is not None:
             return refusal
         detail, session, staged = observed
-        current = (fingerprint[0], fingerprint[1], fingerprint[2], fingerprint[3],
-                   _pid(detail.get("pid")), detail.get("created_ms"),
-                   detail.get("turn"), session)
-        if current != fingerprint:
-            return "the OpenCode pane or session changed; what Enter would accept is unproven"
+        mismatch = self._opencode_identity_mismatch(original, detail, session)
+        if mismatch is not None:
+            return mismatch
+        if detail.get("turn") != original.get("turn"):
+            return "the OpenCode turn advanced before submission; what Enter would accept is unproven"
         if staged != command:
             return (f"the OpenCode composer holds {staged[:80]!r}, not the typed "
                     f"{command!r}; a pending prompt is in the way")
         return None
 
-    def _opencode_after_enter(self, address: str, command: str, fingerprint: tuple) -> str:
+    def _opencode_after_enter(self, address: str, command: str, original: Member) -> str:
         """What the post-Enter observation proves: submitted/staged/uncertain.
 
         'staged' means the exact owned command still sits in the composer on
-        the unchanged identity and session — the menu swallowed the Enter and
-        nothing was submitted. 'submitted' means a complete, settled screen of
-        the same terminal identity and session with a positively empty
-        composer. Everything else — unreadable, incomplete, unsettled, foreign
-        text, changed turn or session before submission, any replacement — is
-        uncertain, never proof.
+        the unchanged original identity, session and turn — the menu swallowed
+        the Enter and nothing was submitted. 'submitted' means a complete,
+        settled screen of the same original identity and session with a
+        positively empty composer; a turn advance after submission is the
+        legitimate consequence of the compaction itself. Everything else —
+        unreadable, incomplete, unsettled, foreign text, changed turn or
+        session before submission, any identity drift — is uncertain.
         """
         observed, refusal = self._opencode_observe(address)
         if refusal is not None:
             return "uncertain"
         detail, session, staged = observed
-        terminal_identity = (fingerprint[0], fingerprint[1], fingerprint[2], fingerprint[3],
-                             _pid(detail.get("pid")), detail.get("created_ms"))
-        original_identity = fingerprint[:6]
-        if terminal_identity != original_identity:
+        if self._opencode_identity_mismatch(original, detail, session) is not None:
             return "uncertain"
         if staged == command:
-            if detail.get("turn") != fingerprint[6] or session != fingerprint[7]:
+            if detail.get("turn") != original.get("turn"):
                 return "uncertain"
             return "staged"
         if not _composer_empty(staged, "opencode"):
-            return "uncertain"
-        if session != fingerprint[7]:
             return "uncertain"
         return "submitted"
 
