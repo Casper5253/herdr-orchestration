@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from hx import briefs, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, seat_memory, team_structure, usage
+from hx import briefs, cloud_brief, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, seat_memory, team_structure, usage
 
 CLAIM_STALE_SECONDS = 120
 DELIVERY_WAIT_SECONDS = 2.0
@@ -188,6 +188,44 @@ def _prompt_policy_line(
         if line:
             return line
     return _denied_line_for(destination)
+
+
+def _bound_cloud_control(sender: host.Member, destination: host.Member | None,
+                         body: str, current: dict) -> tuple[str, str, dict]:
+    task = cloud_brief.control_task(body)
+    if not task:
+        raise ValueError("short cloud controls must use Control: continue|status|pause|stop|resume Q-ID")
+    if current.get("task_id") not in (None, task):
+        raise ValueError("cloud control task does not match the outbox record")
+    binding = cloud_brief.pane_binding(destination)
+    if not binding or destination.get("status") != "working":
+        raise ValueError("cloud control requires the verified working task session and turn")
+    records = [record for record in _all_records(_sender_key(sender))
+               if record.get("id") != current.get("id") and record.get("target") == destination["name"]]
+    published = [record for record in records
+                 if cloud_brief.is_pointer(str(record.get("body") or ""))
+                 and _record_state(record) == "delivered"]
+    latest = max(published, key=lambda record: str(record.get("created_at") or ""), default=None)
+    if not latest or latest.get("task_id") != task:
+        raise ValueError("cloud control requires a delivered published brief for the current task")
+    receipt_id = str(latest.get("id") or "")
+    if not re.fullmatch(r"[a-f0-9]{32}", receipt_id):
+        raise ValueError("cloud control requires a durable published brief receipt identity")
+    if ("cloud_control_receipt" in current or "cloud_control_binding" in current) and (
+            current.get("cloud_control_receipt") != receipt_id or current.get("cloud_control_binding") != binding):
+        raise ValueError("cloud control was bound to a different published brief receipt or turn")
+    evidence = latest.get("receipt_evidence") or {}
+    if (evidence.get("cloud_task_binding") != binding
+            or evidence.get("cloud_policy_digest") != cloud_brief.policy_digest()):
+        raise ValueError("cloud control requires the same verified task session and full policy")
+    if any(str(record.get("created_at") or "") > str(latest.get("created_at") or "")
+           and (_record_state(record) in {"uncertain", "accepted"}
+                or (_record_state(record) == "delivered" and not cloud_brief.control_task(str(record.get("body") or ""))))
+           for record in records):
+        raise ValueError("cloud control has a later unresolved or different task delivery")
+    if _jotarium_status(task) != "in_progress":
+        raise ValueError("cloud control requires an in-progress Jotarium task")
+    return task, receipt_id, binding
 
 
 def _host_member(detected: host.Host, name: str) -> host.Member | None:
@@ -786,6 +824,12 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 def _task_from_brief_pointer(body: str, project_root: Path | None = None) -> str | None:
+    if cloud_brief.is_pointer(body or ""):
+        try:
+            published = cloud_brief.parse(body)
+            return published.task if published else None
+        except ValueError:
+            return None
     if not _BRIEF_POINTER.search(body or ""):
         return None
     directory = (project_root / ".hx" / "briefs") if project_root is not None else None
@@ -833,9 +877,10 @@ def _record_targets_lead(record: dict, *, team: str = "", policy: dict | None = 
 
 
 def _is_brief_pointer_message(body: str) -> bool:
-    if not isinstance(body, str) or not _BRIEF_POINTER_FILE.search(body):
+    if not isinstance(body, str):
         return False
-    return not body.lstrip().lower().startswith("[team report")
+    return cloud_brief.is_pointer(body) or (bool(_BRIEF_POINTER_FILE.search(body))
+                                         and not body.lstrip().lower().startswith("[team report"))
 
 
 def _jotarium_status(ref: str) -> str | None:
@@ -904,13 +949,13 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
                   expires_at: str | None = None, supersedes: str | None = None,
                   control: bool = False, unverified_sender: str | None = None,
                   now: bool = False, auto_supersede: bool = False,
-                  message_id: str | None = None) -> Path:
+                  message_id: str | None = None, cloud_repo: str | None = None) -> Path:
     directory = _outbox_dir(sender_key)
     directory.mkdir(parents=True, exist_ok=True)
     message_id = message_id or uuid.uuid4().hex
     created_at = _now()
     if task_id is None:
-        task_id = _task_from_brief_pointer(body)
+        task_id = _task_from_brief_pointer(body) or (cloud_brief.control_task(body) if control else None)
     record = {
         "id": message_id,
         "sender": sender,
@@ -930,6 +975,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
         "supersedes": supersedes,
         **({"now": True} if now else {}),
         **({"auto_supersede": True} if auto_supersede else {}),
+        **({"cloud_repo": cloud_repo} if cloud_repo else {}),
         "control": bool(control),
         "unverified_sender": unverified_sender,
     }
@@ -1456,13 +1502,31 @@ def _expected_report_owner(destination: host.Member, policy: dict,
     return None
 
 
+def _report_owner_text_error(text: str, label: str | Path, destination: host.Member,
+                             expected: str) -> str | None:
+    accepted = {expected, f"{destination.get('team')}-{expected}"}
+    owners = [match.group(1) for match in _REPORT_OWNER_LINE.finditer(text)]
+    owners.extend(match.group(1) for match in _REPORT_OWNER_HEADING.finditer(text))
+    distinct = sorted(set(owners))
+    if len(distinct) > 1:
+        return (f"Brief {label} has conflicting Report owners {', '.join(distinct)}; "
+                f"expected only Report: hx say {expected}.")
+    if not owners:
+        return (f"Brief {label} names no Report owner for receiver {destination.get('role')}. "
+                f"To fix it, add `Report: hx say {expected}`.")
+    actual = owners[0]
+    if actual not in accepted:
+        return (f"Brief {label} Report owner mismatch: expected Report: hx say {expected}, "
+                f"actual Report: hx say {actual}. To fix it, change the Report line to "
+                f"`Report: hx say {expected}` or send the brief to the worker owned by {actual}.")
+    return None
+
+
 def _report_owner_error(message: str, destination: host.Member, policy: dict,
                         roster: dict[str, host.Member] | None = None) -> str | None:
     expected = _expected_report_owner(destination, policy, roster)
     if not expected:
         return None
-    team = str(destination.get("team") or "")
-    accepted = {expected, f"{team}-{expected}"}
     try:
         pointers = briefs.pointer_paths(message)
     except briefs.BriefError:
@@ -1472,28 +1536,10 @@ def _report_owner_error(message: str, destination: host.Member, policy: dict,
             text = briefs._brief_text(path)
         except briefs.BriefError:
             continue
-        owners = [match.group(1) for match in _REPORT_OWNER_LINE.finditer(text)]
-        owners.extend(match.group(1) for match in _REPORT_OWNER_HEADING.finditer(text))
-        distinct = sorted(set(owners))
-        if len(distinct) > 1:
-            return (
-                f"Brief {path} has conflicting Report owners {', '.join(distinct)}; "
-                f"expected only Report: hx say {expected}."
-            )
-        if not owners:
-            return (
-                f"Brief {path} names no Report owner for receiver {destination.get('role')}. "
-                f"To fix it, add `Report: hx say {expected}`."
-            )
-        actual = owners[0]
-        if actual not in accepted:
-            return (
-                f"Brief {path} Report owner mismatch: expected Report: hx say {expected}, "
-                f"actual Report: hx say {actual}. To fix it, change the Report line to "
-                f"`Report: hx say {expected}` or send the brief to the worker owned by {actual}."
-            )
+        error = _report_owner_text_error(text, path, destination, expected)
+        if error:
+            return error
     return None
-
 
 def _validate_report_owner(message: str, destination: host.Member, policy: dict,
                            roster: dict[str, host.Member] | None = None) -> None:
@@ -1942,6 +1988,55 @@ def _deliver(
             note = f"refused: {reason}"
             _write_state(path, "failed", note=note)
             return "failed", note, (where, "failed")
+        published_cloud = False
+        published_policy_digest = None
+        compact_task = None
+        attached_cloud = bool(spec.get("slot") and destination.get("kind") == devin.PROVIDER
+                              and _cloud_prompt_policy_applies(detected, destination, policy, roster))
+        cloud_line = None
+        try:
+            if body.startswith("Cloud brief "):
+                published = cloud_brief.parse(body)
+                if published is None:
+                    raise ValueError("invalid published cloud brief pointer")
+                if (not attached_cloud or sender_member.get("role") not in {policy.get("lead_role", "lead"), spec.get("parent")}):
+                    raise ValueError("published cloud brief requires the verified Free attached pane and owning Sol or lead")
+                if len(text) > POINTER_MAX_CHARS or marker:
+                    raise ValueError("published cloud brief pointer exceeds the safe message size")
+                if current.get("task_id") != published.task:
+                    raise ValueError("published cloud brief task does not match the outbox record")
+                brief_text = cloud_brief.verify(published, current.get("cloud_repo") or destination["cwd"])
+                owner = _expected_report_owner(destination, policy, roster)
+                if not owner:
+                    raise ValueError("published cloud brief report owner unavailable")
+                owner_error = _report_owner_text_error(brief_text, published.path, destination, owner)
+                if owner_error:
+                    raise ValueError(owner_error)
+                published_policy_digest = cloud_brief.policy_digest()
+                published_cloud = True
+            elif spec.get("slot") and destination.get("kind") == devin.PROVIDER:
+                if cloud_brief.too_long(body):
+                    raise ValueError("cloud message too long; prepare and publish a brief, then use hx cloud worker send --published-ref")
+                if attached_cloud:
+                    if (force or control or current.get("control")) and not brief:
+                        if retry and not current.get("cloud_control_receipt"):
+                            raise ValueError("pending cloud control has no original published brief receipt binding")
+                        compact_task, receipt_id, binding = _bound_cloud_control(sender_member, destination, body, current)
+                        if not current.get("cloud_control_receipt"):
+                            pin = {"cloud_control_receipt": receipt_id, "cloud_control_binding": binding,
+                                   "task_id": compact_task}
+                            _write_state(path, current_state, **pin)
+                            current.update(pin)
+                        cloud_line = cloud_brief.control_policy()
+                    else:
+                        cloud_line = devin.cloud_pane_denied_line() or _denied_line_for(destination)
+                wire = f"{text} {cloud_line or ''}"
+                if cloud_brief.too_long(wire):
+                    raise ValueError("cloud message too long including boundary policy; prepare and publish a brief, then use hx cloud worker send --published-ref")
+        except (ValueError, KeyError) as exc:
+            note = f"refused: {exc}"
+            _write_state(path, "failed", note=note)
+            return "failed", note, (where, "failed")
         if not force and not steering and _under_pressure(name):
             return "pending", "pressure", (where, "pending")
         if work and not force and not steering and not current.get("control") and _over_pace(name, body):
@@ -1970,7 +2065,9 @@ def _deliver(
                 hold = "worker state unreadable"
                 _write_state(path, "uncertain", note=hold)
                 return "uncertain", hold, (where, "uncertain")
-        line = _prompt_policy_line(detected, destination, policy, roster)
+        line = "" if published_cloud else cloud_line
+        if line is None:
+            line = _prompt_policy_line(detected, destination, policy, roster)
         if line:
             text += " " + line
         if marker:
@@ -1989,7 +2086,8 @@ def _deliver(
         if not work and (advisory := _report_advisory(sender_member, destination, body)):
             text += f"\n{advisory}"
         _write_state(path, "pending", body=body, target=name, text=text,
-                     pointer=pointer, session_id=destination.get("session_id"))
+                     pointer=pointer, session_id=destination.get("session_id"),
+                     **({"task_id": compact_task} if compact_task else {}))
         if destination["status"] == "blocked":
             return "pending", "blocked", (where, "pending")
         if work:
@@ -2078,6 +2176,25 @@ def _deliver(
                         and sender_member.get("role") == cloud_seat.get("parent")
                         and status_before in {"idle", "done"} and not body.startswith("[team report"))
         parent_at_dispatch = _host_member(detected, sender) if cloud_parent else None
+        initial_cloud_binding = None
+        if published_cloud or compact_task:
+            live_cloud = _host_member(detected, name)
+            if (not live_cloud or not _cloud_prompt_policy_applies(detected, live_cloud, policy, roster)
+                    or live_cloud.get("address") != destination.get("address")
+                    or live_cloud.get("devin_resume_fingerprint") != destination.get("devin_resume_fingerprint")
+                    or live_cloud.get("created_ms") != destination.get("created_ms")
+                    or live_cloud.get("session_id") != destination.get("session_id")):
+                note = "refused: cloud attachment changed before transport"
+                _write_state(path, "failed", note=note)
+                return "failed", note, (where, "failed")
+            initial_cloud_binding = cloud_brief.pane_binding(live_cloud)
+            if compact_task:
+                try:
+                    _bound_cloud_control(sender_member, live_cloud, body, current)
+                except ValueError as exc:
+                    note = f"refused: {exc}"
+                    _write_state(path, "failed", note=note)
+                    return "failed", note, (where, "failed")
         sent_ms = int(time.time() * 1000)
         transport_started = True
         try:
@@ -2169,6 +2286,14 @@ def _deliver(
             note = KEPT_FOR_LEAD
             reason = KEPT_FOR_LEAD
             outcome = "kept"
+        if published_cloud and state == "delivered" and initial_cloud_binding:
+            bound = cloud_brief.pane_binding(_host_member(detected, name))
+            sent_turn = result.get("turn")
+            if (bound and type(sent_turn) is int and bound["turn"] in {sent_turn, sent_turn + 1}
+                    and all(bound.get(field) == value for field, value in initial_cloud_binding.items()
+                            if field != "turn")):
+                receipt_evidence["cloud_task_binding"] = bound
+                receipt_evidence["cloud_policy_digest"] = published_policy_digest
         # Keep the claim until the outcome is durable: releasing it first lets a
         try:
             _write_state(path, state, note=note, receipt=outcome,
@@ -2759,11 +2884,14 @@ def _flush_queued_busy_for(detected: host.Host, sender_member: host.Member,
 
 def say(target: str | None, message: str, *, force: bool = False,
         control: bool = False, task: str | None = None, ttl: float | None = None,
-        supersedes: str | None = None, delivery_id: str | None = None, now: bool = False) -> int:
+        supersedes: str | None = None, delivery_id: str | None = None, now: bool = False,
+        cloud_repo: str | None = None) -> int:
     if os.environ.get("HX_OCRUN_SENDER"):
         raise ValueError("one-off workers report through their final message; hx say cannot use the caller identity")
     if not target:
         raise ValueError("hx say needs a teammate role or name, or --pending")
+    if cloud_repo is not None and not cloud_brief.is_pointer(message):
+        raise ValueError("cloud repository evidence requires a published cloud brief pointer")
     if delivery_id is not None and not re.fullmatch(r"[0-9a-f]{32}", delivery_id):
         raise ValueError("invalid durable delivery id")
     if ttl is not None and not (math.isfinite(ttl) and ttl > 0):
@@ -2862,7 +2990,8 @@ def say(target: str | None, message: str, *, force: bool = False,
                              task_id=task, session_id=destination.get("session_id"),
                              expires_at=expires_at, supersedes=supersedes,
                              control=bool(control or force), unverified_sender=marker,
-                             message_id=delivery_id, now=now, auto_supersede=auto_supersede)
+                             message_id=delivery_id, now=now, auto_supersede=auto_supersede,
+                             cloud_repo=cloud_repo)
     if supersedes:
         _cancel_superseded(_sender_key(sender_member), sender, name, supersedes, path.stem)
     if auto_supersede and (replacement := _read_record(path)):

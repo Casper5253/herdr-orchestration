@@ -818,7 +818,45 @@ def list_command(as_json: bool = False) -> int:
     return 0
 
 
-def send_command(slot: str, prompt_file: str, task_id: str) -> int:
+def send_command(slot: str, prompt_file: str, task_id: str, *, published_ref: str | None = None,
+                 prepare: bool = False) -> int:
+    from hx import cloud_brief
+
+    if prepare:
+        if published_ref is not None:
+            raise ValueError("prepare and published-ref cannot be used together")
+        target = cloud_brief.prepare(prompt_file, task_id)
+        print(f"Prepared {target}; review, commit, and publish before sending.")
+        return 0
+    if published_ref is not None:
+        from hx import say, team_structure
+
+        detected, own, roster, policy = team_structure._attachment_team()
+        role = next((role for role, spec in (policy.get("team_v1") or {}).items()
+                     if spec.get("slot", "").casefold() == slot.casefold()), None)
+        if role is None:
+            raise ValueError("published brief requires a configured attached cloud slot")
+        spec, entry = team_structure._attachment_context(slot, role, own, policy)
+        if not enabled(policy):
+            raise ValueError("Devin cloud is disabled by policy")
+        member = roster.get(f"{own['team']}-{role}")
+        if (not member or member.get("kind") != devin.PROVIDER or entry.get("status") != "attached"
+                or entry.get("holder_name") != member["name"] or entry.get("holder_terminal") != member["address"]):
+            raise ValueError("published brief requires a matching live attachment")
+        problem = team_structure.cloud_pane_problem(detected, member, spec, roster)
+        if problem:
+            raise ValueError(problem)
+        source = Path(prompt_file).resolve()
+        root = cloud_brief.repository_root(source.parent)
+        expected = (root / cloud_brief.brief_path(task_id)).resolve()
+        if not expected.is_relative_to(root) or source != expected:
+            raise ValueError("prompt-file must be the prepared task brief in the target repository")
+        ref = cloud_brief.branch_ref(published_ref)
+        brief = cloud_brief.PublishedBrief(task_id, cloud_brief.origin_url(root), ref,
+                                             cloud_brief.remote_commit(root, ref))
+        if expected.read_text(encoding="utf-8") != cloud_brief.read_committed(brief, root):
+            raise ValueError("local prepared brief differs from the published commit")
+        return say.say(role, brief.message(), task=task_id, cloud_repo=str(root))
     result = send(slot, prompt_file, task_id)
     if result.get("replacement_request"):
         print(result["replacement_request"])
