@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from hx import briefs, devin, spawn
+from hx import boundary, briefs, devin, spawn
 
 # Conservative transport ceiling for attached cloud panes; actual render limits vary.
 MAX_MESSAGE_CHARS = 1000
@@ -107,6 +107,18 @@ def _policy() -> str:
     if not policy:
         raise ValueError("cloud boundary policy unavailable")
     return policy
+
+
+def control_policy() -> str:
+    _policy()
+    try:
+        summary = boundary.cloud_summary()
+    except (OSError, ValueError, TypeError) as exc:
+        raise ValueError("cloud boundary summary unavailable") from exc
+    if not summary:
+        raise ValueError("cloud boundary summary unavailable")
+    return ("Control for the current task only; keep the full cloud boundary policy from its brief. "
+            + summary)
 
 
 def read_committed(brief: PublishedBrief, cwd: str | Path) -> str:
