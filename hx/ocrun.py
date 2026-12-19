@@ -1407,7 +1407,7 @@ def _heavy_memory_failure(policy: dict[str, Any]) -> dict[str, Any] | None:
     except ValueError as exc:
         return {"kind": "memory", "reason": f"heavy ocrun memory budget is invalid: {exc}"}
     try:
-        active = devin_mod.active_slots()
+        active = devin_mod.active_slots(strict=True)
     except Exception:
         return {"kind": "memory", "reason": "heavy-seat RAM reservations are unreadable; restore the reservation reader before launching ocrun"}
     reserved = Decimal(0)
