@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import os
 import re
 import sqlite3
@@ -703,11 +704,14 @@ def valid_logical_identity(value: Any) -> bool:
     if not isinstance(value, dict):
         return False
     team = value.get("team")
-    role = str(value.get("role") or "")
-    name = str(value.get("name") or "")
-    if not valid_team_label(team) or role not in ROLE_TIERS:
+    role = value.get("role")
+    name = value.get("name")
+    address = value.get("address")
+    if not valid_team_label(team) or not isinstance(role, str) or role not in ROLE_TIERS:
         return False
-    if name != f"{team}-{role}" or not str(value.get("address") or ""):
+    if not isinstance(name, str) or name != f"{team}-{role}":
+        return False
+    if not isinstance(address, str) or not address:
         return False
     return _provider_matches(role, value)
 
@@ -720,7 +724,8 @@ def valid_member_identity(value: Any) -> bool:
     created_ms = value.get("created_ms")
     if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
-    if not isinstance(created_ms, (int, float)) or isinstance(created_ms, bool):
+    if (not isinstance(created_ms, (int, float)) or isinstance(created_ms, bool)
+            or not math.isfinite(created_ms) or created_ms <= 0):
         return False
     return True
 
@@ -771,6 +776,7 @@ def roster_from_workers(
             "session_id": session if isinstance(session, str) else None,
             "name": name,
             "cwd": str(worker.get("cwd") or ""),
+            "address": str(worker.get("address") or ""),
         }
         eligible.setdefault(role, []).append(row)
         if row["session_id"]:
@@ -791,7 +797,21 @@ def roster_from_workers(
 
 def hc_provider(raw: dict[str, Any]) -> str:
     status = raw.get("status") if isinstance(raw.get("status"), dict) else {}
-    return str(status.get("app") or raw.get("agent") or "")
+    app = str(status.get("app") or raw.get("agent") or "")
+    if app in _PROVIDER_ALIASES:
+        return app
+    foreground = raw.get("foreground")
+    if isinstance(foreground, dict):
+        name = foreground.get("name")
+        if not isinstance(name, str) or not name:
+            argv = foreground.get("argv")
+            name = argv[0] if isinstance(argv, list) and argv and isinstance(argv[0], str) else ""
+        base = re.split(r"[\\/]", str(name))[-1].strip().lower()
+        if base in _PROVIDER_ALIASES:
+            return base
+        if base.endswith(".exe") and base[:-4] in _PROVIDER_ALIASES:
+            return base[:-4]
+    return app
 
 
 def terminal_identity_view(raw: dict[str, Any]) -> dict[str, Any]:
@@ -1039,15 +1059,76 @@ def _trusted_hc_members(adapter: Any, team: str, host_module: Any) -> list[dict[
     return members
 
 
+def _validated_hc_own(adapter: Any, host_module: Any) -> dict[str, Any] | None:
+    """Validate one fresh raw HC owner detail without binding-capable normalization."""
+    terminal_id = getattr(adapter, "terminal_id", None)
+    address_pattern = getattr(host_module, "HC_ADDRESS", None)
+    if (not isinstance(terminal_id, str) or not terminal_id
+            or address_pattern is None or address_pattern.fullmatch(terminal_id) is None):
+        return None
+    try:
+        detail = adapter._detail(terminal_id)
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
+    if not isinstance(detail, dict) or detail.get("state") == "finished":
+        return None
+    labels = detail.get("labels") if isinstance(detail.get("labels"), dict) else {}
+    if labels.get("service"):
+        return None
+    if str(detail.get("address") or "") != terminal_id:
+        return None
+    view = terminal_identity_view(detail)
+    if not valid_member_identity(view):
+        return None
+    pid = view.get("pid")
+    try:
+        parents = host_module._process_parents()
+        msys = host_module._MsysParents()
+        if not host_module._is_descendant_with_msys(os.getpid(), pid, parents, msys):
+            return None
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
+    status = detail.get("status") if isinstance(detail.get("status"), dict) else {}
+    provider = hc_provider(detail)
+    return {
+        "name": str(detail.get("name") or ""),
+        "team": str(view.get("team") or ""),
+        "role": str(view.get("role") or ""),
+        "kind": _PROVIDER_ALIASES.get(provider, provider),
+        "status": str(status.get("state") or "unknown"),
+        "cwd": str(detail.get("cwd") or ""),
+        "address": terminal_id,
+        "session_id": None,
+        "session_reason": "owner identity verified before binding",
+        "focused": None,
+        "turn": detail.get("turn") if isinstance(detail.get("turn"), int) and not isinstance(detail.get("turn"), bool) else None,
+        "created_ms": detail.get("created_ms"),
+        "pid": detail.get("pid"),
+    }
+
+
+def _validated_own(adapter: Any, host_module: Any) -> dict[str, Any] | None:
+    """One read-only owner validation shared by both busy-minute entry points."""
+    if adapter is None:
+        return None
+    hc_type = getattr(host_module, "HcHost", None)
+    if hc_type is not None and isinstance(adapter, hc_type):
+        return _validated_hc_own(adapter, host_module)
+    try:
+        own = adapter.own()
+    except (OSError, RuntimeError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
+    return own if valid_logical_identity(own) else None
+
+
 def verified_own_team() -> str | None:
     """The positively verified team of this process's own seat, if any."""
     try:
         from hx import host
-        adapter = host.detect()
-        own = adapter.own() if adapter is not None else None
+        own = _validated_own(host.detect(), host)
     except Exception:
         return None
-    if not valid_logical_identity(own):
+    if own is None:
         return None
     return str(own.get("team") or "")
 
@@ -1071,8 +1152,8 @@ def load_roster() -> dict[str, dict[str, Any]]:
         adapter = host.detect()
         if adapter is None:
             return _untrusted_roster()
-        own = adapter.own()
-        if not valid_logical_identity(own):
+        own = _validated_own(adapter, host)
+        if own is None:
             return _untrusted_roster()
         team = str(own.get("team") or "")
         members = _trusted_hc_members(adapter, team, host)
