@@ -1226,6 +1226,8 @@ def _classify_sweep(
     status_lookup=None,
 ) -> tuple[str, str]:
     """The read-only sweep decision for one unresolved outbox record."""
+    if lead_target is None:
+        lead_target = _record_targets_lead(record, team=team, policy=policy)
     reason = _retry_expiry_reason(
         path, record, lead_target=lead_target, team=team, policy=policy,
         now=now, status_lookup=status_lookup)
@@ -1258,11 +1260,6 @@ def _ordinary_followup(body: object) -> bool:
 
 
 
-_INTENT_POINTER = re.compile(
-    r"(?i)[\\/]?\.hx[\\/]briefs(?:[\\/][^\s`'\"<>()\[\]{}]+|[^\s`'\"<>()\[\]{} \\/]*\.md)"
-)
-
-
 def _intent_revision(record: dict) -> tuple:
     return tuple(
         (field, str(record.get(field)).strip())
@@ -1275,21 +1272,20 @@ def _normalised_intent_reference(record: dict) -> tuple[str, str] | None:
     body = record.get("body", record.get("text"))
     if not isinstance(body, str) or not body.strip() or body.lstrip().lower().startswith("[team report"):
         return None
-    tokens = []
-    for match in _INTENT_POINTER.finditer(body):
-        left = match.start()
-        while left > 0 and body[left - 1] not in " \t\r\n`'\"<>()[]{}":
-            left -= 1
-        token = body[left:match.end()].replace("\\", "/").rstrip(".,;:!?)]}")
-        if token:
-            tokens.append(token.casefold())
-    unique = tuple(sorted(set(tokens)))
-    if len(unique) > 1:
-        return None
-    if unique:
-        return ("pointer", unique[0])
     text = body.replace("\r\n", "\n").replace("\r", "\n")
-    return ("text", re.sub(r"\s+", " ", text).strip())
+    pieces = []
+    last = 0
+    for match in _BRIEF_POINTER_FILE.finditer(text):
+        left = match.start()
+        while left > 0 and text[left - 1] not in " \t\n`'\"<>()[]{}":
+            left -= 1
+        if left < last:
+            left = last
+        pieces.append(text[last:left])
+        pieces.append(text[left:match.end()].replace("\\", "/").casefold())
+        last = match.end()
+    pieces.append(text[last:])
+    return ("text", "".join(pieces))
 
 
 def _equivalent_delivered_intent(older: dict, newer: dict) -> bool:
