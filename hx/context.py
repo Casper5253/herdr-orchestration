@@ -262,6 +262,16 @@ def agent_info(name: str) -> host.Member:
 READY = usage.READY
 
 
+def _boundary_threshold(settings: dict, kind: str | None, fallback: float) -> float:
+    thresholds = settings.get("boundary_thresholds")
+    if not isinstance(thresholds, dict) or kind not in thresholds:
+        return fallback
+    value = thresholds[kind]
+    if type(value) not in (int, float) or not 0 < value <= 1:
+        raise ValueError("invalid provider boundary threshold")
+    return value
+
+
 def _session(agent: host.Member) -> str:
     sid = agent.get("session_id") or ""
     if not sid and agent.get("kind") == "claude" and agent.get("address"):
@@ -887,7 +897,14 @@ class Controller:
             return work_item or task_id
         path = self.ledger.repo_root / ".hx" / "checkpoints" / "lead.md"
         try:
-            objective = checkpoint._extract_section(path.read_text(encoding="utf-8"), "Objective")
+            text = path.read_text(encoding="utf-8-sig")
+            objective = checkpoint._extract_section(text, "Objective")
+            if not objective and self.policy.get("context", {}).get("lead_peer"):
+                # The live lead also writes a short plain-text handoff.
+                flight = re.search(r"(?im)^In flight:\s*(\S[^\n]*)", text)
+                if (flight and not re.match(r"[A-Za-z ]+:", flight[1])
+                        and all(re.search(rf"(?im)^{label}:[ \t]*\S", text) for label in ("Live", "Seats"))):
+                    return "handoff:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         except OSError:
             objective = None
         if not objective:
@@ -1006,6 +1023,9 @@ class Controller:
         result.setdefault("task_id", "lead")
         if not sid:
             raise ValueError("provider session id unavailable; pass --session <session-id>")
+        settings = self.policy.get("context", {})
+        if settings.get("lead_peer") and agent.get("status") not in READY:
+            raise _DeferredContext("lead is not idle")
         if not _fresh(sample, sid, _now()):
             raise _UnknownContext("session telemetry unknown or stale")
         item = self._lead_work_item(task_id, work_item)
@@ -1018,8 +1038,8 @@ class Controller:
             last = _timestamp(guard.get("last_at"))
             if last and (_now() - last).total_seconds() < self.policy.get("context", {}).get("min_interval_min", 20) * 60:
                 raise _DeferredContext("minimum compaction interval")
-        threshold = self.policy.get("context", {}).get(
-            "claude_lead_threshold" if kind == "claude" else "pressure_threshold", 0.6)
+        threshold = _boundary_threshold(settings, kind, settings.get(
+            "claude_lead_threshold" if kind == "claude" else "pressure_threshold", 0.6))
         if sample["utilisation"] < threshold:
             raise _RetainContext("below lead recovery threshold")
         # The pending record carries the session and utilisation the
@@ -1040,6 +1060,10 @@ class Controller:
                              "utilisation": sample["utilisation"], "work_item": item,
                              "at": _now().isoformat()}
             ledger._atomic_write_json(self.recovery_path, pending)
+        if settings.get("lead_peer"):
+            result.update(action="compact-needed", reason="idle lead above peer compaction threshold",
+                          peer=settings["lead_peer"])
+            return result
         quoted_name = "'" + name.replace("'", "''") + "'"
         quoted_sid = "'" + sid.replace("'", "''") + "'"
         quoted_item = "'" + item.replace("'", "''") + "'"
@@ -1125,6 +1149,8 @@ class Controller:
                 result["reset_pending"] = True
                 raise _RetainContext("recent reset; awaiting the new session's first sample")
             context_policy = self.policy.get("context", {})
+            boundary = _boundary_threshold(context_policy, agent.get("kind"),
+                                           context_policy.get("boundary_threshold", 0.40))
             pressure = sample["utilisation"] >= context_policy.get("pressure_threshold", 0.75)
             owned_tasks = [t for t in self.ledger.list_tasks() if t.get("owner") == name]
             if not owned_tasks and not task_id:
@@ -1139,7 +1165,7 @@ class Controller:
                         raise ValueError("delivery in flight")
                     if self._has_session_lease(leases.get("sessions", {}), sid, name):
                         raise ValueError("session is leased; recovery required for compact-unknown")
-                if sample["utilisation"] < context_policy.get("boundary_threshold", 0.40):
+                if sample["utilisation"] < boundary:
                     raise _RetainContext("below boundary threshold")
                 result.update(action="compact-needed", reason="no hx task is registered; native compaction recommended after registering the work and checkpointing", steps=[
                     "Have the lead register the current work with hx task add and assign its actual files to this owner.",
@@ -1180,7 +1206,7 @@ class Controller:
                               reason="idle under context pressure during active task" if mid_task else "idle under context pressure",
                               steps=_compact_steps(name, task["id"]))
                 return result
-            if sample["utilisation"] < context_policy.get("boundary_threshold", 0.40):
+            if sample["utilisation"] < boundary:
                 raise _RetainContext("below boundary threshold")
             result.update(action="compact", reason="idle at task boundary above threshold",
                           steps=_compact_steps(name, task["id"]))
@@ -1208,6 +1234,16 @@ class Controller:
                 del leases["sessions"][sid]
 
         self.ledger.mutate_leases(finish)
+
+    def _send_compaction(self, member: host.Member, saved: tuple[Path, str] | None) -> bool:
+        if saved:
+            try:
+                unchanged = saved[0].read_text(encoding="utf-8") == saved[1]
+            except (OSError, UnicodeError):
+                unchanged = False
+            if not unchanged:
+                raise host.SendNotAttempted("checkpoint changed before dispatch")
+        return _send_slash(member, "/compact")
 
     def compact(self, name: str, task_id: str | None = None, related: bool = False) -> dict[str, Any]:
         decision = self.decide(name, task_id, related)
@@ -1303,7 +1339,7 @@ class Controller:
             submitted = True
             # Slash commands run only as typed keys; `hc send` wraps them so the
             sent_turn = current.get("turn")
-            if not _send_slash(current, "/compact"):
+            if not self._send_compaction(current, (path, text)):
                 # A pane that went working inside the composer check proves the
                 current = self._agent(name)
                 turn = current.get("turn")
@@ -1383,7 +1419,8 @@ class Controller:
                     time.sleep(POLL_INTERVAL_SECONDS)
             self._finish(sid, token, None, False,
                          proof_sampled_at=after.get("sampled_at"))
-            return {**decision, "action": "compacted", "telemetry": after}
+            return {**decision, "action": "compacted", "telemetry": after,
+                    "before_utilisation": before["utilisation"]}
         except host.SendNotAttempted as exc:
             self._finish(sid, token, None, True)
             return {**decision, "action": "keep", "reason": str(exc)}
@@ -1424,16 +1461,26 @@ class Controller:
         self.ledger.mutate_leases(finish)
 
     def compact_quick(self, name: str, *, checkpoint_path: Path | None = None,
-                      source: str = "quick", watch_guard: bool = False) -> dict[str, Any]:
+                      source: str = "quick", watch_guard: bool = False,
+                      expected_session: str | None = None) -> dict[str, Any]:
         result: dict[str, Any] = {"action": "keep", "agent": name, "source": source}
         try:
             agent = self._agent(name)
             if agent.get("status") not in READY:
                 raise ValueError("agent is not idle")
             sid, sample = session_telemetry(agent, self.policy)
+            if expected_session and sid != expected_session:
+                raise ValueError("watch checkpoint session changed")
+            if source == "peer-watch" and agent.get("kind") == "claude":
+                sample = _lead_telemetry(sid, self.policy)
             result.update(session_id=sid, telemetry=sample, agent_kind=agent.get("kind"))
             if not sid or not _fresh(sample, sid, _now()):
                 raise ValueError("session telemetry unknown or stale")
+            if watch_guard or source == "peer-watch":
+                settings = self.policy.get("context", {})
+                if sample["utilisation"] < _boundary_threshold(
+                        settings, agent.get("kind"), settings.get("pressure_threshold", .75)):
+                    raise _RetainContext("below current watch threshold")
             if watch_guard:
                 with self.ledger._leases_lock():
                     guards = ledger._load_json(self.guard_path) or {}
@@ -1450,8 +1497,12 @@ class Controller:
         except (ValueError, OSError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
             result["reason"] = str(exc)
             return result
+        saved = None
         if checkpoint_path is not None:
-            self._validate_watch_checkpoint(checkpoint_path)
+            text = self._validate_watch_checkpoint(checkpoint_path)
+            if expected_session and f"session_id: {sid}" not in text.splitlines():
+                return {**result, "reason": "watcher checkpoint belongs to a different session"}
+            saved = checkpoint_path, text
 
         token = str(uuid.uuid4())
         reserved_at = _now()
@@ -1526,7 +1577,7 @@ class Controller:
                 raise ValueError("session changed or agent became busy immediately before send")
             submitted = True
             sent_turn = current.get("turn")
-            if not _send_slash(current, "/compact"):
+            if not self._send_compaction(current, saved):
                 current = self._agent(name)
                 turn = current.get("turn")
                 turn_started = _session(current) == sid and (
@@ -1540,7 +1591,9 @@ class Controller:
                 self.policy.get("context", {}).get("compact_wait_seconds", 300))
             while True:
                 current = self._agent(name)
-                after = telemetry(current, self.policy)
+                after = (_lead_telemetry(sid, self.policy)
+                         if source == "peer-watch" and agent.get("kind") == "claude"
+                         else telemetry(current, self.policy))
                 if (_session(current) == sid and current.get("status") in READY
                         and _fresh(after, sid, _now(), after=requested)
                         and after["utilisation"] < sample["utilisation"]):
@@ -1552,7 +1605,8 @@ class Controller:
                 time.sleep(POLL_INTERVAL_SECONDS)
             self._finish_quick(sid, token, None, watch_guard=watch_guard, compacted=True,
                                proof_sampled_at=after.get("sampled_at"))
-            return {**result, "action": "compacted", "telemetry": after}
+            return {**result, "action": "compacted", "telemetry": after,
+                    "before_utilisation": sample["utilisation"]}
         except host.SendNotAttempted as exc:
             self._finish_quick(sid, token, None, watch_guard=watch_guard)
             return {**result, "action": "keep", "reason": str(exc)}
@@ -1619,7 +1673,7 @@ class Controller:
         os.replace(tmp, path)
         return path
 
-    def _validate_watch_checkpoint(self, path: Path) -> None:
+    def _validate_watch_checkpoint(self, path: Path) -> str:
         try:
             text = path.read_text(encoding="utf-8")
         except OSError as exc:
@@ -1630,19 +1684,24 @@ class Controller:
         for section in checkpoint.AGENT_SECTIONS:
             if not checkpoint._extract_section(text, section):
                 raise ValueError(f"watcher checkpoint section empty: {section}")
+        return text
 
     def compact_watch(self, name: str) -> dict[str, Any]:
         if self._is_lead(name):
             return {"action": "keep", "agent": name,
                     "reason": "watcher never compacts the lead"}
-        decision = self.decide(name)
+        return self._watch_decision(name, self.decide(name))
+
+    def _watch_decision(self, name: str, decision: dict[str, Any]) -> dict[str, Any]:
         if decision.get("action") == "compact":
             return self.compact(name)
         if decision.get("action") != "compact-needed":
             return decision
         sample = decision.get("telemetry") or {}
         value = sample.get("utilisation")
-        threshold = self.policy.get("context", {}).get("pressure_threshold", 0.75)
+        settings = self.policy.get("context", {})
+        threshold = _boundary_threshold(settings, decision.get("agent_kind"),
+                                        settings.get("pressure_threshold", .75))
         if (not isinstance(value, (int, float)) or isinstance(value, bool)
                 or value < threshold):
             return {**decision, "action": "keep",
@@ -1653,7 +1712,7 @@ class Controller:
                     "reason": "watcher checkpoint needs a session id"}
         path = self._write_watch_checkpoint(name, sid, sample)
         result = self.compact_quick(name, checkpoint_path=path, source="watch",
-                                    watch_guard=True)
+                                    watch_guard=True, expected_session=sid)
         return {**decision, **result, "watch_checkpoint": str(path)}
 
     def recover(self, name: str, session_id: str | None = None, token: str | None = None) -> dict[str, Any]:
