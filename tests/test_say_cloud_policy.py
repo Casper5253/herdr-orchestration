@@ -100,11 +100,17 @@ def _details() -> dict[str, dict]:
     return {
         "t84": {
             "state": "live",
+            "address": "t84",
+            "created_ms": 1234,
+            "labels": {"team": "dev", "role": "cloud2"},
             "parent": "t80",
             "foreground": {"argv": ["devin", "--cloud", "-r", SESSION]},
         },
         "t83": {
             "state": "live",
+            "address": "t83",
+            "created_ms": 1234,
+            "labels": {"team": "dev", "role": "cloud1"},
             "parent": "t79",
             "foreground": {"argv": ["devin", "--cloud", "-r", "cloud-session-02"]},
         },

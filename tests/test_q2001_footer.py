@@ -36,7 +36,7 @@ def _reserved_pane(tmp_path, monkeypatch, capsys, screens, *, session="only-test
     worker["created_ms"] = 4242
     registry = cloud_worker.registry_path()
     _write_registry(registry)
-    state = {"reads": 0, "details": 0}
+    state = {"reads": 0, "details": 0, "binding_session": worker["session_id"]}
 
     def detail(self, address):
         assert address == "t-cloud2"
@@ -49,11 +49,14 @@ def _reserved_pane(tmp_path, monkeypatch, capsys, screens, *, session="only-test
             registry.write_text(json.dumps(data), encoding="utf-8")
         row = {
             "state": "live", "address": address, "parent": parent,
-            "created_ms": worker["created_ms"], "session_id": worker["session_id"],
+            "created_ms": worker["created_ms"],
             "labels": {"team": "dev", "role": "cloud2"},
             "foreground": {"argv": ["devin", "--cloud", "-r", session]},
         }
-        row.update((detail_updates or {}).get(state["details"], {}))
+        updates = dict((detail_updates or {}).get(state["details"], {}))
+        if "binding_session" in updates:
+            state["binding_session"] = updates.pop("binding_session")
+        row.update(updates)
         for key in (detail_omissions or {}).get(state["details"], ()):
             row.pop(key, None)
         return row
@@ -81,6 +84,8 @@ def _reserved_pane(tmp_path, monkeypatch, capsys, screens, *, session="only-test
     monkeypatch.setattr(host.HcHost, "team", lambda self, prefix: roster)
     monkeypatch.setattr(host.HcHost, "_detail", detail)
     monkeypatch.setattr(host.HcHost, "read_address", read_address)
+    monkeypatch.setattr(host, "_hc_binding", lambda raw, parents=None, msys=None: (
+        state["binding_session"], "synthetic binding"))
     monkeypatch.setattr(usage, "load_policy", lambda *args: policy)
     assert main(["cloud", "worker", "reserve", "DEVIN-CLOUD-01", "--role", "cloud2", "--json"]) == 0
     reservation = json.loads(capsys.readouterr().out)["reservation"]
@@ -216,6 +221,21 @@ def test_a_session_change_after_the_final_binding_check_preserves_cas(tmp_path, 
     assert "holder_terminal" not in entry
 
 
+@pytest.mark.parametrize("missing", ["address", "created_ms", "labels"])
+def test_each_required_identity_field_is_needed_after_an_accepted_free_footer(
+    tmp_path, monkeypatch, capsys, missing,
+):
+    registry, reservation, state = _reserved_pane(
+        tmp_path, monkeypatch, capsys, ["Cloud · Free"], detail_omissions={2: (missing,)})
+    assert main(_attach_args()) == 1
+    assert state["reads"] == 1
+    assert state["details"] == 2
+    entry = _slot(registry)
+    assert entry["status"] == "attaching"
+    assert entry["reservation"] == reservation
+    assert "holder_terminal" not in entry
+
+
 def test_missing_identity_evidence_after_an_accepted_free_footer_cannot_attach(tmp_path, monkeypatch, capsys):
     registry, reservation, state = _reserved_pane(
         tmp_path, monkeypatch, capsys, ["Cloud · Free"],
@@ -243,8 +263,9 @@ def test_a_pane_disappearing_after_an_accepted_free_footer_cannot_attach(tmp_pat
 
 @pytest.mark.parametrize("override", [
     {"created_ms": 9999},
+    {"created_ms": "malformed"},
     {"address": "t-other"},
-    {"session_id": "session-other"},
+    {"binding_session": "session-other"},
     {"labels": {"team": "dev", "role": "cloud1"}},
     {"labels": {}},
     {"foreground": {"argv": ["devin", "--cloud", "-r", "wrong-session"]}},

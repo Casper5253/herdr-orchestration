@@ -15,7 +15,8 @@ from tools.teamboard import collect
 def _roster():
     return {
         f"dev-{role}": {"team": "dev", "role": role, "name": f"dev-{role}", "address": f"t-{role}",
-                         "terminal": f"t-{role}", "status": "idle", "session_id": f"session-{role}"}
+                         "terminal": f"t-{role}", "status": "idle", "session_id": f"session-{role}",
+                         "created_ms": 1234}
         for role in ("lead", "astra", "sol1", "cloud1", "sol2", "cloud2", "opencode")
     }
 
@@ -123,12 +124,16 @@ def test_cloud_pane_must_resume_the_mapped_free_slot(monkeypatch):
 
         def _detail(self, address):
             assert address == "t-cloud2"
-            return {"state": "live", "parent": self.parent, "foreground": {"argv": self.argv}}
+            return {"state": "live", "address": address, "created_ms": 1234,
+                    "labels": {"team": "dev", "role": "cloud2"},
+                    "parent": self.parent, "foreground": {"argv": self.argv}}
 
         def read_address(self, address, lines):
             return self.screen
 
     monkeypatch.setattr(team_structure.cloud_worker, "load_registry", lambda: {"slots": [slot]})
+    monkeypatch.setattr(host, "_hc_binding", lambda raw, parents=None, msys=None: (
+        f"session-{raw['labels']['role']}", "synthetic binding"))
     live = Live("t-lead")
     assert team_structure.cloud_pane_problem(live, member, spec, roster) is None
     live.screen = "Cloud \N{MIDDLE DOT} Metered"
@@ -182,7 +187,8 @@ def test_cloud_pane_keys_validate_authority_and_exact_attachment(
     class Live(host.HcHost):
         def _detail(self, address):
             assert address == member["address"]
-            return {"state": "live", "parent": "t-sol2",
+            return {"state": "live", "address": address, "created_ms": 1234,
+                    "labels": {"team": "dev", "role": "cloud2"}, "parent": "t-sol2",
                     "foreground": {"argv": ["devin", "--cloud", "-r", "example-only"]}}
 
         def read_address(self, address, lines):
@@ -212,6 +218,8 @@ def test_cloud_pane_keys_validate_authority_and_exact_attachment(
     monkeypatch.setattr(team_structure, "_attachment_team",
                         lambda: (live, roster[f"dev-{role}"], roster, usage.load_policy()))
     monkeypatch.setattr(team_structure.cloud_worker, "load_registry", lambda **_: {"slots": [slot]})
+    monkeypatch.setattr(host, "_hc_binding", lambda raw, parents=None, msys=None: (
+        f"session-{raw['labels']['role']}", "synthetic binding"))
     if error:
         with pytest.raises(ValueError, match=error):
             team_structure.cloud_keys_command("cloud2", key)
@@ -297,9 +305,13 @@ def test_cloud_attach_cli_reserves_and_adopts_a_verified_live_pane(tmp_path, mon
     monkeypatch.setattr(host.HcHost, "team", lambda self, prefix: roster)
     monkeypatch.setattr(usage, "load_policy", lambda *args: policy)
     monkeypatch.setattr(host.HcHost, "_detail", lambda self, addr: {
-        "state": "live", "parent": "t-sol2", "foreground": {"argv": ["devin", "--cloud", "-r", "only-test-id"]},
+        "state": "live", "address": addr, "created_ms": 1234,
+        "labels": {"team": "dev", "role": "cloud2"}, "parent": "t-sol2",
+        "foreground": {"argv": ["devin", "--cloud", "-r", "only-test-id"]},
     })
     monkeypatch.setattr(host.HcHost, "read_address", lambda *args: "Cloud \N{MIDDLE DOT} Free")
+    monkeypatch.setattr(host, "_hc_binding", lambda raw, parents=None, msys=None: (
+        f"session-{raw['labels']['role']}", "synthetic binding"))
     args = ["cloud", "worker"]
     assert hx_main.main([*args, "reserve", "DEVIN-CLOUD-01", "--role", "cloud2", "--json"]) == 0
     reserved = json.loads(capsys.readouterr().out)

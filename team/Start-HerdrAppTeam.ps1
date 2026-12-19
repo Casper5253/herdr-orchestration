@@ -103,7 +103,8 @@ function Format-Command([string[]]$Argv, [switch]$RedactSession) {
     $parts = @()
     for ($i = 0; $i -lt $Argv.Count; $i++) {
         $part = $Argv[$i]
-        if ($RedactSession -and $i -gt 0 -and $Argv[$i - 1] -eq '-r') { $part = '<redacted>' }
+        if (($RedactSession -and $i -gt 0 -and $Argv[$i - 1] -eq '-r')
+                -or $part -in @($script:PlannedSessionSecrets)) { $part = '<redacted>' }
         if ($part -match '^[A-Za-z0-9_./\\:=+-]+$') { $parts += $part } else { $parts += "'" + ($part -replace "'", "''") + "'" }
     }
     return ($parts -join ' ')
@@ -141,14 +142,51 @@ $hostTools = @{
     'herdr-app' = Resolve-HostTool 'herdr-app' 'herdr-app'
     hx = Resolve-HxTool
 }
+$script:PlannedSessionSecrets = @()
+
+function Protect-OutputText([AllowNull()][string]$Text, [string[]]$Secrets) {
+    foreach ($secret in $Secrets) {
+        if ($secret) { $Text = $Text.Replace($secret, '<redacted>') }
+    }
+    return $Text
+}
+
+function Get-SessionSecrets([string[]]$Argv, [switch]$RedactSession) {
+    $secrets = @($script:PlannedSessionSecrets)
+    if ($RedactSession) {
+        for ($i = 1; $i -lt $Argv.Count; $i++) {
+            if ($Argv[$i - 1] -eq '-r' -and $Argv[$i]) { $secrets += [string]$Argv[$i] }
+        }
+    }
+    return @($secrets | Select-Object -Unique)
+}
 
 function Invoke-Planned([string[]]$Argv, [switch]$RedactSession) {
     if ($DryRun) { [Console]::WriteLine((Format-Command $Argv -RedactSession:$RedactSession)); return }
     $rest = @($Argv | Select-Object -Skip 1)
     # herdr-app.exe is a windowed program: PowerShell neither waits for it nor captures its output
     # unless it sits in a pipeline, so every call pipes (9 Nov: a plain assignment returned nothing).
-    $out = & $hostTools[$Argv[0]] @rest | Out-String
-    if ($LASTEXITCODE -ne 0) { throw "$(Format-Command $Argv -RedactSession:$RedactSession) failed: $out" }
+    # Native stderr is merged only for command-scoped type separation: stdout stays the return
+    # value, while stderr is available redacted when the native command fails.
+    $merged = @(& $hostTools[$Argv[0]] @rest 2>&1)
+    $stdoutRows = @()
+    $stderrRows = @()
+    foreach ($row in $merged) {
+        if ($row -is [System.Management.Automation.ErrorRecord]) {
+            $stderrRows += [string]$row
+        } else {
+            $stdoutRows += $row
+        }
+    }
+    $secrets = Get-SessionSecrets $Argv -RedactSession:$RedactSession
+    $out = Protect-OutputText -Text ([string]($stdoutRows | Out-String)) -Secrets $secrets
+    $err = Protect-OutputText -Text ([string]($stderrRows | Out-String)) -Secrets $secrets
+    if ($LASTEXITCODE -ne 0) {
+        $details = @()
+        if ($out.Trim()) { $details += $out.TrimEnd() }
+        if ($err.Trim()) { $details += $err.TrimEnd() }
+        throw "$(Format-Command $Argv -RedactSession:$RedactSession) failed: $($details -join [Environment]::NewLine)"
+    }
     return $out
 }
 
@@ -463,6 +501,7 @@ if ($Structure -eq 'v1') {
         $seenSessions[$sessionId] = $true
         $v1CloudSessions[$slotName] = $sessionId
     }
+    $script:PlannedSessionSecrets = @($v1CloudSessions.Values)
     $v1LeadSpace = Get-SpaceOfTerminal $appState $lead
     if (-not $v1LeadSpace) { throw "Lead $lead is not shown in a herdr-app space." }
     $targetNames = @($v1Config.LeadsSpace, $v1Config.Pod1Space, $v1Config.Pod2Space, $v1Config.OpenCodeSpace)
@@ -594,6 +633,7 @@ if ($Structure -eq 'v1') {
             if (([string]$freshSlot[0].billing_mode) -ine 'free') { throw "cloud worker slot $($spec.Slot) is not a Free session after reserve." }
             $sessionId = [string]$freshSlot[0].session_id
             if (-not $sessionId -or $sessionId.StartsWith('-') -or $sessionId -match '\s') { throw "cloud worker slot $($spec.Slot) has no valid provisioned session id after reserve." }
+            $script:PlannedSessionSecrets += $sessionId
             $runArgv = @('hc', 'run', '--bg', '--outlive-parent', '--parent', $parentAddress, '--name', $name, '--cwd', $spec.Cwd,
                 '--label', "team=$Team", '--label', "role=$role", '--label', "pod=$($spec.Pod)", '--label', "slot=$($spec.Slot)",
                 '--json', '--', 'devin', '--cloud', '-r', $sessionId)
