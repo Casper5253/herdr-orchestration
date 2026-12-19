@@ -111,11 +111,15 @@ def section(lock: TestLock | None, task: str, kind: str | None = None) -> str:
         "If the interpreter, lock, pip or a wheel is unavailable, stop and report a setup blocker. "
         "No alternative installs, dependency resolution, bootstrap upgrades or interpreter downloads.\n"
         "```sh\n"
+        f'locked_python="$HOME/.pyenv/versions/{lock.python}/bin/{interpreter}"\n'
+        'test -x "$locked_python" && \\\n'
+        f'test "$("$locked_python" --version)" = "Python {lock.python}" && \\\n'
+        '"$locked_python" --version && \\\n'
         f"test ! -e {venv} && test ! -L {venv} && \\\n"
         f"printf '%s  %s\\n' {lock.digest} {LOCK_PATH} | sha256sum -c - && \\\n"
-        f"{interpreter} -c 'import sys; assert sys.version_info[:3] == ({version})' && \\\n"
-        f"{interpreter} -m venv --without-pip {venv} && \\\n"
-        f"{interpreter} -m pip --isolated --python {python} install --no-deps --only-binary=:all: "
+        f"\"$locked_python\" -c 'import sys; assert sys.version_info[:3] == ({version})' && \\\n"
+        f'"$locked_python" -m venv --without-pip {venv} && \\\n'
+        f'"$locked_python" -m pip --isolated --python {python} install --no-deps --only-binary=:all: '
         f"--disable-pip-version-check --no-input -r {LOCK_PATH}\n"
         "```\n"
         f"Run Python tests with `{python}`, including the final checks. "
