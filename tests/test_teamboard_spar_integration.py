@@ -689,3 +689,77 @@ def test_registered_spar_save_requires_current_source(tmp_path, monkeypatch, fau
         assert request(port, 'GET', f'/spar/{REVIEW}/idea-1-idea')[0] != 200
         assert post_pick(port, REVIEW, page['page_id'], page['revision'], 'b')[0] in (409, 503)
     assert store.picks_path(REVIEW).read_bytes() == before
+
+
+def test_default_board_start_registers_spars_under_installed_isolation(tmp_path, monkeypatch):
+    import subprocess
+    from hx import board as board_mod
+    home = tmp_path / 'home'
+    projects = home / 'Documents' / 'Projects'
+    spar_root = projects / '.spars' / '2026-12-19'
+    opinions_root = projects / 'herdr-orchestration' / '.hx' / 'spar-opinions'
+    write_synthetic_site(spar_root)
+    monkeypatch.setattr(Path, 'home', lambda: home)
+    monkeypatch.setattr(board_mod, 'serve_script', lambda: ROOT / 'tools' / 'teamboard' / 'serve.py')
+    for key in ('HX_SPAR_ROOT', 'HX_SPARS_ROOT', 'HX_OPINIONS_ROOT', 'HX_OPINION_STORE_ROOT'):
+        monkeypatch.delenv(key, raising=False)
+    starts = []
+    code = """
+import runpy, sys
+ns = runpy.run_path(sys.argv[1])
+main = ns['main']
+called = []
+main.__globals__['serve'] = lambda **kwargs: called.append(kwargs)
+assert main(sys.argv[2:]) == 0
+assert len(called) == 1
+kwargs = called[0]
+store = ns['opinions'].OpinionStore(kwargs['opinions_root'])
+manifest = store.load_manifest('spars-2026-12-19')
+assert {p['page_id'] for p in manifest['pages']} == {'idea-1-idea', 'product-1-product', 'setup-1-setup'}
+page = next(p for p in manifest['pages'] if p['page_id'] == 'idea-1-idea')
+if store.get_pick('spars-2026-12-19', page['page_id']) is None:
+    store.save_pick('spars-2026-12-19', page['page_id'], page['revision'], 'a', spar_root=kwargs['spar_root'])
+"""
+    def fake_start(argv):
+        starts.append(argv)
+        assert argv[:3] == ['python', '-I', '-B']
+        assert argv[argv.index('--spar-root') + 1] == str(spar_root)
+        assert argv[argv.index('--opinions-root') + 1] == str(opinions_root)
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', code, *argv[3:]], cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+    for _ in range(2):
+        probes = iter([False, True])
+        assert board_mod.ensure_server(4191, start=fake_start, probe=lambda _: next(probes)) == ('http://127.0.0.1:4191/', True)
+        pick_file = opinions_root / 'spars-2026-12-19' / 'picks.json'
+        if _ == 0:
+            saved = pick_file.read_bytes()
+        else:
+            assert pick_file.read_bytes() == saved
+    assert board_mod.ensure_server(4191, start=fake_start, probe=lambda _: True)[1] is False
+    assert len(starts) == 2
+    assert pick_file.read_bytes() == saved
+
+
+def test_default_board_registration_does_not_override_explicit_or_environment_roots(tmp_path, monkeypatch):
+    from hx import board as board_mod
+    home = tmp_path / 'home'
+    default = home / 'Documents' / 'Projects' / '.spars' / '2026-12-19'
+    write_synthetic_site(default)
+    monkeypatch.setattr(Path, 'home', lambda: home)
+    for key in ('HX_SPAR_ROOT', 'HX_SPARS_ROOT', 'HX_OPINIONS_ROOT', 'HX_OPINION_STORE_ROOT'):
+        monkeypatch.delenv(key, raising=False)
+    explicit_spar = tmp_path / 'custom-spar'
+    explicit_opinions = tmp_path / 'custom-opinions'
+    starts = []
+    probes = iter([False, True])
+    board_mod.ensure_server(4191, start=starts.append, probe=lambda _: next(probes),
+                            spar_root=explicit_spar, opinions_root=explicit_opinions)
+    assert '--register-spars' not in starts[-1]
+    assert starts[-1][-4:] == ['--spar-root', str(explicit_spar), '--opinions-root', str(explicit_opinions)]
+    monkeypatch.setenv('HX_SPARS_ROOT', str(explicit_spar))
+    monkeypatch.setenv('HX_OPINION_STORE_ROOT', str(explicit_opinions))
+    probes = iter([False, True])
+    board_mod.ensure_server(4191, start=starts.append, probe=lambda _: next(probes))
+    assert '--register-spars' not in starts[-1]
+    assert '--spar-root' not in starts[-1] and '--opinions-root' not in starts[-1]
+    assert not (home / 'Documents' / 'Projects' / 'herdr-orchestration' / '.hx').exists()

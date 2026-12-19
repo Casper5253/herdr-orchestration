@@ -895,7 +895,15 @@ def main(argv: list[str] | None = None) -> int:
         dest="opinions_root",
         default=os.environ.get("HX_OPINIONS_ROOT") or os.environ.get("HX_OPINION_STORE_ROOT") or None,
     )
+    parser.add_argument("--register-spars", action="store_true", help="Build the registered manifest from the three spar card files before serving.")
     args = parser.parse_args(argv)
+    if args.register_spars:
+        if args.spar_root is None or args.opinions_root is None:
+            parser.error("--register-spars requires both spar and opinions roots")
+        try:
+            spars.write_manifest(args.spar_root, args.opinions_root)
+        except opinions.OpinionError as exc:
+            parser.error(exc.message)
     try:
         serve(port=args.port, opinions_root=args.opinions_root, spar_root=args.spar_root)
     except KeyboardInterrupt:
