@@ -1816,6 +1816,10 @@ def _validate_brief_for_receiver(
 
 
 _TEAM_HEADER = re.compile(r"^\[team( report)? from ([A-Za-z0-9_-]+)\]\s*(.*)$", re.DOTALL)
+_ROUTE_PURPOSES = {
+    "MERGE": "merge", "PUSH": "merge", "GOLIVE": "merge", "ACTIVATE": "merge",
+    "RELEASED": "release", "RAM": "ram", "DEFECT": "defect",
+}
 
 
 def _purpose(message: str, sender: host.Member | None = None) -> str:
@@ -1830,15 +1834,7 @@ def _purpose(message: str, sender: host.Member | None = None) -> str:
     elif stripped.lower().startswith("[team report"):
         return "report"
     first = stripped.split(None, 1)[0].upper().rstrip(":") if stripped else ""
-    if first in {"MERGE", "PUSH", "GOLIVE", "ACTIVATE"}:
-        return "merge"
-    if first == "RELEASED":
-        return "release"
-    if first == "RAM":
-        return "ram"
-    if first == "DEFECT":
-        return "defect"
-    return "ordinary"
+    return _ROUTE_PURPOSES.get(first, "ordinary")
 
 
 def _route_error(sender: host.Member, destination: host.Member, correct: str) -> str:
@@ -1877,7 +1873,8 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
         return None
     if source == target:
         return _route_error(sender, destination, "another seat")
-    if _purpose(message, sender) == "spoofed":
+    purpose = _purpose(message, sender)
+    if purpose == "spoofed":
         return _route_error(sender, destination, "a message header naming the verified sender")
 
     if target == "opencode":
@@ -1920,28 +1917,17 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
             return None
         return _route_error(sender, destination, "`hx say astra`")
 
-    if source == lead_role:
-        if target in {"astra", "sol1", "sol2"}:
-            return None
-        return _route_error(sender, destination, "the owning Sol instead of a worker")
-    if source == "astra":
-        if target in {lead_role, "sol1", "sol2"}:
+    if source in {lead_role, "astra"}:
+        if target in {lead_role, "astra", "sol1", "sol2"}:
             return None
         return _route_error(sender, destination, "the owning Sol instead of a worker")
 
-    purpose = _purpose(message, sender)
     if source == "sol1":
-        if target == "cloud1":
-            return None
-        if target == "astra" and purpose in {"report", "merge", "release", "ram"}:
-            return None
-        if target == "sol2" and purpose == "defect":
+        if target == "cloud1" or (target == "sol2" and purpose == "defect"):
             return None
         correct = "`hx say astra` for reports/merge or `DEFECT ...` to sol2"
     elif source == "sol2":
-        if target == "cloud2":
-            return None
-        if target == lead_role and purpose == "merge":
+        if target == "cloud2" or (target == lead_role and purpose == "merge"):
             return None
         if target == lead_role and purpose == "release":
             seat = roster.get(f"{sender['team']}-opencode")
@@ -1951,10 +1937,10 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
                         return None
                 except (OSError, ValueError, ledger.LockTimeout):
                     pass
-        if target == "astra" and purpose in {"report", "merge", "release", "ram"}:
-            return None
         correct = "`hx say astra` for reports/merge requests, RELEASED/RAM; `hx say lead` for reserved merge or recorded Pod2 RELEASED"
     else:
+        return None
+    if target == "astra" and purpose in {"report", "merge", "release", "ram"}:
         return None
     return _route_error(sender, destination, correct)
 
