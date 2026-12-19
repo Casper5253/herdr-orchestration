@@ -1068,7 +1068,7 @@ def _validated_hc_own(adapter: Any, host_module: Any) -> dict[str, Any] | None:
         return None
     try:
         detail = adapter._detail(terminal_id)
-    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+    except (OSError, TypeError, ValueError, AttributeError, subprocess.SubprocessError):
         return None
     if not isinstance(detail, dict) or detail.get("state") == "finished":
         return None
@@ -1086,7 +1086,7 @@ def _validated_hc_own(adapter: Any, host_module: Any) -> dict[str, Any] | None:
         msys = host_module._MsysParents()
         if not host_module._is_descendant_with_msys(os.getpid(), pid, parents, msys):
             return None
-    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+    except (OSError, TypeError, ValueError, AttributeError, subprocess.SubprocessError):
         return None
     status = detail.get("status") if isinstance(detail.get("status"), dict) else {}
     provider = hc_provider(detail)
@@ -1116,7 +1116,7 @@ def _validated_own(adapter: Any, host_module: Any) -> dict[str, Any] | None:
         return _validated_hc_own(adapter, host_module)
     try:
         own = adapter.own()
-    except (OSError, RuntimeError, ValueError, AttributeError, subprocess.SubprocessError):
+    except (OSError, TypeError, RuntimeError, ValueError, AttributeError, subprocess.SubprocessError):
         return None
     return own if valid_logical_identity(own) else None
 
