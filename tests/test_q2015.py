@@ -206,3 +206,20 @@ def test_direct_visible_entry_also_refuses_before_files_or_launch(
     assert result["ok"] is False
     assert result["failure"]["kind"] == "memory"
     assert not (cwd / ".hx").exists()
+
+@pytest.mark.parametrize("reader", ["memory", "reservations"])
+def test_reader_exception_is_sanitized_memory_refusal(tmp_path, monkeypatch, reader):
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    def fail():
+        raise OSError("synthetic-private-diagnostic")
+    memory_reader(monkeypatch, fail if reader == "memory" else 3.0)
+    monkeypatch.setattr(devin, "active_slots", fail if reader == "reservations" else lambda: [])
+    monkeypatch.setattr(ocrun, "execute", lambda *a, **k: pytest.fail("heavy worker spawned"))
+    routing_log = tmp_path / "routing.jsonl"
+    result = ocrun.run("fix it", "qwen3.8-flash", cwd=cwd, policy=policy(), routing_log=routing_log)
+    assert result["ok"] is False
+    assert result["failure"]["kind"] == "memory"
+    assert "synthetic-private-diagnostic" not in result["failure"]["reason"]
+    assert "synthetic-private-diagnostic" not in routing_log.read_text(encoding="utf-8")
+    assert not (cwd / ".hx" / "runs").exists()
