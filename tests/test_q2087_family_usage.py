@@ -21,7 +21,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 
 from hx import balance, usage
-from hx import split as split_mod
+from hx import family_usage as split_mod
 
 NOW = dt.datetime(2026, 12, 19, 15, 0, 0, tzinfo=dt.timezone.utc)
 DAY = dt.date(2026, 12, 19)

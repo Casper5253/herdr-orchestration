@@ -416,7 +416,7 @@ def format_snapshot(rows: dict[str, Any]) -> str:
         lines.append(f"stuck {item['worker']} for {item['minutes']}m: "
                      + " -> ".join(item["recovery"]["ladder"]))
     if isinstance(rows.get("split"), dict):
-        from hx import split as split_mod
+        from hx import family_usage as split_mod
 
         lines.append(split_mod.format_section(rows["split"]))
     return "\n".join(lines)
@@ -428,7 +428,7 @@ def command(as_json: bool = False) -> int:
     prefix = usage.team_prefix(policy)
     members = list(usage.team_agents(prefix).values())
     try:
-        from hx import split as split_mod
+        from hx import family_usage as split_mod
 
         split_block = split_mod.measure(policy=policy)
     except Exception:

@@ -254,6 +254,9 @@ def unknown_source(name: str, family: str, reason: str) -> dict[str, Any]:
 def measure(*, now: dt.datetime | None = None, tz=None,
             codex_sessions_dir: Path | None = None,
             opencode_db_path: Path | None = None,
+            routing_paths: list[Path] | None = None,
+            members: list[dict[str, Any]] | None = None,
+            session_ids: set[str] | None = None,
             policy: dict[str, Any] | None = None) -> dict[str, Any]:
     """The daily split measurement. Pure and read-only: every source is
     injectable, bounded, and fails closed per source."""
