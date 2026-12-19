@@ -23,6 +23,7 @@ and hx routes to the other pools.
 from __future__ import annotations
 
 import datetime
+from decimal import Decimal
 import errno
 import fnmatch
 import hashlib
@@ -45,6 +46,8 @@ PROVIDER = "devin"
 CLOUD_ROUTE = "ocrun-devin-cloud"
 FREE_TIER = "Free"
 LOCAL_RAM_FLOOR_GIB = 1.2
+LOCAL_RAM_FLOOR_BYTES = 1_288_490_189
+GIB_BYTES = 1024 ** 3
 DEFAULT_LOCAL_STAGE_PEAK_GIB = 0.5
 DEFAULT_KINDS = ("routine", "investigate", "feature", "debug", "refactor", "test")
 DEFAULT_MODELS = {"low": "swe-2-1-xhigh", "medium": "swe-2-1-xhigh", "high": "swe-2-1-xhigh", "max": "swe-2-1-max"}
@@ -872,7 +875,11 @@ def _require_local_ram(stage_peak_gib: float, active: list[Path]) -> None:
         except (AttributeError, OSError, ValueError):
             peak = None
         reserved += float(peak) if _positive_finite_gib(peak) else DEFAULT_LOCAL_STAGE_PEAK_GIB
-    if free < math.fsum((LOCAL_RAM_FLOOR_GIB, reserved, stage_peak_gib)):
+    free_bytes = Decimal(str(float(free) * GIB_BYTES))
+    required_bytes = (Decimal(LOCAL_RAM_FLOOR_BYTES)
+                      + Decimal(str(reserved)) * GIB_BYTES
+                      + Decimal(str(stage_peak_gib)) * GIB_BYTES)
+    if free_bytes < required_bytes:
         raise LocalMemoryRefusal(
             f"{free:.2f} GiB free cannot leave {LOCAL_RAM_FLOOR_GIB:.2f} GiB after "
             f"{stage_peak_gib:.2f} GiB for this stage and {reserved:.2f} GiB reserved by local Devin runs"
