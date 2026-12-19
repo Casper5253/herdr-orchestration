@@ -139,7 +139,7 @@ def local_start(devin_run, tmp_path, monkeypatch):
 
     def run(mode, *, evidence=None, finish=98, timeout=None, empty_repo=False, confirmed=True,
             session_id="ses_devin_1", write_final=True, windows_job=False, preseed=None,
-            on_stop=None):
+            on_stop=None, starts=None):
         def stop(child):
             stopped.append(clock.now)
             if on_stop is not None:
@@ -165,6 +165,8 @@ def local_start(devin_run, tmp_path, monkeypatch):
             return None
 
         def execute(cmd, cwd, timeout, *, env, activity, stop_state):
+            if starts is not None:
+                starts.append("headless")
             child_export = Path(cmd[cmd.index("--export") + 1])
             startup_fingerprint = ocrun._startup_export_fingerprint(child_export)
 
@@ -180,6 +182,8 @@ def local_start(devin_run, tmp_path, monkeypatch):
                 startup_fingerprint=startup_fingerprint)
 
         def launch(script):
+            if starts is not None:
+                starts.append("visible")
             (directory / devin_mod.PID_FILE).write_text("123", encoding="ascii")
             return True
 
@@ -320,6 +324,15 @@ def test_devin_session_written_during_late_stop_does_not_latch(local_start, tmp_
     result, stopped = local_start(mode, evidence=lambda t: '{', on_stop=late_export)
     assert stopped == [60.0]
     assert not result["ok"] and result["session_id"] is None
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+def test_devin_no_session_stop_has_exactly_one_child_start(local_start, mode):
+    starts = []
+    result, stopped = local_start(mode, starts=starts)
+    assert starts == [mode]
+    assert stopped == [60.0]
+    assert not result["ok"]
 
 
 @pytest.mark.parametrize("mode", ["headless", "visible"])
