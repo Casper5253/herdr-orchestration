@@ -1,6 +1,7 @@
 
 import copy
 import datetime as dt
+import io
 import json
 import sqlite3
 import subprocess
@@ -542,18 +543,45 @@ def test_decide_scans_the_bound_rollout_once(controller, tmp_path, monkeypatch):
     controller.policy["codex"] = {"strong_model": "gpt-6.2-sol"}
     monkeypatch.setattr(context, "telemetry", _REAL_TELEMETRY)
     reads = [0]
-    real_read = Path.read_text
+    real_read = Path.open
 
     def counting(self, *args, **kwargs):
         if str(self).endswith(".jsonl"):
             reads[0] += 1
         return real_read(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "read_text", counting)
+    monkeypatch.setattr(Path, "open", counting)
     result = controller.decide("hx-codex")
     assert result["telemetry"]["utilisation"] == pytest.approx(.7)
     assert result["model"]["observed"] == "gpt-6.2-sol"
     assert reads[0] == 1
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_codex_rollout_streams_and_discards_partial_reads(tmp_path, monkeypatch, interrupt):
+    class Stream(io.StringIO):
+        def read(self, size=-1):
+            assert size >= 0, "unbounded rollout read"
+            return super().read(size)
+
+        def __next__(self):
+            if interrupt and self.tell() == len(self.getvalue()):
+                raise OSError("interrupted")
+            return super().__next__()
+
+    meta = json.dumps({"type": "session_meta", "payload": {"id": "sid", "cwd": "test"}})
+    model = json.dumps(_thread_settings("test-model", "2026-01-01T00:00:00Z"))
+    stream = Stream(meta + "\r\n" + model + "\u2028null\n")
+    path = tmp_path / "sid.jsonl"
+    monkeypatch.setattr(context, "_codex_rollout_paths", lambda *_: [path])
+    real_open = Path.open
+    monkeypatch.setattr(Path, "open", lambda p, *a, **kw: stream if p == path else real_open(p, *a, **kw))
+    result = context._codex_rollout_observation("sid", tmp_path)
+    assert stream.closed
+    if interrupt:
+        assert result["files"] == []
+    else:
+        assert result["files"][0]["applied"]["model"] == "test-model"
 
 
 @pytest.mark.parametrize("meta", [
