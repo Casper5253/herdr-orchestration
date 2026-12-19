@@ -30,7 +30,7 @@ def memory_reader(monkeypatch: pytest.MonkeyPatch, value):
 
 
 def no_shared_reservations(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(devin, "active_slots", lambda: [])
+    monkeypatch.setattr(devin, "active_slots", lambda **kwargs: [])
 
 
 def test_two_gib_free_with_existing_stage_reservation_refuses_before_headless_launch(
@@ -40,7 +40,7 @@ def test_two_gib_free_with_existing_stage_reservation_refuses_before_headless_la
     cwd.mkdir()
     routing_log = tmp_path / "routing.jsonl"
     memory = memory_reader(monkeypatch, 2.0)
-    monkeypatch.setattr(devin, "active_slots", lambda: [{"stage_peak_gb": 0.5}])
+    monkeypatch.setattr(devin, "active_slots", lambda **kwargs: [{"stage_peak_gb": 0.5}])
     monkeypatch.setattr(ocrun, "execute", lambda *a, **k: pytest.fail("heavy worker spawned"))
 
     result = ocrun.run(
@@ -211,10 +211,10 @@ def test_direct_visible_entry_also_refuses_before_files_or_launch(
 def test_reader_exception_is_sanitized_memory_refusal(tmp_path, monkeypatch, reader):
     cwd = tmp_path / "repo"
     cwd.mkdir()
-    def fail():
+    def fail(**kwargs):
         raise OSError("synthetic-private-diagnostic")
     memory_reader(monkeypatch, fail if reader == "memory" else 3.0)
-    monkeypatch.setattr(devin, "active_slots", fail if reader == "reservations" else lambda: [])
+    monkeypatch.setattr(devin, "active_slots", fail if reader == "reservations" else lambda **kwargs: [])
     monkeypatch.setattr(ocrun, "execute", lambda *a, **k: pytest.fail("heavy worker spawned"))
     routing_log = tmp_path / "routing.jsonl"
     result = ocrun.run("fix it", "qwen3.8-flash", cwd=cwd, policy=policy(), routing_log=routing_log)
@@ -223,3 +223,67 @@ def test_reader_exception_is_sanitized_memory_refusal(tmp_path, monkeypatch, rea
     assert "synthetic-private-diagnostic" not in result["failure"]["reason"]
     assert "synthetic-private-diagnostic" not in routing_log.read_text(encoding="utf-8")
     assert not (cwd / ".hx" / "runs").exists()
+
+
+@pytest.mark.parametrize("problem", ["permission", "truncated", "invalid-shape", "invalid-expiry"])
+def test_actual_reservation_reader_uncertainty_refuses_heavy_launch(tmp_path, monkeypatch, problem):
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    slot = slots / "slot-1.json"
+    slot.write_text(json.dumps({"stage_peak_gb": 0.5, "expires_at": "2099-01-01T00:00:00+00:00"}), encoding="utf-8")
+    monkeypatch.setattr(devin, "slots_dir", lambda: slots)
+    memory_reader(monkeypatch, 2.0)
+    assert ocrun._heavy_memory_failure({})["kind"] == "memory"
+    if problem == "permission":
+        original = Path.read_text
+
+        def read(path, *args, **kwargs):
+            if path == slot:
+                raise PermissionError("synthetic-private-reservation")
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read)
+    elif problem == "truncated":
+        slot.write_text('{"stage_peak_gb":', encoding="utf-8")
+    elif problem == "invalid-shape":
+        slot.write_text('[]', encoding="utf-8")
+    else:
+        slot.write_text('{"expires_at":"invalid"}', encoding="utf-8")
+    assert devin.active_slots() == []
+    failure = ocrun._heavy_memory_failure({})
+    assert failure is not None and failure["kind"] == "memory"
+    assert "reservations" in failure["reason"]
+    assert "synthetic-private-reservation" not in failure["reason"]
+    monkeypatch.setattr(ocrun, "execute", lambda *a, **k: pytest.fail("heavy launch attempted"))
+    result = ocrun.run("fix it", "qwen3.8-flash", cwd=tmp_path, policy=policy(), routing_log=tmp_path / "routing.jsonl")
+    assert result["failure"]["kind"] == "memory"
+    assert "synthetic-private-reservation" not in (tmp_path / "routing.jsonl").read_text(encoding="utf-8")
+
+
+def test_actual_reservation_reader_missing_and_expired_controls(tmp_path, monkeypatch):
+    slots = tmp_path / "missing"
+    monkeypatch.setattr(devin, "slots_dir", lambda: slots)
+    memory_reader(monkeypatch, 2.0)
+    assert ocrun._heavy_memory_failure({}) is None
+    slots.mkdir()
+    (slots / "slot-1.json").write_text(json.dumps({"stage_peak_gb": 0.5, "expires_at": "2000-01-01T00:00:00+00:00"}), encoding="utf-8")
+    assert devin.active_slots() == []
+    assert ocrun._heavy_memory_failure({}) is None
+
+
+def test_reservation_directory_read_failure_is_a_sanitized_memory_refusal(tmp_path, monkeypatch):
+    slots = tmp_path / "slots"
+    slots.mkdir()
+    monkeypatch.setattr(devin, "slots_dir", lambda: slots)
+    memory_reader(monkeypatch, 2.0)
+    original = Path.iterdir
+
+    def list_directory(path):
+        if path == slots:
+            raise PermissionError("synthetic-private-directory")
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", list_directory)
+    failure = ocrun._heavy_memory_failure({})
+    assert failure["kind"] == "memory"
+    assert "synthetic-private-directory" not in failure["reason"]

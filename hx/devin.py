@@ -1051,25 +1051,38 @@ def release_slot(slot: Path | None, slot_id: str | None = None) -> None:
         pass
 
 
-def _active_slots_in(directory: Path, now: datetime.datetime) -> dict[Path, dict[str, Any]]:
+def _active_slots_in(directory: Path, now: datetime.datetime, *, strict: bool = False) -> dict[Path, dict[str, Any]]:
     active = {}
-    for slot in sorted(directory.glob("slot-*.json")):
+    if strict:
+        try:
+            slots = sorted(path for path in directory.iterdir() if path.match("slot-*.json"))
+        except FileNotFoundError:
+            return active
+    else:
+        slots = sorted(directory.glob("slot-*.json"))
+    for slot in slots:
         try:
             data = json.loads(slot.read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError):
+        except FileNotFoundError:
+            continue
+        except ValueError:
+            if strict:
+                raise
             continue
         except OSError:
-            if directory == cloud_slots_dir():
+            if strict or directory == cloud_slots_dir():
                 raise
             continue
         expires = _parse_ts(data.get("expires_at")) if isinstance(data, dict) else None
+        if expires is None and strict:
+            raise ValueError("reservation expiry is invalid")
         if expires and now < expires:
             active[slot] = data
     return active
 
 
-def active_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
-    return list(_active_slots_in(slots_dir(), now or _utcnow()).values())
+def active_slots(now: datetime.datetime | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
+    return list(_active_slots_in(slots_dir(), now or _utcnow(), strict=strict).values())
 
 
 def active_cloud_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
