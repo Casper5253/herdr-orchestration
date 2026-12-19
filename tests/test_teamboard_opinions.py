@@ -534,7 +534,8 @@ def test_concurrent_saves_keep_valid_json(tmp_path: Path) -> None:
     assert not list((store.root / "review-a").glob("*.tmp"))
 
 
-def test_existing_board_routes_and_default_handler_unchanged(tmp_path: Path) -> None:
+def test_existing_board_routes_and_default_handler_unchanged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
     calls = 0
 
     def collect() -> dict:
@@ -568,7 +569,7 @@ def test_existing_board_routes_and_default_handler_unchanged(tmp_path: Path) -> 
     with running_server(store) as port:
         assert request(port, "GET", "/health")[0] == 200
         assert request(port, "GET", "/opinions/review-a")[0] == 200
-    assert not (ROOT / ".hx" / "spar-opinions").exists()
+    assert not (tmp_path / ".hx" / "spar-opinions").exists()
 
 
 def test_missing_manifest_route_is_404_and_invalid_manifest_is_visible(tmp_path: Path) -> None:
