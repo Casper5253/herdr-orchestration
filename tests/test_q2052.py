@@ -371,3 +371,37 @@ def test_missing_or_malformed_accepted_token_cannot_clear(fake, controller, bad_
 
     assert "reset:dev-opencode" in sessions(controller.ledger)
     assert fake.sent == []
+
+
+def test_orphan_acceptance_timestamp_cannot_bind_older_reset_record(fake, controller):
+    prior = context._now() - dt.timedelta(seconds=5)
+    context.write_reset(controller.resets_path, "dev-opencode", "ses-old", now=prior)
+    fake.accept_slashes = False
+    run_unverified_reset(controller, fake)
+
+    def corrupt(leases):
+        hold = leases["sessions"]["reset:dev-opencode"]
+        hold.pop("requested_at", None)
+        hold.pop("token", None)
+        hold["accepted_at"] = prior.isoformat()
+        hold["command_accepted"] = False
+
+    controller.ledger.mutate_leases(corrupt)
+    assert say.say("opencode", "must refuse orphan acceptance timestamp") == 1
+    assert "reset:dev-opencode" in sessions(controller.ledger)
+    assert fake.sent == []
+
+
+@pytest.mark.parametrize("bad_accepted", ["false", 1])
+def test_non_boolean_command_acceptance_cannot_clear(fake, controller, bad_accepted):
+    run_unverified_reset(controller, fake)
+    controller.resets_path.write_text("{}", encoding="utf-8")
+
+    def corrupt(leases):
+        hold = leases["sessions"]["reset:dev-opencode"]
+        hold["command_accepted"] = bad_accepted
+
+    controller.ledger.mutate_leases(corrupt)
+    assert say.say("opencode", "must refuse non-boolean acceptance") == 1
+    assert "reset:dev-opencode" in sessions(controller.ledger)
+    assert fake.sent == []
