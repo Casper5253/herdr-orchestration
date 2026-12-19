@@ -57,6 +57,20 @@ def cloud_footer_problem(screen: str) -> str | None:
     return "live pane footer is unreadable; Cloud Free footer unproven"
 
 
+def _cloud_pane_identity_problem(detail: dict[str, Any], member: host.Member) -> str | None:
+    fresh = host.hc_member(detail)
+    if "address" in detail and fresh["address"] != member["address"]:
+        return "cloud pane terminal identity changed"
+    for key in ("created_ms", "session_id"):
+        if key in detail and member.get(key) is not None and detail.get(key) != member.get(key):
+            return "cloud pane terminal generation changed"
+        if fresh.get(key) is not None and member.get(key) is not None and fresh.get(key) != member.get(key):
+            return "cloud pane terminal generation changed"
+    if "labels" in detail and (not fresh["team"] or not fresh["role"] or fresh["name"] != member["name"]):
+        return "cloud pane member identity changed"
+    return None
+
+
 def cloud_pane_binding_problem(detected: host.Host, member: host.Member, spec: dict,
                                roster: dict[str, host.Member]) -> str | None:
     if not isinstance(detected, host.HcHost):
@@ -68,6 +82,9 @@ def cloud_pane_binding_problem(detected: host.Host, member: host.Member, spec: d
         if not cloud_worker._is_free(entry) or entry.get("status") == "unavailable":
             return f"slot {spec['slot']} requires a provisioned Free session"
         detail = detected._detail(address)
+        identity = _cloud_pane_identity_problem(detail, member)
+        if identity:
+            return identity
         foreground = detail.get("foreground") or {}
         argv = foreground.get("argv") or []
         if detail.get("state") != "live" or "--cloud" not in argv or host.argv_option(
@@ -192,6 +209,12 @@ def attach_command(slot: str, terminal: str, reservation: str | None = None,
                     "live pane footer is unreadable; Cloud Free footer unproven")
             state = cloud_footer_state(screen)
             if state == "free":
+                if not reservation_current():
+                    raise cloud_worker.WorkerSlotRefusal(
+                        "slot reservation changed before the Cloud Free footer was ready")
+                problem = cloud_pane_binding_problem(detected, member, spec, roster)
+                if problem:
+                    raise cloud_worker.WorkerSlotRefusal(problem)
                 return member
             problem = cloud_footer_problem(screen)
             if state != "absent" or attempt + 1 == CLOUD_FOOTER_ATTEMPTS:
