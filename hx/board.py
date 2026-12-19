@@ -72,13 +72,20 @@ def ensure_server(
     probe: Callable[[str], bool] = server_running,
     sleep: Callable[[float], None] = time.sleep,
     wait_seconds: float = 10.0,
+    spar_root: str | os.PathLike[str] | None = None,
+    opinions_root: str | os.PathLike[str] | None = None,
 ) -> tuple[str, bool]:
     url = board_url(port)
     if probe(url):
         return url, False
     launcher = start or bg.command
+    command = ["python", "-I", "-B", str(serve_script()), "--port", str(port)]
+    if spar_root is not None:
+        command.extend(["--spar-root", str(spar_root)])
+    if opinions_root is not None:
+        command.extend(["--opinions-root", str(opinions_root)])
     with contextlib.redirect_stdout(io.StringIO()):
-        launcher(["python", "-I", "-B", str(serve_script()), "--port", str(port)])
+        launcher(command)
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
         if probe(url):
@@ -377,14 +384,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tui", action="store_true", help="compact terminal strip and task tree, redraw every 15s")
     parser.add_argument("--once", action="store_true", help="render one TUI frame and exit")
     parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--spar-root", "--spars-root", dest="spar_root", default=None)
+    parser.add_argument("--opinions-root", "--opinion-store-root", dest="opinions_root", default=None)
     args = parser.parse_args(argv)
     if args.tui:
-        url, _started = ensure_server(args.port)
+        url, _started = ensure_server(
+            args.port,
+            spar_root=args.spar_root,
+            opinions_root=args.opinions_root,
+        )
         try:
             return run_tui(lambda: fetch_board(url), once=args.once)
         except KeyboardInterrupt:
             return 0
-    url, _started = ensure_server(args.port)
+    url, _started = ensure_server(
+        args.port,
+        spar_root=args.spar_root,
+        opinions_root=args.opinions_root,
+    )
     print(url)
     return 0
 

@@ -36,6 +36,8 @@ MAX_CLAIM_COUNT = 20
 MAX_PAGE_COUNT = 50
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_SPAR_FILE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.html$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _ROOT_LOCKS: dict[str, threading.Lock] = {}
 _ROOT_LOCKS_GUARD = threading.Lock()
 
@@ -189,6 +191,9 @@ def page_revision(review_id: str, page: Mapping[str, Any]) -> str:
             for option in page.get("options", [])
         ],
     }
+    for optional in ("file", "content_sha256"):
+        if optional in page:
+            payload[optional] = page[optional]
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(canonical).hexdigest()
 
@@ -241,6 +246,19 @@ def normalize_manifest(raw: Any) -> dict[str, Any]:
             "claims": claims,
             "options": options,
         }
+        file_value = item.get("file")
+        hash_value = item.get("content_sha256")
+        if file_value is not None or hash_value is not None:
+            if (
+                not isinstance(file_value, str)
+                or ".." in file_value
+                or not _SPAR_FILE_RE.fullmatch(file_value)
+            ):
+                raise ManifestError(f"pages[{index}].file is invalid.")
+            if not isinstance(hash_value, str) or not _SHA256_RE.fullmatch(hash_value):
+                raise ManifestError(f"pages[{index}].content_sha256 is invalid.")
+            page_core["file"] = file_value
+            page_core["content_sha256"] = hash_value
         pages.append({**page_core, "revision": page_revision(review_id, page_core)})
     return {
         "schema": MANIFEST_SCHEMA,
@@ -454,6 +472,8 @@ class OpinionStore:
         revision: str,
         pick: str,
         other_text: str = "",
+        *,
+        spar_root: str | Path | None = None,
     ) -> dict[str, Any]:
         validate_review_id(review_id)
         _validate_id(page_id, "page_id")
@@ -484,6 +504,12 @@ class OpinionStore:
                 "other_text": text,
                 "saved_at": datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
             }
+            if "file" in page or "content_sha256" in page:
+                from tools.teamboard import spars
+
+                if spar_root is None:
+                    raise spars.SparError("Spar root is unavailable.")
+                spars.read_registered_page(spar_root, page)
             picks[page_id] = record
             self._ensure_review_dir(review_id)
             _atomic_write_json(self.picks_path(review_id), picks, self.root, MAX_PICKS_BYTES)
