@@ -1383,12 +1383,11 @@ def _gib_bytes(value: float) -> Decimal:
     return Decimal(str(value)) * GIB_BYTES
 
 
-def _heavy_memory_failure(policy: dict[str, Any]) -> dict[str, Any] | None:
+def _heavy_memory_failure(policy: dict[str, Any], *, prune: bool = False) -> dict[str, Any] | None:
     """Fail closed unless one more heavy local worker leaves the exact RAM floor.
 
     The floor is compared in bytes because 1.2 GiB is not an integral byte
-    count. Active local Devin slots are the existing shared heavy reservations;
-    the proposed worker uses the existing measured stage budget.
+    count. Both existing Devin slots and local ocrun claims contribute.
     """
     from hx.usage import free_memory_gb
 
@@ -1407,15 +1406,9 @@ def _heavy_memory_failure(policy: dict[str, Any]) -> dict[str, Any] | None:
     except ValueError as exc:
         return {"kind": "memory", "reason": f"heavy ocrun memory budget is invalid: {exc}"}
     try:
-        active = devin_mod.active_slots(strict=True)
+        reserved = devin_mod.reserved_local_gib(prune=prune) * GIB_BYTES
     except Exception:
         return {"kind": "memory", "reason": "heavy-seat RAM reservations are unreadable; restore the reservation reader before launching ocrun"}
-    reserved = Decimal(0)
-    for slot in active:
-        peak = slot.get("stage_peak_gb") if isinstance(slot, dict) else None
-        if not devin_mod._positive_finite_gib(peak):
-            peak = devin_mod.DEFAULT_LOCAL_STAGE_PEAK_GIB
-        reserved += _gib_bytes(float(peak))
     required = Decimal(HEAVY_RAM_FLOOR_BYTES) + reserved + _gib_bytes(stage_peak)
     free_bytes = Decimal(str(float(free) * GIB_BYTES))
     if free_bytes < required:
@@ -1555,7 +1548,45 @@ def _pane_check(
     return {"kind": "pane-idle", "reason": reason}, {"pane_check": "refused"}
 
 
+def _run_reserved(
+    args_kw: dict[str, Any], timeout: float, launch: Callable[[], dict[str, Any]],
+) -> dict[str, Any]:
+    """Reserve before creating run files, release only after a confirmed stop."""
+    policy = args_kw.get("policy") or {}
+    try:
+        with devin_mod.local_admission_lock():
+            failure = _heavy_memory_failure(policy, prune=True)
+            if failure is None:
+                slot, owner = devin_mod.publish_ocrun_ram(devin_mod.local_stage_peak_gib(policy), timeout)
+    except (OSError, ValueError, OverflowError):
+        failure = {"kind": "memory", "reason": "cannot reserve RAM for this local run; check shared state and retry"}
+    if failure is not None:
+        result = _outcome_result(failure, None, None, 0.0, None, False, True, args_kw["mode"], None)
+        result["worker"] = args_kw.get("worker", "opencode")
+        result["effort"] = args_kw.get("effort")
+        result.update(args_kw.get("pane_meta") or {})
+        _append_outcome_entry(
+            result, args_kw.get("title"), args_kw["model"], args_kw.get("variant"), Path(args_kw["cwd"]),
+            args_kw.get("task_id"), args_kw.get("decision_id"), args_kw.get("routing_log"),
+        )
+        return result
+    result = {}
+    try:
+        result = launch()
+        return result
+    finally:
+        if result.get("retry_safe") is not False:
+            devin_mod.release_slot(slot, owner)
+
+
 def run_visible(args_kw: dict[str, Any]) -> dict[str, Any]:
+    override = args_kw.get("timeout")
+    timeout = (max(0.001, float(override))
+               if isinstance(override, (int, float)) and not isinstance(override, bool) else 1800.0)
+    return _run_reserved({**args_kw, "mode": "visible"}, timeout, lambda: _run_visible(args_kw, timeout))
+
+
+def _run_visible(args_kw: dict[str, Any], timeout: float) -> dict[str, Any]:
     worker = args_kw.get("worker", "opencode")
     effort = args_kw.get("effort")
     prompt = args_kw["prompt"]
@@ -1574,27 +1605,6 @@ def run_visible(args_kw: dict[str, Any]) -> dict[str, Any]:
     prompt = _report_prompt(prompt, sender)
     profile_name = args_kw.get("profile")
     policy = args_kw.get("policy")
-    if not args_kw.get("memory_checked"):
-        memory_failure = _heavy_memory_failure(policy or {})
-        if memory_failure is not None:
-            result = _outcome_result(
-                memory_failure, None, None, time.monotonic() - started,
-                None, False, True, "visible", None)
-            result["worker"] = worker
-            result["sender"] = sender
-            result["effort"] = effort
-            result.update(pane_meta or {})
-            _append_outcome_entry(
-                result, run_title, model, variant, cwd, task_id, decision_id,
-                args_kw.get("routing_log"))
-            return result
-    timeout_override = args_kw.get("timeout")
-    if timeout_override is None or isinstance(timeout_override, bool):
-        timeout = 1800.0
-    elif isinstance(timeout_override, (int, float)):
-        timeout = max(0.001, float(timeout_override))
-    else:
-        timeout = 1800.0
     permission_config: dict[str, Any] | None = None
     if worker == "codex":
         started_utc = _utcnow()
@@ -2482,7 +2492,7 @@ def run(
             result, title, model, variant, Path(cwd), task_id, decision_id, routing_log
         )
         return result
-    if not cloud:
+    if not cloud and worker == "devin":
         memory_failure = _heavy_memory_failure(policy)
         if memory_failure is not None:
             result = _outcome_result(
@@ -2523,37 +2533,35 @@ def run(
             profile=profile,
             pane_meta=pane_meta,
         )
+    local = dict(
+        prompt=prompt, model=model, variant=variant, cwd=cwd, timeout=timeout, title=title,
+        routing_log=routing_log, task_id=task_id, decision_id=decision_id, worker=worker,
+        effort=effort, profile=profile, policy=policy, pane_meta=pane_meta, mode=mode or "headless",
+    )
     if mode == "visible":
-        return run_visible(
-            {
-                "prompt": prompt,
-                "model": model,
-                "variant": variant,
-                "cwd": cwd,
-                "timeout": timeout,
-                "title": title,
-                "routing_log": routing_log,
-                "task_id": task_id,
-                "decision_id": decision_id,
-                "worker": worker,
-                "effort": effort,
-                "profile": profile,
-                "policy": policy,
-                "pane_meta": pane_meta,
-                "memory_checked": True,
-            }
-        )
+        return run_visible(local)
     if worker != "opencode":
         raise ValueError(f"worker {worker} supports visible mode only")
+    idle_timeout_s, max_runtime_s = activity_limits(policy, timeout)
+    return _run_reserved(local, max_runtime_s, lambda: _run_headless(local, idle_timeout_s, max_runtime_s))
+
+
+def _run_headless(
+    args_kw: dict[str, Any], idle_timeout_s: float, max_runtime_s: float,
+) -> dict[str, Any]:
+    worker = args_kw["worker"]
+    model, variant, title = args_kw["model"], args_kw["variant"], args_kw["title"]
+    routing_log, task_id, decision_id = args_kw["routing_log"], args_kw["task_id"], args_kw["decision_id"]
+    prompt, policy, profile = args_kw["prompt"], args_kw["policy"], args_kw["profile"]
+    pane_meta = args_kw["pane_meta"]
     # OpenCode resolves --dir and OPENCODE_CONFIG after the child changes cwd.
-    cwd = Path(cwd).resolve()
+    cwd = Path(args_kw["cwd"]).resolve()
     started = time.monotonic()
     run_dir = _claim_run_dir(Path(cwd), title)
     sender = _sender(worker, run_dir.name)
     prompt = _report_prompt(prompt, sender)
     cmd = build_command(prompt, model, variant, cwd, title)
     env, permission_config = _permission_env(worker, profile, cwd, policy)
-    idle_timeout_s, max_runtime_s = activity_limits(policy, timeout)
     watch = ActivityWatch(
         idle_timeout=idle_timeout_s,
         max_runtime=max_runtime_s,
