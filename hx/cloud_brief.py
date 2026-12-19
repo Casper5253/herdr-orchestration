@@ -130,12 +130,12 @@ def read_committed(brief: PublishedBrief, cwd: str | Path) -> str:
     return text
 
 
-def verify(brief: PublishedBrief, cwd: str | Path) -> None:
+def verify(brief: PublishedBrief, cwd: str | Path) -> str:
     if origin_url(cwd) != brief.repo:
         raise ValueError("published cloud brief repository differs from the verified origin")
     if remote_commit(cwd, brief.ref) != brief.commit:
         raise ValueError("published cloud brief branch changed; verify the new commit before dispatch")
-    read_committed(brief, cwd)
+    return read_committed(brief, cwd)
 
 
 def repository_root(cwd: str | Path) -> Path:
