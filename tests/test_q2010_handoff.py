@@ -17,6 +17,13 @@ EMPTY = f"› \n\n{STATUS}\n"
 USER_DRAFT = f"› keep my exact draft\n\n{STATUS}\n"
 POPUP = f"› \n\n{STATUS}\nApprove this action?\n"
 FOREIGN_DRAFT = f'› <hc from="t81 dev-opencode">foreign note</hc>\n\n{STATUS}\n'
+STAGED_BUSY = (
+    '› <hc from="t80 dev-sol2">Idle hand-off 39eb3ab4f4104c9fb7a4b8c8328ae190 (cloud finish) '
+    'from dev-cloud1 to dev-sol1 still has no observed new turn after 60 seconds. '
+    'Inspect the existing hand-off. The original report was not resent.</hc>'
+    f'\n\n{STATUS}\n'
+    'tab to queue message\n'
+)
 
 
 class Incomplete(str):
@@ -149,6 +156,16 @@ def test_a_preexisting_working_user_draft_is_preserved_byte_for_byte(hc, tmp_pat
     assert hc.transport == []
     assert hc.keys == []
     assert hc.views["dev-astra"] == USER_DRAFT
+
+
+def test_the_saved_working_astra_envelope_and_tab_prompt_are_preserved(hc, tmp_path):
+    hc.members["dev-astra"]["status"] = "working"
+    hc.views["dev-astra"] = STAGED_BUSY
+    receipt = observe_once(hc, tmp_path)
+    assert receipt["notification"] == "pending"
+    assert hc.transport == []
+    assert hc.keys == []
+    assert hc.views["dev-astra"] == STAGED_BUSY
 
 
 def test_an_idle_user_draft_is_never_overwritten_or_submitted(hc, tmp_path):
