@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import host, say
+from hx import host, say, say_routing
 from hx.__main__ import main
 
 
@@ -152,7 +152,7 @@ def test_pending_expires_a_five_hour_old_record(fake, tmp_path, capsys, select_b
 
 
 def test_pending_resends_only_records_inside_the_policy_window(fake, tmp_path, monkeypatch):
-    monkeypatch.setattr(say, "_policy", lambda: {"say": {"pending_max_age_s": 60}})
+    monkeypatch.setattr(say_routing, "_policy", lambda: {"say": {"pending_max_age_s": 60}})
     old = _record(tmp_path, body="old", target="dev-opencode", created_at=_ago(seconds=90))
     fresh = _record(tmp_path, body="fresh", target="dev-opencode", created_at=_ago(seconds=10))
 
@@ -406,13 +406,13 @@ def test_a_task_closing_during_resolution_cancels_before_transport(fake, tmp_pat
     _ledger(tmp_path, **{"fixture": "in_progress"})
     path = _record(tmp_path, target="dev-opencode", task_id="fixture",
                    created_at=_ago(minutes=10))
-    original = say.resolve
+    original = say_routing.resolve
 
     def close_then_resolve(sender_member, target, members=None):
         _ledger(tmp_path, fixture="done")
         return original(sender_member, target, members)
 
-    monkeypatch.setattr(say, "resolve", close_then_resolve)
+    monkeypatch.setattr(say_routing, "resolve", close_then_resolve)
     assert say.retry_pending() == 0
     assert fake.sent == []
     assert _state(path) == "cancelled"

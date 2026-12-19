@@ -2,7 +2,7 @@
 
 from test_say_replay import EMPTY, _ago, _record, _state, fake
 
-from hx import host, say
+from hx import host, say, say_routing
 from hx.__main__ import main
 
 
@@ -11,7 +11,7 @@ def isolate(monkeypatch, fake, tmp_path):
     monkeypatch.delenv("HX_OCRUN_SENDER", raising=False)
     monkeypatch.setitem(EMPTY, "codex", EMPTY["codex"].replace("\u276f", "\u203a"))
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
-    monkeypatch.setattr(say, "_policy", lambda: {"lead_role": "lead"})
+    monkeypatch.setattr(say_routing, "_policy", lambda: {"lead_role": "lead"})
     monkeypatch.setattr(say, "_over_pace", lambda name, body: False)
     monkeypatch.setattr(say, "_admit_delivery", lambda *a, **kw: (True, None))
     monkeypatch.setattr(say, "_release_delivery", lambda *a, **kw: None)

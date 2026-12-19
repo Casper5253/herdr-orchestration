@@ -389,11 +389,11 @@ def test_real_decision_admission_still_refuses_unproven_dead_lease(case, monkeyp
 
 
 def test_actual_say_admission_clears_verified_replacement_without_keys(case, monkeypatch):
-    from hx import say
+    from hx import say, say_routing
     led, controller, fake = case
     seed_compact_unknown(led)
     monkeypatch.setattr(ledger, "default_ledger", lambda: led)
-    monkeypatch.setattr(say, "_policy", lambda: POLICY)
+    monkeypatch.setattr(say_routing, "_policy", lambda: POLICY)
     admitted, reason = say._admit_delivery("dev-opencode", "q2012-admission", fake.current)
     assert admitted, reason
     assert "ses-A" not in sessions(led)

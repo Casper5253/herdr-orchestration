@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import briefs, devin, host, ledger, say, say_receipts
+from hx import briefs, devin, host, ledger, say, say_receipts, say_routing
 
 
 _Q572 = Path(__file__).parent / "fixtures" / "q572"
@@ -1471,7 +1471,7 @@ def v1_steering(steering_host, monkeypatch):
     hc.views["dev-sol2"] = _CODEX_IDLE_EMPTY
     hc.advance = False
     policy = json.loads((Path(__file__).parents[1] / "policy.json").read_text(encoding="utf-8"))
-    monkeypatch.setattr(say, "_policy", lambda: policy)
+    monkeypatch.setattr(say_routing, "_policy", lambda: policy)
     monkeypatch.setattr(say.seat_memory, "record", lambda *args: {"free_gb": 3.0})
     return hc
 
@@ -1792,7 +1792,7 @@ def test_t80_kept_report_submits_only_its_exact_unchanged_idle_draft(
 
 def test_new_v1_brief_stays_held_even_if_marked_control(v1_steering, monkeypatch, capsys):
     hc = v1_steering
-    monkeypatch.setattr(say, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
+    monkeypatch.setattr(say_routing, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
     assert say.say("sol2", "New brief: read .hx/briefs/example.md", control=True) == 0
     assert capsys.readouterr().out.endswith("queued-busy (worker working; queued until idle)\n")
     assert hc.sent == []
@@ -1830,7 +1830,7 @@ def test_v1_auto_supersession_cancels_only_held_followups_in_the_same_scope(v1_s
 def test_team_lead_can_steer_a_brief_to_busy_sol2(v1_steering, monkeypatch, capsys):
     hc = v1_steering
     monkeypatch.setattr(hc, "own", lambda: hc.members["dev-lead"])
-    monkeypatch.setattr(say, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
+    monkeypatch.setattr(say_routing, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
     brief = "New brief: read .hx/briefs/example.md"
     hc.on_send = lambda name: hc.views.update({
         name: f'\u203a <hc from="t24">[team from dev-lead] {brief}</hc>\n\n{_CODEX_IDLE_EMPTY}',
@@ -1844,7 +1844,7 @@ def test_v1_brief_stays_held_if_receiver_starts_work_before_transport(v1_steerin
     hc = v1_steering
     hc.members["dev-sol2"]["status"] = "idle"
     monkeypatch.setattr(say_receipts, "_host_status", lambda *args: "working")
-    monkeypatch.setattr(say, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
+    monkeypatch.setattr(say_routing, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
     assert say.say("sol2", "New brief: read .hx/briefs/example.md") == 0
     assert capsys.readouterr().out.endswith("queued-busy (worker working; queued until idle)\n")
     assert hc.sent == []
