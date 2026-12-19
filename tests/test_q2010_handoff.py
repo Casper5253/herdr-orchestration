@@ -338,3 +338,57 @@ def test_advisory_holds_incomplete_or_indistinguishable_placeholder_draft(hc, tm
     assert receipt["notification"] == "pending"
     assert hc.transport == [] and hc.keys == []
     assert hc.views["dev-astra"] == view
+
+
+def test_legacy_pid_binding_without_terminal_generation_cannot_send(hc, tmp_path):
+    receiver = hc.members["dev-astra"]
+    receiver.update(created_ms=None, session_reason="v1 binding accepted by pid")
+    original_read = hc.read
+
+    def replaced_read(name, lines=60):
+        screen = original_read(name, lines)
+        receiver["pid"] = 456
+        return screen
+
+    hc.read = replaced_read
+    receipt = observe_once(hc, tmp_path)
+    assert receipt["notification"] == "pending"
+    assert hc.transport == [] and hc.keys == []
+
+
+@pytest.mark.parametrize("field, value", [("created_ms", None), ("pid", None)])
+def test_advisory_requires_complete_terminal_generation_and_pid(hc, tmp_path, field, value):
+    hc.members["dev-astra"][field] = value
+    receipt = observe_once(hc, tmp_path)
+    assert receipt["notification"] == "pending"
+    assert hc.transport == [] and hc.keys == []
+
+
+def test_receiver_pid_changes_after_composer_read_are_held(hc, tmp_path):
+    original_read = hc.read
+
+    def changed_read(name, lines=60):
+        screen = original_read(name, lines)
+        hc.members[name]["pid"] = 456
+        return screen
+
+    hc.read = changed_read
+    assert observe_once(hc, tmp_path)["notification"] == "pending"
+    assert hc.transport == [] and hc.keys == []
+
+
+def test_receiver_pid_change_after_transport_is_uncertain_without_replay(hc, tmp_path):
+    original_read = hc.read
+
+    def changed_confirmation(name, lines=60):
+        screen = original_read(name, lines)
+        if hc.transport:
+            hc.members[name]["pid"] = 456
+        return screen
+
+    hc.read = changed_confirmation
+    receipt = observe_once(hc, tmp_path)
+    assert receipt["notification"] == "uncertain"
+    assert len(hc.transport) == 1 and hc.keys == []
+    assert observe_once(hc, tmp_path)["notification"] == "uncertain"
+    assert len(hc.transport) == 1

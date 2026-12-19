@@ -2745,13 +2745,13 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
     that key cannot be made race-safe for a nonessential notice.
     """
     initial = _host_member(detected, name)
-    if (not _same_codex_terminal(destination, initial)
+    if (not host._same_bound_member(destination, initial)
             or initial.get("turn") != destination.get("turn")
             or initial.get("status") != destination.get("status")):
         return "pending", "receiver identity, status or turn changed before the advisory; held without transport"
     screen, staged = _read_composer(detected, name, "codex", require_complete=True)
     live = _host_member(detected, name)
-    if (not _same_codex_terminal(initial, live)
+    if (not host._same_bound_member(initial, live)
             or live["status"] != initial["status"] or live.get("turn") != initial.get("turn")):
         return "pending", "receiver changed while the advisory composer was checked; held without transport"
     if live["status"] not in {"idle", "done"}:
@@ -2773,7 +2773,7 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
     except Exception as exc:
         return "uncertain", f"advisory transport result is unknown: {exc}"
     after = _host_member(detected, name)
-    if not _same_codex_terminal(initial, after):
+    if not host._same_bound_member(initial, after):
         return "uncertain", "receiver identity changed during advisory transport"
     state, reason = _delivery_state(result)
     if state == "pending":
@@ -2781,7 +2781,7 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
     if state == "delivered" and type(result["turn"]) is int:
         after_screen, after_staged = _read_composer(detected, name, "codex", require_complete=True)
         confirmed = _host_member(detected, name)
-        if (_same_codex_terminal(initial, confirmed)
+        if (host._same_bound_member(initial, confirmed)
                 and _turn_advanced(confirmed, initial["turn"])
                 and after_staged is not None and host._composer_empty(after_staged, "codex")
                 and not host._below_codex_status(after_screen)):
