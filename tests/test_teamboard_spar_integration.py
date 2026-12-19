@@ -662,3 +662,30 @@ def test_manifest_file_and_content_hash_are_part_of_revision(tmp_path: Path) -> 
     assert p2["content_sha256"] != p1["content_sha256"]
     assert p2["revision"] != p1["revision"]
     assert p2["question"] == p1["question"] and p2["options"] == p1["options"]
+
+@pytest.mark.parametrize('fault', ['changed', 'missing', 'unreadable', 'unconfigured'])
+def test_registered_spar_save_requires_current_source(tmp_path, monkeypatch, fault):
+    root = tmp_path / 'spar-root'
+    write_synthetic_site(root)
+    _, store, manifest = build_and_store(root, tmp_path / 'opinions')
+    page = next(p for p in manifest['pages'] if p['page_id'] == 'idea-1-idea')
+    source = root / page['file']
+    with scratch_board(store, root) as port:
+        assert request(port, 'GET', f'/spar/{REVIEW}/idea-1-idea')[0] == 200
+        assert post_pick(port, REVIEW, page['page_id'], page['revision'], 'a')[0] == 303
+    before = store.picks_path(REVIEW).read_bytes()
+    if fault == 'changed':
+        source.write_bytes(source.read_bytes() + b'<!-- changed -->')
+    elif fault == 'missing':
+        source.unlink()
+    elif fault == 'unreadable':
+        original = Path.read_bytes
+        def fail_read(path):
+            if path == source:
+                raise PermissionError('synthetic unavailable')
+            return original(path)
+        monkeypatch.setattr(Path, 'read_bytes', fail_read)
+    with scratch_board(store, None if fault == 'unconfigured' else root) as port:
+        assert request(port, 'GET', f'/spar/{REVIEW}/idea-1-idea')[0] != 200
+        assert post_pick(port, REVIEW, page['page_id'], page['revision'], 'b')[0] in (409, 503)
+    assert store.picks_path(REVIEW).read_bytes() == before
