@@ -37,7 +37,7 @@ Write a manifest with `OpinionStore(root).write_manifest(manifest)`, or place th
 }
 ```
 
-`review_id`, `page_id`, and option keys are stable identifiers matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. Options are ordered, duplicate keys are rejected, and `other` is required. `claims` and page-level `title` are optional; `title` falls back to the question, and the review `title` falls back to `review_id`.
+`page_id` and option keys are stable identifiers matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. Review IDs follow the same pattern in lowercase, excluding trailing dots and Windows device names to keep filesystem identities distinct. Options are ordered, duplicate keys are rejected, and `other` is required. `claims` and page-level `title` are optional; `title` falls back to the question, and the review `title` falls back to `review_id`.
 
 Each page gets a deterministic SHA-256 `revision` over its normalized `review_id`, `page_id`, title, question, claims, and ordered options, including their labels and details. Changing question content, claims, options, or their order changes the revision.
 
