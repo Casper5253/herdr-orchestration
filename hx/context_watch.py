@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import time
 from collections.abc import Callable
@@ -56,6 +57,13 @@ _HOLD_REASONS = {
 }
 _last_opencode_hold = None
 
+# Only a missing completion sample can be resolved by a later sample. In
+# particular, a failed checkpoint acknowledgement still needs the operator.
+_LATE_PROOF = {
+    "compaction completion not verified in same session with lower fresh telemetry": "completion-unverified",
+    "compaction turn did not end before timeout": "turn-timeout",
+}
+
 
 class _Boundary(context.Controller):
     """Bind the whole transaction to one observed terminal generation and turn."""
@@ -71,6 +79,8 @@ class _Boundary(context.Controller):
         self.initial = dict(member)
         self.turn = member["turn"]
         self.sid = context._session(member)
+        self.pid = member.get("pid")
+        self.watch_request = None
         self.sent = False
         self.handoff = None
         self.pending = None
@@ -116,11 +126,93 @@ class _Boundary(context.Controller):
         # Recheck after checkpoint validation and lease reservation. A failed
         # preflight has not typed anything and must not leave an unknown hold.
         try:
+            request = (self.ledger.get_session(self.sid) if member["kind"] == "opencode"
+                       and not self._is_lead(member["name"]) else None)
             current = self._check(member)
         except Exception as exc:
             raise host.SendNotAttempted("watch boundary no longer proven") from exc
         self.sent = True
-        return super()._send_compaction(current, saved)
+        accepted = super()._send_compaction(current, saved)
+        if (accepted is True and request and request.get("phase") == "requested"
+                and request.get("state") == "compacting" and self._same_opencode_process(current)):
+            self.watch_request = dict(request, phase="unknown", state="compact-unknown")
+        return accepted
+
+    def _same_opencode_process(self, member):
+        return (member.get("session_reason") == "v2 binding" and context._session(member) == self.sid
+                and type(self.pid) is int and self.pid > 0 and member.get("pid") == self.pid)
+
+    def _watch_receipt(self, operation):
+        # Pin the whole request (including the token and baseline) across passes.
+        # The controller keys leases by session and shares "guarded" with manual runs.
+        data = [self.sid, self.pid, _identity(self.owner), operation]
+        return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+    def _mark_unknown(self):
+        def mark(leases):
+            operation = leases["sessions"].get(self.sid)
+            if operation == self.watch_request:
+                operation["watch_receipt"] = self._watch_receipt(operation)
+
+        self.ledger.mutate_leases(mark)
+
+    def _release_late(self, member, sample, log):
+        """Release one proven hold. Generic recovery can also clear unrelated resets."""
+        held = self.ledger.get_session(self.sid)
+        if not isinstance(held, dict) or not self._same_opencode_process(member):
+            return False
+        operation = dict(held)
+        receipt = operation.pop("watch_receipt", None)
+        token = operation.get("token")
+        name = member["name"]
+        task = operation.get("task_id")
+        requested = context._timestamp(operation.get("requested_at"))
+        before = operation.get("before_utilisation")
+        if (not receipt or receipt != self._watch_receipt(operation)
+                or operation.get("agent") != name or not isinstance(token, str) or not token.strip()
+                or operation.get("state") != "compact-unknown" or operation.get("phase") != "unknown"
+                or operation.get("source") != ("guarded" if task else "watch")
+                or operation.get("session_id", self.sid) != self.sid
+                or not context._lease_identity_matches(operation, member)
+                or not requested or not context._fresh(sample, self.sid, context._now(), after=requested)
+                or type(before) not in (int, float) or isinstance(sample["utilisation"], bool)
+                or sample["utilisation"] >= before):
+            return False
+        try:
+            current = self._check(member)
+        except ValueError:
+            return False
+        if not self._same_opencode_process(current):
+            return False
+
+        # Host reads stay outside the shared lock. Compare the entire record
+        # again inside it and leave the guard (including failed=True) untouched.
+        def release(leases):
+            sessions = leases["sessions"]
+            if sessions.get(self.sid) != held or ledger.delivery_hold(leases, name):
+                return False
+            for key, row in sessions.items():
+                if key == self.sid:
+                    continue
+                if (not isinstance(row, dict) or row.get("agent") == name or row.get("address") == self.address
+                        or row.get("session_id") == self.sid or row.get("token") == token):
+                    return False
+            guard = (ledger._load_json(self.guard_path) or {}).get(self.sid, {})
+            task_guard = guard.get("tasks", {}).get(task or "watch", {})
+            count = task_guard.get("count")
+            if (task_guard.get("failed") is not True or type(count) is not int or count < 1
+                    or guard.get("last_at") != operation.get("reserved_at")
+                    or not context._fresh(sample, self.sid, context._now(), after=requested)
+                    or context.reset_pending(name, self.sid, self.policy, path=self.resets_path)):
+                return False
+            del sessions[self.sid]
+            return True
+
+        if not self.ledger.mutate_leases(release):
+            return False
+        log(dict(type="context-recovered", seat=name, turn=self.turn, before=before,
+                 after=sample["utilisation"], reason="late-lower-telemetry", disposition="released"))
+        return True
 
     def _pending_recovery(self):
         return (ledger._load_json(self.recovery_path) or {}).get(self.lead)
@@ -156,6 +248,10 @@ class _Boundary(context.Controller):
             self.handoff = self._fingerprint()
         decision = self.decide(name)
         if decision["action"] not in ("compact", "compact-needed"):
+            if (not peer and member["kind"] == "opencode"
+                    and decision.get("reason", "").startswith("session is leased")
+                    and self._release_late(member, decision["telemetry"], log)):
+                return
             self._held(member, log, "decision", decision.get("reason", ""), decision)
             return
         if peer:
@@ -189,6 +285,14 @@ class _Boundary(context.Controller):
         elif "observed_after" in result:
             event.update(type="compacted", proof="provider", after=result["observed_after"],
                          hold="compact-unknown")
+        elif not peer and member["kind"] == "opencode":
+            reason = result.get("reason", "")
+            if self.watch_request and reason in _LATE_PROOF:
+                self._mark_unknown()
+            code = _LATE_PROOF.get(reason, "other")
+            if reason == "host did not accept the compaction keys":
+                code = "command-unverified"
+            event.update(reason=code, disposition="held")
         log(event)
         if peer and action == "compacted":
             self.self_compacted(name, self.sid, decision["work_item"])
