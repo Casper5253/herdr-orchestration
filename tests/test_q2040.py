@@ -1270,7 +1270,7 @@ def test_q2046_preflight_churn_after_cursor_never_sends(q2040, monkeypatch, chan
     assert not list((hc.root / ".hx" / "delivery" / "payload-gates").glob("*.json"))
 
 
-@pytest.mark.parametrize("variant", ["wrapped", "unwrapped", "foreign-footer", "edited-placeholder", "foreign-draft", "missing-title"])
+@pytest.mark.parametrize("variant", ["wrapped", "unwrapped", "foreign-footer", "edited-placeholder", "foreign-draft", "missing-title", "foreign-hint", "extra-footer"])
 def test_live_0179_footer_delivery(q2040, monkeypatch, variant):
     hc = q2040(padding_rows=1)
     pane = hc.pane
@@ -1285,6 +1285,10 @@ def test_live_0179_footer_delivery(q2040, monkeypatch, variant):
     elif variant == "missing-title":
         del pane.member["title"]
     footer = [status, hint] if variant == "unwrapped" else [status, continuation, hint]
+    if variant == "foreign-hint":
+        footer[-1] += " unsent user text"
+    elif variant == "extra-footer":
+        footer.append("  foreign text mentioning warnings")
     monkeypatch.setitem(pane.fixture, "footer_idle", footer)
     original_render = pane.render
     def render():
