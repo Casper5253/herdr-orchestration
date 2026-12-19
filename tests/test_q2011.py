@@ -607,3 +607,32 @@ def test_changed_path_or_inline_directive_is_not_equivalent(env):
     assert say.retry_pending() == 0
     assert len(env2.hc.sent) == 1
     assert _data(old_inline)["state"] == "delivered"
+
+
+def test_mutated_brief_after_delivery_admission_never_reaches_transport(env, monkeypatch):
+    brief = _real_brief(env, "q2004.md")
+    body = f"New brief: read {brief.as_posix()} and do exactly that."
+    old = _real_record(env, body, created_at=iso(-600), message_id="admission-race")
+    admit = say._admit_delivery
+    def mutate_after_admission(*args, **kwargs):
+        outcome = admit(*args, **kwargs)
+        if outcome[0]:
+            brief.write_text("Jotarium: Q-2004\nChanged after admission\n", encoding="utf-8")
+        return outcome
+    monkeypatch.setattr(say, "_admit_delivery", mutate_after_admission)
+    assert say.retry_pending() == 1
+    assert env.hc.sent == []
+    assert _data(old)["state"] == "uncertain"
+
+
+def test_pending_dry_run_reports_changed_brief_hold(env, capsys):
+    brief = _real_brief(env, "q2004.md")
+    body = f"New brief: read {brief.as_posix()} and do exactly that."
+    old = _real_record(env, body, created_at=iso(-600), message_id="dry-run-hold")
+    brief.write_text("Jotarium: Q-2004\nChanged revision\n", encoding="utf-8")
+    before = old.read_bytes()
+    say.retry_pending(dry_run=True)
+    output = capsys.readouterr().out
+    assert "Dry run: expire 0 keep 1 resend 0" in output
+    assert old.read_bytes() == before
+    assert env.hc.sent == []
