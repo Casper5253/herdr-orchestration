@@ -255,7 +255,7 @@ def watch(
             if item["held"]:
                 continue
             name, notice = item["name"], item["notice"]
-            if not _notice_source_current(members.get(name), item["source"]):
+            if not _notice_source_current(say._host_member(detected, name), item["source"]):
                 item["held"] = True
                 emit(json.dumps({"type": "notice-held", "name": name,
                                  "outcome": "stale-source",
