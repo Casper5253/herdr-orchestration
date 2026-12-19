@@ -1203,27 +1203,43 @@ class Controller:
             raise ValueError("task is not the current task or most recent boundary for agent")
         return task
 
-    def _dirty_paths(self, workdir: Path) -> set[str]:
+    def _status_paths(self, workdir: Path) -> tuple[set[str], dict[str, str]]:
+        """Tracked dirty canonical paths and untracked rel->canonical paths.
+
+        Git porcelain -z never quotes or escapes; only ``??`` entries are
+        untracked. Everything else is tracked dirt, which no proof excuses.
+        """
         rc, dirty, error = checkpoint._run_git(
             ["status", "--porcelain", "-z", "--untracked-files=all"], workdir)
         if rc:
             raise ValueError("cannot verify worktree: " + error)
-        paths: set[str] = set()
+        tracked: set[str] = set()
+        untracked: dict[str, str] = {}
         entries = iter(dirty.split("\0"))
         for entry in entries:
             if not entry:
                 continue
             if len(entry) < 4:
                 raise ValueError("cannot verify malformed worktree status")
-            paths.add(ledger._canonical_path(workdir / entry[3:]))
+            rel = entry[3:]
+            canonical = ledger._canonical_path(workdir / rel)
+            if entry[:2] == "??":
+                untracked[rel] = canonical
+            else:
+                tracked.add(canonical)
             if "R" in entry[:2] or "C" in entry[:2]:
                 original = next(entries, "")
                 if not original:
                     raise ValueError("cannot verify incomplete worktree rename")
-                paths.add(ledger._canonical_path(workdir / original))
-        return paths
+                tracked.add(ledger._canonical_path(workdir / original))
+        return tracked, untracked
 
-    def _check_worktrees(self, agent: host.Member, task: dict[str, Any]) -> None:
+    def _dirty_paths(self, workdir: Path) -> set[str]:
+        tracked, untracked = self._status_paths(workdir)
+        return tracked | set(untracked.values())
+
+    def _check_worktrees(self, agent: host.Member, task: dict[str, Any],
+                         *, snapshot_eligible: bool = False) -> None:
         workdir = Path(task.get("worktree") or self.ledger.repo_root)
         owned = {ledger._canonical_path(path) for path in task.get("files", [])}
         if self._dirty_paths(workdir) - owned:
@@ -1239,7 +1255,8 @@ class Controller:
         pane_root = Path(root.strip())
         if ledger._canonical_path(pane_root) == ledger._canonical_path(workdir):
             return
-        pane_dirty = self._dirty_paths(pane_root)
+        pane_tracked, pane_untracked = self._status_paths(pane_root)
+        pane_dirty = pane_tracked | set(pane_untracked.values())
         if not pane_dirty:
             return
         pane_ledger_path = pane_root / ".hx" / "ledger.json"
@@ -1257,7 +1274,24 @@ class Controller:
             }
             if pane_dirty & open_owned:
                 raise ValueError("agent has dirty files owned by an open task in pane repository")
+        # Tracked dirt is never excused. Untracked entries may be excused for
+        # the regular watcher only, and only when the trusted acquisition-time
+        # snapshot for this exact finished task proves the unchanged set.
+        if pane_tracked:
+            raise ValueError("pane repository contains uncheckpointed edits")
+        if snapshot_eligible and self._pretask_excused(task, pane_root, pane_untracked, agent):
+            return
         raise ValueError("pane repository contains uncheckpointed edits")
+
+    def _pretask_excused(self, task: dict[str, Any], pane_root: Path,
+                         pane_untracked: dict[str, str], agent: host.Member) -> bool:
+        if ledger._canonical_path(pane_root) != ledger._canonical_path(self.ledger.repo_root):
+            return False
+        from hx import pretask
+
+        return pretask.validate(
+            self.ledger, task, sorted(pane_untracked),
+            session_id=agent.get("session_id") or _session(agent))
 
     def _decide_lead(self, result: dict[str, Any], agent: host.Member, session_id: str | None,
                      task_id: str | None, work_item: str | None) -> dict[str, Any]:
@@ -1374,14 +1408,17 @@ class Controller:
         return {"action": "self-compacted", "agent": name, "session_id": session_id, "task_id": "lead", "work_item": item}
 
     def decide(self, name: str, task_id: str | None = None, related: bool = False,
-               session_id: str | None = None, work_item: str | None = None) -> dict[str, Any]:
-        result = self._decide(name, task_id, related, session_id, work_item)
+               session_id: str | None = None, work_item: str | None = None,
+               snapshot_eligible: bool = False) -> dict[str, Any]:
+        result = self._decide(name, task_id, related, session_id, work_item,
+                              snapshot_eligible=snapshot_eligible)
         result.setdefault("disposition", "recovery-needed" if result["action"] != "keep" else "keep")
         result["readiness"] = "ready" if result["disposition"] == "keep" else "held"
         return result
 
     def _decide(self, name: str, task_id: str | None, related: bool,
-                session_id: str | None, work_item: str | None) -> dict[str, Any]:
+                session_id: str | None, work_item: str | None,
+                *, snapshot_eligible: bool = False) -> dict[str, Any]:
         result: dict[str, Any] = {"action": "keep", "agent": name}
         if task_id:
             result["task_id"] = task_id
@@ -1431,7 +1468,7 @@ class Controller:
             result["task_id"] = task["id"]
             mid_task = task.get("status") in ledger.Ledger.OPEN_STATUSES
             result.update(pressure=pressure, mid_task=mid_task)
-            self._check_worktrees(agent, task)
+            self._check_worktrees(agent, task, snapshot_eligible=snapshot_eligible)
             with self.ledger._leases_lock():
                 leases = self.ledger._load_leases()
                 guards = ledger._load_json(self.guard_path) or {}
@@ -1991,6 +2028,24 @@ class Controller:
                 str(decision.get("task_id") or ""), ledger=self.ledger)
             if validation["ok"]:
                 return self.compact(name)
+            errors = validation.get("errors") or []
+            missing_only = bool(errors) and all(
+                str(error).startswith("Checkpoint file not found") for error in errors)
+            if not missing_only:
+                # A present but invalid or corrupt checkpoint is evidence, not
+                # absence. Retrying can never fix it, so the refusal poisons
+                # the watch loop guard: the next pass reports the guard.
+                sid0 = str(decision.get("session_id") or "")
+                guards = ledger._load_json(self.guard_path) or {}
+                guard0 = guards.setdefault(sid0, {"tasks": {}})
+                task_guard0 = guard0.setdefault("tasks", {}).setdefault("watch", {"count": 0})
+                if task_guard0.get("failed"):
+                    return {**decision, "action": "keep",
+                            "reason": "watch compaction loop guard"}
+                task_guard0["failed"] = True
+                ledger._atomic_write_json(self.guard_path, guards)
+                return {**decision, "action": "keep",
+                        "reason": "checkpoint validation failed: " + "; ".join(str(e) for e in errors)}
             # Completed ledger history alone must not block an otherwise clean
             # idle boundary: with no open work remaining, the closed task's
             # missing or stale checkpoint is not required — the watcher-owned
@@ -2011,7 +2066,7 @@ class Controller:
                 task = self.ledger.get_task(task_id)
                 if not isinstance(task, dict):
                     raise ValueError("watcher boundary task changed before the watcher compaction")
-                self._check_worktrees(current, task)
+                self._check_worktrees(current, task, snapshot_eligible=True)
 
             sample = decision.get("telemetry") or {}
             path = self._write_watch_checkpoint(name, sid, sample)

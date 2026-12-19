@@ -154,7 +154,7 @@ class _Boundary(context.Controller):
             return
         if peer:
             self.handoff = self._fingerprint()
-        decision = self.decide(name)
+        decision = self.decide(name, snapshot_eligible=not peer)
         if decision["action"] not in ("compact", "compact-needed"):
             self._held(member, log, "decision", decision.get("reason", ""), decision)
             return

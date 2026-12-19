@@ -862,7 +862,20 @@ class Ledger:
             self._next_rev(ledger)
             leases = self._recompute_leases(ledger, leases)
             self._save(ledger, leases)
-            return task
+        # The assignment is the one trusted pre-task moment: capture the
+        # untracked baseline once, before any worker command can start. A
+        # retry or re-claim never recaptures, and a capture failure records
+        # no proof rather than weakening later dirty checks. Best effort
+        # only: acquisition itself never fails over the snapshot.
+        try:
+            from hx import pretask
+
+            pretask.capture(self, task_id, owner,
+                            session_id=(sessions.get(agent) or {}).get("session_id")
+                            if agent and isinstance(sessions.get(agent), dict) else None)
+        except Exception:
+            pass
+        return task
 
     def set_status(self, task_id: str, status: str) -> dict[str, Any]:
         if status not in {*self.OPEN_STATUSES, *self.CLOSED_STATUSES}:

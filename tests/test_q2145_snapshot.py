@@ -136,14 +136,25 @@ def test_sensitive_env_file_holds(watch):
 
 
 def test_overlap_with_task_ownership_holds(watch):
+    """An untracked pane entry whose canonical path the task owns is the
+    task's own uncheckpointed work product, never an excusable pre-task file."""
     harness = watch(0.84, with_history=False)
     (harness.pane_repo / "owned.py").write_text("untracked but task-owned\n", encoding="utf-8")
     harness.led.add_task("t-done", "Completed earlier work", "dev-opencode",
-                         ["owned.py"], worktree=str(harness.other))
+                         [str(harness.pane_repo / "owned.py")], worktree=str(harness.other))
     harness.led.assign_task("t-done", owner="dev-opencode")
     harness.led.set_status("t-done", "failed")
     harness.run()
     assert not harness.keys, "entries overlapping task ownership cannot be excused"
+
+
+def test_same_named_unrelated_file_in_pane_is_excused(watch):
+    """Same name, different canonical path: the task owns owned.py inside its
+    own worktree, so an unrelated untracked owned.py in the pane is genuinely
+    pre-task and the compaction proceeds."""
+    harness = build(watch, 0.51, {"owned.py": "unrelated preexisting\n"})
+    harness.run()
+    assert harness.keys == ["t-oc"]
 
 
 # ---------- snapshot validity and binding ----------
