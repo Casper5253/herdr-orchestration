@@ -2074,21 +2074,26 @@ def _drop_codex_followup(detected: host.Host, sender: host.Member, destination: 
 OPENCODE_WARNING_REFUSAL_KIND = "opencode-warning-hides-composer"
 
 
-def _refuse_opencode_warning(path: Path, screen: str, kind: str, staged: str | None,
-                             where: str) -> tuple[str, str, tuple[str, str]] | None:
-    if kind != "opencode" or not host.opencode_max_listeners_warning(screen):
-        return None
-    if staged is not None and not host.opencode_warning_hides_composer(screen):
-        return None
-    reason = (
-        f"{OPENCODE_WARNING_REFUSAL_KIND}: OpenCode MaxListenersExceededWarning hides the composer; "
-        "no message was sent and no Enter/Tab or recovery key was pressed; "
-        "owner safe recovery: inspect and restart the leaking OpenCode pane, confirm an empty composer, "
-        "then retry or send a new message; do not force."
-    )
-    _write_state(path, "failed", note=f"refused: {reason}", refusal_kind=OPENCODE_WARNING_REFUSAL_KIND,
-                 refusal_reason=reason, no_send=True)
-    return "failed", reason, (where, "refused")
+def _composer_refusal(path: Path, where: str, kind: str, screen: str, staged: str | None,
+                      current_state: str) -> tuple[str, str | None, tuple[str, str]] | None:
+    if (kind == "opencode" and host.opencode_max_listeners_warning(screen)
+            and (staged is None or host.opencode_warning_hides_composer(screen))):
+        reason = (
+            f"{OPENCODE_WARNING_REFUSAL_KIND}: OpenCode MaxListenersExceededWarning hides the composer; "
+            "no message was sent and no Enter/Tab or recovery key was pressed; "
+            "owner safe recovery: inspect and restart the leaking OpenCode pane, confirm an empty composer, "
+            "then retry or send a new message; do not force."
+        )
+        _write_state(path, "failed", note=f"refused: {reason}", refusal_kind=OPENCODE_WARNING_REFUSAL_KIND,
+                     refusal_reason=reason, no_send=True)
+        return "failed", reason, (where, "refused")
+    if staged is None:
+        return _record_outcome(path, where, "uncertain", "no composer identified")
+    if not host._composer_empty(staged, kind):
+        held = "queued-busy" if current_state == "queued-busy" else "pending"
+        _write_state(path, held, note="composer not empty")
+        return held, "composer not empty", (where, _OUTCOME_WORDS.get(held, "pending"))
+    return None
 
 
 def _record_outcome(path: Path, where: str, state: str,
@@ -2369,16 +2374,9 @@ def _deliver(
         before_screen = screen
         if composer_kind is not None:
             kind = composer_kind
-            refused = _refuse_opencode_warning(path, screen, kind, staged, where)
+            refused = _composer_refusal(path, where, kind, screen, staged, current_state)
             if refused is not None:
                 return refused
-            if staged is None:
-                _write_state(path, "uncertain", note="no composer identified")
-                return "uncertain", "no composer identified", (where, "uncertain")
-            if not host._composer_empty(staged, kind):
-                held = "queued-busy" if current_state == "queued-busy" else "pending"
-                _write_state(path, held, note="composer not empty")
-                return held, "composer not empty", (where, _OUTCOME_WORDS.get(held, "pending"))
             if kind in _SAME_TURN_COMPOSERS or kind == "codex":
                 status_before = _host_status(detected, name)
                 if kind in _SAME_TURN_COMPOSERS and screen_state == "idle":
@@ -2401,16 +2399,9 @@ def _deliver(
             _write_state(path, "accepted", note=KEPT_FOR_LEAD)
         if composer_kind in ("opencode", "devin"):
             before_screen, before_staged = _read_composer(detected, name, composer_kind)
-            refused = _refuse_opencode_warning(path, before_screen, composer_kind, before_staged, where)
+            refused = _composer_refusal(path, where, composer_kind, before_screen, before_staged, current_state)
             if refused is not None:
                 return refused
-            if before_staged is None:
-                _write_state(path, "uncertain", note="no composer identified")
-                return "uncertain", "no composer identified", (where, "uncertain")
-            if not host._composer_empty(before_staged, composer_kind):
-                held = "queued-busy" if current_state == "queued-busy" else "pending"
-                _write_state(path, held, note="composer not empty")
-                return held, "composer not empty", (where, _OUTCOME_WORDS.get(held, "pending"))
         if steering and status_before not in {"working", "idle", "done"}:
             return _record_outcome(path, where, "pending", "Codex state unreadable before steer")
         steer_busy = steering and status_before == "working"
