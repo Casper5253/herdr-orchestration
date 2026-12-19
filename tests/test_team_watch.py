@@ -429,3 +429,58 @@ def test_a_newer_turn_on_the_same_address_retires_a_pending_notice(monkeypatch):
              and event.get("outcome") == "stale-source"]
     assert stale
 
+def test_a_same_poll_source_replacement_blocks_the_first_notice_send(monkeypatch):
+    hc = FakeHost()
+    source = _member("dev-devin", "working", "t46", kind="devin")
+    source["created_ms"] = 44
+    source["session_id"] = "ses-a"
+    hc.members["dev-devin"] = source
+    hc.screen = " ✗ cd repo && npm test"
+    monkeypatch.setattr(team_watch.say, "has_report_since_brief", lambda worker, lead: False)
+    attempts = []
+    monkeypatch.setattr(
+        team_watch.say, "notify",
+        lambda target, text: attempts.append((target, text)) or ("delivered", None))
+
+    class ReplacingController(FakeController):
+        def decide(self, name):
+            replacement = _member("dev-devin", "working", "t99", turn=8, kind="devin")
+            replacement["created_ms"] = 99
+            replacement["session_id"] = "ses-b"
+            hc.members["dev-devin"] = replacement
+            return super().decide(name)
+
+    rc, events = _watch(hc, ReplacingController(), [
+        lambda: hc.members["dev-devin"].update(status="idle")])
+    assert attempts == []
+    assert rc == 1
+    stale = [event for event in events if event.get("type") == "notice-held"
+             and event.get("outcome") == "stale-source"]
+    assert stale
+
+
+def test_a_source_lookup_failure_blocks_the_first_notice_send(monkeypatch):
+    hc = FakeHost()
+    source = _member("dev-devin", "working", "t46", kind="devin")
+    source["created_ms"] = 44
+    source["session_id"] = "ses-a"
+    hc.members["dev-devin"] = source
+    hc.screen = " ✗ cd repo && npm test"
+    monkeypatch.setattr(team_watch.say, "has_report_since_brief", lambda worker, lead: False)
+    attempts = []
+    monkeypatch.setattr(
+        team_watch.say, "notify",
+        lambda target, text: attempts.append((target, text)) or ("delivered", None))
+
+    def unreadable(name):
+        raise RuntimeError("host lookup unavailable")
+
+    hc.info = unreadable
+    rc, events = _watch(hc, FakeController(), [
+        lambda: hc.members["dev-devin"].update(status="idle")])
+    assert attempts == []
+    assert rc == 1
+    stale = [event for event in events if event.get("type") == "notice-held"
+             and event.get("outcome") == "stale-source"]
+    assert stale
+
