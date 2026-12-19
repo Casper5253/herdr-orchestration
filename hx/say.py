@@ -1424,6 +1424,84 @@ def _observed_receiver_model(detected: host.Host, destination: host.Member, poli
     return None
 
 
+_REPORT_OWNER_LINE = re.compile(r"(?im)^\s*Report\s*:\s*[`\"']?(?:hx\s+say\s+)?([A-Za-z0-9_-]+)[`\"']?\s*$")
+_REPORT_OWNER_HEADING = re.compile(
+    r"(?im)^[ \t]{0,3}#{1,6}[ \t]+Report[ \t]*\r?\n"
+    r"(?:[ \t]*\r?\n)?[ \t]*(?:>[ \t]*)?(?:[-*][ \t]+)?"
+    r"[`\"']?(?:hx[ \t]+say[ \t]+)?([A-Za-z0-9_-]+)"
+    r"(?:[ \t]+(?:'[^'\r\n]*'|\"[^\"\r\n]*\"))?[`\"']?[ \t]*$"
+)
+
+
+def _expected_report_owner(destination: host.Member, policy: dict,
+                           roster: dict[str, host.Member] | None = None) -> str | None:
+    if not roster or not team_structure.v1_seats(policy, (member.get("role") for member in roster.values())):
+        return None
+    role = str(destination.get("role") or "")
+    team = str(destination.get("team") or "")
+    specs = policy.get("team_v1") or {}
+    parent = str((specs.get(role) or {}).get("parent") or "")
+    if parent:
+        return parent
+    if role == "astra-deep":
+        return "astra"
+    if role == "opencode" and team:
+        try:
+            ownership = fly.status(team, destination)
+        except (OSError, ValueError, ledger.LockTimeout):
+            return None
+        holder = str(ownership.get("holder") or "")
+        prefix = team + "-"
+        return holder[len(prefix):] if holder.startswith(prefix) else holder or None
+    return None
+
+
+def _report_owner_error(message: str, destination: host.Member, policy: dict,
+                        roster: dict[str, host.Member] | None = None) -> str | None:
+    expected = _expected_report_owner(destination, policy, roster)
+    if not expected:
+        return None
+    team = str(destination.get("team") or "")
+    accepted = {expected, f"{team}-{expected}"}
+    try:
+        pointers = briefs.pointer_paths(message)
+    except briefs.BriefError:
+        return None
+    for path in pointers:
+        try:
+            text = briefs._brief_text(path)
+        except briefs.BriefError:
+            continue
+        owners = [match.group(1) for match in _REPORT_OWNER_LINE.finditer(text)]
+        owners.extend(match.group(1) for match in _REPORT_OWNER_HEADING.finditer(text))
+        distinct = sorted(set(owners))
+        if len(distinct) > 1:
+            return (
+                f"Brief {path} has conflicting Report owners {', '.join(distinct)}; "
+                f"expected only Report: hx say {expected}."
+            )
+        if not owners:
+            return (
+                f"Brief {path} names no Report owner for receiver {destination.get('role')}. "
+                f"To fix it, add `Report: hx say {expected}`."
+            )
+        actual = owners[0]
+        if actual not in accepted:
+            return (
+                f"Brief {path} Report owner mismatch: expected Report: hx say {expected}, "
+                f"actual Report: hx say {actual}. To fix it, change the Report line to "
+                f"`Report: hx say {expected}` or send the brief to the worker owned by {actual}."
+            )
+    return None
+
+
+def _validate_report_owner(message: str, destination: host.Member, policy: dict,
+                           roster: dict[str, host.Member] | None = None) -> None:
+    error = _report_owner_error(message, destination, policy, roster)
+    if error:
+        raise briefs.BriefError(error)
+
+
 def _validate_brief_for_receiver(
     message: str,
     destination: host.Member,
@@ -1431,6 +1509,7 @@ def _validate_brief_for_receiver(
     detected: host.Host,
     *,
     emit_notes: bool = True,
+    roster: dict[str, host.Member] | None = None,
 ) -> None:
     receiver = {
         "name": str(destination.get("name") or ""),
@@ -1440,6 +1519,7 @@ def _validate_brief_for_receiver(
         "cwd": destination.get("cwd"),
     }
     notes: list[str] = []
+    _validate_report_owner(message, destination, policy, roster)
     briefs.validate_message(
         message,
         receiver=receiver,
@@ -1451,6 +1531,149 @@ def _validate_brief_for_receiver(
             print(f"Warning: {note}", file=sys.stderr)
 
 
+_TEAM_HEADER = re.compile(r"^\[team( report)? from ([A-Za-z0-9_-]+)\]\s*(.*)$", re.DOTALL)
+
+
+def _purpose(message: str, sender: host.Member | None = None) -> str:
+    stripped = str(message or "").strip()
+    header = _TEAM_HEADER.match(stripped)
+    if header:
+        if sender is not None and header.group(2) != sender.get("name"):
+            return "spoofed"
+        if header.group(1):
+            return "report"
+        stripped = header.group(3).strip()
+    elif stripped.lower().startswith("[team report"):
+        return "report"
+    first = stripped.split(None, 1)[0].upper().rstrip(":") if stripped else ""
+    if first in {"MERGE", "PUSH", "GOLIVE", "ACTIVATE"}:
+        return "merge"
+    if first == "RELEASED":
+        return "release"
+    if first == "RAM":
+        return "ram"
+    if first == "DEFECT":
+        return "defect"
+    return "ordinary"
+
+
+def _route_error(sender: host.Member, destination: host.Member, correct: str) -> str:
+    return (f"v1 ownership route refused: {sender['role']} cannot message {destination['role']} directly; "
+            f"use {correct}")
+
+
+def _opencode_ownership(sender: host.Member, roster: dict[str, host.Member],
+                        destination: host.Member) -> tuple[dict | None, str | None]:
+    seat = roster.get(f"{sender['team']}-opencode")
+    if seat is None and destination.get("role") == "opencode":
+        seat = destination
+    if seat is None:
+        return None, "flying seat ownership unavailable"
+    try:
+        return fly.status(sender["team"], seat), None
+    except (OSError, ValueError, ledger.LockTimeout):
+        return None, "flying seat ownership unavailable"
+
+
+def _v1_route_refusal(sender: host.Member, destination: host.Member, message: str,
+                      policy: dict, roster: dict[str, host.Member]) -> str | None:
+    """Creator-owned v1 communication matrix, keyed by verified Member identity.
+
+    Message text can narrow an otherwise reserved purpose, but never widens a
+    route. Unknown legacy flat-roster roles keep their pre-v1 behavior.
+    """
+    specs = team_structure.v1_seats(policy, (member.get("role") for member in roster.values()))
+    if not specs:
+        return None
+    lead_role = str(policy.get("lead_role", "lead"))
+    source = str(sender.get("role") or "")
+    target = str(destination.get("role") or "")
+    known = {lead_role, "astra", "sol1", "sol2", "cloud1", "cloud2", "opencode", "astra-deep"}
+    if source not in known or target not in known:
+        return None
+    if source == target:
+        return _route_error(sender, destination, "another seat")
+    if _purpose(message, sender) == "spoofed":
+        return _route_error(sender, destination, "a message header naming the verified sender")
+
+    if target == "opencode":
+        ownership, problem = _opencode_ownership(sender, roster, destination)
+        if problem or ownership is None:
+            return "v1 ownership route refused: flying seat ownership unavailable"
+        if fly.is_holder(sender, ownership):
+            return None
+        holder = ownership.get("holder")
+        if holder:
+            holder_role = holder.rsplit("-", 1)[-1]
+            return _route_error(sender, destination, f"the claiming Sol `{holder_role}`")
+        return _route_error(sender, destination,
+                            "the flying seat lifecycle: `hx fly allocate <pod>` then the allocated Sol's `hx fly claim <Q>`")
+    if source == "opencode":
+        ownership, problem = _opencode_ownership(sender, roster, destination)
+        if problem or ownership is None:
+            return "v1 ownership route refused: flying seat ownership unavailable"
+        holder = str(ownership.get("holder") or "")
+        if not holder:
+            return _route_error(sender, destination, "no one; unclaimed DeepSeek waits")
+        if target == holder.rsplit("-", 1)[-1]:
+            claim_task = str(ownership.get("task") or "").upper()
+            refs = {ref.upper() for ref in re.findall(r"\b[PFQ]-\d+\b", str(message or ""), re.IGNORECASE)}
+            if refs and claim_task not in refs:
+                return _route_error(sender, destination,
+                                    f"the current claim {claim_task or 'without a task'}; start a new claim for this report")
+            return None
+        return _route_error(sender, destination, f"the claiming Sol `{holder.rsplit('-', 1)[-1]}`")
+
+    if source in {"cloud1", "cloud2"}:
+        parent = str((specs.get(source) or {}).get("parent") or ("sol1" if source == "cloud1" else "sol2"))
+        if target == parent:
+            return None
+        return _route_error(sender, destination, f"`hx say {parent}`")
+
+    if source == "astra-deep" or target == "astra-deep":
+        if {source, target} == {"astra", "astra-deep"}:
+            return None
+        return _route_error(sender, destination, "`hx say astra`")
+
+    if source == lead_role:
+        if target in {"astra", "sol1", "sol2"}:
+            return None
+        return _route_error(sender, destination, "the owning Sol instead of a worker")
+    if source == "astra":
+        if target in {lead_role, "sol1", "sol2"}:
+            return None
+        return _route_error(sender, destination, "the owning Sol instead of a worker")
+
+    purpose = _purpose(message, sender)
+    if source == "sol1":
+        if target == "cloud1":
+            return None
+        if target == "astra" and purpose in {"report", "merge", "release", "ram"}:
+            return None
+        if target == "sol2" and purpose == "defect":
+            return None
+        correct = "`hx say astra` for reports/merge or `DEFECT ...` to sol2"
+    elif source == "sol2":
+        if target == "cloud2":
+            return None
+        if target == lead_role and purpose in {"report", "merge"}:
+            return None
+        if target == lead_role and purpose == "release":
+            seat = roster.get(f"{sender['team']}-opencode")
+            if seat is not None:
+                try:
+                    if fly.release_route(sender, seat) == lead_role:
+                        return None
+                except (OSError, ValueError, ledger.LockTimeout):
+                    pass
+        if target == "astra" and purpose in {"release", "ram"}:
+            return None
+        correct = "`hx say lead` for reports/merge, recorded Pod2 RELEASED, or `hx say astra` only for RELEASED/RAM"
+    else:
+        return None
+    return _route_error(sender, destination, correct)
+
+
 def _v1_admission(sender: host.Member, destination: host.Member, message: str,
                   policy: dict, roster: dict[str, host.Member], free_gb: float | None,
                   *, control: bool = False) -> tuple[str, str] | None:
@@ -1459,14 +1682,15 @@ def _v1_admission(sender: host.Member, destination: host.Member, message: str,
         return None
     pointer = _is_brief_pointer_message(message)
     role = destination.get("role")
-    report = message.startswith(f"[team report from {sender['name']}]")
-    if role == "opencode" and (pointer or not (control or report)):
+    if role == "opencode":
         try:
             ownership = fly.status(sender["team"], destination)
         except (OSError, ValueError, ledger.LockTimeout):
             return "failed", "flying seat ownership unavailable"
         if not fly.is_holder(sender, ownership):
-            return "failed", f"flying seat held by {ownership['holder'] or 'no one'}; use hx fly claim"
+            if ownership.get("holder"):
+                return "failed", f"flying seat held by {ownership['holder']}; only the claiming Sol may use it"
+            return "failed", "flying seat unclaimed; use hx fly allocate <pod> then the allocated Sol's hx fly claim <Q>"
     if free_gb is None or free_gb >= 2.0 or specs.get(role, {}).get("slot"):
         return None
     texts = [message]
@@ -1643,6 +1867,31 @@ def _deliver(
             _write_state(path, "failed", note=note)
             return "failed", note, (target, "failed")
         where = str(destination["address"]) or name
+        route_refusal = _v1_route_refusal(sender_member, destination, body, policy, roster or {})
+        if route_refusal:
+            note = f"refused: {route_refusal}"
+            _write_state(path, "failed", note=note)
+            return "failed", note, (where, "failed")
+        if (destination.get("role") == "opencode"
+                and team_structure.v1_seats(policy, (member.get("role") for member in (roster or {}).values()))):
+            ownership, problem = _opencode_ownership(sender_member, roster or {}, destination)
+            record_task = str(current.get("task_id") or "")
+            claim_task = str((ownership or {}).get("task") or "")
+            if problem or ownership is None:
+                note = "refused: flying seat ownership unavailable"
+                _write_state(path, "failed", note=note)
+                return "failed", note, (where, "failed")
+            if not record_task or claim_task.casefold() != record_task.casefold():
+                note = (f"refused: flying seat claim is for {claim_task or 'no task'}, "
+                        f"not {record_task or 'an unbound message'}; claim the exact task before replay")
+                _write_state(path, "failed", note=note)
+                return "failed", note, (where, "failed")
+        try:
+            _validate_report_owner(body, destination, policy, roster)
+        except briefs.BriefError as exc:
+            note = f"refused: {exc}"
+            _write_state(path, "failed", note=note)
+            return "failed", note, (where, "failed")
         lead_seat = _v1_codex_lead(detected, destination, policy, roster)
         brief = _is_brief_pointer_message(body)
         steering = explicit_now or (lead_seat and not brief and not marker)
@@ -1662,7 +1911,7 @@ def _deliver(
             return state, note, (where, state)
         if work and not force and not current.get("control"):
             try:
-                _validate_brief_for_receiver(body, destination, policy, detected, emit_notes=retry)
+                _validate_brief_for_receiver(body, destination, policy, detected, emit_notes=retry, roster=roster)
             except briefs.BriefError as exc:
                 _write_state(path, "failed", note=f"refused: {exc}")
                 return "failed", f"refused: {exc}", (where, "failed")
@@ -2573,8 +2822,9 @@ def say(target: str | None, message: str, *, force: bool = False,
     key = _sender_key(sender_member)
     lead_seat = _v1_codex_lead(detected, destination, policy, roster)
     auto_supersede = lead_seat and marker is None and _ordinary_followup(message)
+    _validate_report_owner(message, destination, policy, roster)
     if not force and not _is_lead(destination, policy):
-        _validate_brief_for_receiver(message, destination, policy, detected)
+        _validate_brief_for_receiver(message, destination, policy, detected, roster=roster)
     lifetime = ttl
     if lifetime is None and not _is_lead(destination, policy):
         lifetime = _work_ttl_seconds(policy)
@@ -2601,6 +2851,12 @@ def say(target: str | None, message: str, *, force: bool = False,
                 return 0
             if _record_state(saved) != "pending" or path.parent != directory:
                 return 1
+    if (task is None and destination.get("role") == "opencode" and roster
+            and team_structure.v1_seats(policy, (member.get("role") for member in roster.values()))):
+        ownership, problem = _opencode_ownership(sender_member, roster, destination)
+        if (ownership is not None and fly.is_holder(sender_member, ownership)
+                and _task_from_brief_pointer(message) is None):
+            task = ownership.get("task")
     if path is None:
         path = _write_outbox(key, sender, name, message, text,
                              task_id=task, session_id=destination.get("session_id"),
