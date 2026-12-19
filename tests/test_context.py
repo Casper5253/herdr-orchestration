@@ -6,6 +6,7 @@ import json
 import sqlite3
 import subprocess
 import threading
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -555,6 +556,32 @@ def test_decide_scans_the_bound_rollout_once(controller, tmp_path, monkeypatch):
     assert result["telemetry"]["utilisation"] == pytest.approx(.7)
     assert result["model"]["observed"] == "gpt-6.2-sol"
     assert reads[0] == 1
+
+
+def test_codex_rollout_drops_unused_session_instructions_during_scan(tmp_path, monkeypatch):
+    class Tracked(dict):
+        pass
+
+    _codex_rollout(tmp_path, "sid", [
+        {"type": "session_meta", "payload": {"id": "sid", "cwd": "test", "base_instructions": {}}},
+        {"type": "response_item", "payload": {}},
+        {"type": "turn_context", "payload": {"model": "latest"}},
+    ])
+    loads = json.loads
+    instructions = []
+
+    def observe(line):
+        event = loads(line, object_hook=Tracked)
+        if event["type"] == "session_meta":
+            instructions.append(weakref.ref(event["payload"]["base_instructions"]))
+        if event["type"] == "turn_context":
+            assert instructions[0]() is None
+        return event
+
+    monkeypatch.setattr(context.json, "loads", observe)
+    entry, = context._codex_rollout_observation("sid", tmp_path)["files"]
+    assert entry["cwd"] == "test"
+    assert entry["fallback"]["model"] == "latest"
 
 
 @pytest.mark.parametrize("interrupt", [False, True])
