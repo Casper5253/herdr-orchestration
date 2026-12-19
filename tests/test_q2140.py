@@ -420,3 +420,80 @@ def test_dry_run_outbox_uses_one_sender_scan_per_root_and_writes_nothing(env) ->
     assert tree_digests(env.tmp) == before
     assert env.fake.sent == []
     assert env.fake.keys == []
+
+
+def test_normal_pending_keeps_41_unchanged_uncertain_without_claim_or_rescan(env, capsys):
+    for index in range(41):
+        write_record(env.tmp, message_id=f"uncertain-{index:02d}", state="uncertain",
+                     task_id=f"Q-{4000 + index}")
+    before = tree_digests(env.tmp)
+    original_read = say._read_record
+    original_claim = say._claim
+    counts = {"reads": 0, "claims": 0}
+
+    def counted_read(path):
+        counts["reads"] += 1
+        return original_read(path)
+
+    def counted_claim(path):
+        counts["claims"] += 1
+        return original_claim(path)
+
+    env.monkeypatch.setattr(say, "_read_record", counted_read)
+    env.monkeypatch.setattr(say, "_claim", counted_claim)
+    assert main(["say", "--pending"]) == 1
+    assert "41 older uncertain records kept" in capsys.readouterr().out
+    assert counts == {"reads": 41, "claims": 0}
+    assert tree_digests(env.tmp) == before
+    assert env.fake.sent == [] and env.fake.keys == []
+
+
+def test_uncertain_snapshot_expire_requires_fresh_claim_revalidation(env):
+    path = write_record(env.tmp, message_id="uncertain-expired", state="uncertain", expires_at=iso(-1))
+    original_claim = say._claim
+    claims = []
+
+    def claim_after_extension(target):
+        claims.append(target)
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["expires_at"] = iso(3600)
+        path.write_text(json.dumps(record), encoding="utf-8")
+        return original_claim(target)
+
+    env.monkeypatch.setattr(say, "_claim", claim_after_extension)
+    assert say.retry_pending() == 1
+    assert claims == [path]
+    assert json.loads(path.read_text(encoding="utf-8"))["state"] == "uncertain"
+    assert env.fake.sent == [] and env.fake.keys == []
+
+
+def test_uncertain_snapshot_keep_defers_new_expiry_until_next_sweep(env):
+    path = write_record(env.tmp, message_id="uncertain-race", state="uncertain")
+    original_classify = say._classify_sweep
+    original_claim = say._claim
+    claims = []
+    changed = False
+
+    def classify_then_expire(*args, **kwargs):
+        nonlocal changed
+        result = original_classify(*args, **kwargs)
+        if not changed:
+            changed = True
+            record = json.loads(path.read_text(encoding="utf-8"))
+            record["expires_at"] = iso(-1)
+            path.write_text(json.dumps(record), encoding="utf-8")
+        return result
+
+    def counted_claim(target):
+        claims.append(target)
+        return original_claim(target)
+
+    env.monkeypatch.setattr(say, "_classify_sweep", classify_then_expire)
+    env.monkeypatch.setattr(say, "_claim", counted_claim)
+    assert say.retry_pending() == 1
+    assert claims == []
+    assert json.loads(path.read_text(encoding="utf-8"))["state"] == "uncertain"
+    assert say.retry_pending() == 0
+    assert claims == [path]
+    assert json.loads(path.read_text(encoding="utf-8"))["state"] == "expired"
+    assert env.fake.sent == [] and env.fake.keys == []
