@@ -161,6 +161,18 @@ def test_a_reservation_change_during_footer_wait_fails_closed(tmp_path, monkeypa
     assert "holder_terminal" not in entry
 
 
+def test_a_pane_disappearing_after_an_accepted_free_footer_cannot_attach(tmp_path, monkeypatch, capsys):
+    registry, reservation, state = _reserved_pane(
+        tmp_path, monkeypatch, capsys, ["Cloud · Free"], detail_fail_at=2)
+    assert main(_attach_args()) == 1
+    assert state["reads"] == 1
+    assert state["details"] == 2
+    entry = _slot(registry)
+    assert entry["status"] == "attaching"
+    assert entry["reservation"] == reservation
+    assert "holder_terminal" not in entry
+
+
 def test_a_disappeared_pane_during_footer_wait_fails_closed(tmp_path, monkeypatch, capsys):
     registry, reservation, state = _reserved_pane(
         tmp_path, monkeypatch, capsys, ["", "Cloud \N{MIDDLE DOT} Free"], detail_fail_at=2)
