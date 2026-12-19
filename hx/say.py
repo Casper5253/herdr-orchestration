@@ -1458,39 +1458,28 @@ def _sibling_records(
     return [record for _path, record in entries if record is not None]
 
 
-def _newer_delivered_textual_match(
-    record: dict,
-    sender_key: str | None = None,
-    *,
-    scan_cache: dict | None = None,
-    scan_root: Path | None = None,
-) -> dict | None:
+def _intent_candidates(record: dict, sender_key: str | None,
+                       scan_cache: dict | None, scan_root: Path | None) -> list[dict]:
     key = sender_key or record.get("sender_key")
     if not isinstance(key, str) or not key:
-        return None
+        return []
     try:
-        siblings = _sibling_records(key, scan_cache, scan_root)
+        return _sibling_records(key, scan_cache, scan_root)
     except (OSError, ValueError):
-        return None
+        return []
+
+
+def _newer_delivered_textual_match(record: dict, sender_key: str | None = None, *,
+                                   scan_cache: dict | None = None, scan_root: Path | None = None) -> dict | None:
+    siblings = _intent_candidates(record, sender_key, scan_cache, scan_root)
     return next((sibling for sibling in siblings
                  if _record_state(sibling) == "delivered" and sibling.get("delivered") is True
                  and _base_intent_match(record, sibling)), None)
 
 
-def _newer_delivered_equivalent(
-    record: dict,
-    sender_key: str | None = None,
-    *,
-    scan_cache: dict | None = None,
-    scan_root: Path | None = None,
-) -> dict | None:
-    key = sender_key or record.get("sender_key")
-    if not isinstance(key, str) or not key:
-        return None
-    try:
-        siblings = _sibling_records(key, scan_cache, scan_root)
-    except (OSError, ValueError):
-        return None
+def _newer_delivered_equivalent(record: dict, sender_key: str | None = None, *,
+                               scan_cache: dict | None = None, scan_root: Path | None = None) -> dict | None:
+    siblings = _intent_candidates(record, sender_key, scan_cache, scan_root)
     return next((sibling for sibling in siblings if _equivalent_delivered_intent(record, sibling)), None)
 
 
