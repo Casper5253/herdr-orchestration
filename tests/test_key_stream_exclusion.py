@@ -149,7 +149,7 @@ def _seed_operation(led: ledger.Ledger, agent: str = "dev-opencode",
 
 
 def _seed_reset_hold(led: ledger.Ledger, agent: str = "dev-opencode",
-                     state: str = "reset-unknown") -> None:
+                     state: str = "reset-unknown", session_id: str = "ses-target") -> None:
     stamp = (
         datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=30)
     ).isoformat()
@@ -157,7 +157,7 @@ def _seed_reset_hold(led: ledger.Ledger, agent: str = "dev-opencode",
         lambda leases: leases.setdefault("sessions", {}).__setitem__(
             f"reset:{agent}",
             {"agent": agent, "state": state, "reset_of": agent,
-             "session_id": "ses-old", "requested_at": stamp}))
+             "session_id": session_id, "requested_at": stamp}))
 
 
 # reset:<agent> entries carry no token, so a check that only scans compaction

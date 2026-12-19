@@ -963,7 +963,7 @@ def _devin_process(raw: dict[str, Any]) -> tuple[str, str | None]:
         return "local", None
     resume = argv_option(options, "-r", "--resume")
     if resume is None:
-        return "unknown", None
+        return "cloud", None
     return "cloud", hashlib.sha256(resume.encode("utf-8")).hexdigest()
 
 

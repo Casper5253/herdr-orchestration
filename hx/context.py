@@ -238,6 +238,72 @@ def _reset_command(policy: dict[str, Any], kind: Any) -> str | None:
     return str(command) if command else None
 
 
+def _reset_target_name(policy: dict[str, Any], name: str) -> str:
+    """Accept a worker role alias, but resolve it before any reset state is keyed."""
+    prefix = usage.team_prefix(policy)
+    if name.startswith(prefix) and usage.TEAM_AGENT.fullmatch(name):
+        return name
+    if re.fullmatch(r"[a-z0-9]+", name or ""):
+        candidate = prefix + name
+        if usage.TEAM_AGENT.fullmatch(candidate):
+            return candidate
+    return name
+
+
+def _canonical_cloud_role_state(policy: dict[str, Any], role: str) -> str:
+    """`none`, `cloud`, or `ambiguous` for a configured v1 cloud seat.
+
+    Canonical ownership comes from the parent seat's configured ``cloud``
+    reference, cross-checked with the cloud seat's own slot/parent/kind spec.
+    A contradiction is not evidence that the pane is local: it is ambiguous
+    cloud evidence and must fail closed.
+    """
+    seats = policy.get("team_v1")
+    if not isinstance(seats, dict):
+        return "none"
+    owners: list[str] = []
+    for owner, owner_spec in seats.items():
+        if isinstance(owner_spec, dict) and owner_spec.get("cloud") == role:
+            owners.append(str(owner))
+    spec = seats.get(role)
+    spec = spec if isinstance(spec, dict) else {}
+    looks_like_cloud_spec = bool(
+        spec.get("kind") == "devin" and role.startswith("cloud")
+        and (spec.get("slot") or spec.get("parent"))
+    )
+    if not owners and not looks_like_cloud_spec:
+        return "none"
+    if len(owners) != 1:
+        return "ambiguous"
+    if (spec.get("kind") != "devin" or not isinstance(spec.get("slot"), str)
+            or not spec.get("slot") or spec.get("parent") != owners[0]):
+        return "ambiguous"
+    return "cloud"
+
+
+def _cloud_reset_refusal(name: str) -> RuntimeError:
+    return RuntimeError(
+        f"hx reset is refused for Devin cloud seat {name}: lead-owned recovery is to "
+        "close the affected pane and rerun the v1 launcher to resume the existing "
+        "provisioned Free slot"
+    )
+
+
+def _devin_cloud_reset_problem(
+    agent: host.Member, policy: dict[str, Any], name: str,
+) -> RuntimeError | None:
+    # A configured cloud seat must remain protected even when the current
+    # provider telemetry is missing or contradicts its canonical role.
+    role = name.removeprefix(usage.team_prefix(policy))
+    canonical = _canonical_cloud_role_state(policy, role)
+    mode = str(agent.get("process_mode") or "unknown")
+    fingerprint = agent.get("devin_resume_fingerprint")
+    positive_cloud = mode == "cloud" or bool(fingerprint)
+    if positive_cloud or canonical != "none":
+        return _cloud_reset_refusal(name)
+    return None
+
+
 def _detect() -> host.Host:
     detected = host.detect()
     if detected is None:
@@ -776,7 +842,11 @@ class Controller:
         return write_reset(self.resets_path, name, session_id or _session(agent))
 
     def reset(self, name: str, session_id: str | None = None) -> dict[str, Any]:
+        name = _reset_target_name(self.policy, name)
         agent = self._agent(name)
+        cloud_refusal = _devin_cloud_reset_problem(agent, self.policy, name)
+        if cloud_refusal is not None:
+            raise cloud_refusal
         if self._is_lead(name):
             raise ValueError("hx reset targets a worker; the Claude lead self-compacts")
         if agent.get("status") not in READY:
