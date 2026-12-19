@@ -1472,12 +1472,6 @@ def _observed_receiver_model(detected: host.Host, destination: host.Member, poli
     return None
 
 
-_REPORT_OWNER_HEADING = re.compile(
-    r"(?im)^[ \t]{0,3}#{1,6}[ \t]+Report[ \t]*\r?\n"
-    r"(?:[ \t]*\r?\n)?[ \t]*(?:>[ \t]*)?(?:[-*][ \t]+)?"
-    r"[`\"']?(?:hx[ \t]+say[ \t]+)?([A-Za-z0-9_-]+)"
-    r"(?:[ \t]+(?:'[^'\r\n]*'|\"[^\"\r\n]*\"))?[`\"']?[ \t]*$"
-)
 
 
 def _expected_report_owner(destination: host.Member, policy: dict,
@@ -1507,7 +1501,7 @@ def _report_owner_text_error(text: str, label: str | Path, destination: host.Mem
                              expected: str) -> str | None:
     accepted = {expected, f"{destination.get('team')}-{expected}"}
     owners = [line.owner for line in briefs.scan_report_lines(text)]
-    owners.extend(match.group(1) for match in _REPORT_OWNER_HEADING.finditer(text))
+    owners.extend(briefs.scan_report_heading_owners(text))
     distinct = sorted(set(owners))
     if len(distinct) > 1:
         return (f"Brief {label} has conflicting Report owners {', '.join(distinct)}; "

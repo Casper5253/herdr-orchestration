@@ -474,8 +474,6 @@ def _writable_scope(profile: dict[str, Any], cwd: Path) -> list[str]:
 
 
 _CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
-_FENCE_RE = re.compile(r"^\s*```")
-_INDENTED_CODE_RE = re.compile(r"^(?:    |\t)\S")
 _RUN_PHRASE_RE = re.compile(
     r"(?i)\b(?:run|runs|running|execute|executes|invoke|invokes|start|starts|try|tries)\s+((?:[\w`~./\\:-]+\s*)+)"
 )
