@@ -2725,29 +2725,60 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str, tex
     if not admitted and not unavailable:
         return "pending", reason or "compaction active"
     try:
-        if (claim_enter and isinstance(detected, host.HcHost) and destination["kind"] == "codex"
-                and destination["status"] in {"idle", "done"}):
-            return _notify_idle_codex(
-                detected, name, destination, sender_member, text, claim_enter if admitted else None,
-            )
+        if claim_enter and isinstance(detected, host.HcHost) and destination["kind"] == "codex":
+            return _notify_handoff_advisory(detected, name, destination, text)
         return _delivery_state(detected.send_checked(name, text))
     finally:
         if admitted:
             _release_delivery(name, holder)
 
 
-def _notify_idle_codex(detected: host.HcHost, name: str, destination: host.Member,
-                       sender: host.Member, text: str,
-                       claim_enter: Callable[[], None] | None) -> tuple[str, str | None]:
-    before, staged = _read_composer(detected, name, "codex")
-    if staged is None or not host._composer_empty(staged, "codex"):
-        return "pending", "cannot verify an empty idle composer for the notice"
-    result = detected.send_checked(name, text)
+def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host.Member,
+                             text: str) -> tuple[str, str | None]:
+    """Send the one-shot handoff advisory only through conditional idle transport.
+
+    The advisory is allowed zero automatic transport attempts when the receiver
+    is busy, its composer cannot be proven empty, or seat evidence is stale.
+    Unlike an ordinary report receipt, there is no rendered-draft Enter repair:
+    that key cannot be made race-safe for a nonessential notice.
+    """
+    initial = _host_member(detected, name)
+    if not _same_codex_terminal(destination, initial):
+        return "pending", "receiver identity changed before the advisory; held without transport"
+    screen, staged = _read_composer(detected, name, "codex")
+    live = _host_member(detected, name)
+    if (not _same_codex_terminal(initial, live)
+            or live["status"] != initial["status"] or live.get("turn") != initial.get("turn")):
+        return "pending", "receiver changed while the advisory composer was checked; held without transport"
+    if live["status"] not in {"idle", "done"}:
+        return "pending", f"receiver {live['status']}; advisory held without transport"
+    if not live.get("session_id"):
+        return "pending", "receiver session is unknown; advisory held without transport"
+    if type(live.get("turn")) is not int:
+        return "pending", "receiver turn is unknown; advisory held without transport"
+    if staged is None:
+        return "pending", "composer could not be read completely; advisory held without transport"
+    if not host._composer_empty(staged, "codex"):
+        return "pending", "composer is occupied; advisory held without transport"
+    if host._below_codex_status(screen):
+        return "pending", "popup or footer content owns the composer; advisory held without transport"
+    try:
+        result = detected.send_checked(name, text, if_status=live["status"])
+    except host.SendNotAttempted as exc:
+        return "pending", f"advisory not sent: {exc}"
+    except Exception as exc:
+        return "uncertain", f"advisory transport result is unknown: {exc}"
+    after = _host_member(detected, name)
+    if not _same_codex_terminal(initial, after):
+        return "uncertain", "receiver identity changed during advisory transport"
     state, reason = _delivery_state(result)
     if state == "pending":
-        return state, reason
-    outcome, reason = _idle_codex_receipt(detected, name, destination, sender, text, before, result, claim_enter)
-    return ("delivered" if outcome == "submitted" else "uncertain"), reason
+        return "pending", f"advisory not sent: {reason or 'conditional status mismatch'}"
+    if state == "delivered" and type(result["turn"]) is int:
+        return "delivered", None
+    if state == "delivered":
+        return "uncertain", "advisory transport lacked receiver turn evidence"
+    return "uncertain", reason or "advisory transport was not confirmed"
 
 
 def cancel(message_id: str) -> int:
