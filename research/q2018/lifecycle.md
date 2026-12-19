@@ -1,265 +1,169 @@
 # Q-2018 seat-supervisor lifecycle design
 
-Base: `dc908afc83785287a50a6a7b913a4e9faf09ab01`. This is an architecture and synthetic-evidence unit only. It proposes no production watcher rewrite and does not change provider proof, compaction, the launcher, the external stall watch, or activation.
+Base `dc908afc83785287a50a6a7b913a4e9faf09ab01`, original design `e508eeddae7e4b42125979be16518031c1a58d6b`. Revised to incorporate Astra's 19 Dec architecture decision. The design is conditionally approved for fake-host implementation and tests. Production transport, activation, and replacement of the current watcher remain held.
 
-## Decision
+## Decision and existing behavior
 
-Build **one hidden event-driven authority per team**, not a model watcher and not a fleet of per-seat waiters. Its normal input is a single host event stream. Triggered point reads are allowed only to verify identity after an event or during startup/gap reconciliation; they are not the steady-state observation loop.
+Use one hidden event-driven supervisor per team with one label-filtered host stream. Triggered point reads verify identity or reconcile a snapshot/gap. The existing watcher remains the operational backstop pending a separate production decision.
 
-Do not implement against the event stream yet. The repository proves only that `hc events*` and `hc schema*` were deliberately admitted as read-only commands (`team/boundary.json`, and commit `81f79aa` in the OpenCode overlay). It does **not** prove their output schema, scope, ordering, retention, follow mode, or whether events cover terminals outside the caller's children. The minimal host capability below must be evidenced first.
+- `hx/team_watch.py` rescans the roster. Its `seen`, `retried`, `delivery_retried` and `notices` are process memory. Startup idle is a baseline; existing generation checks fence replacements.
+- Q-2104, Q-2113 and Q-2115 already fence completion ownership, blocked-command receipts, positive no-send retries and replacement generations. Keep those guarantees.
+- `hx say` owns ordinary outbox and delivery states. `hx fly` already records durable lifecycle intent, positive no-send, delivered and uncertain notices. The supervisor must link to existing receipts and retain unresolved evidence.
+- A parent-scoped `hc wait --children` omits parentless or differently parented seats. A continuous roster poller misses edges between scans. Neither supplies the intended event-driven team observation.
 
-## What exists now
+## Evidence and limits
 
-Already implemented and preserved:
+The exact synthetic probe `python research/q2018/probe_restart_uncertain.py` was independently run on the original design. It exited 1 with `reproduced=true`: one fake notification attempt returned uncertain, the first watcher returned 1, restart returned 0 with no events, and there were zero durable lifecycle records. This proves loss of uncertainty evidence on restart. The probe observed no duplicate send.
 
-- `hx/team_watch.py` is a roster rescanner. `seen`, `retried`, `delivery_retried` and `notices` are process memory. Startup idle is only a baseline, and replacement generations are fenced by `(address, created_ms, session_id)`.
-- Q-2113: a blocked-command notice re-observes its exact source before sending. Positive pre-send `pending` can retry; `accepted`, `uncertain`, exceptions, changed sources, and lookup failures are held without replay.
-- Q-2115: a ready replacement is a new baseline, while a later working-to-idle transition in that exact generation is observable once.
-- Q-2104: repeated cloud-finish observations do not repeat terminal `accepted`/`uncertain` notifications; child and parent address/creation/turn ownership are fenced, and durable outbox delivery IDs do not replay terminal receipts.
-- `hx/say.py` already has the durable outbox states `pending`, `accepted`, `uncertain`, `delivered`, cancellation/expiry, positive no-send classification, and transport-versus-work distinction.
-- `hx/fly.py` already has the right lifecycle shape for notices: durable lifecycle id, intent before transport, positive `unsent`, terminal `delivered`, and non-replayable `uncertain`. It also explicitly expects Q-2018/provider evidence to own verified notice receipts.
-- OpenCode publishes OSC 7501 records with `state`, `app`, and optional `kind`; hc consumes those records. This proves structured state input exists inside hc, but not an external global subscription API.
-
-Current gaps:
-
-- The watcher polls every roster and cannot observe work that starts and ends between scans.
-- `hc wait --children` is parent-scoped; it cannot cover parentless or differently parented team seats. `send_checked(wait=True)` waits only after a targeted send and is not passive observation.
-- The supervisor's uncertain notice lifecycle is not durable. The probe below reproduces this through the production watcher entry point.
-- `hc events` semantics are unknown on this VM because no `hc` executable exists here. No global event subscription may be invented.
-
-## Synthetic proof
-
-Command:
+The narrow existing watcher selection passed independently (64 tests):
 
 ```sh
-/home/ubuntu/.venv-hx/bin/python research/q2018/probe_restart_uncertain.py
+python -m pytest -q tests/test_team_watch.py tests/test_team_watch_compaction.py tests/test_watch_compaction.py tests/test_watch_compaction_fix1.py tests/test_q2104.py
 ```
 
-Observed result: exit 1, `reproduced=true`. First run: synthetic `dev-devin` at `t46`, `created_ms=44`, `session_id=ses-a`, turn 7 moved `working -> idle`; exactly one fake notify attempt returned `uncertain`; the production watcher emitted `notice-held` and returned 1. Second run over the same unchanged idle seat: zero events, zero further attempts, and zero durable lifecycle records. The gap is exact: the uncertain receipt exists only in watcher memory, so restart removes all reconciliation evidence. This probe is synthetic evidence for design, not a normal-suite production red.
+Local installed `hc schema --json` and `hc events --help` establish the subscription contract. Evidence is in `.artifacts/q2018/host-schema-evidence.json`. `events.subscribe` supports label filtering, a matching-terminal snapshot with sequence fence, ordered fact-change notifications, 15-second heartbeats and `missed` with a fresh snapshot. No resume cursor parameter is evidenced. `Status.kind` permits `permission`, `question` or `auth` when the provider supplies it. That schema alone does not establish that Devin emits question metadata.
 
-Narrow existing watcher selection at the same base:
+A live observation at t92 turn 18 initially showed `Devin went to sleep` after Q-2018 source reads with no result. The same turn later showed the exact Q-2018 result and published commit. The delivered pointer was not repeated. The attempted bounded same-task control was refused before transport. This is the pending-result case, and the saved evidence is `.artifacts/q2018/t92-turn18-late-result.txt`.
 
-```sh
-/home/ubuntu/.venv-hx/bin/python -m pytest -q tests/test_team_watch.py tests/test_team_watch_compaction.py tests/test_watch_compaction.py tests/test_watch_compaction_fix1.py tests/test_q2104.py
-# 64 passed
-```
+## Observation and stream state
 
-## Required host capability
-
-Before production implementation, capture sanitized `hc schema` / `hc events --help` output and a small synthetic event transcript on the laptop. Minimum contract:
+Use `hc events --json --label team=dev` (or the configured team equivalent). Use the documented `events.subscribe` semantics, without an invented follow or since option. Persist a fresh local stream epoch on every connection and every fresh snapshot. The cursor is an observation fence, independent of lifecycle and notice identity.
 
 ```json
 {
   "v": 1,
-  "seq": 9281,
-  "at_ms": 1794205754477,
-  "type": "terminal-status|terminal-created|terminal-exit|heartbeat|gap",
-  "address": "t46",
-  "created_ms": 44,
   "team": "dev",
-  "role": "cloud2",
-  "status": {"app": "devin", "state": "idle", "kind": null},
-  "turn": 7
+  "stream_epoch": "local-unique-epoch",
+  "snapshot_seq": 9281,
+  "last_processed_seq": 9294,
+  "last_heartbeat_ms": 1794205754477,
+  "state": "ready"
 }
 ```
 
-Required semantics:
+1. On startup and reconnect, suspend actions until a fresh snapshot is durably installed. Allocate a new local epoch. A working snapshot can establish a baseline for subsequent events. Idle or done alone is baseline only.
+2. In the current epoch, ignore duplicate observations and events at or below the snapshot fence. Filtered sequence gaps do not imply loss because unrelated facts can use sequence values. Distinguish duplicate redelivery from invalid ordering. A genuinely out-of-order regression invalidates the batch and suspends actions.
+3. On `missed`, disconnect, invalid order or heartbeat loss after three 15-second intervals, mark the stream degraded, discard buffered old-epoch input and reconcile from a fresh snapshot under a new epoch. No side effects while degraded. Never infer a missed transition from the snapshot or reconnect gap.
+4. Perform triggered exact generation/turn/status and provider-binding lookup for events lacking those fields before any action. Unreadable identity fails closed. An exit ends that generation and cannot prove task completion.
+5. A sanitized transcript proving actual team coverage, epoch changes and generation lookup is required before live integration. Only a schema read has been performed so far.
 
-1. `hc events --json --follow --since <seq>` covers every terminal visible to `hc ls`, independent of parentage.
-2. `seq` is monotonic per host. Duplicate redelivery is allowed; loss is not silently allowed. A retention gap must produce an explicit `gap` or nonzero error carrying the first available sequence.
-3. Events carry terminal `address`, terminal generation `created_ms`, provider `app`, provider `state`, optional structured `kind`, and turn when hc knows it. If turn/session is absent, the supervisor performs one triggered `hc get` before side effects.
-4. The command is read-only and produces no terminal input.
-5. Receipt verification is separate: either hc exposes proof that a notice was accepted by the target terminal, or `verify_notice_receipt` remains unavailable and `uncertain` stays terminal without retry.
+## Durable seat and task state
 
-If any item is absent, implementation is blocked on an hc-core capability change or exact schema evidence. The fallback is not a hidden poller; it is no event-driven supervisor.
-
-## Proposed ownership and state
-
-One authority file per team, one event cursor, per-seat lifecycle records, and notification records. All JSON writes are atomic; every side effect is fenced by the authority token.
-
-State that must survive restart: authority generation/fencing token, event cursor/degraded marker, per-seat baseline/work/idle proof with exact generation and park bit, notification intent/claim/attempts/terminal receipt state, and references to existing outbox/handoff records. State that must not survive as executable truth: in-flight ordering buffers, screen reads, point-in-time roster snapshots, and any crashed side-effect claim. A crashed claim is evidence only for `uncertain`, never for replay.
+Key each seat generation by `(team, role, address, created_ms, verified_provider_session)`. Turn, provider kind, current status, dispatch receipt, task, work evidence and park state are attributes, not the generation key. Session IDs come only from verified binding evidence. Replacement or unreadable binding retires old source-bound proof and requires reconciliation.
 
 ```json
 {
   "v": 1,
-  "kind": "authority",
-  "team": "dev",
-  "fencing_token": 17,
-  "holder": {
-    "terminal": "t-supervisor", "pid": 1234, "address": "t-supervisor",
-    "created_ms": 100, "session_id": null
+  "generation": {
+    "team": "dev", "role": "cloud2", "address": "t46",
+    "created_ms": 44, "provider_session": "ses-a"
   },
-  "acquired_ms": 1794205750000,
-  "heartbeat_ms": 1794205754000,
-  "expires_ms": 1794205780000
+  "provider_kind": "devin",
+  "turn": 7,
+  "observed_state": "idle",
+  "dispatch": {
+    "task_id": "Q-2018", "outbox_id": "dispatch-receipt-id",
+    "created_ms": 1794205750000, "work_deadline_ms": 1794292150000
+  },
+  "work_evidence": {
+    "baseline_epoch": "local-unique-epoch", "baseline_seq": 9281,
+    "working_turn": 6, "attention_turn": 7,
+    "proof_expires_ms": 1794205780000
+  },
+  "result": {
+    "state": "pending-result", "result_receipt": null,
+    "read_only_rechecks": 0, "next_recheck_ms": 1794205760000,
+    "owner_escalated": false
+  }
 }
 ```
 
-Claim protocol:
+- `working -> idle/done` or a turn advance can establish an attention observation. Sleep, startup idle and turn advance alone cannot finish work, clear a claim, withdraw a task or authorize a new dispatch.
+- Enter durable `pending-result` for attention without exact task result. Bounded read-only rechecks may reconcile late evidence for the same generation, task/dispatch and turn. Escalate unresolved cases once to the owner. Never retry inputs to obtain evidence.
+- A task finishes only with an exact matching result or verified owner reconciliation. Old results, replacement seats, unbound reports and unrelated turns cannot complete the current dispatch. Receipt acceptance establishes transport only.
+- Effective expiry is the earlier of the original work deadline (policy default 86400 seconds from creation) and any shorter proof expiry. Revalidate at action time. Reconnect, restart and reroute cannot refresh the deadline. Missing binding or expired proof requires reconciliation.
 
-1. Start only as a hidden service terminal with a verified own hc identity. A model seat never owns it.
-2. Acquire `state/supervisor/<team>/authority.lock` through the existing lease-lock primitive. Write authority atomically with a monotonically increasing fencing token.
-3. Before every externally visible action, re-read authority and verify the same token, terminal, generation and live pid. A stale holder never acts.
-4. Heartbeat only while event processing is healthy. Expiry lets another hidden service recover the lock, but recovery first reconciles and never treats a crashed predecessor's in-flight action as safe to repeat.
-5. Clean shutdown writes `closed` with the same token. A replacement starts a new authority generation; it does not inherit in-flight claims as executable.
-
-Event cursor:
+Park is a separate durable record keyed by team and role, surviving replacement and restart:
 
 ```json
-{"v": 1, "team": "dev", "last_seq": 9281, "last_event_ms": 1794205754477, "degraded": false}
+{"v": 1, "team": "dev", "role": "cloud2", "parked": true, "changed_by": "verified-owner-or-lead", "generation_at_change": ["t46", 44, "ses-a"], "reason": "owner decision", "at_ms": 1794205754477}
 ```
 
-Seat lifecycle:
+Only a verified owner or lead may explicitly change park, recording the generation and reason. No source actions while parked. Unpark establishes a fresh baseline without replaying terminal notices, and cannot reset work deadlines.
+
+## Logical notice identity and delivery
+
+A stable notice ID hashes a canonical encoding of team, role, address, creation, verified session, task/dispatch, turn, normalized state, notice kind and stable cause where applicable (for example a verified blocked-command ID). Exclude event sequence, stream epoch, authority token, timestamps, text and destination changes. Repeated equivalent observations across epochs therefore load the same record. Bind destination generation separately, and invalidate on owner drift. Never create a second equivalent intent on reroute.
 
 ```json
 {
   "v": 1,
-  "team": "dev",
-  "role": "cloud2",
-  "identity": {
-    "name": "dev-cloud2", "address": "t46", "created_ms": 44,
-    "session_id": "ses-a", "turn": 7, "status": "idle", "kind": "devin"
-  },
-  "baseline": {"first_seq": 9000, "first_status": "working", "first_turn": 6},
-  "work_proof": {"start_seq": 9100, "start_turn": 6, "generation": ["t46", 44, "ses-a"]},
-  "idle_proof": {
-    "event_seq": 9281, "status": "idle", "turn": 7,
-    "proven_by": "working-to-idle-event-or-turn-advance",
-    "expires_at": "2026-12-19T14:00:00Z"
-  },
-  "parked": false,
-  "updated_ms": 1794205754477
-}
-```
-
-Identity rules:
-
-- Exact identity is `(team, role, address, created_ms, session_id, turn, status)`. A change in address/creation/session is a replacement generation. A newer turn on the same generation is newer work.
-- `session_id` comes only from verified binding evidence, never labels or screen text.
-- Startup idle is not completion. Completion proof requires a same-generation working-to-idle/done event or an observed turn advance after a known working baseline. Blocked/error are attention states, not idle proof.
-- Idle proof expires at the lesser of the work TTL and any policy proof TTL. Expiry, replacement, status regression, unreadable identity, or a newer turn retires it without input.
-
-Notification lifecycle:
-
-```json
-{
-  "v": 1,
-  "id": "sha256-of-source-and-notice",
-  "team": "dev",
-  "kind": "blocked-command|completion-attention|reconciliation-required",
+  "id": "sha256-of-logical-identity",
   "source": {
-    "role": "cloud2", "address": "t46", "created_ms": 44,
-    "session_id": "ses-a", "turn": 7, "status": "idle", "event_seq": 9281
+    "team": "dev", "role": "cloud2", "address": "t46",
+    "created_ms": 44, "provider_session": "ses-a", "task_id": "Q-2018",
+    "dispatch_outbox_id": "dispatch-receipt-id", "turn": 7,
+    "normalized_state": "idle", "notice_kind": "pending-result-attention",
+    "stable_cause_id": null
   },
-  "target_role": "sol2",
-  "target_name": "dev-sol2",
-  "text": "one-line operational notice",
-  "text_sha256": "...",
-  "state": "ready|claimed|pending-pre-send|delivered|accepted|uncertain|not-sent|stale-source|expired",
-  "attempts": [
-    {"at_ms": 1, "fencing_token": 17, "result": "pending", "reason": "blocked"}
-  ],
-  "created_ms": 1794205754477,
-  "updated_ms": 1794205754480
+  "observation": {"stream_epoch": "local-unique-epoch", "event_seq": 9294},
+  "destination": {
+    "team": "dev", "role": "sol2", "address": "t91",
+    "created_ms": 70, "provider_session": "owner-session"
+  },
+  "state": "ready",
+  "original_deadline_ms": 1794292150000,
+  "proof_expires_ms": 1794205780000,
+  "outbox_id": null,
+  "attempts": []
 }
 ```
 
-Transition rules:
+States are `ready`, `claimed`, `pending-pre-send`, `not-sent`, `delivered`, `accepted`, `uncertain`, `stale-source`, `stale-owner`, `expired` and parked or reconciliation holds. The existing outbox remains the transport authority. Record its ID and evidence with the notice. Text is a minimal operational line, not screen or report content. Retain unresolved receipts and compact deduplication records across restart. Time-based deletion must never re-enable a send.
 
-1. Create or load the deterministic notification intent before transport. Claim it with the authority token.
-2. Re-observe source identity immediately before send. Any change is `stale-source` and no send occurs.
-3. `delivered` means only transport acceptance under `say`'s existing receipt rules. `accepted` and `uncertain` are terminal and never retry. A positive pre-send refusal is `pending-pre-send` and may retry only while the exact source remains current.
-4. Crash after transport but before outcome write leaves `claimed/inflight`; recovery marks it `uncertain`, never resends. This is the same rule as the outbox stale-claim rule.
-5. `not-sent` is used only when pre-send proof is positive. Unknown is never rewritten as no-send.
-6. Notification text is a one-line operational notice. Screens and report bodies are never copied into supervisor state; reports stay in the existing outbox.
+- `ready -> claimed` is durable before transport. Revalidate source, target ownership, binding, park and expiry under the authority exclusion below.
+- Retry only positively proven pre-transport refusal with fresh checks while the original intent is still current. Unknown or ambiguous outcome is uncertain, which is terminal for automatic replay.
+- `accepted`, `delivered` and `uncertain` never replay. Neither accepted nor delivered alone implies a recipient read a report or did work. Reconcile unresolved receipts without new input.
+- On owner drift or stale/expired source, hold for owner reconciliation without creating an equivalent notice using a new destination. Keep the stable ID.
 
-Durable delivery integration:
+## Authority and takeover exclusion
 
-- Do not duplicate `hx say` semantics. The supervisor calls the existing `say.notify`/outbox adapter and records only source, target, outcome and reason.
-- Existing outbox ids remain the delivery authority for ordinary messages. Supervisor notification ids are lifecycle ids, not proof of provider work.
-- Q-2104's cloud-finish adapter remains the compatibility seam until the same parent/child address/creation/turn checks are represented in the supervisor state machine.
-- No accepted or uncertain receipt is ever replayed, including after process restart, repeated event delivery, or out-of-order redelivery.
-
-## Owner routing and boundaries
-
-Canonical routing is data-driven from `policy.json` and the Q-2013 route rules:
-
-- `cloud1` belongs to `sol1`; `cloud2` belongs to `sol2` through `team_v1.<role>.parent`. Cloud completion/attention goes to the owning Sol.
-- Non-cloud seats route through the canonical lead/Astra policy path, never a hard-coded raw name. If both Astra and the configured lead exist, use the existing Q-2013 ownership resolution rather than adding a parallel table.
-- The flying DeepSeek seat follows its verified current holder; unclaimed DeepSeek waits and is not briefed.
-- Ordinary worker reports remain owned by their pod lead through `hx say`. The supervisor never sweeps, consumes, summarizes, or rewrites reports, so it cannot swallow a report.
-
-Compaction boundary:
-
-- The supervisor emits only a completion/pressure observation. `hx context` remains the sole owner of decide/compact admission, leases, session reset and proof.
-- No compaction starts when identity is ambiguous, when RAM is below the accepted floor, or when the seat is parked. The tracked sources are inconsistent about the exact unit (`1.2 GB` in docs/TEAM-STRUCTURE-V1.md, `1.2 GiB` in policy.json); Astra must choose one value before implementation.
-- The hidden process itself is small and starts no model or headless run.
-
-Explicit park:
+One team-scoped interprocess exclusion primitive must cover both takeover and send. It must not be stealable on TTL alone. Choose an OS-backed lock or equivalent process-death-released exclusion with verified semantics; the existing expiring lease primitive is insufficient unless it can provide this exclusion. The synthetic implementation must prove two contenders cannot simultaneously initiate transport, including during a hung holder or takeover. No exactly-once external delivery guarantee is possible.
 
 ```json
-{"v": 1, "team": "dev", "role": "cloud2", "parked": true, "reason": "owner command", "at_ms": 1}
+{
+  "v": 1, "team": "dev", "fencing_token": 17,
+  "holder": {"terminal": "t-supervisor", "pid": 1234, "created_ms": 100},
+  "heartbeat_ms": 1794205754000,
+  "state": "active"
+}
 ```
 
-Park is durable and generation-bound. While parked the supervisor records events but performs no notification or recovery action. Unpark triggers one reconciliation snapshot; terminal `accepted`/`uncertain` history is still never replayed.
+1. The hidden process acquires the shared exclusion before claiming authority. Verify its own identity, increment a durable fencing token under exclusion, and load state atomically. Unreadable state fails closed.
+2. For each action, under the same exclusion serialize durable claim, revalidation of authority token and stream health, exact source and target identities/bindings, current owner, park and effective deadline, transport initiation and outcome persistence. A check followed by a released lock does not fence transport.
+3. A healthy holder may update its heartbeat. A live hung holder blocks takeover and alerts the owner; heartbeat expiry or TTL alone is never permission to steal. A contender waits or reports the blocker, with no side effect on the affected lifecycle.
+4. After process death and acquisition of the exclusion, the new holder increments the token and reconciles every orphaned claim as uncertain. Unless positive durable pre-transport refusal was recorded, death before/after transport is ambiguous. Suppress further action for affected lifecycles until resolved. Never treat a predecessor's accepted, delivered or uncertain receipt as retryable.
+5. Persist clean close atomically with the current token under exclusion. Reconnection does not itself permit takeover, clear work or reset proof expiry.
 
-## Restart, loss, repetition and ordering
+## Owner routing, RAM and compaction
 
-Startup recovery:
+Resolve canonical policy and current verified ownership. Cloud1/Cloud2 notify their owning Sol. Flying seat routes only to its verified current holder. Sols route to Astra. Astra and Deep Astra route to the lead. Follow existing Q-2013 exceptions, with no self-notification or fallback on ambiguous ownership. A holder/owner replacement invalidates the original target generation. Do not consume, rewrite or swallow ordinary reports.
 
-1. Claim authority and load cursor, seats and notifications.
-2. Resume `hc events --since last_seq`. If a gap is explicit or the cursor is unavailable, perform one bounded roster snapshot as reconciliation. This is recovery, not the normal polling loop.
-3. Same-generation durable `work_proof` plus current idle/done and turn advance can complete exactly once. Absent that proof, current idle is only a new baseline. Emit `reconciliation-required` rather than inventing completion.
-4. Rebuild replacements from exact generation. Retire source-bound notifications from older generations as `stale-source` without sends.
-5. Process pending notification records before new events, but re-observe every source first.
+The configured peer owns lead compaction. All other compaction admission, leases, proof and recovery remain under `hx context`; the supervisor supplies observations only. Preserve the free RAM floor of 1.2 GiB after budgets and reservations, comparing unrounded bytes (minimum 1,288,490,189 bytes). Higher applicable gates remain in force. No model calls, heavy run, production transport, or activation are authorized by this design.
 
-Event rules:
+## Synthetic implementation and acceptance
 
-- Exact duplicate `(seq,address,created_ms,status,turn)` is idempotent.
-- Lower/equal sequence is ignored after cursor update.
-- A sequence gap enters degraded mode: record events, reconcile once, and suppress side effects until the causal order is known.
-- Out-of-order redelivery never regresses status or turn. Newer turn on the same generation invalidates older proof.
-- Terminal exit is terminal for that generation. It is not completion and cannot authorize input.
+The next implementation is fake-host only: isolated state, fake clock/event streams, mock transport and fake contender/process death. No actual user input, compaction, registry, secrets or production watcher edits. Use the existing exact probe as a baseline for the durable state test; keep its expected-failure artifact separate from the normal suite until a synthetic replacement demonstrates the fixed semantics.
 
-## Comparison and rejected alternatives
+1. Implement the adapter and durable state shape in a scratch implementation, using documented snapshot and event semantics. Exercise duplicate events across epochs, filtered noncontiguous sequences, missed snapshot, disconnect, invalid order, three-heartbeat loss, stale generation and target changes. Do not infer completion from a fresh idle snapshot.
+2. Build authority exclusion and atomic state transitions together. Test two contenders including takeover during send, a live hung holder, process death before/after transport, durable orphaned-claim uncertainty, unreadable state and stale fencing token. Verify durable state plus fake call counts.
+3. Test original deadlines, shorter proof expiry, exact owner/park rights, park through replacement/restart, unpark baseline, positive no-send retry only, accepted/delivered/uncertain terminal deduplication, and owner drift without equivalent reroute.
+4. Test attention/pending-result using same-turn sleep then late result; no task closure, new dispatch or input from idle/sleep/turn alone. Test exact task/dispatch result or verified owner reconciliation and once-only escalation after bounded read-only rechecks.
+5. Re-run the exact uncertain-restart proof against the synthetic lifecycle implementation; prove durable uncertainty and zero duplicate fake calls. Retain the 64 existing watcher regressions and absence of state/transport mutation outside scratch. Verify the 1.2 GiB threshold on unrounded bytes after budgets/reservations and higher gates.
+6. Document test commands/results and cross-check 20 deterministic synthetic runs with restart/race/loss/repetition. This does not substitute for the original separately authorized real scratch-team 20/20 delivery check.
 
-| Approach | Verdict | Reason |
-|---|---|---|
-| Keep and harden the current roster poller | Reject as end state | It still polls, still misses edges between scans, and violates the creator's no-polling-loop requirement. A bounded startup/gap snapshot remains useful only as reconciliation. |
-| Per-seat `hc wait` children | Reject | Parent-child scope cannot cover all seats, multiplies authorities, and makes duplicate/restart ownership harder. |
-| Direct screen scraping | Reject | Screen text is not a stable event API, risks private transcript capture, and cannot prove turn/session identity. |
-| Event-driven single authority | Proposed | Matches the host's structured state model, gives one ordering/ownership point, and can persist exactly-once lifecycle effects. |
+## Remaining production gates
 
-Rejected assumptions: global `hc events` semantics are proven; an idle status alone proves finished work; an accepted transport receipt proves a report was read; uncertain can be retried; a terminal address alone is a stable identity; polling reconciliation can guarantee no missed event.
-
-## Integration sequence
-
-1. Evidence gate: capture sanitized `hc schema`, `hc events --help`, and a short synthetic terminal lifecycle transcript. Astra approves the exact data shape before production code.
-2. Implement a read-only event adapter in scratch with recorded fixtures for repeated, lost and out-of-order events. No notification or compaction wiring.
-3. Implement durable authority/seat/notification state in scratch. Re-run the restart-after-uncertain probe against the state machine: zero duplicate sends and durable terminal uncertainty.
-4. Parallel-run the adapter against the existing watcher in synthetic tests only, comparing events and proving Q-2104/Q-2113/Q-2115 behavior unchanged.
-5. Migrate one notice kind behind the authority, then cloud completion, then pending-delivery triggers. Keep `hx context` ownership unchanged.
-6. Remove the continuous poller only after the host event contract and scratch acceptance pass. A slow watchdog may detect a dead event stream, but must not become the observation mechanism.
-
-Future acceptance gate:
-
-```sh
-python research/q2018/supervisor_scratch_check.py --runs 20
-python research/q2018/probe_restart_uncertain.py
-```
-
-The future scratch gate must pass 20/20 deterministic runs with restart, duplicate, lost and out-of-order cases; zero live calls, zero manual input, zero duplicate terminal notifications, and no plaintext screen transcript. The current probe remains expected-failure evidence until production implementation.
-
-## Architecture approval still needed
-
-- Exact approved owner-route table for cloud, flying, ordinary worker, Astra and lead notifications.
-- Final state schema and retention/expiry values.
-- Whether `hc events` already satisfies the minimum contract or requires hc-core work.
-- Whether a verified notice-receipt capability can exist; without it, uncertain remains terminal and manual reconciliation is required.
-- Final RAM floor value, resolving the current GB/GiB inconsistency, and exact park/control interface.
-
-## Immediate blockers
-
-1. No `hc` executable exists on this cloud VM, and the repo has no tracked `hc events` schema or transcript. Exact host capability is unproven.
-2. No verified global notice-receipt API exists; `host.verify_notice_receipt` is absent and only referenced as a future capability in `hx/fly.py`.
-3. Production implementation must wait for Astra's approval of the data shape.
+- Capture the sanitized exact host lifecycle transcript showing team coverage, epoch changes and generation lookup before live integration. The installed schema is documentation evidence, not live event-stream acceptance.
+- Approve the exact interprocess exclusion primitive, persisted data schema and bounded reread/escalation constants with the fake-host evidence. Any retention policy must preserve terminal deduplication and unresolved receipts.
+- Preserve current watcher and compaction; no production transport, activation, replacement, or live acceptance under this decision. An absent reliable receipt verifier leaves uncertain terminal for replay.
