@@ -1249,11 +1249,11 @@ def _classify_sweep(
             problem = _brief_identity_problem(record, directory, require_proof=True)
             if problem is None:
                 return "expire", f"equivalent delivered by {replacement.get('id')}; no send"
-            return "keep", "uncertain"
-        if _newer_delivered_textual_match(record) is not None:
-            return "keep", "uncertain"
-        if _brief_identity_problem(record, directory, require_proof=False) is not None:
-            return "keep", "uncertain"
+            return "keep", problem
+        competes = _newer_delivered_textual_match(record) is not None
+        problem = _brief_identity_problem(record, directory, require_proof=competes)
+        if problem is not None:
+            return "keep", problem
     if state in RETRYABLE_STATES:
         return "resend", state
     return "keep", state
@@ -2428,6 +2428,12 @@ def _deliver(
                     note = f"refused: {exc}"
                     _write_state(path, "failed", note=note)
                     return "failed", note, (where, "failed")
+        if work:
+            transition = _obsolete_state(path, sender_key, current, destination, policy)
+            if transition is not None:
+                state, note = transition
+                _write_state(path, state, note=note)
+                return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
         sent_ms = int(time.time() * 1000)
         transport_started = True
         try:
@@ -2799,6 +2805,13 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
         if action == "expire" and dry_run:
             print(f"Would expire {message_id} -> {target}: {detail}")
             counts["expire"] += 1
+            continue
+        if action == "keep" and state in RETRYABLE_STATES and dry_run:
+            print(f"Would keep {message_id} -> {target}: {detail}")
+            counts["keep"] += 1
+            continue
+        if action == "keep" and state in RETRYABLE_STATES and list_only:
+            print(f"Held {message_id} -> {target}: {detail}")
             continue
         if state == "uncertain":
             if dry_run:
