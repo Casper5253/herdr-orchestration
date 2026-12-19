@@ -474,7 +474,7 @@ def test_invalid_opinion_paths_are_not_served(tmp_path: Path, bad_path: str) -> 
     assert_no_cors(headers)
 
 
-def test_store_rejects_bad_ids_traversal_and_symlink_escape(tmp_path: Path) -> None:
+def test_store_rejects_bad_ids_traversal_and_symlink_escape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = opinions.OpinionStore(tmp_path / "opinions")
     for bad in ["../escape", "a/b", "a\\b", ".", "..", "", "a b"]:
         with pytest.raises(opinions.InvalidIdError):
@@ -491,7 +491,14 @@ def test_store_rejects_bad_ids_traversal_and_symlink_escape(tmp_path: Path) -> N
     try:
         link.symlink_to(outside, target_is_directory=True)
     except OSError:
-        pytest.skip("symlink creation unavailable")
+        real_resolve = Path.resolve
+
+        def fake_resolve(self: Path, *args, **kwargs):
+            if self == link or link in self.parents:
+                return outside / self.name if self != link else outside
+            return real_resolve(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", fake_resolve)
     with pytest.raises(opinions.OpinionError):
         store.load_manifest("evil")
     with pytest.raises(opinions.OpinionError):
