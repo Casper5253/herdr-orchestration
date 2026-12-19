@@ -31,6 +31,32 @@ def _identity(member: host.Member) -> tuple:
     return tuple(member.get(k) for k in ("name", "team", "role", "kind", "address", "created_ms"))
 
 
+# Controller refusals can contain Git stderr, provider output or checkpoint text.
+# Only fixed reason codes belong in the regular watch log.
+_HOLD_REASONS = {
+    "pane repository contains uncheckpointed edits": "pane-uncheckpointed",
+    "agent has dirty files owned by an open task": "open-task-edits",
+    "worktree contains edits outside": "worktree-ownership",
+    "cannot verify worktree": "worktree-unverified",
+    "cannot verify agent repository": "pane-unverified",
+    "checkpoint validation failed": "checkpoint-invalid",
+    "agent-authored checkpoint": "checkpoint-invalid",
+    "watch compaction loop guard": "loop-guard",
+    "task compaction loop guard": "loop-guard",
+    "minimum compaction interval": "minimum-interval",
+    "session is leased": "session-leased",
+    "delivery in flight": "delivery-in-flight",
+    "session telemetry unknown or stale": "telemetry-unavailable",
+    "post-compaction telemetry": "telemetry-pending",
+    "recent reset": "reset-pending",
+    "cannot prove an empty composer": "composer-unverified",
+    "agent has an unfinished task": "unfinished-task",
+    "watch boundary": "boundary-changed",
+    "watch target": "target-changed",
+}
+_last_opencode_hold = None
+
+
 class _Boundary(context.Controller):
     """Bind the whole transaction to one observed terminal generation and turn."""
 
@@ -103,15 +129,34 @@ class _Boundary(context.Controller):
         path = self.ledger.repo_root / ".hx" / "checkpoints" / "lead.md"
         return hashlib.sha256(path.read_bytes()).digest()
 
+    def _held(self, member, log, stage, reason, decision=None):
+        global _last_opencode_hold
+        if (member["kind"] != "opencode" or self._is_lead(member["name"])
+                or reason.startswith("below ")):
+            return
+        code = next((value for prefix, value in _HOLD_REASONS.items() if reason.startswith(prefix)),
+                    "session-unverified" if not self.sid else "other")
+        event = dict(type="context-held", seat=member["name"], turn=self.turn, stage=stage, reason=code)
+        value = ((decision or {}).get("telemetry") or {}).get("utilisation")
+        if value is not None:
+            event["utilisation"] = value
+        # A regular watcher polls one flying seat. Retain one observation only.
+        key = (self.ledger.repo_root, self.target, self.sid, event)
+        if key != _last_opencode_hold:
+            log(dict(event))
+            _last_opencode_hold = key
+
     def run(self, member, log):
         name = member["name"]
         peer = self._is_lead(name)
         if not self.sid:
+            self._held(member, log, "binding", "")
             return
         if peer:
             self.handoff = self._fingerprint()
         decision = self.decide(name)
         if decision["action"] not in ("compact", "compact-needed"):
+            self._held(member, log, "decision", decision.get("reason", ""), decision)
             return
         if peer:
             if decision["action"] != "compact-needed" or decision.get("peer") != self.owner["role"]:
@@ -124,7 +169,8 @@ class _Boundary(context.Controller):
                 self._validate_watch_checkpoint(self.ledger.repo_root / ".hx" / "checkpoints" / "lead.md")
         try:
             self._check(member)
-        except ValueError:
+        except ValueError as exc:
+            self._held(member, log, "preflight", str(exc), decision)
             return
         if peer:
             result = self.compact_quick(name, source="peer-watch", expected_session=self.sid)
@@ -132,6 +178,7 @@ class _Boundary(context.Controller):
             result = self._watch_decision(name, decision)
         action = result["action"]
         if action not in ("compacted", "compact-unknown"):
+            self._held(member, log, "compaction", result.get("reason", ""), result)
             return
         event = dict(type=action, seat=name, turn=self.turn,
                      before=result.get("before_utilisation", decision["telemetry"]["utilisation"]))
