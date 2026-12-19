@@ -212,3 +212,16 @@ def test_legacy_lead_hold_after_historical_releases_can_release_and_allocate(sea
     held = fly.change("claim", seats["sol2"], seats["opencode"], "Q-2004", "lead")
     assert held["holder"] == "dev-sol2" and held["task"] == "Q-2004"
     assert calls == [("sol2", "ALLOCATE opencode pod2")]
+
+
+def test_unsuperseded_idless_release_remains_unreconciled(seats):
+    path = fly._location("dev")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [{"at": "2026-12-19T08:06:01+00:00", "action": action, "by": "dev-lead",
+             "holder": "dev-lead", "task": "Q-2049", "terminal": "t5n"}
+            for action in ("claim", "release")]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    with pytest.raises(ValueError, match="legacy flying-seat release needs reconciliation"):
+        fly.release_with_notice(seats["lead"], seats["opencode"], "completed", "lead",
+                                notifier=lambda *_: (_ for _ in ()).throw(AssertionError("replay")))
+    assert log_events() == rows
