@@ -46,6 +46,36 @@ def parse_report_line(line: str) -> ReportLine | None:
     return ReportLine(owner=match.group(2), uses_command=bool(match.group(1)))
 
 
+_NORMALIZE_FENCE_RE = re.compile(r"^\s*```")
+_NORMALIZE_INDENTED_RE = re.compile(r"^(?:    |\t)\S")
+
+
+def normalize_report_metadata(text: str) -> str:
+    """Rewrite active canonical Report metadata lines to owner-only form.
+
+    One-off workers cannot run hx say, so an accepted `Report: hx say <owner>`
+    metadata line is delivered as `Report: <owner>` — stdout/final-message
+    metadata naming the same owner. Only physical lines outside fences and
+    indented code are active metadata; everything else is preserved
+    byte-for-byte, so arbitrary work commands are never sanitized away.
+    """
+    out: list[str] = []
+    in_fence = False
+    for line in text.split("\n"):
+        if _NORMALIZE_FENCE_RE.match(line):
+            in_fence = not in_fence
+            out.append(line)
+            continue
+        if not in_fence and not _NORMALIZE_INDENTED_RE.match(line):
+            parsed = parse_report_line(line)
+            if parsed is not None and parsed.uses_command:
+                lead = line[: len(line) - len(line.lstrip())]
+                out.append(f"{lead}Report: {parsed.owner}")
+                continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def scan_report_lines(text: str) -> list[ReportLine]:
     """All Report metadata lines in a text, in order of appearance."""
     return [

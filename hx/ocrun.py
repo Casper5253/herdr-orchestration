@@ -109,6 +109,7 @@ BACKGROUND_RULE = ("Never start a background program with plain Start-Process, c
 
 
 def _report_prompt(prompt: str, sender: str) -> str:
+    prompt = briefs.normalize_report_metadata(prompt)
     return (f"You are {sender}, a one-off worker. You do not hold the lead seat. "
             f"Report through your final message with [team report from {sender}]. "
             "Do not run hx say or send messages through the live team. "

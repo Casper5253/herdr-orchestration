@@ -516,7 +516,17 @@ def _exec_position(before: str) -> bool:
     return word in _EXEC_TRIGGERS
 
 
-def _command_candidates(lines: list[str], one_off: bool = False) -> list[tuple[int, str]]:
+def _report_stripped(line: str) -> str:
+    match = re.match(r"(?i)^\s*(?:report\s*:\s*)?(hx\s+say\b.*)", line)
+    return match.group(1) if match else line
+
+
+def _command_candidates(
+    lines: list[str],
+    one_off: bool = False,
+    physical: list[str] | None = None,
+    metadata_conflicted: bool = False,
+) -> list[tuple[int, str]]:
     candidates: list[tuple[int, str]] = []
     in_fence = False
     for lineno, line in enumerate(lines, 1):
@@ -525,19 +535,29 @@ def _command_candidates(lines: list[str], one_off: bool = False) -> list[tuple[i
             continue
         if in_fence:
             if line.strip():
-                candidates.append((lineno, line))
+                # Fenced content is never metadata: strip any Report: prefix so
+                # the hx say tokens anchor the command segment they really are.
+                candidates.append((lineno, _report_stripped(line)))
             continue
         if _INDENTED_CODE_RE.match(line):
-            candidates.append((lineno, line))
+            candidates.append((lineno, _report_stripped(line)))
             continue
         report_command = re.match(r"(?i)^\s*(?:report\s*:\s*)?(hx\s+say\b.*)", line)
         if report_command:
             # Delivery-aware Report contract (Q-2014): for one-off delivery a
             # strict `Report: [hx say] <owner>` line is metadata naming the
             # expected owner — the one-off reports through its final message —
-            # not a command. Anything after the owner token, or any other
-            # spelling, stays a denied command.
-            metadata = one_off and briefs.parse_report_line(line) is not None
+            # not a command. The exemption applies only when the whole original
+            # physical line is the canonical metadata shape: a clause split out
+            # of work prose never inherits it, and conflicting owners fail
+            # closed. Anything after the owner token, or any other spelling,
+            # stays a denied command.
+            physical_line = physical[lineno - 1] if physical is not None else line
+            metadata = (
+                one_off
+                and not metadata_conflicted
+                and briefs.parse_report_line(physical_line) is not None
+            )
             if not metadata:
                 candidates.append((lineno, report_command.group(1)))
         for match in _CODE_SPAN_RE.finditer(line):
@@ -656,6 +676,8 @@ def prompt_findings(
         return [{"kind": "profile", "command": profile_name, "rule": f"profile {profile_name} is lead-only", "line": 0}]
     lines: list[str] = []
     source_lines: list[int] = []
+    physical: list[str] = []
+    metadata_owners: list[str] = []
     in_fence = False
     for lineno, line in enumerate(prompt.splitlines(), 1):
         fence = bool(_FENCE_RE.match(line))
@@ -663,8 +685,12 @@ def prompt_findings(
             clauses = [line]
         else:
             clauses = re.split(r"(?<=[.!?;])\s+(?=(?:[^`]*`[^`]*`)*[^`]*$)", line)
+            parsed = briefs.parse_report_line(line)
+            if parsed is not None:
+                metadata_owners.append(parsed.owner)
         lines.extend(clauses)
         source_lines.extend([lineno] * len(clauses))
+        physical.extend([line] * len(clauses))
         if fence:
             in_fence = not in_fence
     skipped: set[int] = set()
@@ -675,7 +701,10 @@ def prompt_findings(
             rules, tools = suppressed.setdefault(lineno, (set(), set()))
             _harvest_suppressed(profile, _prohibition_scope(line, match), rules, tools)
     findings: list[dict[str, Any]] = []
-    for lineno, candidate in _command_candidates(lines, one_off=one_off):
+    metadata_conflicted = len(set(metadata_owners)) > 1
+    for lineno, candidate in _command_candidates(
+        lines, one_off=one_off, physical=physical, metadata_conflicted=metadata_conflicted
+    ):
         _eval_candidate(profile, candidate, lineno, findings)
     for lineno, line in enumerate(lines, 1):
         if lineno not in skipped:
