@@ -151,7 +151,10 @@ def test_fake_execution_receives_no_literal_live_report_command(worker, tmp_path
         return 0, stream, "", False, True
 
     def fake_run_devin(prompt_arg, *args, **kwargs):
-        seen["cmd"] = prompt_arg if isinstance(prompt_arg, str) else ""
+        # mirror the production wiring: the real run_devin passes the prompt
+        # through _report_prompt first — reuse the real constructor so the
+        # assertion covers exactly what the worker would see
+        seen["cmd"] = ocrun._report_prompt(prompt_arg, "ocrun-devin-q2014test")
         return {"ok": True, "failure": None, "worker": "devin",
                 "final_message": "[team report from ocrun-devin-q2014]\nSTATUS: done."}
 
