@@ -2095,6 +2095,13 @@ def _refuse_opencode_warning(path: Path, screen: str, kind: str, staged: str | N
     return "failed", reason, (where, "refused")
 
 
+def _record_outcome(path: Path, where: str, state: str,
+                    note: str | None) -> tuple[str, str | None, tuple[str, str]]:
+    """Persist a simple delivery outcome whose display word is the state itself."""
+    _write_state(path, state, note=note)
+    return state, note, (where, state)
+
+
 def _deliver(
     detected: host.Host,
     sender_member: host.Member,
@@ -2169,12 +2176,10 @@ def _deliver(
         if retry and current_state != "queued-busy":
             if work and (created is None or created > datetime.datetime.now(datetime.timezone.utc)):
                 note = "missing or invalid created_at; reconcile before resend"
-                _write_state(path, "uncertain", note=note)
-                return "uncertain", note, (where, "uncertain")
+                return _record_outcome(path, where, "uncertain", note)
         if resolution_error is not None:
             note = f"undeliverable: {resolution_error}"
-            _write_state(path, "failed", note=note)
-            return "failed", note, (target, "failed")
+            return _record_outcome(path, target, "failed", note)
         where = str(destination["address"]) or name
         sender_key = _sender_key(sender_member)
         if work:
@@ -2186,8 +2191,7 @@ def _deliver(
         route_refusal = _v1_route_refusal(sender_member, destination, body, policy, roster or {})
         if route_refusal:
             note = f"refused: {route_refusal}"
-            _write_state(path, "failed", note=note)
-            return "failed", note, (where, "failed")
+            return _record_outcome(path, where, "failed", note)
         if (destination.get("role") == "opencode"
                 and team_structure.v1_seats(policy, (member.get("role") for member in (roster or {}).values()))):
             ownership, problem = _opencode_ownership(sender_member, roster or {}, destination)
@@ -2195,36 +2199,30 @@ def _deliver(
             claim_task = str((ownership or {}).get("task") or "")
             if problem or ownership is None:
                 note = "refused: flying seat ownership unavailable"
-                _write_state(path, "failed", note=note)
-                return "failed", note, (where, "failed")
+                return _record_outcome(path, where, "failed", note)
             if not record_task or claim_task.casefold() != record_task.casefold():
                 note = (f"refused: flying seat claim is for {claim_task or 'no task'}, "
                         f"not {record_task or 'an unbound message'}; claim the exact task before replay")
-                _write_state(path, "failed", note=note)
-                return "failed", note, (where, "failed")
+                return _record_outcome(path, where, "failed", note)
         try:
             _validate_report_owner(body, destination, policy, roster)
         except briefs.BriefError as exc:
             note = f"refused: {exc}"
-            _write_state(path, "failed", note=note)
-            return "failed", note, (where, "failed")
+            return _record_outcome(path, where, "failed", note)
         lead_seat = _v1_codex_lead(detected, destination, policy, roster)
         brief = _is_brief_pointer_message(body)
         steering = explicit_now or (lead_seat and not brief and not marker)
         if explicit_now:
             refusal = _steering_refusal(detected, sender_member, destination, policy, bool(marker))
             if refusal:
-                _write_state(path, "failed", note=refusal)
-                return "failed", refusal, (where, "failed")
+                return _record_outcome(path, where, "failed", refusal)
         if marker and work:
-            _write_state(path, "failed", note="unverified sender may only report to the lead")
-            return "failed", "unverified sender may only report to the lead", (where, "failed")
+            return _record_outcome(path, where, "failed", "unverified sender may only report to the lead")
         admission = _v1_admission(sender_member, destination, body, policy, roster or {},
                                   (ram or {}).get("free_gb"), control=bool(force or control or current.get("control")))
         if admission:
             state, note = admission
-            _write_state(path, state, note=note)
-            return state, note, (where, state)
+            return _record_outcome(path, where, state, note)
         if work and not force and not current.get("control"):
             try:
                 _validate_brief_for_receiver(body, destination, policy, detected, emit_notes=retry, roster=roster)
@@ -2255,8 +2253,7 @@ def _deliver(
             reason = None if usability["usable"] else usability["reason"]
         if reason:
             note = f"refused: {reason}"
-            _write_state(path, "failed", note=note)
-            return "failed", note, (where, "failed")
+            return _record_outcome(path, where, "failed", note)
         published_cloud = False
         published_policy_digest = None
         compact_task = None
@@ -2304,13 +2301,11 @@ def _deliver(
                     raise ValueError("cloud message too long including boundary policy; prepare and publish a brief, then use hx cloud worker send --published-ref")
         except (ValueError, KeyError) as exc:
             note = f"refused: {exc}"
-            _write_state(path, "failed", note=note)
-            return "failed", note, (where, "failed")
+            return _record_outcome(path, where, "failed", note)
         if not force and not steering and _under_pressure(name):
             return "pending", "pressure", (where, "pending")
         if work and not force and not steering and not current.get("control") and _over_pace(name, body):
-            _write_state(path, "failed", note="refused: pool ahead of pace")
-            return "failed", "refused: pool ahead of pace", (where, "failed")
+            return _record_outcome(path, where, "failed", "refused: pool ahead of pace")
         composer_kind = None
         screen = ""
         staged = None
@@ -2332,8 +2327,7 @@ def _deliver(
                 return "queued-busy", hold, (where, "queued-busy")
             if worker_status == "unknown":
                 hold = "worker state unreadable"
-                _write_state(path, "uncertain", note=hold)
-                return "uncertain", hold, (where, "uncertain")
+                return _record_outcome(path, where, "uncertain", hold)
         line = "" if published_cloud else cloud_line
         if line is None:
             line = _prompt_policy_line(detected, destination, policy, roster)
@@ -2349,8 +2343,7 @@ def _deliver(
         if pointer:
             short = _pointer_message(sender, path, marker=marker)
             if short is None:
-                _write_state(path, "pending", note="pointer too long")
-                return "pending", "pointer too long", (where, "pending")
+                return _record_outcome(path, where, "pending", "pointer too long")
             text = short
         if not work and (advisory := _report_advisory(sender_member, destination, body)):
             text += f"\n{advisory}"
@@ -2373,8 +2366,7 @@ def _deliver(
         # A control message must still arrive when the ledger itself is unreadable.
         unavailable = (reason or "").startswith("admission unavailable")
         if not admitted and not (message_control and unavailable):
-            _write_state(path, "pending", note=reason or "compaction active")
-            return "pending", reason or "compaction active", (where, "pending")
+            return _record_outcome(path, where, "pending", reason or "compaction active")
         if admitted:
             delivery_agent, delivery_holder = name, holder
         status_before = "unknown"
@@ -2424,8 +2416,7 @@ def _deliver(
                 _write_state(path, held, note="composer not empty")
                 return held, "composer not empty", (where, _OUTCOME_WORDS.get(held, "pending"))
         if steering and status_before not in {"working", "idle", "done"}:
-            _write_state(path, "pending", note="Codex state unreadable before steer")
-            return "pending", "Codex state unreadable before steer", (where, "pending")
+            return _record_outcome(path, where, "pending", "Codex state unreadable before steer")
         steer_busy = steering and status_before == "working"
         if lead_seat and brief and not explicit_now and status_before == "working":
             hold = "worker working; queued until idle"
@@ -2434,12 +2425,10 @@ def _deliver(
         if steering and current.get("supersedes"):
             reason = _drop_codex_followup(detected, sender_member, destination, name, current)
             if reason:
-                _write_state(path, "pending", note=reason)
-                return "pending", reason, (where, "pending")
+                return _record_outcome(path, where, "pending", reason)
             before_screen, before_staged = _read_composer(detected, name, "codex")
             if before_staged is None or not host._composer_empty(before_staged, "codex"):
-                _write_state(path, "pending", note="composer not empty after supersession")
-                return "pending", "composer not empty after supersession", (where, "pending")
+                return _record_outcome(path, where, "pending", "composer not empty after supersession")
         idle_codex = (isinstance(detected, host.HcHost) and composer_kind == "codex"
                       and status_before in {"idle", "done"})
         idle_report = idle_codex and lead_seat and body.startswith("[team report")
@@ -2460,16 +2449,14 @@ def _deliver(
                     or live_cloud.get("created_ms") != destination.get("created_ms")
                     or live_cloud.get("session_id") != destination.get("session_id")):
                 note = "refused: cloud attachment changed before transport"
-                _write_state(path, "failed", note=note)
-                return "failed", note, (where, "failed")
+                return _record_outcome(path, where, "failed", note)
             initial_cloud_binding = cloud_brief.pane_binding(live_cloud)
             if compact_task:
                 try:
                     _bound_cloud_control(sender_member, live_cloud, body, current)
                 except ValueError as exc:
                     note = f"refused: {exc}"
-                    _write_state(path, "failed", note=note)
-                    return "failed", note, (where, "failed")
+                    return _record_outcome(path, where, "failed", note)
         if work:
             transition = _obsolete_state(path, sender_key, current, destination, policy)
             if transition is not None:
