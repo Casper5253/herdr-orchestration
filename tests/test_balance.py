@@ -19,7 +19,7 @@ POLICY = {"team_prefix": "dev-", "lead_role": "lead",
 
 
 def member(name, status="idle"):
-    team, _, role = name.rpartition("-")
+    team, role = host._split_name(name)
     return host.Member(name=name, team=team, role=role, kind=role, status=status,
         cwd="", address=name, session_id="s", session_reason="fixture",
         focused=None, turn=1, created_ms=1)

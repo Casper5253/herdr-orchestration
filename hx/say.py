@@ -1074,11 +1074,55 @@ def _write_state(path: Path, state: str, *, history_extra: str | None = None,
     _atomic_write(path, json.dumps(record, indent=2) + "\n")
 
 
-def records_for(sender: str) -> list[tuple[str, Path, dict | None]]:
+def _sender_directories(sender_key: str, outbox_root: Path | None = None) -> tuple[Path, Path]:
+    if outbox_root is None:
+        return _outbox_dir(sender_key), _outbox_dir(sender_key, legacy=True)
+    team, sep, role = sender_key.partition("__")
+    if not sep or not host.HC_LABEL.fullmatch(team) or not host.HC_LABEL.fullmatch(role):
+        raise ValueError("invalid outbox sender key")
+    base = outbox_root.resolve()
+    current = (base / sender_key).resolve()
+    legacy = (base / f"{team}-{role}").resolve()
+    if current.parent != base or legacy.parent != base:
+        raise ValueError("outbox path escapes its sender directory")
+    return current, legacy
+
+
+def _scan_sender_entries(
+    sender_key: str,
+    outbox_root: Path | None = None,
+) -> list[tuple[Path, dict | None]]:
     entries = []
-    directories = {_outbox_dir(sender), _outbox_dir(sender, legacy=True)}
-    for path in (path for directory in directories for path in directory.glob("*.json")):
-        record = _read_record(path)
+    for directory in set(_sender_directories(sender_key, outbox_root)):
+        for path in directory.glob("*.json"):
+            entries.append((path, _read_record(path)))
+    return entries
+
+
+def _sender_scan_key(sender_key: str, outbox_root: Path | None) -> tuple:
+    directories = sorted(str(path) for path in _sender_directories(sender_key, outbox_root))
+    return sender_key, tuple(directories)
+
+
+def _cached_sender_entries(
+    sender_key: str,
+    scan_cache: dict,
+    outbox_root: Path | None,
+) -> list[tuple[Path, dict | None]]:
+    key = _sender_scan_key(sender_key, outbox_root)
+    if key not in scan_cache:
+        scan_cache[key] = _scan_sender_entries(sender_key, outbox_root)
+    return scan_cache[key]
+
+
+def records_for(
+    sender: str,
+    *,
+    _entries: list[tuple[Path, dict | None]] | None = None,
+) -> list[tuple[str, Path, dict | None]]:
+    entries = []
+    scanned = _entries if _entries is not None else _scan_sender_entries(sender)
+    for path, record in scanned:
         if record is not None and _record_state(record) in (
                 "delivered", "swept", "failed", "cancelled", "expired"):
             continue
@@ -1094,14 +1138,7 @@ def records_for(sender: str) -> list[tuple[str, Path, dict | None]]:
 
 
 def _all_records(sender_key: str) -> list[dict]:
-    records = []
-    directories = {_outbox_dir(sender_key), _outbox_dir(sender_key, legacy=True)}
-    for directory in directories:
-        for path in directory.glob("*.json"):
-            record = _read_record(path)
-            if record is not None:
-                records.append(record)
-    return records
+    return [record for _path, record in _scan_sender_entries(sender_key) if record is not None]
 
 
 def _report_advisory(sender: host.Member, lead: host.Member, body: str) -> str:
@@ -1227,6 +1264,8 @@ def _classify_sweep(
     policy: dict | None = None,
     now: datetime.datetime | None = None,
     status_lookup=None,
+    scan_cache: dict | None = None,
+    scan_root: Path | None = None,
 ) -> tuple[str, str]:
     """The read-only sweep decision for one unresolved outbox record."""
     if lead_target is None:
@@ -1244,13 +1283,15 @@ def _classify_sweep(
         return "expire", reason
     if not lead_target and state in {"pending", "queued-busy", "uncertain"}:
         directory = _briefs_directory_for_record_path(path)
-        replacement = _newer_delivered_equivalent(record)
+        replacement = _newer_delivered_equivalent(
+            record, scan_cache=scan_cache, scan_root=scan_root)
         if replacement is not None:
             problem = _brief_identity_problem(record, directory, require_proof=True)
             if problem is None:
                 return "expire", f"equivalent delivered by {replacement.get('id')}; no send"
             return "keep", problem
-        competes = _newer_delivered_textual_match(record) is not None
+        competes = _newer_delivered_textual_match(
+            record, scan_cache=scan_cache, scan_root=scan_root) is not None
         problem = _brief_identity_problem(record, directory, require_proof=competes)
         if problem is not None:
             return "keep", problem
@@ -1422,12 +1463,29 @@ def _brief_identity_problem(record: dict, directory: Path | None, *,
     return None
 
 
-def _newer_delivered_textual_match(record: dict, sender_key: str | None = None) -> dict | None:
+def _sibling_records(
+    key: str,
+    scan_cache: dict | None,
+    scan_root: Path | None,
+) -> list[dict]:
+    if scan_cache is None:
+        return _all_records(key)
+    entries = _cached_sender_entries(key, scan_cache, scan_root)
+    return [record for _path, record in entries if record is not None]
+
+
+def _newer_delivered_textual_match(
+    record: dict,
+    sender_key: str | None = None,
+    *,
+    scan_cache: dict | None = None,
+    scan_root: Path | None = None,
+) -> dict | None:
     key = sender_key or record.get("sender_key")
     if not isinstance(key, str) or not key:
         return None
     try:
-        siblings = _all_records(key)
+        siblings = _sibling_records(key, scan_cache, scan_root)
     except (OSError, ValueError):
         return None
     return next((sibling for sibling in siblings
@@ -1435,12 +1493,18 @@ def _newer_delivered_textual_match(record: dict, sender_key: str | None = None) 
                  and _base_intent_match(record, sibling)), None)
 
 
-def _newer_delivered_equivalent(record: dict, sender_key: str | None = None) -> dict | None:
+def _newer_delivered_equivalent(
+    record: dict,
+    sender_key: str | None = None,
+    *,
+    scan_cache: dict | None = None,
+    scan_root: Path | None = None,
+) -> dict | None:
     key = sender_key or record.get("sender_key")
     if not isinstance(key, str) or not key:
         return None
     try:
-        siblings = _all_records(key)
+        siblings = _sibling_records(key, scan_cache, scan_root)
     except (OSError, ValueError):
         return None
     return next((sibling for sibling in siblings if _equivalent_delivered_intent(record, sibling)), None)
@@ -2769,7 +2833,9 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
         raise ValueError("hx say has no live sender identity; pending records were kept")
     sender = sender_member["name"]
     key = _sender_key(sender_member)
-    records = records_for(key)
+    scan_cache: dict = {}
+    scan_root = (paths.hx_dir() / "outbox").resolve()
+    records = records_for(key, _entries=_cached_sender_entries(key, scan_cache, scan_root))
     if record_id is not None:
         records = [(path, record, state) for path, record, state in records
                    if str((record or {}).get("id") or path.stem) == record_id]
@@ -2821,7 +2887,7 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
             record, team=str(sender_member.get("team") or ""), policy=policy)
         action, detail = _classify_sweep(
             path, record, state, lead_target=lead_target, policy=policy,
-            status_lookup=status_lookup)
+            status_lookup=status_lookup, scan_cache=scan_cache, scan_root=scan_root)
         if action == "expire" and dry_run:
             print(f"Would expire {message_id} -> {target}: {detail}")
             counts["expire"] += 1
@@ -2838,7 +2904,7 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
                 print(f"Would keep {message_id} -> {target}: uncertain delivery, reconcile before resend")
                 counts["keep"] += 1
                 continue
-            if not list_only:
+            if not list_only and action == "expire":
                 expired, expiry_reason = _expire_record_under_claim(
                     path, team=str(sender_member.get("team") or ""), policy=policy,
                     status_lookup=status_lookup)
@@ -2914,6 +2980,7 @@ def dry_run_outbox(
     counts = {"expire": 0, "keep": 0, "resend": 0}
     policy = _policy()
     status_lookup = _cached_status_lookup()
+    scan_cache: dict = {}
     stream = output if output is not None else sys.stdout
     current = now or datetime.datetime.now(datetime.timezone.utc)
     try:
@@ -2940,7 +3007,8 @@ def dry_run_outbox(
         lead_target = _record_targets_lead(record, team=team, policy=policy)
         action, detail = _classify_sweep(
             path, record, state, lead_target=lead_target, policy=policy,
-            now=current, status_lookup=status_lookup)
+            now=current, status_lookup=status_lookup,
+            scan_cache=scan_cache, scan_root=base)
         if action == "expire":
             counts["expire"] += 1
         elif action == "resend":
