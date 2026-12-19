@@ -83,7 +83,7 @@ class AdvisoryHc(host.HcHost):
 
     def send_checked(self, name: str, text: str, **kwargs):
         with self.lock:
-            self.checked.append(dict(kwargs))
+            self.checked.append({key: value for key, value in kwargs.items() if key != "expected_member"})
             wanted = kwargs.get("if_status")
             current = self.members[name]
             if self.mode == "race-in-send":
@@ -288,3 +288,53 @@ def test_concurrent_observers_have_at_most_one_conditional_transport_attempt(hc,
     assert len(hc.transport) == 1
     assert len(hc.checked) == 1
     assert hc.keys == []
+
+
+def test_integer_turn_receipt_with_staged_notice_is_not_delivery(hc, tmp_path):
+    original_send = hc.send_checked
+
+    def staged_send(name, text, **kwargs):
+        original_send(name, text, **kwargs)
+        hc.members[name]["turn"] = 4
+        hc.views[name] = f'\u203a <hc from="t80 dev-sol2">{text}</hc>\n\n{STATUS}\n'
+        return host.SendResult(started=True, status="idle", turn=4, ended=False, reason=None)
+
+    hc.send_checked = staged_send
+    receipt = observe_once(hc, tmp_path)
+    assert receipt["notification"] == "uncertain"
+    assert len(hc.transport) == 1 and hc.keys == []
+    assert observe_once(hc, tmp_path)["notification"] == "uncertain"
+    assert len(hc.transport) == 1
+
+
+def test_advisory_does_not_send_without_delivery_admission(hc, tmp_path, monkeypatch):
+    monkeypatch.setattr(say, "_admit_delivery", lambda *args, **kwargs: (False, "admission unavailable: synthetic"))
+    receipt = observe_once(hc, tmp_path)
+    assert receipt["notification"] == "pending"
+    assert hc.transport == [] and hc.keys == []
+
+
+def test_bound_recipient_turn_changed_before_preflight_is_held(hc, tmp_path, monkeypatch):
+    original_admission = say._admit_delivery
+
+    def raced_admission(*args, **kwargs):
+        result = original_admission(*args, **kwargs)
+        hc.members["dev-astra"]["turn"] += 1
+        return result
+
+    monkeypatch.setattr(say, "_admit_delivery", raced_admission)
+    receipt = observe_once(hc, tmp_path)
+    assert receipt["notification"] == "pending"
+    assert hc.transport == [] and hc.keys == []
+
+
+@pytest.mark.parametrize("view", [
+    host.ReadText(EMPTY, complete=False, why="truncated", how="screen"),
+    f"\u203a Ask Codex to do anything\n\n{STATUS}\n",
+])
+def test_advisory_holds_incomplete_or_indistinguishable_placeholder_draft(hc, tmp_path, view):
+    hc.views["dev-astra"] = view
+    receipt = observe_once(hc, tmp_path)
+    assert receipt["notification"] == "pending"
+    assert hc.transport == [] and hc.keys == []
+    assert hc.views["dev-astra"] == view

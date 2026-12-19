@@ -1438,8 +1438,21 @@ class HcHost:
         until: tuple[str, ...] = (),
         timeout_ms: int | None = None,
         if_status: str | None = None,
+        expected_member: Member | None = None,
     ) -> SendResult:
-        terminal = self._send_address(name)
+        if expected_member is None:
+            terminal = self._send_address(name)
+        else:
+            try:
+                current = self._member_named(name)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise SendNotAttempted(str(exc)) from exc
+            fields = ("name", "team", "role", "kind", "address", "created_ms", "session_id", "turn", "status")
+            if any(current.get(field) != expected_member.get(field) for field in fields):
+                raise SendNotAttempted("receiver changed before conditional send")
+            terminal = str(current.get("address") or "")
+            if not terminal:
+                raise SendNotAttempted("receiver terminal is unknown")
         args = ["send", terminal, text, "--json"]
         if if_status is not None:
             args.extend(("--if", if_status))

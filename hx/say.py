@@ -300,14 +300,14 @@ def _queue_visible(screen: str, kind: str) -> bool:
     return "Queued follow-up inputs" in (screen or "")
 
 
-def _read_composer(detected: host.Host, name: str, kind: str) -> tuple[str, str | None]:
+def _read_composer(detected: host.Host, name: str, kind: str, *, require_complete: bool = False) -> tuple[str, str | None]:
     try:
         screen = detected.read(name, 60)
     except Exception:
         return "", None
     # hc marks a live screen read incomplete (no full history), but the
     if (getattr(screen, "complete", None) is False
-            and getattr(screen, "how", None) not in ("screen", "history")):
+            and (require_complete or getattr(screen, "how", None) not in ("screen", "history"))):
         return str(screen), None
     return str(screen), host._composer_text(str(screen), kind, allow_full_devin=True)
 
@@ -2726,6 +2726,8 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str, tex
         return "pending", reason or "compaction active"
     try:
         if claim_enter and isinstance(detected, host.HcHost) and destination["kind"] == "codex":
+            if not admitted:
+                return "pending", reason or "advisory held without delivery admission"
             return _notify_handoff_advisory(detected, name, destination, text)
         return _delivery_state(detected.send_checked(name, text))
     finally:
@@ -2743,9 +2745,11 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
     that key cannot be made race-safe for a nonessential notice.
     """
     initial = _host_member(detected, name)
-    if not _same_codex_terminal(destination, initial):
-        return "pending", "receiver identity changed before the advisory; held without transport"
-    screen, staged = _read_composer(detected, name, "codex")
+    if (not _same_codex_terminal(destination, initial)
+            or initial.get("turn") != destination.get("turn")
+            or initial.get("status") != destination.get("status")):
+        return "pending", "receiver identity, status or turn changed before the advisory; held without transport"
+    screen, staged = _read_composer(detected, name, "codex", require_complete=True)
     live = _host_member(detected, name)
     if (not _same_codex_terminal(initial, live)
             or live["status"] != initial["status"] or live.get("turn") != initial.get("turn")):
@@ -2758,12 +2762,12 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
         return "pending", "receiver turn is unknown; advisory held without transport"
     if staged is None:
         return "pending", "composer could not be read completely; advisory held without transport"
-    if not host._composer_empty(staged, "codex"):
+    if staged != "":
         return "pending", "composer is occupied; advisory held without transport"
     if host._below_codex_status(screen):
         return "pending", "popup or footer content owns the composer; advisory held without transport"
     try:
-        result = detected.send_checked(name, text, if_status=live["status"])
+        result = detected.send_checked(name, text, if_status=live["status"], expected_member=live)
     except host.SendNotAttempted as exc:
         return "pending", f"advisory not sent: {exc}"
     except Exception as exc:
@@ -2775,9 +2779,15 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
     if state == "pending":
         return "pending", f"advisory not sent: {reason or 'conditional status mismatch'}"
     if state == "delivered" and type(result["turn"]) is int:
-        return "delivered", None
+        after_screen, after_staged = _read_composer(detected, name, "codex", require_complete=True)
+        confirmed = _host_member(detected, name)
+        if (_same_codex_terminal(initial, confirmed)
+                and _turn_advanced(confirmed, initial["turn"])
+                and after_staged is not None and host._composer_empty(after_staged, "codex")
+                and not host._below_codex_status(after_screen)):
+            return "delivered", None
     if state == "delivered":
-        return "uncertain", "advisory transport lacked receiver turn evidence"
+        return "uncertain", "advisory transport lacked observed receiver turn and empty composer evidence"
     return "uncertain", reason or "advisory transport was not confirmed"
 
 
