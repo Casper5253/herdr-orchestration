@@ -32,6 +32,35 @@ _CODEX_STATUS_LINE = re.compile(r"context left|^\s*gpt-", re.IGNORECASE)
 _COMPOSER_KINDS = frozenset({"codex", "devin", "opencode"})
 
 
+_OPENCODE_BORDER_GLYPHS = frozenset("╹▀─━_█▔ ")
+
+
+def _opencode_surface_obstruction(text: str) -> str | None:
+    """The line that owns the input surface below the OpenCode composer, or None.
+
+    Below the `Build` status line the only legitimate content is the box
+    border and bare single-token provider footer (the project path). Anything
+    else — a confirmation prompt, a model-switch offer, any multi-word text —
+    means the input focus is not the composer's, so no key may be pressed.
+    """
+    lines = (text or "").rstrip().splitlines()
+    status = next((index for index in range(len(lines) - 1, -1, -1)
+                   if lines[index].strip().lstrip("┃").strip().startswith("Build")),
+                  None)
+    if status is None:
+        return None
+    for line in lines[status + 1:]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped and all(char in _OPENCODE_BORDER_GLYPHS for char in stripped):
+            continue
+        if len(stripped.split()) == 1:
+            continue
+        return stripped
+    return None
+
+
 def _composer_text(text: str, kind: str, *, allow_full_devin: bool = False) -> str | None:
     lines = (text or "").rstrip().splitlines()
     if kind == "devin":
@@ -1480,6 +1509,11 @@ class HcHost:
             return "the pane is no longer verifiably an OpenCode terminal"
         if session != original.get("session_id"):
             return "the verified session is not the original member's bound session"
+        member_session = fresh.get("session_id")
+        if not member_session or member_session != original.get("session_id"):
+            return "the member's own binding proof disagrees with the original session"
+        if member_session != session:
+            return "the observed session bindings disagree with each other"
         return None
 
     def _opencode_observe(self, address: str):
@@ -1493,11 +1527,22 @@ class HcHost:
         """
         try:
             before = self._detail(address)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None, "the OpenCode pane could not be read; what Enter would accept is unproven"
+        try:
+            session_pre_read, _ = _hc_binding(before, None)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None, "the OpenCode session binding could not be verified"
+        if before.get("state") != "live":
+            return None, f"the OpenCode terminal is {before.get('state') or 'unknown'}, not live"
+        try:
             completed = self._run("read", address, "--json", "--lines", "12")
             after = self._detail(address)
         except (OSError, ValueError, subprocess.SubprocessError):
             return None, "the OpenCode pane could not be read; what Enter would accept is unproven"
-        for field in ("pid", "created_ms", "turn", "name"):
+        if after.get("state") != "live":
+            return None, f"the OpenCode terminal is {after.get('state') or 'unknown'}, not live"
+        for field in ("pid", "created_ms", "turn", "name", "state"):
             if before.get(field) != after.get(field):
                 return None, f"the OpenCode pane {field} changed during the observation"
         if before.get("labels") != after.get("labels"):
@@ -1511,7 +1556,7 @@ class HcHost:
             session_after, _ = _hc_binding(after, None)
         except (OSError, ValueError, subprocess.SubprocessError):
             return None, "the OpenCode session binding could not be verified"
-        if session_before != session_after:
+        if session_before != session_after or session_pre_read != session_after:
             return None, "the OpenCode session binding changed during the observation"
         detail = after
         observed = after_state.get("state")
@@ -1532,6 +1577,10 @@ class HcHost:
         staged = _composer_text(text, "opencode")
         if staged is None:
             return None, "no OpenCode composer is on screen; a pending prompt may hold the pane"
+        obstruction = _opencode_surface_obstruction(text)
+        if obstruction is not None:
+            return None, (f"something else owns the input surface below the composer: "
+                          f"{obstruction[:80]!r}")
         session = session_after
         if not session:
             return None, "the OpenCode session is unproven (no verified binding)"

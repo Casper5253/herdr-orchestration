@@ -669,3 +669,49 @@ def test_requirement_modal_below_composer_blocks_enter(fake: ScriptedHc, monkeyp
     result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
     assert result is not True
     assert fake.enters() == 0
+
+
+
+def test_requirement_modal_before_typing_refuses(fake: ScriptedHc, monkeypatch) -> None:
+    """A prompt owning the input surface before any key: refuse, zero keys."""
+    original_render = fake._render
+
+    def render():
+        return original_render() + "\nConfirm model switch? Enter to accept / Esc to cancel"
+
+    monkeypatch.setattr(fake, "_render", render)
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is not True
+    assert not fake.keys_sent()
+
+
+def test_requirement_modal_before_menu_retry_blocks_second_enter(fake: ScriptedHc, monkeypatch) -> None:
+    """Menu open, a prompt takes the surface after the first Enter: no retry."""
+    fake.menu_on_enter = True
+    original_render = fake._render
+
+    def render():
+        text = original_render()
+        if fake.enters() >= 1:
+            return text + "\nConfirm model switch? Enter to accept / Esc to cancel"
+        return text
+
+    monkeypatch.setattr(fake, "_render", render)
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is not True
+    assert fake.enters() <= 1
+
+
+def test_requirement_modal_at_final_verification_is_not_success(fake: ScriptedHc, monkeypatch) -> None:
+    """A prompt appearing as the final keys land: the outcome is never success."""
+    original_render = fake._render
+
+    def render():
+        text = original_render()
+        if fake.enters() >= 1 and not fake.composer:
+            return text + "\nConfirm model switch? Enter to accept / Esc to cancel"
+        return text
+
+    monkeypatch.setattr(fake, "_render", render)
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is not True
