@@ -157,7 +157,7 @@ def test_rollback_accepts_old_bytecode_caches(reviewed_export) -> None:
     second = runtime.activate("2" * 40, root=root, repo=source)
     package = Path(first["activated"]) / "hx"
     cache = package / "__pycache__"
-    cache.mkdir()
+    cache.mkdir(exist_ok=True)
     cached = cache / "__main__.cpython-311.pyc"
     standalone = package / "_legacy.pyc"
     for path in (cached, standalone):
@@ -166,8 +166,10 @@ def test_rollback_accepts_old_bytecode_caches(reviewed_export) -> None:
     assert runtime.rollback(root)["activated"] == first["activated"]
     assert runtime.current_install(root) == Path(first["activated"])
     assert runtime.previous_install(root) == Path(second["activated"])
-    assert not cache.exists()
     assert not standalone.exists()
+    # rollback purges the untrusted bytes, then recompiles the verified sources
+    if cache.exists():
+        assert cached.read_bytes() != b"stale bytecode"
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows readers deny pointer replacement")
@@ -352,7 +354,10 @@ def test_export_contains_only_the_tracked_runtime_manifest(tmp_path: Path) -> No
     assert not (install / "tests").exists()
     assert not (install / "docs").exists()
     assert not (install / "hx" / "_untracked.py").exists()
-    assert not (install / "hx" / "__pycache__").exists()
+    # activation precompiles the verified sources, so caches exist — but the
+    # untracked cache planted in the source tree must never enter the install
+    assert not (install / "hx" / "__pycache__" / "ignored.pyc").exists()
+    assert not list((install / "hx").rglob("ignored*"))
 
 
 def test_activate_refuses_a_state_format_change_unless_allowed(tmp_path: Path) -> None:
@@ -494,7 +499,7 @@ def test_new_shim_loads_the_activated_commit_not_a_dirty_checkout(tmp_path: Path
             cwd=str(repo), env=env, capture_output=True, text=True, timeout=120)
         assert posix.returncode == 0, posix.stderr
         assert posix.stdout.strip() == "hx 0.1.0"
-    assert not list(runtime.current_install(root).rglob("__pycache__"))
+    assert list(runtime.current_install(root).rglob("__pycache__"))
 
 
 def test_both_shims_follow_the_current_build_after_activation_and_rollback(
