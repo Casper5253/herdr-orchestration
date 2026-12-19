@@ -1268,3 +1268,45 @@ def test_q2046_preflight_churn_after_cursor_never_sends(q2040, monkeypatch, chan
     assert record["send_may_have_occurred"] is False
     assert record["unresolved"] is False
     assert not list((hc.root / ".hx" / "delivery" / "payload-gates").glob("*.json"))
+
+
+@pytest.mark.parametrize("variant", ["wrapped", "unwrapped", "foreign-footer", "edited-placeholder", "foreign-draft", "missing-title"])
+def test_live_0179_footer_delivery(q2040, monkeypatch, variant):
+    hc = q2040(padding_rows=1)
+    pane = hc.pane
+    pane.member["title"] = "⠏ Deliver q1219 solution 2 | herdr-orchestration"
+    status = "  GPT-6.2-Sol medium · ~\\Documents\\Projects\\herdr-orchestration · Deliver q1219"
+    hint = "  ← for agents · ? for shortcuts             ⚠ 1 warning · f2 to view"
+    continuation = "  solution 2"
+    if variant == "unwrapped":
+        status += " solution 2"
+    elif variant == "foreign-footer":
+        continuation = "  unsent user text"
+    elif variant == "missing-title":
+        del pane.member["title"]
+    footer = [status, hint] if variant == "unwrapped" else [status, continuation, hint]
+    monkeypatch.setitem(pane.fixture, "footer_idle", footer)
+    original_render = pane.render
+    def render():
+        screen = original_render()
+        if not pane.composer:
+            placeholder = "Ask Codex to do anything"
+            if variant == "edited-placeholder":
+                placeholder += " edited"
+            elif variant == "foreign-draft":
+                placeholder += "\n  foreign text"
+            screen = screen.replace("\u203a \n", "\u203a " + placeholder + "\n")
+        return screen
+    monkeypatch.setattr(pane, "render", render)
+    pane.auto_submit_after_send = 0.05
+    body = hc.fixture["owned_body"]
+    result = say.say("sol2", body)
+    assert _keys(pane) == []
+    if variant in {"wrapped", "unwrapped"}:
+        assert result == 0
+        assert len(hc.sent) == 1
+        assert hc.provider_messages() == [hc.envelope(say.with_header("dev-lead", body))]
+    else:
+        assert result != 0
+        assert hc.sent == []
+        assert hc.provider_messages() == []
