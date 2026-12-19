@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import briefs, devin, host, ledger, say
+from hx import briefs, devin, host, ledger, say, say_receipts
 
 
 _Q572 = Path(__file__).parent / "fixtures" / "q572"
@@ -269,10 +269,10 @@ class FakeHc:
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch, tmp_path):
-    monkeypatch.setattr(say, "SUBMIT_POLL_SECONDS", 0.03)
-    monkeypatch.setattr(say, "KEY_SETTLE_SECONDS", 0.005)
+    monkeypatch.setattr(say_receipts, "SUBMIT_POLL_SECONDS", 0.03)
+    monkeypatch.setattr(say_receipts, "KEY_SETTLE_SECONDS", 0.005)
     monkeypatch.setattr(say, "RESUBMIT_WAIT_SECONDS", 0.03)
-    monkeypatch.setattr(say, "POLL_INTERVAL_SECONDS", 0.002)
+    monkeypatch.setattr(say_receipts, "POLL_INTERVAL_SECONDS", 0.002)
     # The resubmit wait is read from policy.json, whose 15s value overrides the
     monkeypatch.setattr(say, "_resubmit_wait_seconds", lambda policy: 0.03)
     hc = FakeHc()
@@ -988,7 +988,7 @@ def test_uncertain_send_that_starts_late_gets_no_key(fake, capsys, monkeypatch, 
 
     fake.send_checked = send_checked
     fake.info = info
-    monkeypatch.setattr(say, "_submission_evidence", _uncertain)
+    monkeypatch.setattr(say_receipts, "_submission_evidence", _uncertain)
     assert say.say("lead", "brief ends here") == 0
     out = capsys.readouterr()
     assert out.out.endswith("submitted\n")
@@ -1002,7 +1002,7 @@ def test_uncertain_send_is_resubmitted_once(fake, capsys, monkeypatch, tmp_path)
     fake.members["dev-lead"]["kind"] = "codex"
     fake.views["dev-lead"] = _CODEX_IDLE_EMPTY
     fake.advance = False
-    monkeypatch.setattr(say, "_submission_evidence", _uncertain)
+    monkeypatch.setattr(say_receipts, "_submission_evidence", _uncertain)
     assert say.say("lead", "brief ends here") == 0
     assert capsys.readouterr().out.endswith("submitted\n")
     assert fake.keys == [["keys", "t24", "enter"]]
@@ -1019,7 +1019,7 @@ def test_uncertain_send_that_never_starts_is_lost_after_one_key(
     fake.views["dev-lead"] = _CODEX_IDLE_EMPTY
     fake.advance = False
     fake.press = lambda member, *keys: fake.keys.append(["keys", member["address"], *keys]) or True
-    monkeypatch.setattr(say, "_submission_evidence", _uncertain)
+    monkeypatch.setattr(say_receipts, "_submission_evidence", _uncertain)
     assert say.say("lead", "brief ends here") == 1
     out = capsys.readouterr()
     assert out.out.endswith("lost-unstarted\n")
@@ -1039,7 +1039,7 @@ def test_uncertain_send_with_text_still_in_the_composer_gets_no_key(fake, capsys
     fake.views["dev-lead"] = _CODEX_IDLE_EMPTY
     fake.advance = False
     fake.on_send = lambda name: fake.views.update({name: _CODEX_IDLE_STAGED})
-    monkeypatch.setattr(say, "_submission_evidence", _uncertain)
+    monkeypatch.setattr(say_receipts, "_submission_evidence", _uncertain)
     assert say.say("lead", "brief ends here") == 1
     assert " -> t24: uncertain" in capsys.readouterr().out
     assert fake.keys == []
@@ -1048,7 +1048,7 @@ def test_uncertain_send_with_text_still_in_the_composer_gets_no_key(fake, capsys
 def test_uncertain_send_to_a_working_target_gets_no_key(fake, capsys, monkeypatch):
     fake.members["dev-lead"].update(kind="codex", status="working")
     fake.advance = False
-    monkeypatch.setattr(say, "_submission_evidence", _uncertain)
+    monkeypatch.setattr(say_receipts, "_submission_evidence", _uncertain)
     assert say.say("lead", "brief ends here") == 1
     assert " -> t24: uncertain" in capsys.readouterr().out
     assert fake.keys == []
@@ -1843,7 +1843,7 @@ def test_team_lead_can_steer_a_brief_to_busy_sol2(v1_steering, monkeypatch, caps
 def test_v1_brief_stays_held_if_receiver_starts_work_before_transport(v1_steering, monkeypatch, capsys):
     hc = v1_steering
     hc.members["dev-sol2"]["status"] = "idle"
-    monkeypatch.setattr(say, "_host_status", lambda *args: "working")
+    monkeypatch.setattr(say_receipts, "_host_status", lambda *args: "working")
     monkeypatch.setattr(say, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
     assert say.say("sol2", "New brief: read .hx/briefs/example.md") == 0
     assert capsys.readouterr().out.endswith("queued-busy (worker working; queued until idle)\n")
