@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import host, say, say_outbox, say_routing
+from hx import host, say, say_intent, say_outbox, say_routing
 from hx.__main__ import main
 
 
@@ -103,7 +103,7 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     policy = {"lead_role": "lead", "say": {"work_ttl_seconds": 86400, "pending_max_age_s": 1800,
                                             "resubmit_wait_seconds": 0.01}}
     monkeypatch.setattr(say_routing, "_policy", lambda: policy)
-    monkeypatch.setattr(say, "_jotarium_status", lambda ref: None)
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda ref: None)
     return types.SimpleNamespace(hc=hc, tmp=tmp_path, clock=clock, policy=policy, monkeypatch=monkeypatch)
 
 
