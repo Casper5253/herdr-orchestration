@@ -190,6 +190,38 @@ def _prompt_policy_line(
     return _denied_line_for(destination)
 
 
+def _bound_cloud_control(sender: host.Member, destination: host.Member | None,
+                         body: str, current: dict) -> str:
+    task = cloud_brief.control_task(body)
+    if not task:
+        raise ValueError("short cloud controls must use Control: continue|status|pause|stop|resume Q-ID")
+    if current.get("task_id") not in (None, task):
+        raise ValueError("cloud control task does not match the outbox record")
+    binding = cloud_brief.pane_binding(destination)
+    if not binding or destination.get("status") != "working":
+        raise ValueError("cloud control requires the verified working task session and turn")
+    records = [record for record in _all_records(_sender_key(sender))
+               if record.get("id") != current.get("id") and record.get("target") == destination["name"]]
+    published = [record for record in records
+                 if cloud_brief.is_pointer(str(record.get("body") or ""))
+                 and _record_state(record) == "delivered"]
+    latest = max(published, key=lambda record: str(record.get("created_at") or ""), default=None)
+    if not latest or latest.get("task_id") != task:
+        raise ValueError("cloud control requires a delivered published brief for the current task")
+    evidence = latest.get("receipt_evidence") or {}
+    if (evidence.get("cloud_task_binding") != binding
+            or evidence.get("cloud_policy_digest") != cloud_brief.policy_digest()):
+        raise ValueError("cloud control requires the same verified task session and full policy")
+    if any(str(record.get("created_at") or "") > str(latest.get("created_at") or "")
+           and (_record_state(record) in {"uncertain", "accepted"}
+                or (_record_state(record) == "delivered" and not cloud_brief.control_task(str(record.get("body") or ""))))
+           for record in records):
+        raise ValueError("cloud control has a later unresolved or different task delivery")
+    if _jotarium_status(task) != "in_progress":
+        raise ValueError("cloud control requires an in-progress Jotarium task")
+    return task
+
+
 def _host_member(detected: host.Host, name: str) -> host.Member | None:
     try:
         return detected.info(name)
@@ -917,7 +949,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
     message_id = message_id or uuid.uuid4().hex
     created_at = _now()
     if task_id is None:
-        task_id = _task_from_brief_pointer(body)
+        task_id = _task_from_brief_pointer(body) or (cloud_brief.control_task(body) if control else None)
     record = {
         "id": message_id,
         "sender": sender,
@@ -1951,6 +1983,8 @@ def _deliver(
             _write_state(path, "failed", note=note)
             return "failed", note, (where, "failed")
         published_cloud = False
+        published_policy_digest = None
+        compact_task = None
         attached_cloud = bool(spec.get("slot") and destination.get("kind") == devin.PROVIDER
                               and _cloud_prompt_policy_applies(detected, destination, policy, roster))
         cloud_line = None
@@ -1972,10 +2006,12 @@ def _deliver(
                 owner_error = _report_owner_text_error(brief_text, published.path, destination, owner)
                 if owner_error:
                     raise ValueError(owner_error)
+                published_policy_digest = cloud_brief.policy_digest()
                 published_cloud = True
             elif spec.get("slot") and destination.get("kind") == devin.PROVIDER:
                 if attached_cloud:
                     if (force or control or current.get("control")) and not brief:
+                        compact_task = _bound_cloud_control(sender_member, destination, body, current)
                         cloud_line = cloud_brief.control_policy()
                     else:
                         cloud_line = devin.cloud_pane_denied_line() or _denied_line_for(destination)
@@ -2035,7 +2071,8 @@ def _deliver(
         if not work and (advisory := _report_advisory(sender_member, destination, body)):
             text += f"\n{advisory}"
         _write_state(path, "pending", body=body, target=name, text=text,
-                     pointer=pointer, session_id=destination.get("session_id"))
+                     pointer=pointer, session_id=destination.get("session_id"),
+                     **({"task_id": compact_task} if compact_task else {}))
         if destination["status"] == "blocked":
             return "pending", "blocked", (where, "pending")
         if work:
@@ -2124,6 +2161,25 @@ def _deliver(
                         and sender_member.get("role") == cloud_seat.get("parent")
                         and status_before in {"idle", "done"} and not body.startswith("[team report"))
         parent_at_dispatch = _host_member(detected, sender) if cloud_parent else None
+        initial_cloud_binding = None
+        if published_cloud or compact_task:
+            live_cloud = _host_member(detected, name)
+            if (not live_cloud or not _cloud_prompt_policy_applies(detected, live_cloud, policy, roster)
+                    or live_cloud.get("address") != destination.get("address")
+                    or live_cloud.get("devin_resume_fingerprint") != destination.get("devin_resume_fingerprint")
+                    or live_cloud.get("created_ms") != destination.get("created_ms")
+                    or live_cloud.get("session_id") != destination.get("session_id")):
+                note = "refused: cloud attachment changed before transport"
+                _write_state(path, "failed", note=note)
+                return "failed", note, (where, "failed")
+            initial_cloud_binding = cloud_brief.pane_binding(live_cloud)
+            if compact_task:
+                try:
+                    _bound_cloud_control(sender_member, live_cloud, body, current)
+                except ValueError as exc:
+                    note = f"refused: {exc}"
+                    _write_state(path, "failed", note=note)
+                    return "failed", note, (where, "failed")
         sent_ms = int(time.time() * 1000)
         transport_started = True
         try:
@@ -2215,6 +2271,14 @@ def _deliver(
             note = KEPT_FOR_LEAD
             reason = KEPT_FOR_LEAD
             outcome = "kept"
+        if published_cloud and state == "delivered" and initial_cloud_binding:
+            bound = cloud_brief.pane_binding(_host_member(detected, name))
+            sent_turn = result.get("turn")
+            if (bound and type(sent_turn) is int and bound["turn"] in {sent_turn, sent_turn + 1}
+                    and all(bound.get(field) == value for field, value in initial_cloud_binding.items()
+                            if field != "turn")):
+                receipt_evidence["cloud_task_binding"] = bound
+                receipt_evidence["cloud_policy_digest"] = published_policy_digest
         # Keep the claim until the outcome is durable: releasing it first lets a
         try:
             _write_state(path, state, note=note, receipt=outcome,

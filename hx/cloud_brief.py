@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import subprocess
@@ -107,6 +108,26 @@ def _policy() -> str:
     if not policy:
         raise ValueError("cloud boundary policy unavailable")
     return policy
+
+
+def control_task(message: str) -> str | None:
+    match = re.fullmatch(r"Control: (?:continue|status|pause|stop|resume) (Q-\d+)", message.strip(), re.IGNORECASE)
+    return match[1].upper() if match else None
+
+
+def pane_binding(member: dict | None) -> dict | None:
+    if not member or member.get("kind") != devin.PROVIDER:
+        return None
+    if (type(member.get("turn")) is not int or type(member.get("created_ms")) not in (int, float)
+            or not re.fullmatch(r"[a-f0-9]{64}", str(member.get("devin_resume_fingerprint") or ""))
+            or not all(member.get(field) for field in ("team", "name", "role", "address"))):
+        return None
+    return {field: member.get(field) for field in ("team", "name", "role", "address", "created_ms",
+                                                  "session_id", "devin_resume_fingerprint", "turn")}
+
+
+def policy_digest() -> str:
+    return hashlib.sha256(_policy().encode("utf-8")).hexdigest()
 
 
 def control_policy() -> str:

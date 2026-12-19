@@ -491,3 +491,27 @@ def test_q2089_compact_control_rechecks_after_pending_and_force(cloud_host, monk
     detected.members["dev-cloud2"]["turn"] += 1
     assert main(["say", "--pending", record["id"], "--force"]) == 1
     assert len(detected.sent) == 1
+
+
+def test_q2089_compact_control_rechecks_after_admission(cloud_host, monkeypatch):
+    _published_brief_git(monkeypatch)
+    detected = cloud_host.host
+    assert say.say("cloud2", _Q2089_POINTER) == 0
+    detected.members["dev-cloud2"]["status"] = "working"
+    admit = say._admit_delivery
+    def raced(*args, **kwargs):
+        result = admit(*args, **kwargs)
+        detected.members["dev-cloud2"]["turn"] += 1
+        return result
+    monkeypatch.setattr(say, "_admit_delivery", raced)
+    assert say.say("cloud2", "Control: continue Q-2090", control=True) == 1
+    assert len(detected.sent) == 1
+
+
+def test_q2089_compact_control_wrong_task_refuses_after_published_brief(cloud_host, monkeypatch):
+    _published_brief_git(monkeypatch)
+    detected = cloud_host.host
+    assert say.say("cloud2", _Q2089_POINTER) == 0
+    detected.members["dev-cloud2"]["status"] = "working"
+    assert say.say("cloud2", "Control: continue Q-999991", control=True) == 1
+    assert len(detected.sent) == 1
