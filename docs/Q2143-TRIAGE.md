@@ -3,12 +3,16 @@
 Exact unchanged-base command:
 
 ```sh
-/usr/bin/time -f 'WALL_SECONDS=%e' -o .artifacts/q2143-baseline-rerun/time.txt \
-  .artifacts/cloud-env/Q-2143/bin/python -m pytest \
-  --junitxml=.artifacts/q2143-baseline-rerun/junit.xml \
-  > .artifacts/q2143-baseline-rerun/pytest.stdout.log \
-  2> .artifacts/q2143-baseline-rerun/pytest.stderr.log
+cd /home/ubuntu/repos/herdr-q2143-base  # clean exact-base checkout
+/usr/bin/time -f 'WALL_SECONDS=%e' -o .artifacts/q2143-baseline/time.txt \
+  /home/ubuntu/repos/herdr-q2143/.artifacts/cloud-env/Q-2143/bin/python -m pytest \
+  --junitxml=.artifacts/q2143-baseline/junit.xml \
+  > .artifacts/q2143-baseline/pytest.stdout.log \
+  2> .artifacts/q2143-baseline/pytest.stderr.log
 ```
+
+Those exact-base artifacts were copied verbatim to `.artifacts/q2143-baseline-rerun/`
+in this task checkout for review. `pytest.stderr.log` is zero bytes.
 
 First observed at `f15a2fb714ccac5440b9481e05166fa308e58c81`: exit 1, 2,976
 passed, 41 failed, 134 skipped, 3,151 collected/testcases, 149.57 seconds. An
