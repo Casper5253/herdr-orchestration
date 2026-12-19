@@ -186,3 +186,29 @@ def test_authority_receipt_need_not_repeat_self_asserted_delivery_state(seats):
                  notifier=lambda target, text: (_ for _ in ()).throw(AssertionError("replay")),
                  proof=receipt, proof_verifier=lambda proof, intent: {"verified": True})
     assert log_events()[-1]["action"] == "allocate-notice-delivered"
+
+
+def test_legacy_lead_hold_after_historical_releases_can_release_and_allocate(seats):
+    path = fly._location("dev")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for action, task, stamp in [("claim", "Q-2049", "08:06:01"), ("release", "Q-2049", "08:35:24"),
+                                ("claim", "Q-2088", "08:35:25"), ("release", "Q-2088", "08:57:22"),
+                                ("claim", "Q-1379", "08:57:24")]:
+        rows.append({"at": f"2026-12-19T{stamp}+00:00", "action": action, "by": "dev-lead",
+                     "holder": "dev-lead", "task": task, "terminal": "t5n"})
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    calls = []
+    notifier = lambda target, text: calls.append((target, text)) or ("delivered", None)
+    assert fly.status("dev", seats["opencode"])["task"] == "Q-1379"
+    with pytest.raises(ValueError, match="only"):
+        fly.release_with_notice(seats["sol2"], seats["opencode"], "completed", "lead", notifier=notifier)
+    available = fly.release_with_notice(seats["lead"], seats["opencode"], "completed", "lead", notifier=notifier)
+    assert available["holder"] is None and calls == []
+    assert log_events()[:len(rows)] == rows
+    assert fly.release_with_notice(seats["lead"], seats["opencode"], "completed", "lead", notifier=notifier)["holder"] is None
+    assert calls == []
+    fly.allocate(seats["lead"], seats["opencode"], "pod2", "lead", notifier=notifier)
+    held = fly.change("claim", seats["sol2"], seats["opencode"], "Q-2004", "lead")
+    assert held["holder"] == "dev-sol2" and held["task"] == "Q-2004"
+    assert calls == [("sol2", "ALLOCATE opencode pod2")]
