@@ -96,6 +96,23 @@ class FakeHc:
         self.keys_fail = False
         self.timeout_send = False
         self.advance = True
+        self.provider_log = None
+
+    def bind_codex_provider(self, tmp_path):
+        target = self.terminals["t7"]
+        target["turn"] = 0
+        bindings = tmp_path / "state" / "hc-bindings"
+        bindings.mkdir(parents=True, exist_ok=True)
+        session = "synthetic-t7"
+        (bindings / "t7.json").write_text(json.dumps({
+            "terminal": "t7", "session_id": session, "pid": target["pid"],
+        }), encoding="utf-8")
+        sessions = Path(os.environ["HX_CODEX_SESSIONS_DIR"])
+        sessions.mkdir(parents=True, exist_ok=True)
+        self.provider_log = sessions / f"rollout-{session}.jsonl"
+        self.provider_log.write_text(json.dumps({"type": "session_meta", "payload": {
+            "id": session, "cwd": target["cwd"],
+        }}) + "\n", encoding="utf-8")
 
     def _lookup(self, target: str) -> str | None:
         if target in self.terminals:
@@ -129,6 +146,12 @@ class FakeHc:
                 "started": True, "status": "working", "turn": 1, "wait": None}
             if not isinstance(reply, dict) or "error" not in reply:
                 self.sent.append((address, argv[3]))
+                if address == "t7" and self.provider_log is not None:
+                    envelope = f'<hc from="{os.environ["HC_TERMINAL_ID"]}">{argv[3]}</hc>'
+                    with self.provider_log.open("a", encoding="utf-8") as handle:
+                        handle.write(json.dumps({"type": "event_msg", "payload": {
+                            "type": "user_message", "message": envelope,
+                        }}) + "\n")
                 if self.advance and isinstance(reply, dict):
                     # The receiver takes its next turn: hc get turn outranks the
                     self.terminals[address]["turn"] = (reply.get("turn") or 0) + 1
@@ -610,6 +633,7 @@ def test_unverified_report_retry_keeps_warning(fake, monkeypatch, tmp_path):
 
 
 def test_unverified_long_report_pointer_keeps_warning(fake, monkeypatch, tmp_path):
+    fake.bind_codex_provider(tmp_path)
     monkeypatch.setenv("HC_TERMINAL_ID", "t9")
     monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "codex"})
     monkeypatch.setattr(host, "_process_parents", lambda: {})
@@ -771,6 +795,7 @@ def test_pending_retry_sends_to_the_address_not_the_stored_name(fake: FakeHc, tm
 def test_a_long_report_to_an_hc_codex_lead_sends_a_short_pointer(
     fake: FakeHc, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    fake.bind_codex_provider(tmp_path)
     monkeypatch.setenv("HC_TERMINAL_ID", "t8")
     body = "x" * 1312
     assert main(["say", "codex", body]) == 0
@@ -789,6 +814,7 @@ def test_a_long_report_to_an_hc_codex_lead_sends_a_short_pointer(
 def test_a_long_report_retry_sends_the_pointer_and_keeps_the_body(
     fake: FakeHc, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    fake.bind_codex_provider(tmp_path)
     monkeypatch.setenv("HC_TERMINAL_ID", "t8")
     body = "y" * 1312
     fake.terminals["t7"]["status"] = {"app": "codex", "state": "blocked"}

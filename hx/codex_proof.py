@@ -22,8 +22,10 @@ _UNSENT_REASONS = frozenset({
     "agent_blocked", "agent_prompt_stalled",
 })
 _FOOTER_HINT = re.compile(
-    r"(?:\? for shortcuts|f2 to view|tab to queue message|"
-    r"warnings?|esc to interrupt|^\s*\d+%\b)",
+    r"(?:(?:\u2190 for agents \xb7 )?\? for shortcuts"
+    r"(?:\s+(?:\u26a0 \d+ warnings? \xb7 )?f2 to view)?|"
+    r"(?:\u26a0 \d+ warnings? \xb7 )?f2 to view|tab to queue message|"
+    r"esc to interrupt|\d+% (?:remaining|context left))",
     re.IGNORECASE,
 )
 
@@ -601,15 +603,7 @@ def _footer_line_allowed(line: str) -> bool:
     stripped = line.strip()
     if not stripped:
         return True
-    if host._CODEX_STATUS_LINE.search(line):
-        return True
-    if _FOOTER_HINT.search(line):
-        return True
-    if re.match(r"^\s*(?:GPT|gpt-|.*\bcontext left\b|\d+%\s+remaining\b)", stripped):
-        return True
-    if re.match(r"^\s*(?:\? for shortcuts|f2 to view|tab to queue message)", stripped):
-        return True
-    return False
+    return _FOOTER_HINT.fullmatch(stripped) is not None
 
 
 def _wrap_expected_match(rows: list[str], expected: str) -> bool:
@@ -620,7 +614,31 @@ def _wrap_expected_match(rows: list[str], expected: str) -> bool:
     return "\n".join(rows) == expected
 
 
-def _parse_screen(screen: Any, expected_envelope: str) -> tuple[str, str | None]:
+def _wrapped_title_rows(lines: list[str], title: Any) -> int:
+    """Consume only a status-title continuation corroborated by the terminal title."""
+    if not isinstance(title, str) or " | " not in title or len(lines) < 3:
+        return 0
+    task_title = title.rsplit(" | ", 1)[0]
+    task_title = re.sub(r"^[\u2800-\u28ff\u2713\u2714\u2022]\s+", "", task_title).strip()
+    status_fields = lines[0].strip().split(" \xb7 ", 2)
+    if len(status_fields) != 3 or not task_title.startswith(status_fields[2] + " "):
+        return 0
+    candidate = status_fields[2]
+    for index, line in enumerate(lines[1:], 1):
+        if not line.startswith("  ") or _footer_line_allowed(line):
+            return 0
+        candidate += " " + line.strip()
+        if candidate == task_title:
+            if (index + 1 < len(lines) and "? for shortcuts" in lines[index + 1]
+                    and _footer_line_allowed(lines[index + 1])):
+                return index
+            return 0
+        if not task_title.startswith(candidate + " "):
+            return 0
+    return 0
+
+
+def _parse_screen(screen: Any, expected_envelope: str, *, title: Any = None) -> tuple[str, str | None]:
     has_complete = hasattr(screen, "complete")
     complete = getattr(screen, "complete", None)
     how = getattr(screen, "how", None)
@@ -646,7 +664,8 @@ def _parse_screen(screen: Any, expected_envelope: str) -> tuple[str, str | None]
             break
     if footer is None:
         return "unusable", "Codex footer status line missing; footerless history ambiguous"
-    for line in lines[footer:]:
+    continuation_count = _wrapped_title_rows(lines[footer:], title)
+    for line in lines[footer + 1 + continuation_count:]:
         if not _footer_line_allowed(line):
             return "unusable", "content below Codex footer may be a pending prompt; no key pressed"
     first = lines[prompt].lstrip()
@@ -663,7 +682,7 @@ def _parse_screen(screen: Any, expected_envelope: str) -> tuple[str, str | None]
             rows.append(line[2:])
         else:
             return "unusable", "ambiguous Codex composer continuation row; draft preserved"
-    if not any(rows):
+    if not any(rows) or (host._composer_empty(rows[0], "codex") and not any(rows[1:])):
         return "empty", None
     trailing = 0
     for row in reversed(rows):
@@ -854,7 +873,7 @@ def deliver(
             record, f"Codex screen could not be read before send: {type(exc).__name__}; no input sent",
             unresolved=False, send_may_have_occurred=False, keys=[],
         )
-    screen_state, screen_reason = _parse_screen(screen, envelope_text)
+    screen_state, screen_reason = _parse_screen(screen, envelope_text, title=live.get("title"))
     if screen_state != "empty":
         reason = screen_reason or "composer is not empty before send; draft preserved"
         return _failed_result(record, reason, unresolved=False, send_may_have_occurred=False, keys=[])
@@ -946,7 +965,7 @@ def deliver(
             unresolved=True, send_may_have_occurred=True, keys=[],
         )
     live_after = _member_snapshot(detected, name)
-    screen_state, screen_reason = _parse_screen(screen, envelope_text)
+    screen_state, screen_reason = _parse_screen(screen, envelope_text, title=live_after.get("title") if live_after else None)
     if screen_state == "unusable":
         return _failed_result(record, screen_reason or "Codex screen is unusable; draft preserved",
                               unresolved=True, send_may_have_occurred=True, keys=[])
