@@ -156,6 +156,15 @@ def test_mention_retry_is_not_validated_as_a_brief(v1_host, tmp_path):
     assert [name for name, _ in v1_host.sent] == ["dev-sol2"]
 
 
+def test_new_brief_follow_path_is_a_dispatch(v1_host, tmp_path):
+    v1_host.own_role = "lead"
+    make_brief(tmp_path, "Q-2100-prior.md", ref="Q-2100", report="sol2")
+    brief = make_brief(tmp_path, "Q-2100-actual.md", ref="Q-2100", report="sol2")
+    with pytest.raises(briefs.BriefError, match="reuses Jotarium Q-2100"):
+        say.say("sol2", f"New brief: follow {brief} and do exactly that.")
+    assert v1_host.sent == []
+
+
 def test_actual_dispatch_still_validates_report_owner(v1_host, tmp_path):
     v1_host.own_role = "sol1"
     brief = make_brief(tmp_path, "Q-2110.md", ref="Q-2110", report="astra")
