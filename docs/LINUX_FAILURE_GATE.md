@@ -15,7 +15,9 @@ revision="$(git rev-parse HEAD)"
   --revision "$revision"
 ```
 
-The runner requires the exact current revision, clean tracked files, and a fresh empty output directory. It writes `pytest.stdout.log`, `pytest.stderr.log`, `junit.xml`, `meta.json`, and `gate-report.json` there. It runs the whole suite, refuses extra pytest arguments, and ignores inherited `PYTEST_ADDOPTS` to prevent accidental filtering. The reviewed minimum testcase count is 3165; intentional test removals need a reviewed baseline update.
+The runner requires the exact current revision, clean tracked files, and a fresh empty output directory. It writes `pytest.stdout.log`, `pytest.stderr.log`, `junit.xml`, `witness.json`, `meta.json`, and `gate-report.json` there. It runs the whole suite, refuses extra pytest arguments, and ignores inherited `PYTEST_ADDOPTS` to prevent accidental filtering. A generated read-only pytest witness records the exact same-session collection nodeids and subtest outcome counts; it does not select, reorder, skip, or alter tests. The reviewed minimum testcase count is 3165; intentional test removals need a reviewed baseline update.
+
+Pytest 9's JUnit `tests` aggregate increments for each passed `unittest.subTest` report even though those reports share their parent testcase row. For example one collected unittest with three passing subtests produces one testcase row but `tests="4"`. The gate therefore does not trust the aggregate by itself. It accepts that surplus only when the same-session witness exactly reconciles it: collection nodeids must match every XML testcase identity with no missing, extra, duplicate, or equal-count substituted rows; terminal outcome counts must match row outcomes; only passed subtests may explain the surplus, and their count must equal it exactly. Failed, skipped, malformed, missing, stale, or externally unavailable witness proof rejects the run. Standalone evaluation of old metadata without witness proof still rejects mismatched XML totals.
 
 Existing artifacts can be evaluated without rerunning pytest:
 
