@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from hx import briefs, cloud_brief, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, seat_memory, team_structure, usage
+from hx import briefs, cloud_brief, codex_proof, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, seat_memory, team_structure, usage
 
 CLAIM_STALE_SECONDS = 120
 DELIVERY_WAIT_SECONDS = 2.0
@@ -1834,6 +1834,80 @@ def _drop_codex_followup(detected: host.Host, sender: host.Member, destination: 
     return None
 
 
+def _reconcile_codex_outbox(path: Path, current: dict) -> tuple[str, str | None, str | None] | None:
+    outbox_id = str(current.get("id") or path.stem)
+    if not codex_proof.has_unresolved(outbox_id):
+        return None
+    stored = codex_proof.load_record(outbox_id) or {}
+    if ((stored.get("sender_binding") or {}).get("name") != current.get("sender")
+            or (stored.get("recipient_binding") or {}).get("name") != current.get("target")):
+        return "failed", "Codex proof identity differs from outbox; no replay", None
+    record = codex_proof.reconcile(outbox_id, clock=time)
+    if record is None:
+        return "failed", "unresolved Codex delivery record missing; no replay", None
+    attempts = record.get("attempts") if isinstance(record.get("attempts"), list) else []
+    last = attempts[-1] if attempts and isinstance(attempts[-1], dict) else {}
+    outcome = "steered" if str(last.get("status") or "") == "working" else "submitted"
+    proof = record.get("proof") if isinstance(record.get("proof"), dict) else {}
+    if record.get("state") == "delivered":
+        evidence = {
+            "provider": "codex",
+            "session_id": (record.get("recipient_binding") or {}).get("session_id"),
+            "envelope_sha256": (record.get("intent") or {}).get("envelope_sha256"),
+            "proof": proof,
+            "attempts": len(attempts),
+            "keys": [],
+            "replay_allowed": False,
+        }
+        _write_state(path, "delivered", note="reconciled by late Codex provider proof",
+                     receipt=outcome, receipt_evidence=evidence,
+                     history_extra="acknowledged")
+        return "delivered", None, outcome
+    reason = record.get("reason") or "unresolved Codex attempt; no matching provider input proof; no replay"
+    return "failed", reason, None
+
+
+def _retry_unresolved_codex(sender_member: host.Member, key: str, record_id: str) -> int | None:
+    if not re.fullmatch(r"[0-9a-f]{32}", record_id):
+        return None
+    for legacy in (False, True):
+        candidate = _outbox_dir(key, legacy=legacy) / f"{record_id}.json"
+        record = _read_record(candidate)
+        if record is None or str(record.get("id") or candidate.stem) != record_id:
+            continue
+        if not codex_proof.has_unresolved(record_id):
+            continue
+        claimed = _claim(candidate)
+        target = str(record.get("target") or "?")
+        if claimed == "busy":
+            print(f"{record_id} -> {target}: delivery in flight")
+            return 1
+        if claimed == "stale":
+            print(f"{record_id} -> {target}: stale delivery claim")
+            return 1
+        try:
+            fresh = _read_record(candidate)
+            if (not fresh or fresh.get("id") != record_id
+                    or fresh.get("sender") != sender_member["name"]
+                    or fresh.get("sender_key") != key
+                    or _record_state(fresh) not in RETRYABLE_STATES | {"failed", "uncertain", "accepted"}):
+                print(f"Unresolved {record_id}: outbox identity or state changed")
+                return 1
+            result = _reconcile_codex_outbox(candidate, fresh)
+            if result is None:
+                print(f"Unresolved {record_id}: no unresolved Codex delivery record")
+                return 1
+            state, reason, word = result
+            if state == "delivered":
+                print(f"{record_id} -> {fresh.get('target') or '?'}: {word} (late Codex provider proof reconciled)")
+                return 0
+            print(f"Unresolved {record_id}: {reason}")
+            return 1
+        finally:
+            _release_claim(candidate)
+    return None
+
+
 def _deliver(
     detected: host.Host,
     sender_member: host.Member,
@@ -2053,10 +2127,11 @@ def _deliver(
             screen, staged = _read_composer(detected, name, composer_kind)
         screen_state = host.pane_state(screen, composer_kind) if composer_kind else "unknown"
         ordinary_worker_delivery = work and not force and not current.get("control")
+        codex_provider = isinstance(detected, host.HcHost) and destination["kind"] == "codex"
         if not steering and (ordinary_worker_delivery or (lead_seat and brief)):
             worker_status = str(destination["status"])
             busy = (screen_state == "busy"
-                    or (worker_status == "working" and screen_state != "idle"))
+                    or (worker_status == "working" and (codex_provider or screen_state != "idle")))
             if busy:
                 hold = "worker working; queued until idle"
                 _write_state(path, "queued-busy", note=hold, body=body, target=name,
@@ -2110,6 +2185,47 @@ def _deliver(
             return "pending", reason or "compaction active", (where, "pending")
         if admitted:
             delivery_agent, delivery_holder = name, holder
+        if codex_provider:
+            if lead_seat and brief and not explicit_now and _host_status(detected, name) == "working":
+                hold = "worker working; queued until idle"
+                _write_state(path, "queued-busy", note=hold, queued_at=_now())
+                return "queued-busy", hold, (where, "queued-busy")
+            if steering and current.get("supersedes"):
+                note = "superseded Codex draft proof unavailable; no key pressed"
+                _write_state(path, "pending", note=note)
+                return "pending", note, (where, "pending")
+            report_to_lead = body.startswith("[team report") and (
+                not work or (lead_seat and destination.get("status") in {"idle", "done"})
+            )
+            lead_report_intent = report_to_lead
+            if report_to_lead:
+                _write_state(path, "accepted", note=KEPT_FOR_LEAD)
+            outbox_id = str(current.get("id") or path.stem)
+            transport_started = True
+            result = codex_proof.deliver(
+                detected, sender_member, name, destination, text, outbox_id,
+                clock=time, poll_seconds=SUBMIT_POLL_SECONDS,
+                settle_seconds=KEY_SETTLE_SECONDS,
+                poll_interval=POLL_INTERVAL_SECONDS,
+            )
+            if result.state == "delivered":
+                _write_state(path, "delivered", note=result.reason,
+                             receipt=result.outcome, receipt_evidence=result.evidence,
+                             history_extra="acknowledged")
+                return "delivered", result.reason, (where, result.outcome)
+            reason = result.reason or "Codex delivery proof failed; no replay"
+            if report_to_lead:
+                _write_state(path, "accepted", note=reason,
+                             receipt="failed", receipt_evidence=result.evidence)
+                return "accepted", reason, (where, "failed")
+            if (not result.record.get("send_may_have_occurred")
+                    and ("composer" in reason or "draft" in reason)):
+                held = "queued-busy" if current_state == "queued-busy" else "pending"
+                _write_state(path, held, note=reason, receipt_evidence=result.evidence)
+                return held, reason, (where, held)
+            _write_state(path, "failed", note=reason, receipt="failed",
+                         receipt_evidence=result.evidence)
+            return "failed", reason, (where, "failed")
         status_before = "unknown"
         before_screen = screen
         if composer_kind is not None:
@@ -2516,6 +2632,10 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
     if record_id is not None:
         records = [(path, record, state) for path, record, state in records
                    if str((record or {}).get("id") or path.stem) == record_id]
+        if len(records) == 0 and record_id is not None and not (list_only or dry_run):
+            retried = _retry_unresolved_codex(sender_member, key, record_id)
+            if retried is not None:
+                return retried
         if len(records) != 1:
             print(f"Expected one pending record {record_id} for {sender}, found {len(records)}.")
             return 1
@@ -2559,6 +2679,10 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
         if not isinstance(body, str) or not body or not target:
             print(f"Unresolved {message_id}: record has no sender-validated target and body")
             unresolved += 1
+            continue
+        if not dry_run and not list_only and codex_proof.has_unresolved(message_id):
+            retried = _retry_unresolved_codex(sender_member, key, message_id)
+            unresolved += int(retried != 0)
             continue
         lead_target = _record_targets_lead(
             record, team=str(sender_member.get("team") or ""), policy=policy)
