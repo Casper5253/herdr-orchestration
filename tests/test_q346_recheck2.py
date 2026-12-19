@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import context, host, ledger, say, usage
+from hx import context, host, ledger, say, say_receipts, usage
 
 
 POLICY = {
@@ -99,7 +99,7 @@ def fake(monkeypatch: pytest.MonkeyPatch, led: ledger.Ledger) -> FakeHc:
     monkeypatch.setattr(host, "detect", lambda: hc)
     monkeypatch.setattr(say, "_under_pressure", lambda name: False)
     monkeypatch.setattr(say, "_denied_line_for", lambda destination: "")
-    monkeypatch.setattr(say, "_submission_evidence", lambda *a, **k: ("submitted", None))
+    monkeypatch.setattr(say_receipts, "_submission_evidence", lambda *a, **k: ("submitted", None))
     monkeypatch.setattr(usage, "load_policy", lambda: POLICY)
     return hc
 
@@ -292,8 +292,8 @@ def test_control_releases_delivery_reservation_on_send_failure(
 
     monkeypatch.setattr(fake, "send_checked", send)
     if outcome == "uncertain":
-        monkeypatch.setattr(say, "_submission_evidence", lambda *a, **k: ("uncertain", None))
-        monkeypatch.setattr(say, "_resume_uncertain", lambda *a, **k: None)
+        monkeypatch.setattr(say_receipts, "_submission_evidence", lambda *a, **k: ("uncertain", None))
+        monkeypatch.setattr(say_receipts, "_resume_uncertain", lambda *a, **k: None)
     if outcome == "raised":
         with pytest.raises(RuntimeError, match="unknown send outcome"):
             say.say("lead", "report")
@@ -376,7 +376,7 @@ def test_lead_quick_compact_waits_for_an_in_flight_control_send(
     monkeypatch.setattr(host, "detect", lambda: hc)
     monkeypatch.setattr(say, "_under_pressure", lambda name: False)
     monkeypatch.setattr(say, "_denied_line_for", lambda destination: "")
-    monkeypatch.setattr(say, "_submission_evidence", lambda *a, **k: ("submitted", None))
+    monkeypatch.setattr(say_receipts, "_submission_evidence", lambda *a, **k: ("submitted", None))
     monkeypatch.setattr(usage, "load_policy", lambda: POLICY)
 
     sender = threading.Thread(target=lambda: say.say("lead", "status report"))
