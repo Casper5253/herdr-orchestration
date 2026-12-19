@@ -787,18 +787,21 @@ class Ledger:
         method: str | None = None,
         agent: str | None = None,
         seat: dict[str, Any] | None = None,
+        reseat=None,
     ) -> dict[str, Any]:
         # The pre-task evidence scan is bounded local disk work staged outside
-        # the dual lock; the immutable acquisition record itself is committed
-        # atomically with the assignment inside the lock, so no worker can
-        # ever observe the assignment before its evidence is decided.
+        # the dual lock; the immutable acquisition binding is committed inside
+        # authoritative ledger task state in the same transition as the
+        # assignment itself, so no worker can ever observe the assignment
+        # before its evidence is decided — and a persistence failure still
+        # commits the durable ineligible binding.
         from hx import pretask
 
         evidence = None
         ineligible_reason = "acquisition-unverified"
         if seat is not None:
             try:
-                evidence = pretask.prepare(self, task_id, owner, seat)
+                evidence = pretask.prepare(self, task_id, owner, seat, reseat=reseat)
             except Exception:
                 evidence = None
             if evidence is None:
@@ -878,6 +881,38 @@ class Ledger:
                 exclude_task_id=task_id,
                 new_worktree=task.get("worktree"),
             )
+            # Atomic with the assignment: exactly one immutable acquisition
+            # binding in authoritative ledger state, inside the SAME save that
+            # publishes the assignment — verified proof or a durable
+            # ineligible marker. Capture applies only to a genuinely fresh
+            # first acquisition: never a retry, re-claim or reopen of a task
+            # already assigned, in flight or closed, never when a binding
+            # already exists, and never when the task state changed while
+            # evidence was being staged. Even a total persistence failure
+            # leaves the durable ineligible binding inside this transition,
+            # so no later reattempt can manufacture proof.
+            fresh = (
+                task.get("acquisition") is None
+                and not task.get("assigned_once")
+                and task.get("status") == "open"
+            )
+            if fresh:
+                # evidence staged against a task state that has since changed
+                # under the lock is stale: the acquisition still binds, but
+                # durably ineligible rather than to unverifiable evidence
+                usable = evidence
+                if usable is not None and task.get("rev", 0) != usable.get("staged_rev"):
+                    usable = None
+                    ineligible_reason = "task-changed-while-staging"
+                try:
+                    pretask.commit(self, task_id, owner, usable, ineligible_reason,
+                                   task=task)
+                except Exception:
+                    pass
+                if task.get("acquisition") is None:
+                    task["acquisition"] = pretask.acquisition_binding(
+                        None, task_id, owner, "persistence-failed")
+            task["assigned_once"] = True
             task["owner"] = owner
             task["status"] = "assigned"
             task.pop("released", None)
@@ -886,14 +921,6 @@ class Ledger:
             self._next_rev(ledger)
             leases = self._recompute_leases(ledger, leases)
             self._save(ledger, leases)
-            # Atomic with the assignment: exactly one immutable acquisition
-            # record — verified proof or durable ineligible marker. A retry,
-            # re-claim or reopen can never overwrite or retroactively repair
-            # it, and acquisition itself never fails over the snapshot.
-            try:
-                pretask.commit(self, task_id, owner, evidence, ineligible_reason)
-            except Exception:
-                pass
             return task
 
     def set_status(self, task_id: str, status: str) -> dict[str, Any]:

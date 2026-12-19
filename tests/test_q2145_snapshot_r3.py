@@ -28,8 +28,6 @@ def test_persistence_failure_is_durable_ineligible_no_recapture(watch, monkeypat
     after late dirt appears must never recapture."""
     harness = watch(0.84, with_history=False)
     prepare(harness, {"notes.txt": "preexisting\n"})
-    harness.led.add_task("t-done", "Completed earlier work", "dev-opencode",
-                         ["owned.py"], worktree=str(harness.other))
     real_commit = pretask.commit
     state = {"fail": True}
 
@@ -45,7 +43,6 @@ def test_persistence_failure_is_durable_ineligible_no_recapture(watch, monkeypat
     (harness.pane_repo / "late.txt").write_text("late\n", encoding="utf-8")
     # retry the same acquisition with persistence restored
     state["fail"] = False
-    harness.led.set_status("t-done", "ready")
     cli_assign(harness, monkeypatch)
     harness.led.set_status("t-done", "failed")
     harness.run()
@@ -158,8 +155,6 @@ def test_legacy_task_without_acquisition_holds(watch, monkeypatch):
     legacy shape — must never retroactively gain proof."""
     harness = watch(0.84, with_history=False)
     prepare(harness, {"notes.txt": "preexisting\n"})
-    harness.led.add_task("t-done", "Completed earlier work", "dev-opencode",
-                         ["owned.py"], worktree=str(harness.other))
     # legacy acquisition: direct ledger call, no CLI, then strip any record
     harness.led.assign_task("t-done", owner="dev-opencode")
     harness.led.set_status("t-done", "failed")

@@ -509,6 +509,7 @@ def _task_assign(args: argparse.Namespace) -> None:
     # data. When no verified identity exists the assignment still proceeds
     # and the durable ineligible marker preserves the dirty hold.
     seat = None
+    detected = None
     try:
         detected = host.detect()
         if detected is not None:
@@ -517,6 +518,15 @@ def _task_assign(args: argparse.Namespace) -> None:
                 seat = candidate
     except Exception:
         seat = None
+
+    def reseat():
+        if detected is None:
+            return None
+        try:
+            return detected.info(args.owner)
+        except Exception:
+            return None
+
     task = led.assign_task(
         args.id,
         owner=args.owner,
@@ -524,6 +534,7 @@ def _task_assign(args: argparse.Namespace) -> None:
         method=args.method,
         agent=args.agent,
         seat=seat,
+        reseat=reseat,
     )
     print(json.dumps(task, indent=2))
 

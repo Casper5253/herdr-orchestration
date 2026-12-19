@@ -2059,15 +2059,39 @@ class Controller:
                 return {**decision, "action": "keep",
                         "reason": "watcher checkpoint needs a session id"}
             task_id = str(decision.get("task_id") or "")
+            # Immutable decision-time boundary facts: the finished boundary is
+            # exactly this task at this revision, with the seat at this turn.
+            # Anything newer or changed before the send invalidates it.
+            try:
+                decision_agent = self._agent(name)
+            except Exception:
+                decision_agent = {}
+            decision_task = self.ledger.get_task(task_id) or {}
+            decision_rev = decision_task.get("rev")
+            decision_turn = decision_agent.get("turn")
 
             def final_guard() -> None:
                 current = self._agent(name)
+                if current.get("turn") != decision_turn:
+                    raise ValueError("the seat advanced a turn before the watcher compaction")
                 if any(t.get("owner") == name and t.get("status") not in ledger.Ledger.CLOSED_STATUSES
                        for t in self.ledger.list_tasks()):
                     raise ValueError("an hx task appeared before the watcher compaction")
                 task = self.ledger.get_task(task_id)
                 if not isinstance(task, dict):
                     raise ValueError("watcher boundary task changed before the watcher compaction")
+                if task.get("rev") != decision_rev:
+                    raise ValueError("watcher boundary task revision changed before the watcher compaction")
+                if task.get("owner") != name:
+                    raise ValueError("watcher boundary task reassigned before the watcher compaction")
+                # the boundary must still be the newest completed task: a
+                # newer closed task makes this compaction stale
+                owned = [t for t in self.ledger.list_tasks() if t.get("owner") == name]
+                closed = [t for t in owned if t.get("status") in ledger.Ledger.CLOSED_STATUSES]
+                if closed:
+                    newest = max(closed, key=lambda t: t.get("updated", ""))
+                    if newest.get("id") != task_id:
+                        raise ValueError("a newer completed boundary appeared before the watcher compaction")
                 self._check_worktrees(current, task, snapshot_eligible=True)
 
             sample = decision.get("telemetry") or {}

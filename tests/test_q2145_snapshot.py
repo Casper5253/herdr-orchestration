@@ -222,11 +222,14 @@ def test_mutation_before_final_guard_holds(watch, monkeypatch):
 
 # ---------- acquisition semantics ----------
 
-def test_reassignment_does_not_recapture(watch):
+def test_reassignment_does_not_recapture(watch, monkeypatch):
     harness = watch(0.51, with_history=False)
-    (harness.pane_repo / "notes.txt").write_text("preexisting\n", encoding="utf-8")
-    harness.led.add_task("t-done", "Work", "dev-opencode", ["owned.py"], worktree=str(harness.other))
-    harness.led.assign_task("t-done", owner="dev-opencode")
+    for rel, content in {"notes.txt": "preexisting\n"}.items():
+        (harness.pane_repo / rel).write_text(content, encoding="utf-8")
+    harness.led.add_task("t-done", "Completed earlier work", "dev-opencode",
+                         ["owned.py"], worktree=str(harness.other))
+    from test_q2145_snapshot_r2 import cli_assign
+    cli_assign(harness, monkeypatch)
     snap = harness.pane_repo / ".hx" / "pre-task-snapshots" / "t-done.json"
     assert snap.exists()
     before = snap.read_text(encoding="utf-8")
