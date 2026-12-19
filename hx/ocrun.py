@@ -891,16 +891,25 @@ class _DevinStartup:
     deadline: float
     baseline_fingerprint: tuple[Any, ...] | None = None
 
-    def expired(self, now: float) -> bool:
+    def prove_fresh(self, now: float) -> bool:
         if self.pending_export is None:
+            return True
+        if now > self.deadline:
             return False
         fingerprint = _startup_export_fingerprint(self.pending_export)
         if fingerprint is None or fingerprint == self.baseline_fingerprint:
-            return now >= self.deadline
+            return False
         if fingerprint[0] != "file":
-            return now >= self.deadline
+            return False
         if _devin_session_id(devin_mod.parse_export(self.pending_export)):
             self.pending_export = None
+            return True
+        return False
+
+    def expired(self, now: float) -> bool:
+        if self.pending_export is None:
+            return False
+        if self.prove_fresh(now):
             return False
         return now >= self.deadline
 
@@ -1204,10 +1213,16 @@ def _join_readers(threads: list[threading.Thread], timeout: float = 2.0) -> None
         thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
 
-def _record_startup_proof(stop_state: dict[str, Any] | None, startup: _DevinStartup) -> None:
+def _record_startup_proof(
+    stop_state: dict[str, Any] | None,
+    startup: _DevinStartup,
+    *,
+    prove: bool = True,
+) -> None:
     if stop_state is None:
         return
-    startup.expired(time.monotonic())
+    if prove:
+        startup.prove_fresh(time.monotonic())
     stop_state["startup_proven"] = startup.pending_export is None
 
 
@@ -1281,7 +1296,7 @@ def _capture_watched(
                     stream.close()
                 except Exception:
                     pass
-    _record_startup_proof(stop_state, startup)
+    _record_startup_proof(stop_state, startup, prove=False)
     if stop_state is not None:
         stop_state["reason"] = reason
         stop_state["idle_timeout_s"] = watch.idle_timeout
