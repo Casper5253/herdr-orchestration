@@ -93,6 +93,17 @@ def test_absent_free_footer_retries_the_same_verified_pane_until_ready(tmp_path,
     assert _slot(registry)["attach_reservation"] == reservation
 
 
+def test_a_stale_free_row_outside_the_footer_position_is_not_proof(tmp_path, monkeypatch, capsys):
+    stale = ("prior output\nCloud · Free (powered by SWE-2.1)\n"
+             "later output\nstill later\nlatest output\nbottom")
+    registry, reservation, state = _reserved_pane(
+        tmp_path, monkeypatch, capsys, [stale, "Cloud · Free (powered by SWE-2.1)"])
+    assert main(_attach_args()) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "attached"
+    assert state["reads"] == 2
+    assert _slot(registry)["attach_reservation"] == reservation
+
+
 def test_absent_free_footer_retry_is_bounded(tmp_path, monkeypatch, capsys):
     registry, reservation, state = _reserved_pane(tmp_path, monkeypatch, capsys, [""])
     assert main(_attach_args()) == 1

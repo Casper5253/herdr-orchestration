@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,10 @@ from typing import Any
 from hx import cloud_worker, host
 
 CLOUD_PANE_KEYS = ("enter", "esc", "ctrl+u", "ctrl+o", "q")
+CLOUD_FOOTER_ATTEMPTS = 6
+CLOUD_FOOTER_RETRY_SECONDS = 0.5
+_CLOUD_FOOTER_LINE = re.compile(r"^Cloud\s+\N{MIDDLE DOT}\s*(.*)$")
+_CLOUD_FOOTER_MODE = re.compile(r"^([A-Za-z][\w-]*)\b")
 
 
 def v1_seats(policy: dict[str, Any], roles: Iterable[str]) -> dict[str, dict]:
@@ -24,8 +29,36 @@ def state_dir() -> Path:
     return Path(os.environ.get("HX_STATE_DIR", Path.home() / ".herdr-team" / "state"))
 
 
-def cloud_pane_problem(detected: host.Host, member: host.Member, spec: dict,
-                      roster: dict[str, host.Member]) -> str | None:
+def cloud_footer_state(screen: str) -> str:
+    latest: str | None = None
+    for line in screen.rstrip().splitlines()[-3:]:
+        footer = _CLOUD_FOOTER_LINE.match(line.strip())
+        if footer is None:
+            continue
+        mode = _CLOUD_FOOTER_MODE.match(footer.group(1))
+        latest = mode.group(1).casefold() if mode else "unknown"
+    if latest is None:
+        return "absent"
+    if latest == "free":
+        return "free"
+    if latest == "unknown":
+        return "unknown"
+    return "nonfree"
+
+
+def cloud_footer_problem(screen: str) -> str | None:
+    state = cloud_footer_state(screen)
+    if state == "free":
+        return None
+    if state == "absent":
+        return "live pane does not yet show the Cloud Free footer"
+    if state == "nonfree":
+        return "live view does not show the Cloud Free footer; latest footer is not Free"
+    return "live pane footer is unreadable; Cloud Free footer unproven"
+
+
+def cloud_pane_binding_problem(detected: host.Host, member: host.Member, spec: dict,
+                               roster: dict[str, host.Member]) -> str | None:
     if not isinstance(detected, host.HcHost):
         return "cloud pane requires the Herdr app"
     address = member["address"]
@@ -43,12 +76,23 @@ def cloud_pane_problem(detected: host.Host, member: host.Member, spec: dict,
         parent = roster.get(f"{member['team']}-{spec['parent']}", {})
         if not parent or detail.get("parent") != parent.get("address"):
             return f"pane must be a child of {spec['parent']}"
-        screen = detected.read_address(address, 12)
-        if not any(re.match(r"^Cloud\s+\N{MIDDLE DOT}\s+Free\b", line.strip()) for line in screen.splitlines()):
-            return "live pane does not show the Cloud Free footer"
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return f"could not verify live Free slot {spec['slot']}"
     return None
+
+
+def cloud_pane_problem(detected: host.Host, member: host.Member, spec: dict,
+                      roster: dict[str, host.Member]) -> str | None:
+    problem = cloud_pane_binding_problem(detected, member, spec, roster)
+    if problem:
+        return problem
+    try:
+        screen = detected.read_address(member["address"], 12)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return f"could not verify live Free slot {spec['slot']}"
+    if not isinstance(screen, str):
+        return "live pane footer is unreadable; Cloud Free footer unproven"
+    return cloud_footer_problem(screen)
 
 
 def _attachment_context(slot: str, role: str, own: host.Member, policy: dict) -> tuple[dict, dict]:
@@ -109,13 +153,51 @@ def attach_command(slot: str, terminal: str, reservation: str | None = None,
     if not cloud_worker.enabled(policy):
         raise ValueError("Devin cloud is disabled by policy")
 
+    def reservation_current() -> bool:
+        if reservation is None:
+            return True
+        try:
+            current = next((row for row in cloud_worker.load_registry(missing_ok=False)["slots"]
+                            if row["slot"].casefold() == slot.casefold()), None)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            return False
+        if current is None:
+            return False
+        if current.get("status") == "attaching":
+            return (current.get("reservation") == reservation
+                    and current.get("holder_name") == member["name"]
+                    and not current.get("holder_terminal"))
+        return (current.get("status") == "attached"
+                and current.get("attach_reservation") == reservation
+                and current.get("holder_name") == member["name"]
+                and current.get("holder_terminal") == member["address"])
+
     def validate_holder(address: str, expected: str | None) -> host.Member:
         if address != member["address"] or expected != member["name"]:
             raise cloud_worker.WorkerSlotRefusal("slot reservation belongs to another pane")
-        problem = cloud_pane_problem(detected, member, spec, roster)
-        if problem:
-            raise cloud_worker.WorkerSlotRefusal(problem)
-        return member
+        for attempt in range(CLOUD_FOOTER_ATTEMPTS):
+            if not reservation_current():
+                raise cloud_worker.WorkerSlotRefusal(
+                    "slot reservation changed before the Cloud Free footer was ready")
+            problem = cloud_pane_binding_problem(detected, member, spec, roster)
+            if problem:
+                raise cloud_worker.WorkerSlotRefusal(problem)
+            try:
+                screen = detected.read_address(member["address"], 12)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                raise cloud_worker.WorkerSlotRefusal(
+                    f"could not verify live Free slot {spec['slot']}") from exc
+            if not isinstance(screen, str):
+                raise cloud_worker.WorkerSlotRefusal(
+                    "live pane footer is unreadable; Cloud Free footer unproven")
+            state = cloud_footer_state(screen)
+            if state == "free":
+                return member
+            problem = cloud_footer_problem(screen)
+            if state != "absent" or attempt + 1 == CLOUD_FOOTER_ATTEMPTS:
+                raise cloud_worker.WorkerSlotRefusal(problem or "Cloud Free footer unproven")
+            time.sleep(CLOUD_FOOTER_RETRY_SECONDS)
+        raise AssertionError("bounded cloud footer retry ended without a result")
 
     slot = entry["slot"]
     if reservation is None and entry["status"] == "attaching":
