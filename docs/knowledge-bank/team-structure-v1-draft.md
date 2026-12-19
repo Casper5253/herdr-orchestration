@@ -92,7 +92,7 @@ This makes ownership explicit at allocation, claim, use and release. It also pre
 
 ### Cloud boundary
 
-- **Design rule:** cloud workers run in Free mode only. A dead slot is marked unavailable and escalated; a replacement metered session must not be started in its place. [Team Structure v1.0 — Talking to a cloud worker](../TEAM-STRUCTURE-V1.md#talking-to-a-cloud-worker)
+- **Design rule:** cloud workers run in Free mode only. A dead slot is marked unavailable and escalated; a new cloud session must not be started in its place, even in Free mode. [Team Structure v1.0 — Talking to a cloud worker](../TEAM-STRUCTURE-V1.md#talking-to-a-cloud-worker)
 - **Design rule:** the cloud box cannot read laptop files and cannot use `hx say`; briefs must be published and self-contained. [Team Structure v1.0 — Talking to a cloud worker](../TEAM-STRUCTURE-V1.md#talking-to-a-cloud-worker)
 - **Design rule:** before a Sol runs a cloud worker's branch locally, it inspects the commit range and test isolation and reviews once. Whole-repo suites and builds run on cloud workers by default. [Team Structure v1.0 — RAM](../TEAM-STRUCTURE-V1.md#ram-16-gb-laptop-measured-17-dec)
 - **Unknown:** the documented 1,000-character and nine-line direct-message limits are conservative transport limits. The source explicitly says they do not establish an exact provider rendering threshold. [Team Structure v1.0 — Talking to a cloud worker](../TEAM-STRUCTURE-V1.md#talking-to-a-cloud-worker)
