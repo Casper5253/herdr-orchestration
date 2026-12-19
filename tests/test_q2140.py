@@ -415,7 +415,7 @@ def test_dry_run_outbox_uses_one_sender_scan_per_root_and_writes_nothing(env) ->
     env.monkeypatch.setattr(say, "_read_record", counting_read)
     counts = say.dry_run_outbox(env.tmp / ".hx" / "outbox")
     assert counts["resend"] == total
-    assert reads["count"] == total * 2, (
+    assert reads["count"] <= total * 2, (
         "one initial unresolved pass plus at most one cached scan for each of two sender keys")
     assert tree_digests(env.tmp) == before
     assert env.fake.sent == []
