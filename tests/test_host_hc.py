@@ -14,7 +14,7 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from hx import host, say, usage
+from hx import host, say, say_receipts, usage
 from hx.__main__ import main
 
 
@@ -171,11 +171,11 @@ def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHc:
     monkeypatch.setattr(host, "tool_path", lambda name: "hc")
     monkeypatch.setattr(host, "_process_parents", lambda: _parents_chain(fake))
     monkeypatch.setattr(say, "_under_pressure", lambda name: False)
-    monkeypatch.setattr(say, "SUBMIT_POLL_SECONDS", 0.03)
+    monkeypatch.setattr(say_receipts, "SUBMIT_POLL_SECONDS", 0.03)
     monkeypatch.setattr(say, "RESUBMIT_WAIT_SECONDS", 0.03)
     monkeypatch.setattr(say, "_resubmit_wait_seconds", lambda policy: 0.03)
-    monkeypatch.setattr(say, "KEY_SETTLE_SECONDS", 0.005)
-    monkeypatch.setattr(say, "POLL_INTERVAL_SECONDS", 0.002)
+    monkeypatch.setattr(say_receipts, "KEY_SETTLE_SECONDS", 0.005)
+    monkeypatch.setattr(say_receipts, "POLL_INTERVAL_SECONDS", 0.002)
     return fake
 
 
