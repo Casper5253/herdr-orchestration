@@ -68,6 +68,17 @@ def test_python_lock_generates_exact_install_command(tmp_path):
     assert "verify-result --kind python" in text
 
 
+def test_locked_rerun_uses_verified_pyenv_31118_for_all_setup_steps(tmp_path):
+    root = repo(tmp_path, LOCK.replace("3.11.9", "3.11.18"))
+    text = cloud_brief.prepare(root / "source.md", "Q-2014").read_text(encoding="utf-8")
+    assert 'locked_python="$HOME/.pyenv/versions/3.11.18/bin/python3.11"' in text
+    assert 'test -x "$locked_python"' in text
+    assert 'test "$("$locked_python" --version)" = "Python 3.11.18"' in text
+    assert '"$locked_python" -m venv --without-pip' in text
+    assert '"$locked_python" -m pip --isolated --python' in text
+    assert "interpreter downloads" in text
+
+
 @pytest.mark.parametrize("bad_lock", ["pytest\n", "# Python: 3.11.9\npytest>=9\n",
                                       "# Python: 3.11.9\npytest==9.1.1\n-r other.txt\n"])
 def test_prepare_rejects_non_exact_or_indirect_lock(tmp_path, bad_lock):
