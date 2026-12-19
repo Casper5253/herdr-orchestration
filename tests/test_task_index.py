@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from hx import balance, ledger as ledger_mod, next as next_mod, task_index
+from hx import host, balance, ledger as ledger_mod, next as next_mod, task_index
 
 
 def make_repo(root: Path, leases: Path):
@@ -65,7 +65,7 @@ def test_hx_next_in_repo_b_skips_repo_a_ref_and_close_frees_it(tmp_path, monkeyp
 
 
 def member(name, status="idle"):
-    team, _, role = name.rpartition("-")
+    team, role = host._split_name(name)
     return {"name": name, "team": team, "role": role, "kind": role, "status": status,
             "cwd": "", "address": name, "session_id": "s", "session_reason": "test",
             "focused": None, "turn": 1, "created_ms": 1}

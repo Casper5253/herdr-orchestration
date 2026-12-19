@@ -372,11 +372,14 @@ def test_remove_reports_junction_restore_failure_when_unregister_fails(
             return subprocess.CompletedProcess(argv, 1, "", "fatal: prune failed")
         return real_run(argv, **kwargs)
 
-    def refuse_link(_link: Path, _target: Path) -> None:
+    def refuse_link(*_args, **_kwargs) -> None:
         raise OSError("junction restore denied")
 
     monkeypatch.setattr(worktree.spawn, "run", bad_prune)
-    monkeypatch.setattr(fresh_check, "_link_directory", refuse_link)
+    if worktree.os.name == "nt":
+        monkeypatch.setattr(fresh_check, "_link_directory", refuse_link)
+    else:
+        monkeypatch.setattr(worktree.os, "symlink", refuse_link)
 
     with pytest.raises(worktree.WorktreeError) as failed:
         worktree.remove(str(path))

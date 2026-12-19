@@ -25,6 +25,7 @@ Other tracked or untracked checkout content never enters the runtime.
 
 from __future__ import annotations
 
+import compileall
 import datetime as dt
 import hashlib
 import json
@@ -279,6 +280,22 @@ def _verify_export(install: Path, reviewed: Path) -> None:
             path.unlink()
 
 
+def _compile_install(install: Path) -> None:
+    """Compile the verified export so the first hx invocation does not pay
+    full source compilation. Runs after untrusted caches are purged and before
+    the active pointer changes, at the final install location so embedded
+    source paths and timestamp validity survive activation. Failure is closed:
+    the caller raises before any pointer switch, so a runtime whose caches
+    cannot be built is never activated.
+    """
+    try:
+        compiled = compileall.compile_dir(str(install), quiet=2)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"refusing: could not compile the reviewed runtime in {install}: {exc}") from exc
+    if not compiled:
+        raise RuntimeError(f"refusing: could not compile the reviewed runtime in {install}")
+
+
 def _require_reviewed_commit(source: Path, full: str) -> None:
     if not _is_ancestor(source, full, RELEASE_REF):
         raise RuntimeError(
@@ -331,12 +348,14 @@ def activate(commit: str | None = None, root: str | Path | None = None,
                     json.dumps(build, indent=2) + "\n", encoding="utf-8")
                 _self_check(staging, root_path)
                 os.replace(staging, install)
+                _compile_install(install)
             else:
                 _verify_export(install, staging)
                 build = read_build(install)
                 if (not build or build.get("commit") != full
                         or build.get("state_format") != candidate_format):
                     raise RuntimeError(f"refusing: {install} holds a different build")
+                _compile_install(install)
 
             switched = current is None or current.resolve() != install.resolve()
             if switched:
@@ -380,6 +399,7 @@ def rollback(root: str | Path | None = None) -> dict[str, Any]:
             reviewed.mkdir()
             _export(source, full, reviewed, root_path)
             _verify_export(previous, reviewed)
+        _compile_install(previous)
         _switch_installs(root_path, previous, current)
 
     result = {
