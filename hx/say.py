@@ -2632,10 +2632,17 @@ def notify(target: str, text: str) -> tuple[str, str | None]:
 
 def _notify_as(detected: host.Host, sender_member: host.Member, target: str, text: str,
                *, claim_enter: Callable[[], None] | None = None,
-               safe_advisory: bool = False) -> tuple[str, str | None]:
+               safe_advisory: bool = False,
+               expected_destination: host.Member | None = None,
+               before_advisory_send: Callable[[], bool] | None = None) -> tuple[str, str | None]:
     if not text or "\n" in text:
         raise ValueError("a notice is one line")
     name, destination = resolve(sender_member, target, detected.team(sender_member["team"] + "-"))
+    if expected_destination is not None and (
+            not host._same_bound_member(expected_destination, destination)
+            or expected_destination.get("turn") != destination.get("turn")
+            or expected_destination.get("status") != destination.get("status")):
+        return "pending", "advisory destination changed before transport"
     if destination["status"] == "blocked":
         return "pending", "blocked"
     use_advisory = claim_enter is not None or safe_advisory
@@ -2650,7 +2657,7 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str, tex
         if use_advisory and isinstance(detected, host.HcHost) and destination["kind"] == "codex":
             if not admitted:
                 return "pending", reason or "advisory held without delivery admission"
-            return _notify_handoff_advisory(detected, name, destination, text)
+            return _notify_handoff_advisory(detected, name, destination, text, before_send=before_advisory_send)
         return _delivery_state(detected.send_checked(name, text))
     finally:
         if admitted:
@@ -2658,7 +2665,7 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str, tex
 
 
 def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host.Member,
-                             text: str) -> tuple[str, str | None]:
+                             text: str, *, before_send: Callable[[], bool] | None = None) -> tuple[str, str | None]:
     """Send the one-shot handoff advisory only through conditional idle transport.
 
     The advisory is allowed zero automatic transport attempts when the receiver
@@ -2688,6 +2695,8 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
         return "pending", "composer is occupied; advisory held without transport"
     if host._below_codex_status(screen):
         return "pending", "popup or footer content owns the composer; advisory held without transport"
+    if before_send is not None and not before_send():
+        return "pending", "advisory participants changed before transport"
     try:
         result = detected.send_checked(name, text, if_status=live["status"], expected_member=live)
     except host.SendNotAttempted as exc:
@@ -2714,7 +2723,9 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
 
 
 def notify_advisory(target: str, text: str, *, detected: host.Host | None = None,
-                    sender_member: host.Member | None = None) -> tuple[str, str | None]:
+                    sender_member: host.Member | None = None,
+                    expected_destination: host.Member | None = None,
+                    before_send: Callable[[], bool] | None = None) -> tuple[str, str | None]:
     """Send a nonessential advisory through the explicit safe admission path.
 
     In this path ``pending`` is only produced before transport: admission was
@@ -2728,7 +2739,8 @@ def notify_advisory(target: str, text: str, *, detected: host.Host | None = None
     sender_member = sender_member or detected.own()
     if not sender_member:
         raise ValueError("hx advisory notice has no live sender identity")
-    state, reason = _notify_as(detected, sender_member, target, text, safe_advisory=True)
+    state, reason = _notify_as(detected, sender_member, target, text, safe_advisory=True,
+                               expected_destination=expected_destination, before_advisory_send=before_send)
     if state == "pending":
         return "not-attempted", reason or "advisory not attempted"
     return state, reason
