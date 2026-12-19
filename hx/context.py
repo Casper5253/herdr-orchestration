@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import time
 import uuid
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -733,7 +734,8 @@ def _scan_codex_rollout(path: Path, session_id: str,
     # Keep one physical line at a time, retaining splitlines' Unicode separators.
     # Publish the file's observations and tie-break order only after a complete read.
     with path.open(encoding="utf-8") as stream:
-        lines = (line for raw in stream for line in raw.splitlines())
+        # Release the physical line before decoding its JSON, even for wide text.
+        lines = chain.from_iterable(map(str.splitlines, stream))
         meta: dict[str, Any] | None = None
         sample: dict[str, Any] | None = None
         compacted_at = None
@@ -752,7 +754,8 @@ def _scan_codex_rollout(path: Path, session_id: str,
                 continue
             etype = event.get("type")
             if etype == "session_meta":
-                meta = payload
+                # Binding needs only these two fields. Instructions can be large.
+                meta = {"id": payload.get("id"), "cwd": payload.get("cwd")}
                 continue
             if etype == "compacted":
                 # The nested usage is for the summarization call. The old
