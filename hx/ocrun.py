@@ -1391,7 +1391,10 @@ def _heavy_memory_failure(policy: dict[str, Any]) -> dict[str, Any] | None:
     """
     from hx.usage import free_memory_gb
 
-    free = free_memory_gb()
+    try:
+        free = free_memory_gb()
+    except Exception:
+        free = None
     if (not isinstance(free, (int, float)) or isinstance(free, bool)
             or not math.isfinite(free) or free <= 0):
         return {
@@ -1404,8 +1407,8 @@ def _heavy_memory_failure(policy: dict[str, Any]) -> dict[str, Any] | None:
         return {"kind": "memory", "reason": f"heavy ocrun memory budget is invalid: {exc}"}
     try:
         active = devin_mod.active_slots()
-    except Exception as exc:
-        return {"kind": "memory", "reason": f"heavy-seat RAM reservations are unreadable: {exc}"}
+    except Exception:
+        return {"kind": "memory", "reason": "heavy-seat RAM reservations are unreadable; restore the reservation reader before launching ocrun"}
     reserved = Decimal(0)
     for slot in active:
         peak = slot.get("stage_peak_gb") if isinstance(slot, dict) else None
