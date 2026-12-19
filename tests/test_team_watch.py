@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from hx import host, team_watch
 
 
@@ -301,17 +303,61 @@ def test_only_a_devin_stop_with_a_blocked_line_notifies(monkeypatch):
     assert notices == []
 
 
-def test_unconfirmed_notice_is_retried_on_the_next_pass(monkeypatch):
+@pytest.mark.parametrize("terminal_outcome", ["uncertain", "accepted"])
+def test_an_ambiguous_or_accepted_notice_is_never_retried(monkeypatch, terminal_outcome):
     hc = FakeHost()
     hc.members["dev-devin"] = _member("dev-devin", "working", "t46", kind="devin")
     hc.screen = " ✗ cd repo && npm test"
     monkeypatch.setattr(team_watch.say, "has_report_since_brief", lambda worker, lead: False)
-    outcomes = iter([("pending", "blocked"), ("uncertain", "unknown"), ("delivered", None)])
     attempts = []
+
+    def notify(target, text):
+        attempts.append((target, text))
+        return terminal_outcome, "receipt boundary"
+
+    monkeypatch.setattr(team_watch.say, "notify", notify)
+    rc, events = _watch(hc, FakeController(), [lambda: hc.members["dev-devin"].update(status="idle")])
+    assert len(attempts) == 1
+    assert rc == 1
+    held = [event for event in events if event.get("type") == "notice-held"]
+    assert held and held[0]["outcome"] == terminal_outcome
+
+
+def test_a_notice_exception_is_held_as_uncertain_not_replayed(monkeypatch):
+    hc = FakeHost()
+    hc.members["dev-devin"] = _member("dev-devin", "working", "t46", kind="devin")
+    hc.screen = " ✗ cd repo && npm test"
+    monkeypatch.setattr(team_watch.say, "has_report_since_brief", lambda worker, lead: False)
+    attempts = []
+
+    def notify(target, text):
+        attempts.append((target, text))
+        raise RuntimeError("transport outcome unknown")
+
+    monkeypatch.setattr(team_watch.say, "notify", notify)
+    rc, events = _watch(hc, FakeController(), [lambda: hc.members["dev-devin"].update(status="idle")])
+    assert len(attempts) == 1
+    assert rc == 1
+    held = [event for event in events if event.get("type") == "notice-held"]
+    assert held and held[0]["outcome"] == "uncertain"
+    assert "transport outcome unknown" in held[0]["reason"]
+
+
+def test_a_positive_pending_notice_no_send_can_retry_until_delivered(monkeypatch):
+    hc = FakeHost()
+    hc.members["dev-devin"] = _member("dev-devin", "working", "t46", kind="devin")
+    hc.screen = " ✗ cd repo && npm test"
+    monkeypatch.setattr(team_watch.say, "has_report_since_brief", lambda worker, lead: False)
+    outcomes = iter([("pending", "blocked"), ("delivered", None)])
+    attempts = []
+
     def notify(target, text):
         attempts.append((target, text))
         return next(outcomes)
+
     monkeypatch.setattr(team_watch.say, "notify", notify)
-    _watch(hc, FakeController(), [lambda: hc.members["dev-devin"].update(status="idle")])
-    assert len(attempts) == 3
+    rc, events = _watch(hc, FakeController(), [lambda: hc.members["dev-devin"].update(status="idle")])
+    assert rc == 0
+    assert len(attempts) == 2
+    assert sum(event.get("type") == "notice-pending" for event in events) == 1
 
