@@ -1597,7 +1597,7 @@ def test_cloud_finish_checks_the_idle_parent_without_a_second_cloud_send(
     assert hc.keys == []
 
 
-@pytest.mark.parametrize("scenario", ["exact", "sender-replaced", "foreign", "missing", "busy", "existing-draft"])
+@pytest.mark.parametrize("scenario", ["exact", "sender-replaced", "foreign", "missing", "busy", "existing-draft", "receiver-replaced-before-send"])
 def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
     monkeypatch, tmp_path, scenario,
 ):
@@ -1624,6 +1624,11 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
                     member["session_id"] = "isolated-alert"
             return members
 
+        def send_checked(self, name, text, **kwargs):
+            if scenario == "receiver-replaced-before-send":
+                terminals["t7y"]["created_ms"] += 1
+            return super().send_checked(name, text, **kwargs)
+
         def _run(self, *args, **kwargs):
             nonlocal screen, sent_draft
             if args[0] == "ls":
@@ -1645,6 +1650,9 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
                     if scenario != "missing":
                         screen = f"{sent_draft}\n\n{_CODEX_STATUS}"
                     if scenario == "exact":
+                        terminals["t7y"]["turn"] = 5
+                        terminals["t7y"]["status"]["state"] = "working"
+                        screen = _CODEX_IDLE_EMPTY
                         data = {"turn": 4, "started": True, "status": "working"}
                     else:
                         data = {"started": None, "status": "idle"}
@@ -1682,7 +1690,7 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
         assert calls == []
         assert receipt["notification"] == "failed"
         assert "sender terminal changed" in receipt["notification_reason"]
-    elif scenario == "existing-draft":
+    elif scenario in {"existing-draft", "receiver-replaced-before-send"}:
         assert calls == []
         assert receipt["notification"] == "pending"
     else:
