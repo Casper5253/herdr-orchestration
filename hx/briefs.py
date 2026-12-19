@@ -216,6 +216,47 @@ def pointer_paths(message: str, directory: Path | None = None) -> list[Path]:
     return found
 
 
+_DISPATCH_TAIL = re.compile(
+    r"(?i)(?:^|[^A-Za-z0-9_-])(?:re-?)?read"
+    r"(?:\s+(?:and\s+follow|the|brief|file|at|this|exactly|full))*\s*$"
+)
+_POINTER_TRAIL = " \t\r\n`'\"<>()[]{},;:"
+
+
+def _pointer_entries(message: str) -> list[tuple[int, str]]:
+    entries: list[tuple[int, str]] = []
+    for match in _BRIEF_MARKER.finditer(message):
+        left = match.start()
+        while left > 0 and message[left - 1] not in _DELIMITERS:
+            left -= 1
+        raw = message[left:match.end()].strip().rstrip(".,;:!?)]}")
+        if not raw or raw.endswith(("/", "\\")):
+            continue
+        entries.append((left, raw))
+    return entries
+
+
+def _is_dispatch_pointer(message: str, token_start: int) -> bool:
+    tail = message[:token_start].rstrip(_POINTER_TRAIL)
+    return bool(_DISPATCH_TAIL.search(tail))
+
+
+def has_dispatch_pointer(message: str) -> bool:
+    return any(_is_dispatch_pointer(message, left) for left, _ in _pointer_entries(message))
+
+
+def dispatch_paths(message: str, directory: Path | None = None) -> list[Path]:
+    base = (directory or briefs_dir()).resolve()
+    found: list[Path] = []
+    for left, raw in _pointer_entries(message):
+        if not _is_dispatch_pointer(message, left):
+            continue
+        path = _resolved_pointer(raw, base)
+        if path not in found:
+            found.append(path)
+    return found
+
+
 def _brief_text(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8", errors="replace")
@@ -454,7 +495,7 @@ def validate_message(
     model_lookup=None,
     notes_out: list[str] | None = None,
 ) -> None:
-    pointers = pointer_paths(message, directory)
+    pointers = dispatch_paths(message, directory)
     errors: list[str] = []
     notes = notes_out if notes_out is not None else []
     model_cache: dict[str, str | None] = {}
