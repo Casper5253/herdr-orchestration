@@ -138,9 +138,12 @@ def local_start(devin_run, tmp_path, monkeypatch):
     monkeypatch.setattr(devin_mod, "run_env", lambda: {})
 
     def run(mode, *, evidence=None, finish=98, timeout=None, empty_repo=False, confirmed=True,
-            session_id="ses_devin_1", write_final=True, windows_job=False, preseed=None):
+            session_id="ses_devin_1", write_final=True, windows_job=False, preseed=None,
+            on_stop=None):
         def stop(child):
             stopped.append(clock.now)
+            if on_stop is not None:
+                on_stop()
             return confirmed
 
         monkeypatch.setattr(devin_mod, "kill_tree", stop)
@@ -306,6 +309,17 @@ def test_devin_fresh_export_after_preseed_still_proves_startup(local_start, mode
     )
     assert result["ok"] and result["session_id"] == "ses_devin_1"
     assert stopped == []
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+def test_devin_session_written_during_late_stop_does_not_latch(local_start, tmp_path, mode):
+    def late_export():
+        directory = tmp_path / "work" / ".hx" / "runs" / "startup"
+        (directory / devin_mod.EXPORT_FILE).write_text('{"session_id": "late"}', encoding="utf-8")
+
+    result, stopped = local_start(mode, evidence=lambda t: '{', on_stop=late_export)
+    assert stopped == [60.0]
+    assert not result["ok"] and result["session_id"] is None
 
 
 @pytest.mark.parametrize("mode", ["headless", "visible"])
