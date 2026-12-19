@@ -27,7 +27,7 @@ def seat(tmp_path, monkeypatch):
     monkeypatch.setenv("HX_HERDR_PREFIX", "dev-")
     db = tmp_path / "local.db"
     monkeypatch.setenv("HX_OPENCODE_DB", str(db))
-    s = SimpleNamespace(ready={"t8w": 33}, screen=IDLE, complete=True, events=[], keys=[], reads=[],
+    s = SimpleNamespace(ready={"t8w": 33}, screen=IDLE, complete=True, events=[], keys=[], reads=[], post=.12,
                         now=dt.datetime(2026, 12, 19, 13, tzinfo=dt.timezone.utc), state=state,
                         led=ledger.Ledger(repo_root=root, ledger_path=root / ".hx" / "ledger.json",
                                           leases_path=state / "leases.json", lock_path=root / ".hx" / "lock"),
@@ -73,7 +73,8 @@ def seat(tmp_path, monkeypatch):
                 if s.keys[-1] == "enter":
                     s.raw["turn"] += 1
                     s.now += dt.timedelta(seconds=3)
-                    publish(.12)
+                    if s.post is not None:
+                        publish(s.post)
                 response = {}
         return subprocess.CompletedProcess([], 0, stdout=json.dumps(response))
 
@@ -94,6 +95,196 @@ def test_flying_seat_with_no_registered_work_uses_a_watch_checkpoint(seat, fract
     assert "session_id: test-session" in path.read_text()
 
 
+def unknown_at_1903(seat):
+    seat.now = dt.datetime.fromisoformat("2026-12-19T19:03:37+01:00")
+    seat.raw["turn"] = seat.ready["t8w"] = 40
+    seat.post = None
+    seat.publish(.43519)
+    seat.run()
+    assert seat.keys == ["/compact", "enter"]
+    assert seat.events[-1]["type"] == "compact-unknown"
+    assert seat.led.get_session(NAME)["state"] == "compact-unknown"
+    seat.keys.clear()
+    seat.now = dt.datetime.fromisoformat("2026-12-19T19:04:11+01:00")
+    seat.raw["turn"] = seat.ready["t8w"] = 42
+
+
+def test_late_idle_1904_releases_only_the_watch_request_once(seat):
+    unknown_at_1903(seat)
+    guard = seat.state / "guard.json"
+    before = guard.read_bytes()
+    assert json.loads(before)["test-session"]["tasks"]["watch"]["failed"] is True
+    pending = seat.led.repo_root / ".hx" / "outbox" / "dev__sol1" / "pending.json"
+    pending.parent.mkdir(parents=True)
+    payload = b'{"id":"pending","target":"dev-opencode","state":"pending","body":"Q-2148"}'
+    pending.write_bytes(payload)
+    other = {"state": "held", "agent": "dev-sol1"}
+    seat.led.mutate_leases(lambda data: data["sessions"].update(unrelated=other))
+    seat.publish(.057674)
+    seat.run()
+    assert seat.led._load_leases()["sessions"] == {"unrelated": other}
+    seat.now = dt.datetime.fromisoformat("2026-12-19T19:05:32+01:00")
+    seat.run()
+    assert seat.events == [
+        dict(type="compact-unknown", seat=NAME, turn=40, before=.43519,
+             reason="completion-unverified", disposition="held"),
+        dict(type="context-recovered", seat=NAME, turn=42, before=.43519, after=.057674,
+             reason="late-lower-telemetry", disposition="released"),
+    ]
+    seat.now += dt.timedelta(minutes=21)
+    seat.publish(.80)
+    seat.run()
+    assert seat.events[-1]["reason"] == "loop-guard"
+    assert pending.read_bytes() == payload
+    assert guard.read_bytes() == before
+    assert not seat.keys
+
+
+@pytest.mark.parametrize("case", [
+    "same", "higher", "before-request", "at-request", "stale", "future", "other-session",
+    "generation", "pid", "replacement", "unbound", "busy", "draft", "partial", "stale-turn",
+    "new-token", "missing-token", "wrong-phase", "other-source", "other-agent", "no-before",
+    "duplicate-token", "other-operation", "same-terminal", "reset", "delivery", "new-guard",
+    "missing-guard", "missing-count",
+])
+def test_late_drop_requires_the_exact_idle_watch_operation(seat, case):
+    unknown_at_1903(seat)
+    if case == "stale":
+        seat.now += dt.timedelta(hours=2)
+    seat.publish({"same": .43519, "higher": .52}.get(case, .057674),
+                 age={"before-request": 34.5, "at-request": 34, "stale": 3700, "future": -2}.get(case, 1),
+                 session="other" if case == "other-session" else "test-session")
+    if case == "generation":
+        seat.raw["created_ms"] += 1
+        binding = json.loads(seat.binding.read_text())
+        seat.binding.write_text(json.dumps(dict(binding, terminal_created_ms=seat.raw["created_ms"])))
+    if case == "pid":
+        seat.raw["pid"] = 11
+    if case == "replacement":
+        binding = json.loads(seat.binding.read_text())
+        seat.binding.write_text(json.dumps(dict(binding, session_id="replacement")))
+        seat.publish(.05, session="replacement")
+    if case == "unbound":
+        seat.binding.write_text("{}")
+    if case == "busy":
+        seat.raw["status"]["state"] = "working"
+    if case == "draft":
+        seat.screen = IDLE.replace("┃\n", "┃ private-draft\n", 1)
+    if case == "partial":
+        seat.complete = False
+    if case == "stale-turn":
+        seat.raw["turn"] += 1
+    if case == "delivery":
+        assert seat.led.admit_delivery(NAME, "other", "test-session", control=True)[0]
+    if case in ("new-guard", "missing-guard", "missing-count"):
+        path = seat.state / "guard.json"
+        guards = json.loads(path.read_text())
+        if case == "missing-count":
+            del guards["test-session"]["tasks"]["watch"]["count"]
+        else:
+            guards["test-session"]["last_at"] = seat.now.isoformat()
+        path.write_text(json.dumps({} if case == "missing-guard" else guards))
+
+    def change(data):
+        sessions = data["sessions"]
+        row = sessions["test-session"]
+        row.update({
+            "new-token": {"token": "private-new-token"}, "missing-token": {"token": ""},
+            "wrong-phase": {"phase": "requested"}, "other-source": {"source": "quick"},
+            "other-agent": {"agent": "dev-sol1"}, "no-before": {"before_utilisation": None},
+        }.get(case, {}))
+        if case == "duplicate-token":
+            sessions["other"] = dict(row, agent="dev-sol1", address="t9")
+        if case == "other-operation":
+            sessions["other"] = dict(row, token="another", address="t9")
+        if case == "same-terminal":
+            sessions["other"] = dict(row, token="another", agent="dev-sol1")
+        if case == "reset":
+            sessions["reset:" + NAME] = {"agent": NAME, "state": "reset-unknown"}
+
+    seat.led.mutate_leases(change)
+    before = seat.led._load_leases()
+    seat.run()
+    assert before == seat.led._load_leases()
+    assert not seat.keys
+    assert all(e["type"] in ("compact-unknown", "context-held") for e in seat.events)
+    assert "private" not in repr(seat.events) and "test-session" not in repr(seat.events)
+
+
+def test_watch_source_alone_does_not_prove_ownership(seat):
+    seat.post = None
+    seat.publish(.43519)
+    result = context.Controller(seat.led, seat.policy).compact_watch(NAME)
+    assert result["action"] == "compact-unknown"
+    held = seat.led.get_session(NAME)
+    assert held["source"] == "watch"
+    seat.keys.clear()
+    seat.ready["t8w"] = seat.raw["turn"]
+    seat.publish(.057674)
+    seat.run()
+    assert seat.led.get_session(NAME) == held
+    assert not seat.keys
+
+
+def test_a_manual_drop_after_unconfirmed_keys_cannot_clear_a_watch_hold(seat, monkeypatch):
+    def uncertain(member, command):
+        seat.keys.extend([command, "enter"])
+        return False
+
+    monkeypatch.setattr(context, "_send_slash", uncertain)
+    unknown_at_1903(seat)
+    seat.publish(.057674)
+    seat.run()
+    assert seat.led.get_session(NAME)["state"] == "compact-unknown"
+    assert seat.events[0]["reason"] == "command-unverified"
+    assert not seat.keys
+
+
+def test_unexpected_provider_error_is_redacted_and_remains_held(seat, monkeypatch):
+    def fail(*args):
+        raise RuntimeError("private path, token and provider output")
+
+    monkeypatch.setattr(context, "_send_slash", fail)
+    seat.publish(.43519)
+    seat.run()
+    assert seat.events == [dict(type="compact-unknown", seat=NAME, turn=33, before=.43519,
+                                reason="other", disposition="held")]
+    seat.now += dt.timedelta(seconds=10)
+    seat.publish(.057674)
+    seat.run()
+    assert seat.led.get_session(NAME)["state"] == "compact-unknown"
+    assert not seat.keys
+
+
+@pytest.mark.parametrize("change", ["operation", "owner", "turn", "busy"])
+def test_late_proof_rechecks_both_identities_and_operation_after_the_composer_read(
+        seat, monkeypatch, change):
+    unknown_at_1903(seat)
+    seat.publish(.057674)
+    read = seat.hc.read_address
+    changed = False
+
+    def race(*args, **kwargs):
+        nonlocal changed
+        frame = read(*args, **kwargs)
+        changed = True
+        if change == "operation":
+            seat.led.mutate_leases(lambda data: data["sessions"]["test-session"].update(token="replacement"))
+        elif change == "owner":
+            monkeypatch.setattr(seat.hc, "own", lambda: None)
+        elif change == "turn":
+            seat.raw["turn"] += 1
+        else:
+            seat.raw["status"]["state"] = "working"
+        return frame
+
+    monkeypatch.setattr(seat.hc, "read_address", race)
+    seat.run()
+    assert changed
+    assert seat.led.get_session(NAME)["state"] == "compact-unknown"
+    assert not seat.keys
+
+
 def previous_work(seat, monkeypatch, tmp_path, *, dirty=True):
     work = tmp_path / "previous"
     work.mkdir()
@@ -108,6 +299,23 @@ def previous_work(seat, monkeypatch, tmp_path, *, dirty=True):
     seat.led.add_task("previous", "Closed work", NAME, ["owned"], base_commit="base",
                       worktree=str(work), jotarium="Q-100")
     seat.led.set_status("previous", "done")
+
+
+def test_watch_request_on_a_registered_task_keeps_the_task_guard(seat, monkeypatch, tmp_path):
+    previous_work(seat, monkeypatch, tmp_path, dirty=False)
+    path = tmp_path / "checkpoint.md"
+    path.write_text("## Decisions\nProceed\n## Exact errors\nNone\n## Next action\nCheck results\n")
+    monkeypatch.setattr(checkpoint, "validate_checkpoint", lambda *a, **k: {
+        "ok": True, "checkpoint": str(path)})
+    unknown_at_1903(seat)
+    guard = seat.state / "guard.json"
+    before = guard.read_bytes()
+    assert json.loads(before)["test-session"]["tasks"]["previous"]["failed"] is True
+    seat.publish(.057674)
+    seat.run()
+    assert seat.led.get_session(NAME) is None
+    assert guard.read_bytes() == before
+    assert not seat.keys
 
 
 @pytest.mark.parametrize("fraction", [.51, .80, .84])
