@@ -1167,31 +1167,27 @@ DEFAULT_WORK_TTL_SECONDS = 86400.0
 DEFAULT_PENDING_MAX_AGE_S = 1800.0
 
 
-def _work_ttl_seconds(policy: dict) -> float:
+def _say_duration(policy: dict, key: str, default: float) -> float:
     say_policy = policy.get("say")
-    raw = say_policy.get("work_ttl_seconds") if isinstance(say_policy, dict) else None
-    if (isinstance(raw, (int, float)) and not isinstance(raw, bool)
-            and math.isfinite(raw) and raw > 0):
-        return float(raw)
-    return DEFAULT_WORK_TTL_SECONDS
+    raw = say_policy.get(key) if isinstance(say_policy, dict) else None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return default
+    # Pending age rejects negative integers before isfinite can overflow on conversion.
+    valid = (raw > 0 and math.isfinite(raw) if key == "pending_max_age_s"
+             else math.isfinite(raw) and raw > 0)
+    return float(raw) if valid else default
+
+
+def _work_ttl_seconds(policy: dict) -> float:
+    return _say_duration(policy, "work_ttl_seconds", DEFAULT_WORK_TTL_SECONDS)
 
 
 def _resubmit_wait_seconds(policy: dict) -> float:
-    say_policy = policy.get("say")
-    raw = say_policy.get("resubmit_wait_seconds") if isinstance(say_policy, dict) else None
-    if (isinstance(raw, (int, float)) and not isinstance(raw, bool)
-            and math.isfinite(raw) and raw > 0):
-        return float(raw)
-    return RESUBMIT_WAIT_SECONDS
+    return _say_duration(policy, "resubmit_wait_seconds", RESUBMIT_WAIT_SECONDS)
 
 
 def _pending_max_age_s(policy: dict) -> float:
-    say_policy = policy.get("say")
-    raw = say_policy.get("pending_max_age_s") if isinstance(say_policy, dict) else None
-    if (isinstance(raw, (int, float)) and not isinstance(raw, bool)
-            and raw > 0 and math.isfinite(raw)):
-        return float(raw)
-    return DEFAULT_PENDING_MAX_AGE_S
+    return _say_duration(policy, "pending_max_age_s", DEFAULT_PENDING_MAX_AGE_S)
 
 
 def _pending_age_expiry_reason(
