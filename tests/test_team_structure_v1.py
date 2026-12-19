@@ -15,32 +15,42 @@ from tools.teamboard import collect
 def _roster():
     return {
         f"dev-{role}": {"team": "dev", "role": role, "name": f"dev-{role}", "address": f"t-{role}",
-                         "terminal": f"t-{role}", "status": "idle"}
+                         "terminal": f"t-{role}", "status": "idle", "session_id": f"session-{role}"}
         for role in ("lead", "astra", "sol1", "cloud1", "sol2", "cloud2", "opencode")
     }
 
 
-def test_two_pods_cannot_both_claim_the_flying_seat():
+def _allocate(roster, pod):
+    return fly.allocate(roster["dev-lead"], roster["dev-opencode"], pod, "lead")
+
+
+def test_conflicting_live_and_stale_claims_have_one_winner():
     roster = _roster()
     flying = roster["dev-opencode"]
+    _allocate(roster, "pod1")
+    live = roster["dev-sol1"]
+    stale = dict(live, address="t-stale-sol1")
     ready = Barrier(2)
 
-    def claim(role):
+    def claim(member):
         ready.wait()
         try:
-            return fly.change("claim", roster[role], flying, "Q-1954", "lead")["holder"]
+            return fly.change("claim", member, flying, "Q-1954", "lead")["terminal"]
         except ValueError as exc:
             assert "flying seat held by" in str(exc)
             return None
 
     with ThreadPoolExecutor(2) as pool:
-        outcomes = list(pool.map(claim, ["dev-sol1", "dev-sol2"]))
-    winners = [role for role in outcomes if role]
+        outcomes = list(pool.map(claim, [live, stale]))
+    winners = [terminal for terminal in outcomes if terminal]
     assert len(winners) == 1
-    assert fly.status("dev", flying)["holder"] == winners[0]
-    fly.change("release", roster[winners[0]], flying, None, "lead")
+    assert fly.status("dev", flying)["terminal"] == winners[0]
+    winner = live if winners[0] == live["address"] else stale
+    fly.change("release", winner, flying, None, "lead")
     assert fly.status("dev", flying)["holder"] is None
-    assert [json.loads(line)["action"] for line in fly._location("dev").read_text().splitlines()] == ["claim", "release"]
+    assert [json.loads(line)["action"] for line in fly._location("dev").read_text().splitlines()] == [
+        "allocate", "claim", "release",
+    ]
 
 
 def test_brief_ownership_and_heavy_backpressure(tmp_path):
@@ -52,10 +62,11 @@ def test_brief_ownership_and_heavy_backpressure(tmp_path):
     brief.parent.mkdir(parents=True)
     brief.write_text("Heavy: yes\n", encoding="utf-8")
     pointer = f"New brief: read {brief.as_posix()} and do exactly that."
+    _allocate(roster, "pod1")
     fly.change("claim", sol1, flying, "Q-1954", "lead")
     assert say._v1_admission(sol2, flying, pointer, policy, roster, 4)[0] == "failed"
     assert say._v1_admission(sol2, flying, "Implement the next slice", policy, roster, 4)[0] == "failed"
-    assert say._v1_admission(sol2, flying, "Status request", policy, roster, 1, control=True) is None
+    assert say._v1_admission(sol2, flying, "Status request", policy, roster, 1, control=True)[0] == "failed"
     assert say._v1_admission(sol2, flying, pointer, policy, roster, 4, control=True)[0] == "failed"
     state, reason = say._v1_admission(sol1, flying, pointer, policy, roster, 1.999)
     assert state == "pending"
@@ -83,6 +94,7 @@ def test_pid_reuse_and_other_seats_do_not_inflate_memory():
 
 def test_board_hierarchy_records_ram_and_shows_flying_owner(monkeypatch):
     roster = _roster()
+    _allocate(roster, "pod2")
     fly.change("claim", roster["dev-sol2"], roster["dev-opencode"], "Q-1954", "lead")
     monkeypatch.setattr(usage, "free_memory_gb", lambda: 1.85)
     monkeypatch.setattr(seat_memory, "_snapshot", lambda: {})
@@ -228,6 +240,7 @@ def test_documented_pod_commands_pass_the_installed_codex_policy():
 
 def test_say_records_ram_and_refuses_an_unowned_flying_brief(tmp_path, monkeypatch, capsys):
     roster = _roster()
+    _allocate(roster, "pod1")
     fly.change("claim", roster["dev-sol1"], roster["dev-opencode"], "Q-1954", "lead")
 
     class Team(host.HcHost):
@@ -246,9 +259,9 @@ def test_say_records_ram_and_refuses_an_unowned_flying_brief(tmp_path, monkeypat
     monkeypatch.setattr(seat_memory, "_snapshot", lambda: {})
     monkeypatch.setattr(usage, "free_memory_gb", lambda: 3.5)
     assert say.say("opencode", "New brief: read .hx/briefs/example.md", force=True) == 1
-    assert "flying seat held by dev-sol1" in capsys.readouterr().out
+    assert "claiming Sol `sol1`" in capsys.readouterr().out
     assert say.say("opencode", "Implement the next slice") == 1
-    assert "flying seat held by dev-sol1" in capsys.readouterr().out
+    assert "claiming Sol `sol1`" in capsys.readouterr().out
     entries = (team_structure.state_dir() / "seat-memory.jsonl").read_text().splitlines()
     assert [json.loads(line)["source"] for line in entries] == ["say", "say"]
 
@@ -355,35 +368,41 @@ def test_a_control_send_cannot_bypass_cloud_free_verification(tmp_path, monkeypa
     assert "missing Cloud Free footer" in capsys.readouterr().out
 
 
-def test_lead_can_release_a_pod_claim_and_astra_can_take_the_flying_seat():
+def test_lead_can_release_a_pod_claim_but_cannot_claim_or_reassign_it():
     roster = _roster()
     flying = roster["dev-opencode"]
+    _allocate(roster, "pod1")
     fly.change("claim", roster["dev-sol1"], flying, "Q-1954", "lead")
-    with pytest.raises(ValueError, match="held by dev-sol1"):
+    with pytest.raises(ValueError, match="allocated to pod1; only sol1 can claim"):
         fly.change("claim", roster["dev-lead"], flying, "Q-1955", "lead")
+    with pytest.raises(ValueError, match="allocated to pod1; only sol1 can claim"):
+        fly.change("claim", roster["dev-astra"], flying, "Q-1959", "lead")
     fly.change("release", roster["dev-lead"], flying, None, "lead")
-    assert fly.change("claim", roster["dev-astra"], flying, "Q-1959", "lead")["holder"] == "dev-astra"
-    fly.change("release", roster["dev-astra"], flying, None, "lead")
-    assert fly.change("claim", roster["dev-lead"], flying, "Q-1955", "lead")["holder"] == "dev-lead"
+    assert fly.status("dev", flying)["holder"] is None
+    with pytest.raises(ValueError, match="unallocated"):
+        fly.change("claim", roster["dev-sol2"], flying, "Q-1955", "lead")
 
 
-def test_flying_seat_accepts_a_teammate_report_without_a_claim():
+def test_flying_seat_rejects_even_reports_and_control_from_non_holder():
     policy = usage.load_policy()
     roster = _roster()
     flying = roster["dev-opencode"]
+    _allocate(roster, "pod1")
     fly.change("claim", roster["dev-sol1"], flying, "Q-1954", "lead")
     reporter = roster["dev-sol2"]
     report = "[team report from dev-sol2] Q-1954 tests passed."
-    assert say._v1_admission(reporter, flying, report, policy, roster, 4.0) is None
+    assert say._v1_admission(reporter, flying, report, policy, roster, 4.0)[0] == "failed"
+    assert say._v1_admission(reporter, flying, "Status request", policy, roster, 4.0, control=True)[0] == "failed"
     assert say._v1_admission(reporter, flying, "Take the next task", policy, roster, 4.0)[0] == "failed"
+    assert say._v1_admission(roster["dev-sol1"], flying, "Take the next task", policy, roster, 4.0) is None
 
 
-def test_only_lead_can_assign_the_released_flying_seat_to_a_named_teammate(monkeypatch, capsys):
+def test_named_holder_claim_bypass_is_rejected_even_for_the_lead(monkeypatch, capsys):
     from hx import __main__ as hx_main
 
     roster = _roster()
     flying = roster["dev-opencode"]
-    lead, sol1, astra = (roster[f"dev-{role}"] for role in ("lead", "sol1", "astra"))
+    lead, sol1 = roster["dev-lead"], roster["dev-sol1"]
 
     class Team(host.HcHost):
         caller = sol1
@@ -397,19 +416,14 @@ def test_only_lead_can_assign_the_released_flying_seat_to_a_named_teammate(monke
 
     team = Team("t-lead")
     monkeypatch.setattr(host, "detect", lambda: team)
+    _allocate(roster, "pod1")
     fly.change("claim", sol1, flying, "Q-1954", "lead")
     assert hx_main.main(["fly", "claim", "Q-1959", "--for", "dev-astra"]) == 1
-    assert "only the team lead" in capsys.readouterr().err
+    assert "allocated Sol must claim" in capsys.readouterr().err
 
     team.caller = lead
-    assert hx_main.main(["fly", "claim", "Q-1959", "--for", "astra"]) == 1
-    assert "held by dev-sol1" in capsys.readouterr().err
     assert hx_main.main(["fly", "release"]) == 0
-    assert hx_main.main(["fly", "claim", "Q-1959", "--for", "other-astra"]) == 1
-    assert "not a live seat" in capsys.readouterr().err
-    assert hx_main.main(["fly", "claim", "Q-1959", "--for", "dev-astra"]) == 0
+    assert hx_main.main(["fly", "claim", "Q-1959", "--for", "dev-astra"]) == 1
+    assert "allocated Sol must claim" in capsys.readouterr().err
     held = fly.status("dev", flying)
-    assert fly.is_holder(astra, held)
-    assert not fly.is_holder(lead, held)
-    event = json.loads(fly._location("dev").read_text().splitlines()[-1])
-    assert event["by"] == "dev-lead" and event["terminal"] == astra["address"]
+    assert held["holder"] is None
