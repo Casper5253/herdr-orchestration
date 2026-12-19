@@ -83,7 +83,7 @@ def _valid_caches(install: Path) -> list[Path]:
         magic, flags, mtime, size = _pyc_header(cache)
         if magic != importlib.util.MAGIC_NUMBER or flags != 0:
             continue
-        tag = cache.name.rsplit(".", 1)[0]
+        tag = cache.name.split(".")[0]
         source = cache.parent.parent / f"{tag}.py"
         if not source.is_file():
             continue
@@ -117,7 +117,7 @@ def test_cache_embedded_source_paths_match_the_final_install_location(tmp_path: 
     payload = main_cache.read_bytes()
     assert str(install).encode() in payload, (
         "cache embeds a staging path rather than the final install location")
-    assert ".staging-" not in payload
+    assert b".staging-" not in payload
 
 
 def test_reactivation_regenerates_caches_after_stale_bytecode_is_purged(tmp_path: Path) -> None:
