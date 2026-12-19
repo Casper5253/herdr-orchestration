@@ -313,7 +313,12 @@ def evaluate(junit_path: Path | str, meta_path: Path | str, baseline_path: Path 
             suite_cases = suite.findall("testcase")
             cases.extend(suite_cases)
             try:
-                declared_tests_total += int(suite.get("tests", ""))
+                declared_tests = int(suite.get("tests", ""))
+                declared_tests_total += declared_tests
+                if declared_tests < 0 or (len(suites) > 1 and declared_tests != len(suite_cases)):
+                    problems.append(
+                        f"JUnit testsuite tests declares {declared_tests} but contains {len(suite_cases)}")
+                    declared_tests_valid = False
             except ValueError:
                 problems.append("JUnit testsuite tests attribute is missing or invalid")
                 declared_tests_valid = False
@@ -499,6 +504,7 @@ def run_pytest(output_dir: Path, baseline: Path, revision: str, pytest_args: lis
         witness = json.loads(witness_path.read_text(encoding="utf-8"))
         if not isinstance(witness, dict):
             witness_error = "witness JSON is not an object"
+            witness = {}
     except (OSError, ValueError) as exc:
         witness = {}
         witness_error = str(exc)

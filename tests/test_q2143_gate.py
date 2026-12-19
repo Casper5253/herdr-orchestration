@@ -360,3 +360,37 @@ def test_full_gate_rejects_a_missing_collection_witness(tmp_path, monkeypatch):
     assert gate.run_pytest(output, baseline, REV, []) == 1
     report = json.loads((output / "gate-report.json").read_text(encoding="utf-8"))
     assert any("witness" in problem for problem in report["problems"])
+
+
+def test_legacy_multi_suite_counts_cannot_cancel_out_each_others_errors(tmp_path):
+    junit, meta, baseline = (tmp_path / name for name in ("junit.xml", "meta.json", "baseline.json"))
+    junit.write_text(
+        '<testsuites><testsuite tests="0" failures="0" errors="0" skipped="0">'
+        '<testcase classname="tests.test_a" name="test_one"/></testsuite>'
+        '<testsuite tests="2" failures="0" errors="0" skipped="0">'
+        '<testcase classname="tests.test_a" name="test_two"/></testsuite></testsuites>',
+        encoding="utf-8",
+    )
+    write_meta(meta, exit_code=0, collected=2)
+    write_baseline(baseline)
+    assert gate.evaluate(junit, meta, baseline)["ok"] is False
+
+
+def test_full_gate_records_a_non_object_witness_as_an_explicit_failure(tmp_path, monkeypatch):
+    baseline = tmp_path / "baseline.json"
+    write_baseline(baseline)
+
+    def fake_run(command, **kwargs):
+        if command[:3] == ["git", "rev-parse", "HEAD"]:
+            return gate.subprocess.CompletedProcess(command, 0, REV + "\n", "")
+        if command[0] == "git":
+            return gate.subprocess.CompletedProcess(command, 0, "", "")
+        Path(kwargs["env"]["HX_LINUX_GATE_WITNESS_PATH"]).write_text("[]", encoding="utf-8")
+        write_junit(Path(command[-1].split("=", 1)[1]), [("test_passes", None)])
+        return gate.subprocess.CompletedProcess(command, 0, "collected 1 item\n===== 1 passed in 0.01s =====\n", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    output = tmp_path / "run-non-object-witness"
+    assert gate.run_pytest(output, baseline, REV, []) == 1
+    report = json.loads((output / "gate-report.json").read_text(encoding="utf-8"))
+    assert any("witness" in problem for problem in report["problems"])
