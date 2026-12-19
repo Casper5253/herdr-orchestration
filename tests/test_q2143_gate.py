@@ -320,10 +320,17 @@ def test_full_gate_runs_exact_clean_checkout_and_refuses_stale_output(tmp_path, 
         if command[0] == "git":
             return gate.subprocess.CompletedProcess(command, 0, "", "")
         assert "PYTEST_ADDOPTS" not in kwargs["env"]
-        assert len(command) == 4
+        assert len(command) == 6
+        assert command[3:5] == ["-p", "q2143_gate_witness"]
+        witness = Path(kwargs["env"]["HX_LINUX_GATE_WITNESS_PATH"])
+        witness.write_text(json.dumps({
+            "collection_nodeids": [PASS],
+            "subtest_reports": {"passed": 0, "failed": 0, "skipped": 0, "error": 0},
+        }), encoding="utf-8")
         xml = Path(command[-1].split("=", 1)[1])
         write_junit(xml, [("test_passes", None)])
-        return gate.subprocess.CompletedProcess(command, 0, "collected 1 item\n", "")
+        return gate.subprocess.CompletedProcess(
+            command, 0, "collected 1 item\n===== 1 passed in 0.01s =====\n", "")
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
     output = tmp_path / "run"
@@ -332,3 +339,24 @@ def test_full_gate_runs_exact_clean_checkout_and_refuses_stale_output(tmp_path, 
     assert len(calls) == 3
     assert gate.run_pytest(output, baseline, REV, []) == 1
     assert len(calls) == 5
+
+
+def test_full_gate_rejects_a_missing_collection_witness(tmp_path, monkeypatch):
+    baseline = tmp_path / "baseline.json"
+    write_baseline(baseline)
+
+    def fake_run(command, **kwargs):
+        if command[:3] == ["git", "rev-parse", "HEAD"]:
+            return gate.subprocess.CompletedProcess(command, 0, REV + "\n", "")
+        if command[0] == "git":
+            return gate.subprocess.CompletedProcess(command, 0, "", "")
+        xml = Path(command[-1].split("=", 1)[1])
+        write_junit(xml, [("test_passes", None)])
+        return gate.subprocess.CompletedProcess(
+            command, 0, "collected 1 item\n===== 1 passed in 0.01s =====\n", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    output = tmp_path / "run-missing-witness"
+    assert gate.run_pytest(output, baseline, REV, []) == 1
+    report = json.loads((output / "gate-report.json").read_text(encoding="utf-8"))
+    assert any("witness" in problem for problem in report["problems"])

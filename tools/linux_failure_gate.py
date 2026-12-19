@@ -10,6 +10,7 @@ case IDs, stale expected identities, and inconsistent exit metadata.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 import os
 import re
@@ -27,6 +28,79 @@ _HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 def _ordered(values: list[str]) -> list[str]:
     return list(dict.fromkeys(values))
 
+
+_COUNT_OUTCOMES = ("passed", "failed", "skipped", "error")
+_TERMINAL_OPTIONAL = (
+    "xfailed", "xpassed", "deselected",
+    "subtests_passed", "subtests_failed", "subtests_skipped",
+)
+
+
+def _count_map(value: Any, name: str, *, optional: tuple[str, ...] = (),
+               problems: list[str]) -> dict[str, int] | None:
+    if not isinstance(value, dict):
+        problems.append(f"pytest metadata {name} is not an object of nonnegative integer counts")
+        return None
+    allowed = set(_COUNT_OUTCOMES) | set(optional)
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        problems.append(f"pytest metadata {name} has unknown count keys: " + ", ".join(unknown))
+    missing = [key for key in _COUNT_OUTCOMES if key not in value]
+    if missing:
+        problems.append(f"pytest metadata {name} missing count keys: " + ", ".join(missing))
+    result: dict[str, int] = {}
+    valid = not unknown and not missing
+    for key in allowed & set(value):
+        item = value[key]
+        if not isinstance(item, int) or isinstance(item, bool) or item < 0:
+            problems.append(f"pytest metadata {name}.{key} is not a nonnegative integer")
+            valid = False
+        else:
+            result[key] = item
+    return result if valid else None
+
+
+def _counter_names(counter: Counter) -> list[str]:
+    return sorted(counter.elements())
+
+
+WITNESS_PLUGIN = r'''"""Read-only same-session pytest witness for the Linux failure gate."""
+
+import json
+import os
+from pathlib import Path
+
+from _pytest.subtests import SubtestReport
+
+_collected_nodeids = []
+_subtest_reports = {"passed": 0, "failed": 0, "skipped": 0, "error": 0}
+
+
+def pytest_collection_modifyitems(session, config, items):
+    _collected_nodeids.extend(item.nodeid for item in items)
+
+
+def pytest_runtest_logreport(report):
+    if isinstance(report, SubtestReport):
+        if report.passed:
+            outcome = "passed"
+        elif report.failed:
+            outcome = "failed"
+        elif report.skipped:
+            outcome = "skipped"
+        else:
+            outcome = "error"
+        _subtest_reports[outcome] += 1
+
+
+def pytest_sessionfinish(session, exitstatus):
+    path = os.environ.get("HX_LINUX_GATE_WITNESS_PATH")
+    if path:
+        Path(path).write_text(json.dumps({
+            "collection_nodeids": list(_collected_nodeids),
+            "subtest_reports": dict(_subtest_reports),
+        }), encoding="utf-8")
+'''
 
 def _case_id(case: ET.Element) -> str:
     classname = str(case.get("classname") or "")
@@ -71,6 +145,86 @@ def _entries(raw: Any, key: str, problems: list[str]) -> dict[str, dict[str, Any
             problems.append(f"baseline {key} {node} has no reviewed reason and item")
         result[node] = item
     return result
+
+
+def _validate_witness(meta: dict[str, Any], case_ids: list[str], row_counts: dict[str, int],
+                      collected: Any, problems: list[str]) -> tuple[int, int]:
+    """Validate same-session collection, outcome, and subtest proof when present.
+
+    External legacy metadata may omit the witness. Runner-produced metadata either
+    contains all three proof keys or an explicit witness error.
+    """
+    keys = ("collection_nodeids", "subtest_reports", "terminal_counts")
+    present = any(key in meta for key in (*keys, "witness_error"))
+    if not present:
+        return 0, 0
+    if meta.get("witness_error") is not None:
+        problems.append(f"pytest collection witness is unavailable: {meta['witness_error']}")
+    missing = [key for key in keys if key not in meta]
+    if missing:
+        problems.append("pytest metadata missing witness keys: " + ", ".join(missing))
+        return 1, 0
+
+    valid = meta.get("witness_error") is None
+    raw_collection = meta.get("collection_nodeids")
+    collection: list[str] = []
+    if (not isinstance(raw_collection, list)
+            or any(not isinstance(node, str) or not node for node in raw_collection)):
+        problems.append("pytest metadata collection_nodeids is not a list of exact nodeid strings")
+        valid = False
+    else:
+        collection = list(raw_collection)
+        if len(set(collection)) != len(collection):
+            problems.append("pytest collection witness has duplicate exact nodeids")
+            valid = False
+        if isinstance(collected, int) and not isinstance(collected, bool) and len(collection) != collected:
+            problems.append(
+                f"pytest collection witness has {len(collection)} identities but metadata collected {collected}")
+            valid = False
+        missing_rows = Counter(collection) - Counter(case_ids)
+        extra_rows = Counter(case_ids) - Counter(collection)
+        if missing_rows or extra_rows:
+            parts = []
+            if missing_rows:
+                parts.append("missing testcase rows for " + ", ".join(_counter_names(missing_rows)))
+            if extra_rows:
+                parts.append("unexpected testcase rows " + ", ".join(_counter_names(extra_rows)))
+            problems.append("collection identity mismatch: " + "; ".join(parts))
+            valid = False
+
+    subtests = _count_map(meta.get("subtest_reports"), "subtest_reports", problems=problems)
+    if subtests is None:
+        valid = False
+        subtests = {key: 0 for key in _COUNT_OUTCOMES}
+    terminal = _count_map(
+        meta.get("terminal_counts"), "terminal_counts", optional=_TERMINAL_OPTIONAL, problems=problems)
+    if terminal is None:
+        valid = False
+    else:
+        for key in _COUNT_OUTCOMES:
+            if terminal[key] != row_counts[key]:
+                problems.append(
+                    f"terminal outcome count {key}={terminal[key]} does not match testcase rows "
+                    f"{key}={row_counts[key]}")
+                valid = False
+        for key in ("xfailed", "xpassed", "deselected"):
+            if terminal.get(key, 0):
+                problems.append(f"terminal outcome count {key}={terminal[key]} is not accepted by this gate")
+                valid = False
+        for key, subtest_key in (("subtests_passed", "passed"), ("subtests_failed", "failed"),
+                                 ("subtests_skipped", "skipped")):
+            shown = terminal.get(key, 0)
+            if shown and shown != subtests.get(subtest_key, 0):
+                problems.append(
+                    f"terminal outcome count {key}={shown} does not match witness "
+                    f"{subtest_key}={subtests.get(subtest_key, 0)}")
+                valid = False
+
+    subtests_passed = subtests.get("passed", 0)
+    if any(subtests.get(key, 0) for key in ("failed", "skipped", "error")):
+        problems.append("failed or skipped subtest reports cannot safely explain a JUnit aggregate surplus")
+        valid = False
+    return 1, subtests_passed
 
 
 def evaluate(junit_path: Path | str, meta_path: Path | str, baseline_path: Path | str) -> dict[str, Any]:
@@ -145,6 +299,8 @@ def evaluate(junit_path: Path | str, meta_path: Path | str, baseline_path: Path 
         root = None
         problems.append(f"malformed, missing, or truncated JUnit XML report: {exc}")
     cases: list[ET.Element] = []
+    declared_tests_total = 0
+    declared_tests_valid = True
     if root is not None:
         if root.tag == "testsuite":
             suites = [root]
@@ -156,8 +312,12 @@ def evaluate(junit_path: Path | str, meta_path: Path | str, baseline_path: Path 
         for suite in suites:
             suite_cases = suite.findall("testcase")
             cases.extend(suite_cases)
+            try:
+                declared_tests_total += int(suite.get("tests", ""))
+            except ValueError:
+                problems.append("JUnit testsuite tests attribute is missing or invalid")
+                declared_tests_valid = False
             actual_totals = {
-                "tests": len(suite_cases),
                 "failures": sum(case.find("failure") is not None for case in suite_cases),
                 "errors": sum(case.find("error") is not None for case in suite_cases),
                 "skipped": sum(case.find("skipped") is not None for case in suite_cases),
@@ -193,6 +353,7 @@ def evaluate(junit_path: Path | str, meta_path: Path | str, baseline_path: Path 
         if len(cases) < minimum_testcases:
             problems.append(f"JUnit report has {len(cases)} cases, below reviewed minimum {minimum_testcases}")
 
+    case_ids = list(all_ids)
     failures = _ordered(failures)
     errors = _ordered(errors)
     skips = _ordered(skips)
@@ -203,6 +364,24 @@ def evaluate(junit_path: Path | str, meta_path: Path | str, baseline_path: Path 
     expected_failure_set = set(expected_failures)
     expected_skip_set = set(expected_skips)
 
+    row_counts = {
+        "passed": len(case_ids) - len(failures) - len(errors) - len(skips),
+        "failed": len(failures),
+        "skipped": len(skips),
+        "error": len(errors),
+    }
+    witness_present, subtests_passed = _validate_witness(
+        meta, case_ids, row_counts, collected, problems)
+    aggregate_surplus = declared_tests_total - len(cases)
+    if declared_tests_valid:
+        if witness_present:
+            if aggregate_surplus != subtests_passed:
+                problems.append(
+                    f"passed subtest witness count {subtests_passed} does not explain "
+                    f"JUnit testcase aggregate surplus {aggregate_surplus}")
+        elif aggregate_surplus:
+            problems.append(
+                f"JUnit testsuite tests declares {declared_tests_total} but contains {len(cases)}")
     new_failures = [node for node in failures if node not in expected_failure_set]
     removed_failures = [node for node in expected_failures
                         if node in all_set and node not in failure_set]
@@ -241,6 +420,7 @@ def evaluate(junit_path: Path | str, meta_path: Path | str, baseline_path: Path 
         "removed_skips": removed_skips,
         "skips": skips,
         "testcases": len(all_ids),
+        "subtest_aggregate_surplus": aggregate_surplus if witness_present and aggregate_surplus == subtests_passed else 0,
         "exit_code": exit_code,
         "revision": revision,
     }
@@ -251,6 +431,24 @@ def _collected_from_stdout(text: str) -> tuple[int, int]:
     if match:
         return int(match.group(1)), int(match.group(2) or 0)
     return 0, 0
+
+
+def _terminal_counts_from_stdout(text: str) -> dict[str, int]:
+    counts = {key: 0 for key in _COUNT_OUTCOMES}
+    counts.update({key: 0 for key in _TERMINAL_OPTIONAL})
+    lines = re.findall(r"^=+\s*(.*?)\s*=+\s*$", text, flags=re.M)
+    if not lines:
+        return counts
+    summary = re.sub(r"\s+in\s+[0-9.]+s(?:\s+\([^)]*\))?\s*$", "", lines[-1])
+    pattern = re.compile(
+        r"(\d+)\s+(subtests passed|subtests failed|subtests skipped|passed|failed|skipped|"
+        r"errors?|xfailed|xpassed|deselected)\b")
+    for count, label in pattern.findall(summary):
+        key = label.replace(" ", "_")
+        if key == "errors":
+            key = "error"
+        counts[key] = int(count)
+    return counts
 
 
 def run_pytest(output_dir: Path, baseline: Path, revision: str, pytest_args: list[str]) -> int:
@@ -278,9 +476,17 @@ def run_pytest(output_dir: Path, baseline: Path, revision: str, pytest_args: lis
     stderr_path = output_dir / "pytest.stderr.log"
     meta_path = output_dir / "meta.json"
     report_path = output_dir / "gate-report.json"
-    command = [sys.executable, "-m", "pytest", f"--junitxml={junit}"]
+    witness_path = output_dir / "witness.json"
+    plugin_path = output_dir / "q2143_gate_witness.py"
+    plugin_path.write_text(WITNESS_PLUGIN, encoding="utf-8")
+    command = [sys.executable, "-m", "pytest", "-p", "q2143_gate_witness", f"--junitxml={junit}"]
     env = os.environ.copy()
     env.pop("PYTEST_ADDOPTS", None)
+    env["HX_LINUX_GATE_WITNESS_PATH"] = str(witness_path)
+    pythonpath = str(output_dir.resolve())
+    if env.get("PYTHONPATH"):
+        pythonpath += os.pathsep + env["PYTHONPATH"]
+    env["PYTHONPATH"] = pythonpath
     started = time.monotonic()
     completed = subprocess.run(command, capture_output=True, text=True, check=False, env=env)
     duration = time.monotonic() - started
@@ -288,6 +494,14 @@ def run_pytest(output_dir: Path, baseline: Path, revision: str, pytest_args: lis
     stderr_path.write_text(completed.stderr, encoding="utf-8")
     collected, deselected = _collected_from_stdout(completed.stdout)
     collection_errors = len(re.findall(r"^ERROR collecting", completed.stdout, flags=re.M))
+    witness_error = None
+    try:
+        witness = json.loads(witness_path.read_text(encoding="utf-8"))
+        if not isinstance(witness, dict):
+            witness_error = "witness JSON is not an object"
+    except (OSError, ValueError) as exc:
+        witness = {}
+        witness_error = str(exc)
     meta = {
         "exit_code": completed.returncode,
         "revision": revision,
@@ -296,7 +510,12 @@ def run_pytest(output_dir: Path, baseline: Path, revision: str, pytest_args: lis
         "collection_errors": collection_errors,
         "duration_seconds": round(duration, 3),
         "command": command,
+        "collection_nodeids": witness.get("collection_nodeids"),
+        "subtest_reports": witness.get("subtest_reports"),
+        "terminal_counts": _terminal_counts_from_stdout(completed.stdout),
     }
+    if witness_error is not None:
+        meta["witness_error"] = witness_error
     meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     report = evaluate(junit, meta_path, baseline)
     report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
