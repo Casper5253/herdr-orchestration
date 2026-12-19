@@ -117,6 +117,9 @@ def run_unverified_reset(controller, fake):
     hold = sessions(controller.ledger)["reset:dev-opencode"]
     assert hold["state"] == "reset-unknown"
     assert hold["session_id"] == "ses-old"
+    if fake.accept_slashes:
+        recorded = json.loads(controller.resets_path.read_text(encoding="utf-8"))["dev-opencode"]
+        assert recorded["session_id"] == "ses-old"
     return hold
 
 
@@ -182,5 +185,46 @@ def test_staged_or_busy_pane_stays_held_even_after_recorded_reset(fake, controll
     fake.members["dev-opencode"]["status"] = "working"
     assert say.say("opencode", "must not race active work") == 0  # queued for idle, never typed
     assert "reset:dev-opencode" in sessions(controller.ledger)
+    assert fake.sent == []
+    assert fake.slashes == [("dev-opencode", "/new")]
+
+
+
+def test_missing_or_changed_session_identity_stays_held(fake, controller):
+    run_unverified_reset(controller, fake)
+    fake.members["dev-opencode"]["session_id"] = None
+
+    assert say.say("opencode", "must wait for a proven session") == 1
+
+    assert "reset:dev-opencode" in sessions(controller.ledger)
+    assert fake.sent == []
+
+
+def test_changed_reset_lease_is_not_cleared_by_stale_proof(fake, controller, monkeypatch):
+    run_unverified_reset(controller, fake)
+
+    def changed_during_proof(agent):
+        def change(leases):
+            leases["sessions"]["reset:dev-opencode"]["requested_at"] = "changed-by-concurrent-claim"
+        controller.ledger.mutate_leases(change)
+        return True
+
+    monkeypatch.setattr(context, "_empty_ready_pane", changed_during_proof)
+
+    assert say.say("opencode", "must not use stale lease proof") == 1
+
+    hold = sessions(controller.ledger)["reset:dev-opencode"]
+    assert hold["requested_at"] == "changed-by-concurrent-claim"
+    assert fake.sent == []
+
+
+
+def test_recover_uses_the_same_bounded_reset_readiness_proof(fake, controller):
+    run_unverified_reset(controller, fake)
+
+    out = controller.recover("dev-opencode")
+
+    assert out["action"] == "recovered"
+    assert "reset:dev-opencode" not in sessions(controller.ledger)
     assert fake.sent == []
     assert fake.slashes == [("dev-opencode", "/new")]

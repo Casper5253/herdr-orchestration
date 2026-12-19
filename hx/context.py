@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 import hashlib
 import json
@@ -99,6 +100,87 @@ def reset_pending(name: str, session_id: str, policy: dict[str, Any], *,
         return 0 <= ((now or _now()) - reset_at).total_seconds() <= grace * 60
     except (OSError, ValueError, TypeError):
         return False
+
+
+def _reset_member_matches(agent: host.Member, name: str) -> bool:
+    team, sep, role = str(name or "").rpartition("-")
+    return bool(
+        sep and agent.get("name") == name and agent.get("team") == team
+        and agent.get("role") == role and agent.get("address")
+    )
+
+
+def _empty_ready_pane(agent: host.Member) -> bool:
+    """Positive visual proof that an OpenCode pane is idle with no staged input."""
+    if agent.get("status") not in READY or agent.get("kind") != "opencode":
+        return False
+    try:
+        screen = _herdr_read(str(agent.get("name") or ""), lines=80)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+        return False
+    kind = str(agent.get("kind") or "")
+    staged = host._composer_text(screen, kind, allow_full_devin=True)
+    return bool(
+        staged is not None
+        and host._composer_empty(staged, kind)
+        and not host._composer_working(screen, kind)
+    )
+
+
+def clear_verified_reset_hold(agent: host.Member, led: ledger.Ledger,
+                              policy: dict[str, Any]) -> bool:
+    """Clear one reset-unknown hold only after positive replacement/readiness proof.
+
+    A changed provider session is the same proof ``reset`` already accepts.  When
+    OpenCode keeps the pre-reset session id until its first message, accepted
+    reset keys (or an explicit ``hx boundary --reset-sent`` record) plus an idle,
+    empty composer are the bounded proof.  Anything ambiguous leaves the lease in
+    place.  The final mutation compares the whole lease so a concurrent claimant
+    is never overwritten.
+    """
+    name = str(agent.get("name") or "")
+    if not _reset_member_matches(agent, name):
+        return False
+    hold = f"reset:{name}"
+
+    current = led._load_leases().get("sessions", {}).get(hold)
+    entry = copy.deepcopy(current) if isinstance(current, dict) else None
+    if not isinstance(entry, dict) or entry.get("state") != "reset-unknown":
+        return False
+    if entry.get("agent") != name:
+        return False
+    held_sid = str(entry.get("session_id") or "")
+    live_sid = _session(agent)
+    if not held_sid or not live_sid:
+        return False
+
+    proof = None
+    if live_sid != held_sid:
+        proof = "replacement session"
+    else:
+        resets_path = default_resets_path(led.leases_path)
+        accepted_at = _timestamp(entry.get("accepted_at"))
+        grace = (policy.get("context") or {}).get("reset_grace_min", 10)
+        accepted_recent = bool(
+            entry.get("command_accepted") and accepted_at is not None
+            and isinstance(grace, (int, float)) and math.isfinite(grace) and grace >= 0
+            and 0 <= (_now() - accepted_at).total_seconds() <= grace * 60
+        )
+        recorded = accepted_recent or reset_pending(
+            name, held_sid, policy, path=resets_path)
+        if recorded and _empty_ready_pane(agent):
+            proof = "recorded reset and empty ready pane"
+    if proof is None:
+        return False
+
+    def clear(leases: dict[str, Any]) -> bool:
+        sessions = leases.setdefault("sessions", {})
+        if sessions.get(hold) != entry:
+            return False
+        del sessions[hold]
+        return True
+
+    return bool(led.mutate_leases(clear))
 
 
 def _reset_command(policy: dict[str, Any], kind: Any) -> str | None:
@@ -638,6 +720,7 @@ class Controller:
                 f"send the reset yourself and record it with hx boundary {name} --reset-sent")
         sid = session_id or _session(agent)
         hold = f"reset:{name}"
+        token = str(uuid.uuid4())
 
         def reserve(leases: dict[str, Any]) -> dict[str, Any]:
             sessions = leases.setdefault("sessions", {})
@@ -657,7 +740,8 @@ class Controller:
                 return {"action": "blocked", "reason": verdict[1]}
             sessions[hold] = {
                 "agent": name, "state": "resetting", "reset_of": name,
-                "session_id": sid, "requested_at": _now().isoformat()}
+                "session_id": sid, "requested_at": _now().isoformat(),
+                "token": token}
             return {"action": "reserved"}
 
         verdict = self.ledger.mutate_leases(reserve)
@@ -675,10 +759,18 @@ class Controller:
             accepted = False
         except Exception:
             accepted = False
+        if accepted:
+            # The lease still proves whether the reset is safe to use; this record
+            # only prevents the pre-reset session's stale pressure measurement
+            # from hiding an otherwise proven empty replacement composer.
+            try:
+                write_reset(self.resets_path, name, sid)
+            except (OSError, ledger.LockTimeout):
+                pass
         if not accepted:
             def fail(leases: dict[str, Any]) -> None:
                 entry = leases.get("sessions", {}).get(hold)
-                if isinstance(entry, dict):
+                if isinstance(entry, dict) and entry.get("token") == token:
                     entry["state"] = "reset-unknown"
             self.ledger.mutate_leases(fail)
             raise RuntimeError(refused or "host did not accept the reset keys")
@@ -696,10 +788,15 @@ class Controller:
 
         def finish(leases: dict[str, Any]) -> None:
             sessions = leases.setdefault("sessions", {})
+            entry = sessions.get(hold)
+            owned = isinstance(entry, dict) and entry.get("token") == token
             if new_sid:
-                sessions.pop(hold, None)
-            elif isinstance(sessions.get(hold), dict):
-                sessions[hold]["state"] = "reset-unknown"
+                if owned:
+                    sessions.pop(hold, None)
+            elif owned:
+                entry["state"] = "reset-unknown"
+                entry["command_accepted"] = True
+                entry["accepted_at"] = _now().isoformat()
 
         self.ledger.mutate_leases(finish)
         if not new_sid:
@@ -1506,6 +1603,9 @@ class Controller:
         live_sid = _session(agent)
         sample = telemetry(agent, self.policy)
         now = _now()
+        if clear_verified_reset_hold(agent, self.ledger, self.policy):
+            return {"action": "recovered", "session_id": live_sid,
+                    "reason": "reset reservation released"}
         # Stale telemetry can belong to a live idle session. With no live
         held_samples: dict[str, dict[str, Any]] = {}
         if not live_sid:
