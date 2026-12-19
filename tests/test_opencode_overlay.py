@@ -200,6 +200,9 @@ def test_overlay_matches_the_one_off_permission_model():
     def portable(value: str) -> str:
         if value == home:
             return "$HOME"
+        backslash_home = home.replace("/", BS)
+        if value.startswith(backslash_home):
+            return "$HOME" + value[len(backslash_home):]
         if value.startswith(home + BS) or value.startswith(home + "/"):
             return "$HOME" + value[len(home):]
         return value

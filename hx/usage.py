@@ -332,9 +332,9 @@ def _local_opencode_usage(
                           "CROSS JOIN message AS m ON m.session_id IS s.session_id")
             rows = conn.execute(
                 f"""
-                SELECT m.time_created, json_extract(m.data, '$.modelID'), m.data -> '$.cost',
+                SELECT m.time_created, json_extract(m.data, '$.modelID'), json_quote(json_extract(m.data, '$.cost')),
                        CASE WHEN m.time_created >= :error_cutoff THEN json_extract(m.data, '$.finish') END,
-                       CASE WHEN m.time_created >= :error_cutoff THEN m.data -> '$.error' END
+                       CASE WHEN m.time_created >= :error_cutoff THEN json_quote(json_extract(m.data, '$.error')) END
                 FROM {source}
                 WHERE m.time_created BETWEEN :cutoff AND :now
                   AND json_extract(m.data, '$.role') = 'assistant'
@@ -694,9 +694,12 @@ def team_prefix(policy: dict[str, Any]) -> str:
     env = os.environ.get("HX_HERDR_PREFIX")
     if env:
         return env
-    name = own_agent_name()
-    if name:
-        return TEAM_AGENT.fullmatch(name)[1]
+    own = _own_agent_member()
+    if own:
+        team, role = host._split_name(own["name"], team=own["team"], role=own["role"])
+        if not team or not role:
+            raise host.IdentityError("own seat labels do not match its name")
+        return team + "-"
     return str(policy.get("team_prefix", "hx-"))
 
 
@@ -707,6 +710,11 @@ def own_agent_name() -> str | None:
     member (finished terminal, foreign pid, stale label): that must surface,
     never collapse into the policy-prefix fallback.
     """
+    found = _own_agent_member()
+    return found["name"] if found else None
+
+
+def _own_agent_member() -> host.Member | None:
     detected = host.detect()
     if detected is None:
         return None
@@ -716,7 +724,7 @@ def own_agent_name() -> str | None:
         raise host.IdentityError(f"lead identity unavailable: {exc}") from exc
     except Exception:
         return None
-    return found["name"] if found else None
+    return found
 
 
 def agents_usage(

@@ -10,7 +10,7 @@ import json
 import os
 import subprocess
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -108,7 +108,8 @@ class FakeHc:
     def run(self, argv, **kwargs):
         assert kwargs["shell"] is False
         self.runs.append(list(argv))
-        assert Path(argv[0]).stem == "hc"
+        argv0 = str(argv[0])
+        assert (PureWindowsPath(argv0).stem if "\\" in argv0 else Path(argv0).stem) == "hc"
         command = argv[1]
         if command == "ls":
             rows = [{"address": address} for address in self.order]
@@ -971,7 +972,7 @@ def test_outbox_records_are_written_atomically(fake: FakeHc, tmp_path: Path) -> 
     ({"name": "devin.exe", "argv": ["devin.exe", "--cloud", "--resume=secret-session"]}, "cloud"),
     ({"name": "devin.exe", "argv": ["devin.exe", "--model", "swe-2-1-xhigh"]}, "local"),
     ({"name": "devin.exe", "argv": ["devin.exe", "--", "--cloud", "-r", "secret-session"]}, "local"),
-    ({"name": "devin.exe", "argv": ["devin.exe", "--cloud"]}, "unknown"),
+    ({"name": "devin.exe", "argv": ["devin.exe", "--cloud"]}, "cloud"),
     ({"name": "devin.exe", "argv": []}, "unknown"),
     ({"name": "powershell.exe", "argv": ["powershell.exe", "devin", "--cloud", "-r", "secret-session"]}, "unknown"),
     (None, "unknown"),

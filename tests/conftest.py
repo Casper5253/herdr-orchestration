@@ -71,12 +71,21 @@ def _hermetic_env(monkeypatch: pytest.MonkeyPatch, tmp_path, request):
     # Other tests must never spawn Git ps.exe and mix real pids into fake tables.
     monkeypatch.setattr(_host, "_msys_process_parents", lambda: {})
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
+    # Synthetic ocrun entry-point tests must not depend on host RAM. Tests
+    # for the admission boundary override this sufficient-memory default.
+    if (request.node.path.name.startswith("test_ocrun")
+            or request.node.path.name in {"test_admission.py", "test_route.py",
+                                          "test_cloud_fill.py", "test_devin_cloud.py"}):
+        from hx import usage
+        monkeypatch.setattr(usage, "free_memory_gb", lambda: 8.0)
     monkeypatch.setenv("HX_DEVIN_CLOUD_WORKERS", str(tmp_path / "devin-cloud-workers.json"))
     monkeypatch.setenv("HX_OPENCODE_DB", str(tmp_path / "missing-opencode.db"))
     monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(tmp_path / "missing-codex-sessions"))
     monkeypatch.setenv("HX_CLAUDE_STATUS", str(tmp_path / "missing-claude-status.json"))
     # Pace reads live usage; tests that cover the pace hold patch it back in.
     from hx import say as _say
+    # Synthetic brief references must not depend on the creator's live tasks.
+    monkeypatch.setattr(_say, "_jotarium_status", lambda ref: None)
     if not request.node.get_closest_marker("pace_hold"):
         monkeypatch.setattr(_say, "_over_pace", lambda name, body: False)
     # A one-off ocrun worker running the suite must not make hx say refuse.

@@ -149,7 +149,7 @@ def _seed_operation(led: ledger.Ledger, agent: str = "dev-opencode",
 
 
 def _seed_reset_hold(led: ledger.Ledger, agent: str = "dev-opencode",
-                     state: str = "reset-unknown") -> None:
+                     state: str = "reset-unknown", session_id: str = "ses-target") -> None:
     stamp = (
         datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=30)
     ).isoformat()
@@ -157,7 +157,7 @@ def _seed_reset_hold(led: ledger.Ledger, agent: str = "dev-opencode",
         lambda leases: leases.setdefault("sessions", {}).__setitem__(
             f"reset:{agent}",
             {"agent": agent, "state": state, "reset_of": agent,
-             "session_id": "ses-old", "requested_at": stamp}))
+             "session_id": session_id, "requested_at": stamp}))
 
 
 # reset:<agent> entries carry no token, so a check that only scans compaction
@@ -215,17 +215,15 @@ def test_delivery_without_timestamp_must_not_block_forever(
     assert say.say("opencode", "brief") == 0
 
 
-# An idle pane with no telemetry for the held session can release an obsolete
-
-def test_recover_releases_obsolete_op_when_live_session_unknown(
+def test_recover_holds_obsolete_op_when_live_session_unknown(
     controller: context.Controller
 ) -> None:
     _seed_operation(controller.ledger, sid="ses-old")
     controller.member["session_id"] = ""
     controller.sample = {"session_id": "", "utilisation": None, "sampled_at": None}
     result = controller.recover("dev-opencode")
-    assert result["action"] == "recovered", (
-        f"obsolete operation on ses-old is unreleasable while live sid is unknown: {result}")
+    assert result["action"] == "keep", (
+        f"obsolete operation on ses-old was released while live sid is unknown: {result}")
 
 
 def test_pending_force_reuses_exact_held_reset_record(fake, led):

@@ -1240,7 +1240,7 @@ ConvertTo-Json -Compress -InputObject $matched
 
 def legacy_logon_tasks(runner: Callable[..., Any] | None = None) -> LegacyTaskScan:
     """Scheduled tasks that still run the removed watcher; detection only, never removal."""
-    if os.name != "nt":
+    if os.name != "nt" and runner is None:
         return LegacyTaskScan(())
     try:
         completed = (runner or spawn.run)(
