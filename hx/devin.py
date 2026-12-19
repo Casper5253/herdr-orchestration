@@ -376,7 +376,7 @@ class CloudMeteringBlocked(RuntimeError):
     pass
 
 
-def _try_metering_lock(handle: BinaryIO) -> bool:
+def _try_file_lock(handle: BinaryIO) -> bool:
     try:
         if os.name == "nt":
             import msvcrt
@@ -410,7 +410,7 @@ def _has_unlocked_metering_receipt(directory: Path) -> bool:
         if not path.match("metering-*.json"):
             continue
         with path.open("r+b") as other:
-            if _try_metering_lock(other):
+            if _try_file_lock(other):
                 return True
     return False
 
@@ -436,7 +436,7 @@ def cloud_metering(directory: Path, slot_id: str, allow_metered: bool):
             if not allow_metered and _has_unlocked_metering_receipt(directory):
                 raise CloudMeteringBlocked(CLOUD_METERING_REFUSAL)
             handle = stack.enter_context(receipt.open("x+b"))
-            if not _try_metering_lock(handle):
+            if not _try_file_lock(handle):
                 raise OSError("could not lock new cloud metering receipt")
             os.fsync(handle.fileno())
 
@@ -862,27 +862,95 @@ def _slots_lock(directory: Path | None = None):
             pass
 
 
-def _require_local_ram(stage_peak_gib: float, active: list[Path]) -> None:
+@contextmanager
+def local_admission_lock():
+    """Serialize local RAM checks and publication, never the worker lifetime.
+
+    The stable OS lock cannot age out during a slow reading. Also take the
+    existing slot marker to coordinate with Devin slot updates and releases.
+    """
+    directory = slots_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / ".ram.guard").open("a+b") as guard:
+        guard.seek(0)
+        deadline = time.monotonic() + SLOT_LOCK_WAIT_S
+        while not _try_file_lock(guard):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("local RAM admission busy")
+            time.sleep(0.05)
+        with _slots_lock(directory):
+            yield
+
+
+def reserved_local_gib(*, prune: bool = False, now: datetime.datetime | None = None) -> Decimal:
+    """Count each live budget once. Only callers holding local_admission_lock may prune."""
+    now = now or _utcnow()
+    reserved = Decimal(0)
+    for data in active_slots(now=now, strict=True):
+        if _slot_owner_exited(data):
+            continue
+        peak = data.get("stage_peak_gb")
+        # Older Devin slots predate explicit stage budgets.
+        reserved += Decimal(str(peak if _positive_finite_gib(peak) else DEFAULT_LOCAL_STAGE_PEAK_GIB))
+    try:
+        claims = [path for path in slots_dir().iterdir() if path.match("ram-*.json")]
+    except FileNotFoundError:
+        return reserved
+    for path in claims:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        owner = data.get("id") if isinstance(data, dict) else None
+        if not isinstance(owner, str) or not owner or path.name != f"ram-{owner}.json":
+            raise ValueError("invalid RAM reservation owner")
+        expires = _parse_ts(data.get("expires_at"))
+        peak = data.get("stage_peak_gb")
+        if expires is None or not _positive_finite_gib(peak):
+            raise ValueError("invalid RAM reservation")
+        if now < expires:
+            reserved += Decimal(str(peak))
+        elif prune:
+            path.unlink(missing_ok=True)
+    return reserved
+
+
+def publish_ocrun_ram(stage_peak_gib: float, timeout: float) -> tuple[Path, str]:
+    """Publish under local_admission_lock without consuming a Devin seat."""
+    owner = uuid.uuid4().hex
+    path = slots_dir() / f"ram-{owner}.json"
+    expires = _utcnow() + datetime.timedelta(seconds=timeout + SLOT_GRACE_S)
+    payload = {"id": owner, "stage_peak_gb": stage_peak_gib, "expires_at": expires.isoformat()}
+    tmp = path.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path, owner
+
+
+def _require_local_ram(stage_peak_gib: float, now: datetime.datetime) -> None:
     from hx.usage import free_memory_gb
 
-    free = free_memory_gb()
-    if free is None or not math.isfinite(free):
+    try:
+        free = free_memory_gb()
+    except Exception:
+        free = None
+    if not _positive_finite_gib(free):
         raise LocalMemoryRefusal("free RAM is unavailable; local Devin admission requires a measurement")
-    reserved = 0.0
-    for path in active:
-        try:
-            peak = json.loads(path.read_text(encoding="utf-8")).get("stage_peak_gb")
-        except (AttributeError, OSError, ValueError):
-            peak = None
-        reserved += float(peak) if _positive_finite_gib(peak) else DEFAULT_LOCAL_STAGE_PEAK_GIB
+    try:
+        reserved = reserved_local_gib(prune=True, now=now)
+    except Exception:
+        raise LocalMemoryRefusal("heavy-seat RAM reservations are unreadable") from None
     free_bytes = Decimal(str(float(free) * GIB_BYTES))
     required_bytes = (Decimal(LOCAL_RAM_FLOOR_BYTES)
-                      + Decimal(str(reserved)) * GIB_BYTES
+                      + reserved * GIB_BYTES
                       + Decimal(str(stage_peak_gib)) * GIB_BYTES)
     if free_bytes < required_bytes:
         raise LocalMemoryRefusal(
             f"{free:.2f} GiB free cannot leave {LOCAL_RAM_FLOOR_GIB:.2f} GiB after "
-            f"{stage_peak_gib:.2f} GiB for this stage and {reserved:.2f} GiB reserved by local Devin runs"
+            f"{stage_peak_gib:.2f} GiB for this stage and {reserved:.2f} GiB reserved by local runs"
         )
 
 
@@ -900,7 +968,7 @@ def _acquire_slot_in(
     expires = now + datetime.timedelta(seconds=timeout + SLOT_GRACE_S)
     payload = json.dumps({**info, "taken_at": now.isoformat(), "expires_at": expires.isoformat()})
     try:
-        with _slots_lock(directory):
+        with local_admission_lock():
             active: list[Path] = []
             free: Path | None = None
             for index in range(int(max_concurrent)):
@@ -912,7 +980,7 @@ def _acquire_slot_in(
             if free is not None and base_held + len(active) < int(max_concurrent):
                 peak = info.get("stage_peak_gb")
                 if peak is not None:
-                    _require_local_ram(float(peak), active)
+                    _require_local_ram(float(peak), now)
                 free.write_text(payload, encoding="utf-8")
                 return free
     except (TimeoutError, OSError):
@@ -983,15 +1051,17 @@ def _slot_reclaimable(slot: Path, now: datetime.datetime) -> bool:
         return True
     if not isinstance(data, dict):
         return True
+    return _slot_owner_exited(data)
+
+
+def _slot_owner_exited(data: dict[str, Any]) -> bool:
     hx_pid = data.get("hx_pid")
-    if (
+    return (
         isinstance(hx_pid, int)
         and not isinstance(hx_pid, bool)
         and hx_pid > 0
         and not pid_alive(hx_pid)
-    ):
-        return True
-    return False
+    )
 
 
 def _slot_expired(slot: Path, now: datetime.datetime) -> bool:
