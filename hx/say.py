@@ -2009,6 +2009,8 @@ def _deliver(
                 published_policy_digest = cloud_brief.policy_digest()
                 published_cloud = True
             elif spec.get("slot") and destination.get("kind") == devin.PROVIDER:
+                if cloud_brief.too_long(body):
+                    raise ValueError("cloud message too long; prepare and publish a brief, then use hx cloud worker send --published-ref")
                 if attached_cloud:
                     if (force or control or current.get("control")) and not brief:
                         compact_task = _bound_cloud_control(sender_member, destination, body, current)
@@ -2016,7 +2018,7 @@ def _deliver(
                     else:
                         cloud_line = devin.cloud_pane_denied_line() or _denied_line_for(destination)
                 wire = f"{text} {cloud_line or ''}"
-                if cloud_brief.too_long(body) or cloud_brief.too_long(wire):
+                if cloud_brief.too_long(wire):
                     raise ValueError("cloud message too long including boundary policy; prepare and publish a brief, then use hx cloud worker send --published-ref")
         except (ValueError, KeyError) as exc:
             note = f"refused: {exc}"
