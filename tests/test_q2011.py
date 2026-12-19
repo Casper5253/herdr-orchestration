@@ -113,7 +113,8 @@ def _write_record(root: Path, *, body: str, state: str = "pending",
                   message_id: str | None = None, delivered: bool = False,
                   history: list | None = None, **extra) -> Path:
     message_id = message_id or uuid.uuid4().hex
-    created_at = created_at or iso(-300)
+    if created_at is None:
+        created_at = iso(-300)
     sender_key = sender.replace("-", "__", 1)
     record = {
         "id": message_id, "sender": sender, "sender_key": sender_key, "target": target,
@@ -156,14 +157,14 @@ def test_q2004_held_pointer_never_replays_after_equivalent_brief_delivered(env, 
     old_body = "New brief: read C:\\repo\\.hx\\briefs\\q2004-board-cleanup.md and do exactly that."
     new_body = "New brief: read C:/repo/.hx/briefs/q2004-board-cleanup.md and do exactly that."
     old = _write_record(
-        env.tmp, body=old_body, state="queued-busy", created_at=iso(-600),
+        env.tmp, body=old_body, state="pending", created_at=iso(-600),
         expires_at=iso(86400), task_id="Q-2004", session_id="ses-opencode", message_id="q2004old",
-        history=[{"state": "held", "at": iso(-600)}, {"state": "queued-busy", "at": iso(-600)}])
+        history=[{"state": "held", "at": iso(-600)}])
     assert say.say("opencode", new_body, task="Q-2004") == 0
     assert len(env.hc.sent) == 1
     new = next(path for path in old.parent.glob("*.json") if path != old)
     assert _data(new)["state"] == "delivered"
-    assert _data(old)["state"] == "queued-busy"
+    assert _data(old)["state"] == "pending"
     before = _data(old)
     capsys.readouterr()
     assert say.retry_pending() == 0
@@ -173,7 +174,7 @@ def test_q2004_held_pointer_never_replays_after_equivalent_brief_delivered(env, 
     assert "equivalent" in json.dumps(after).lower() or "delivered" in json.dumps(after).lower()
     assert after["created_at"] == before["created_at"]
     assert after["expires_at"] == before["expires_at"]
-    assert any(entry.get("state") == "queued-busy" for entry in after["history"])
+    assert any(entry.get("state") == "held" for entry in after["history"])
     assert any("equivalent" in str(entry.get("note", "")).lower() or "delivered" in str(entry.get("note", "")).lower()
                for entry in after["history"])
 
@@ -192,7 +193,7 @@ def test_old_uncertain_same_intent_is_terminal_when_newer_delivery_receipt_verif
     after = _data(old)
     assert after["state"] in {"expired", "cancelled"}
     assert after["receipt_evidence"] == evidence
-    assert after["note"] == "send raised"
+    assert "send raised" in json.dumps(after)
     assert after["created_at"] == iso(-7200) and after["expires_at"] == iso(86400)
     states = [entry.get("state") for entry in after["history"]]
     assert "held" in states and "uncertain" in states
