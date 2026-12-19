@@ -63,6 +63,11 @@ def _member_turn(member: host.Member) -> int | None:
     return turn if isinstance(turn, int) and not isinstance(turn, bool) else None
 
 
+def _member_generation(member: host.Member) -> tuple[str, Any, Any]:
+    return (str(member.get("address") or ""),
+            member.get("created_ms"), member.get("session_id"))
+
+
 def _notice_source(member: host.Member, status: str) -> dict[str, Any]:
     return {
         "address": str(member.get("address") or ""),
@@ -177,12 +182,18 @@ def watch(
             if status == "unknown":
                 continue
             delivery = None
-            if status in usage.READY and name not in seen and name not in delivery_retried:
-                delivery_retried.add(name)
-                delivery = _deliver_pending(detected, name)
+            generation = _member_generation(member)
             previous = seen.get(name)
-            seen[name] = {"status": status, "turn": _member_turn(member)}
-            if previous is None:
+            first_in_generation = (previous is None
+                                   or previous.get("generation") != generation)
+            delivery_key = (name, generation)
+            if (status in usage.READY and first_in_generation
+                    and delivery_key not in delivery_retried):
+                delivery_retried.add(delivery_key)
+                delivery = _deliver_pending(detected, name)
+            seen[name] = {"status": status, "turn": _member_turn(member),
+                          "generation": generation}
+            if first_in_generation:
                 continue
             # A turn advance is observed completed work only when the member
             advanced = (
@@ -209,8 +220,9 @@ def watch(
                         event["_notice_source"] = _notice_source(member, status)
                 if delivery is not None:
                     event["delivery"] = delivery
-                if status in usage.READY and name not in retried:
-                    retried.add(name)
+                recovery_key = (name, generation)
+                if status in usage.READY and recovery_key not in retried:
+                    retried.add(recovery_key)
                     decision = _decision(controller, name)
                     event["decision"] = decision
                     if decision.get("action") in COMPACT_ACTIONS:
