@@ -1679,7 +1679,8 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
         return _route_error(sender, destination, f"`hx say {parent}`")
 
     if source == "astra-deep" or target == "astra-deep":
-        if {source, target} == {"astra", "astra-deep"}:
+        # Creator, 19 Dec (Q-2119): the lead routes deep Astra; Astra keeps the pods.
+        if {source, target} in ({"astra", "astra-deep"}, {lead_role, "astra-deep"}):
             return None
         return _route_error(sender, destination, "`hx say astra`")
 
