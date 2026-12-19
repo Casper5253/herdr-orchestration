@@ -162,6 +162,9 @@ def local_start(devin_run, tmp_path, monkeypatch):
             return None
 
         def execute(cmd, cwd, timeout, *, env, activity, stop_state):
+            child_export = Path(cmd[cmd.index("--export") + 1])
+            startup_fingerprint = ocrun._startup_export_fingerprint(child_export)
+
             def wait(timeout):
                 if not confirmed:
                     raise subprocess.TimeoutExpired("synthetic", timeout)
@@ -169,7 +172,9 @@ def local_start(devin_run, tmp_path, monkeypatch):
 
             child = SimpleNamespace(poll=poll, wait=wait, stdout=None, stderr=None, returncode=0)
             close_job = (lambda: stop(child)) if windows_job else None
-            return ocrun._capture_watched(child, activity, close_job, ocrun._ActivityTracker(cwd), stop_state)
+            return ocrun._capture_watched(
+                child, activity, close_job, ocrun._ActivityTracker(cwd), stop_state,
+                startup_fingerprint=startup_fingerprint)
 
         def launch(script):
             (directory / devin_mod.PID_FILE).write_text("123", encoding="ascii")
@@ -276,6 +281,17 @@ def test_devin_startup_respects_shorter_max_runtime(local_start, mode):
 def test_devin_preexisting_valid_export_is_stale_not_startup_proof(local_start, mode):
     result, stopped = local_start(mode, preseed='{"session_id": "stale-or-foreign"}')
     assert stopped == [60.0]
+    assert not result["ok"] and result["session_id"] is None
+    assert "session" in result["failure"]["reason"]
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+def test_devin_preexisting_complete_export_cannot_prove_clean_exit(local_start, mode):
+    stale = _export_doc(MODEL)
+    stale["session_id"] = "stale-or-foreign"
+    result, stopped = local_start(
+        mode, preseed=json.dumps(stale), finish=7, write_final=False, empty_repo=True)
+    assert stopped == []
     assert not result["ok"] and result["session_id"] is None
     assert "session" in result["failure"]["reason"]
 

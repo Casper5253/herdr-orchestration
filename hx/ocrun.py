@@ -44,6 +44,7 @@ import signal
 import stat
 import subprocess
 import sys
+import stat
 import tempfile
 import threading
 import time
@@ -867,16 +868,37 @@ def _devin_session_id(parsed: dict[str, Any] | None) -> str | None:
     return session_id if isinstance(session_id, str) and session_id.strip() else None
 
 
+def _startup_export_fingerprint(path: Path | None) -> tuple[Any, ...] | None:
+    """Fingerprint the export before launch so stale content cannot prove startup."""
+    if path is None:
+        return None
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if stat.S_ISREG(info.st_mode):
+        return ("file", info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+    if stat.S_ISLNK(info.st_mode):
+        return ("link", info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+    return ("other", info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+
+
 @dataclass
 class _DevinStartup:
-    """Only the run's own export proves startup. Later writes may be partial."""
+    """Only a fresh write to the run's own export proves startup."""
 
     pending_export: Path | None
     deadline: float
+    baseline_fingerprint: tuple[Any, ...] | None = None
 
     def expired(self, now: float) -> bool:
         if self.pending_export is None:
             return False
+        fingerprint = _startup_export_fingerprint(self.pending_export)
+        if fingerprint is None or fingerprint == self.baseline_fingerprint:
+            return now >= self.deadline
+        if fingerprint[0] != "file":
+            return now >= self.deadline
         if _devin_session_id(devin_mod.parse_export(self.pending_export)):
             self.pending_export = None
             return False
@@ -1182,12 +1204,20 @@ def _join_readers(threads: list[threading.Thread], timeout: float = 2.0) -> None
         thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
 
+def _record_startup_proof(stop_state: dict[str, Any] | None, startup: _DevinStartup) -> None:
+    if stop_state is None:
+        return
+    startup.expired(time.monotonic())
+    stop_state["startup_proven"] = startup.pending_export is None
+
+
 def _capture_watched(
     proc: subprocess.Popen[str],
     watch: ActivityWatch,
     close_job: Callable[[], None] | None,
     tracker: _ActivityTracker,
     stop_state: dict[str, Any] | None,
+    startup_fingerprint: tuple[Any, ...] | None = None,
 ) -> tuple[int | None, str, str, bool, bool]:
     out_chunks: list[str] = []
     err_chunks: list[str] = []
@@ -1203,12 +1233,13 @@ def _capture_watched(
     started = time.monotonic()
     last_activity = started
     seen_output = started
-    startup = _DevinStartup(watch.devin_export, started + DEVIN_START_TIMEOUT_S)
+    startup = _DevinStartup(watch.devin_export, started + DEVIN_START_TIMEOUT_S, startup_fingerprint)
     poll = max(0.01, min(POLL_INTERVAL_S, watch.idle_timeout / 10.0))
     reason: str | None = None
     while True:
         code = proc.poll()
         if code is not None:
+            _record_startup_proof(stop_state, startup)
             _join_readers(threads)
             return proc.returncode, "".join(out_chunks), "".join(err_chunks), False, True
         now = time.monotonic()
@@ -1250,6 +1281,7 @@ def _capture_watched(
                     stream.close()
                 except Exception:
                     pass
+    _record_startup_proof(stop_state, startup)
     if stop_state is not None:
         stop_state["reason"] = reason
         stop_state["idle_timeout_s"] = watch.idle_timeout
@@ -1305,19 +1337,24 @@ def execute(
         if activity is not None
         else None
     )
+    startup_fingerprint = (
+        _startup_export_fingerprint(activity.devin_export)
+        if activity is not None and activity.devin_export is not None
+        else None
+    )
     try:
         if sys.platform == "win32":
             from hx import windows_job
 
             with windows_job.launch(cmd, **popen_kwargs) as (proc, job):
                 if activity is not None and tracker is not None:
-                    return _capture_watched(proc, activity, job.close, tracker, stop_state)
+                    return _capture_watched(proc, activity, job.close, tracker, stop_state, startup_fingerprint)
                 return _capture_worker(proc, timeout, job.close)
         proc = spawn.Popen(cmd, start_new_session=True, **popen_kwargs)
     except OSError as exc:
         return 1, "", str(exc), False, True
     if activity is not None and tracker is not None:
-        return _capture_watched(proc, activity, None, tracker, stop_state)
+        return _capture_watched(proc, activity, None, tracker, stop_state, startup_fingerprint)
     return _capture_worker(proc, timeout)
 
 
@@ -1926,6 +1963,7 @@ def _wait_devin_visible(
     max_runtime: float | None = None,
     on_tick: Callable[[], None] | None = None,
     stop_state: dict[str, Any] | None = None,
+    startup_fingerprint: tuple[Any, ...] | None = None,
 ) -> tuple[bool, bool, bool]:
     """Wait for done.json. Returns (finished, timed_out, terminated).
 
@@ -1937,7 +1975,7 @@ def _wait_devin_visible(
     and calls on_tick while the run is alive.
     """
     started = time.monotonic()
-    startup = _DevinStartup(devin_export, started + start_timeout)
+    startup = _DevinStartup(devin_export, started + start_timeout, startup_fingerprint)
     watched = cwd is not None and idle_timeout is not None and max_runtime is not None
     tracker = _ActivityTracker(cwd, prompt) if watched and cwd is not None else None
     deadline = started + (float(max_runtime) if watched and max_runtime is not None else timeout)
@@ -1949,11 +1987,14 @@ def _wait_devin_visible(
     )
     while True:
         if done_path.exists():
+            _record_startup_proof(stop_state, startup)
             return True, False, True
         pid = _read_pid(pid_path)
         if pid is None and time.monotonic() - started >= start_timeout:
+            _record_startup_proof(stop_state, startup)
             return False, False, True
         if pid is not None and not devin_mod.pid_alive(pid):
+            _record_startup_proof(stop_state, startup)
             return done_path.exists(), False, True
         now = time.monotonic()
         reason: str | None = None
@@ -1968,6 +2009,7 @@ def _wait_devin_visible(
         if reason is not None:
             if stop_state is not None:
                 stop_state["reason"] = reason
+            _record_startup_proof(stop_state, startup)
             if pid is None:
                 return False, True, False
             return False, True, devin_mod.kill_tree(pid)
@@ -2140,6 +2182,7 @@ def run_devin(
         if mode == "visible":
             banner = f"hx devin worker | provider {devin_mod.PROVIDER} | model {model} | effort {effort}"
             script = write_devin_run_script(run_dir, cmd, run_title, cwd, banner, files)
+            startup_fingerprint = _startup_export_fingerprint(files["export"])
             if not launch_visible(script):
                 return _finish({"kind": "tool", "reason": "failed to launch visible window"})
             done_path = run_dir / VISIBLE_DONE_FILE
@@ -2154,6 +2197,7 @@ def run_devin(
                 max_runtime=max_runtime_s,
                 on_tick=renew_lease,
                 stop_state=stop_state,
+                startup_fingerprint=startup_fingerprint,
             )
             if finished:
                 try:
@@ -2194,6 +2238,8 @@ def run_devin(
             devin_mod.release_slot(slot, slot_info["id"])
 
     parsed = devin_mod.parse_export(files["export"])
+    if stop_state.get("startup_proven") is False:
+        parsed = None
     stop_reason = stop_state.get("reason")
     if stop_reason == "no-session" and terminated:
         stop_reason = _no_session_reason(cwd, f"no Devin session ID in export within {DEVIN_START_TIMEOUT_S:g}s")
