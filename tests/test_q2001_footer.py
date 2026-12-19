@@ -1,0 +1,170 @@
+"""Synthetic Q-2001 footer-readiness probes for Free cloud pane attachment."""
+
+import json
+import time
+
+import pytest
+
+from hx import cloud_worker, host, usage
+from hx.__main__ import main
+
+
+def _roster():
+    return {
+        f"dev-{role}": {
+            "team": "dev", "role": role, "name": f"dev-{role}", "address": f"t-{role}",
+            "terminal": f"t-{role}", "status": "idle", "session_id": f"session-{role}",
+        }
+        for role in ("lead", "sol2", "cloud2")
+    }
+
+
+def _write_registry(registry, status="available"):
+    registry.write_text(json.dumps({"slots": [{
+        "slot": "DEVIN-CLOUD-01", "session_id": "only-test-id", "billing_mode": "free",
+        "status": status,
+    }]}), encoding="utf-8")
+
+
+def _reserved_pane(tmp_path, monkeypatch, capsys, screens, *, session="only-test-id",
+                   parent="t-sol2", detail_fail_at=None, race_reservation=False):
+    policy = usage.load_policy()
+    roster = _roster()
+    worker = roster.pop("dev-cloud2")
+    registry = cloud_worker.registry_path()
+    _write_registry(registry)
+    state = {"reads": 0, "details": 0}
+
+    def detail(self, address):
+        assert address == "t-cloud2"
+        state["details"] += 1
+        if detail_fail_at == state["details"]:
+            raise ValueError("terminal disappeared")
+        return {
+            "state": "live", "address": address, "parent": parent,
+            "foreground": {"argv": ["devin", "--cloud", "-r", session]},
+        }
+
+    def read_address(self, address, lines):
+        assert address == "t-cloud2"
+        state["reads"] += 1
+        if race_reservation and state["reads"] == 1:
+            data = json.loads(registry.read_text(encoding="utf-8"))
+            data["slots"][0]["reservation"] = "changed-reservation"
+            registry.write_text(json.dumps(data), encoding="utf-8")
+        index = min(state["reads"] - 1, len(screens) - 1)
+        value = screens[index]
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(host, "detect", lambda: host.HcHost("t-lead"))
+    monkeypatch.setattr(host.HcHost, "own", lambda self: roster["dev-lead"])
+    monkeypatch.setattr(host.HcHost, "team", lambda self, prefix: roster)
+    monkeypatch.setattr(host.HcHost, "_detail", detail)
+    monkeypatch.setattr(host.HcHost, "read_address", read_address)
+    monkeypatch.setattr(usage, "load_policy", lambda *args: policy)
+    assert main(["cloud", "worker", "reserve", "DEVIN-CLOUD-01", "--role", "cloud2", "--json"]) == 0
+    reservation = json.loads(capsys.readouterr().out)["reservation"]
+    roster["dev-cloud2"] = {**worker, "kind": "devin"}
+    return registry, reservation, state
+
+
+def _attach_args(reservation=None):
+    args = ["cloud", "worker", "attach", "DEVIN-CLOUD-01", "--terminal", "t-cloud2", "--json"]
+    if reservation is not None:
+        args.extend(["--reservation", reservation])
+    return args
+
+
+def _slot(registry):
+    return json.loads(registry.read_text(encoding="utf-8"))["slots"][0]
+
+
+def test_absent_free_footer_retries_the_same_verified_pane_until_ready(tmp_path, monkeypatch, capsys):
+    registry, reservation, state = _reserved_pane(
+        tmp_path, monkeypatch, capsys, ["", "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)"])
+    assert main(_attach_args()) == 0
+    attached = json.loads(capsys.readouterr().out)
+    assert attached["status"] == "attached"
+    assert attached["holder_terminal"] == "t-cloud2"
+    assert state["reads"] == 2
+    assert _slot(registry)["attach_reservation"] == reservation
+
+
+def test_absent_free_footer_retry_is_bounded(tmp_path, monkeypatch, capsys):
+    registry, reservation, state = _reserved_pane(tmp_path, monkeypatch, capsys, [""])
+    assert main(_attach_args()) == 1
+    assert state["reads"] == 6
+    entry = _slot(registry)
+    assert entry["status"] == "attaching"
+    assert entry["reservation"] == reservation
+    assert "holder_terminal" not in entry
+
+
+@pytest.mark.parametrize("mode", ["Metered", "Pro"])
+def test_latest_paid_footer_after_a_stale_free_row_is_refused(tmp_path, monkeypatch, capsys, mode):
+    screen = ("Cloud · Free (powered by SWE-2.1)\n"
+              f"Cloud · {mode}")
+    registry, reservation, state = _reserved_pane(tmp_path, monkeypatch, capsys, [screen])
+    assert main(_attach_args()) == 1
+    assert state["reads"] == 1
+    entry = _slot(registry)
+    assert entry["status"] == "attaching"
+    assert entry["reservation"] == reservation
+    assert "holder_terminal" not in entry
+
+
+@pytest.mark.parametrize("binding", ["wrong-session", "wrong-parent"])
+def test_wrong_session_or_parent_binding_is_refused_without_retry(tmp_path, monkeypatch, capsys, binding):
+    options = {
+        "wrong-session": {"session": "wrong-session"},
+        "wrong-parent": {"parent": "t-sol1"},
+    }[binding]
+    registry, reservation, state = _reserved_pane(
+        tmp_path, monkeypatch, capsys, ["", "Cloud \N{MIDDLE DOT} Free"], **options)
+    assert main(_attach_args()) == 1
+    assert state["reads"] == 0
+    entry = _slot(registry)
+    assert entry["status"] == "attaching"
+    assert entry["reservation"] == reservation
+
+
+def test_wrong_reservation_is_refused_before_reading_the_pane(tmp_path, monkeypatch, capsys):
+    registry, reservation, state = _reserved_pane(
+        tmp_path, monkeypatch, capsys, ["Cloud \N{MIDDLE DOT} Free"])
+    assert main(_attach_args("wrong-reservation")) == 1
+    assert state["reads"] == 0
+    assert _slot(registry)["reservation"] == reservation
+
+
+def test_a_reservation_change_during_footer_wait_fails_closed(tmp_path, monkeypatch, capsys):
+    registry, reservation, state = _reserved_pane(
+        tmp_path, monkeypatch, capsys, ["", "Cloud \N{MIDDLE DOT} Free"], race_reservation=True)
+    assert main(_attach_args()) == 1
+    assert state["reads"] == 1
+    entry = _slot(registry)
+    assert entry["status"] == "attaching"
+    assert entry["reservation"] == "changed-reservation"
+    assert "holder_terminal" not in entry
+
+
+def test_a_disappeared_pane_during_footer_wait_fails_closed(tmp_path, monkeypatch, capsys):
+    registry, reservation, state = _reserved_pane(
+        tmp_path, monkeypatch, capsys, ["", "Cloud \N{MIDDLE DOT} Free"], detail_fail_at=2)
+    assert main(_attach_args()) == 1
+    assert state["reads"] == 1
+    entry = _slot(registry)
+    assert entry["status"] == "attaching"
+    assert entry["reservation"] == reservation
+
+
+@pytest.mark.parametrize("screen", [None, ValueError("malformed read")])
+def test_a_malformed_footer_read_is_refused_without_retry(tmp_path, monkeypatch, capsys, screen):
+    registry, reservation, state = _reserved_pane(tmp_path, monkeypatch, capsys, [screen])
+    assert main(_attach_args()) == 1
+    assert state["reads"] == 1
+    entry = _slot(registry)
+    assert entry["status"] == "attaching"
+    assert entry["reservation"] == reservation
