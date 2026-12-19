@@ -223,25 +223,29 @@ def _outcome_action(kind: str, state: str | None, reason: str | None) -> str:
     return f"{kind}-notice-uncertain"
 
 
-def _append_notice_outcome(path: Path, intent: dict, outcome: str, reason: str | None) -> None:
+def _append_notice_outcome(path: Path, intent: dict, outcome: str, reason: str | None, *, locked: bool = False) -> None:
     kind = intent["action"].split("-notice-", 1)[0]
-    with ledger.LeaseLock(path.with_suffix(".lock")):
-        _append(path, {"at": _now(), "action": f"{kind}-notice-{outcome}",
-                       "lifecycle": intent["lifecycle"], "notice": intent["id"],
-                       "reason": reason or outcome})
+    event = {"at": _now(), "action": f"{kind}-notice-{outcome}",
+             "lifecycle": intent["lifecycle"], "notice": intent["id"],
+             "reason": reason or outcome}
+    if locked:
+        _append(path, event)
+    else:
+        with ledger.LeaseLock(path.with_suffix(".lock")):
+            _append(path, event)
 
 
-def _send_notice(path: Path, intent: dict, notifier) -> None:
+def _send_notice(path: Path, intent: dict, notifier, *, locked: bool = False) -> None:
     kind = intent["action"].split("-notice-", 1)[0]
     try:
         state, reason = notifier(intent["target"], intent["text"])
     except BaseException:
         try:
-            _append_notice_outcome(path, intent, "uncertain", "notifier raised")
+            _append_notice_outcome(path, intent, "uncertain", "notifier raised", locked=locked)
         finally:
             raise
     outcome = _outcome_action(kind, state, reason).rsplit("-", 1)[-1]
-    _append_notice_outcome(path, intent, outcome, reason)
+    _append_notice_outcome(path, intent, outcome, reason, locked=locked)
     if state == "delivered":
         return
     if outcome == "unsent":
@@ -315,7 +319,7 @@ def _allocation_closed(events: list[dict]) -> bool:
 
 
 def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=None, proof=None,
-             proof_verifier=None) -> dict:
+             proof_verifier=None, serialize_notice: bool = False) -> dict:
     if sender["role"] not in {lead_role, "astra"}:
         raise ValueError("only the team lead (Opus or Astra) can allocate the flying seat")
     if not sender.get("session_id"):
@@ -395,6 +399,9 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
                 intent = _notice_intent("allocate", lifecycle, sender, target, f"ALLOCATE opencode {pod}")
                 _append(path, intent)
         held["allocation"] = pod
+        if serialize_notice and intent is not None and notifier is not None:
+            _send_notice(path, intent, notifier, locked=True)
+            intent = None
 
     if intent is not None and notifier is not None:
         _send_notice(path, intent, notifier)
@@ -636,7 +643,7 @@ def command(action: str, task: str | None = None, *, for_seat: str | None = None
         if sol is None:
             raise ValueError(f"allocated pod has no live sol{task[-1]} seat")
         held = allocate(sender, seat, task, lead_role,
-                        notifier=_notify_allocate_advisory(team), proof=proof)
+                        notifier=_notify_allocate_advisory(team), proof=proof, serialize_notice=True)
     elif action == "release":
         held = release_with_notice(sender, seat, outcome or "completed", lead_role,
                                    notifier=_notify_release, proof=proof)
@@ -764,30 +771,28 @@ def _notify_allocate_advisory(team: str):
     def notify(target: str, text: str) -> tuple[str, str | None]:
         from hx import say
 
-        # Serialize the lifecycle check, conditional transport, and post-send
-        # revalidation through the same fly lock used by allocate/claim/release.
-        # The advisory path is bounded and performs no delivery wait while this
-        # lock is held; unresolved transport remains uncertain rather than safe.
-        with ledger.LeaseLock(path.with_suffix(".lock")):
-            intent, allocation, error = _allocate_notice_proof(path, target, text, locked=True)
-            if error is not None:
-                return "not-attempted", error
-            detected, sender, destination, error = _allocate_participants(team, allocation, target)
-            if error is not None:
-                return "not-attempted", error
-            state, reason = say.notify_advisory(
-                target, text, detected=detected, sender_member=sender)
-            if state == "not-attempted":
-                return "not-attempted", reason
-            after_intent, _after_allocation, after_error = _allocate_notice_proof(
-                path, target, text, locked=True)
-            same_lifecycle = (after_error is None and after_intent is not None
-                              and after_intent.get("id") == intent.get("id"))
-            same_participants = _same_allocate_participants(detected, team, sender, destination, target)
-            if state == "delivered" and same_lifecycle and same_participants:
-                return "delivered", None
-            if state == "delivered":
-                return "uncertain", "allocation lifecycle or participant identity changed after transport"
-            return "uncertain", reason or "allocation advisory transport was not confirmed"
+        # The allocate CLI holds the lifecycle lock through durable outcome.
+        intent, allocation, error = _allocate_notice_proof(path, target, text, locked=True)
+        if error is not None:
+            return "not-attempted", error
+        detected, sender, destination, error = _allocate_participants(team, allocation, target)
+        if error is not None:
+            return "not-attempted", error
+        state, reason = say.notify_advisory(
+            target, text, detected=detected, sender_member=sender,
+            expected_destination=destination,
+            before_send=lambda: _same_allocate_participants(detected, team, sender, destination, target))
+        if state == "not-attempted":
+            return "not-attempted", reason
+        after_intent, _after_allocation, after_error = _allocate_notice_proof(
+            path, target, text, locked=True)
+        same_lifecycle = (after_error is None and after_intent is not None
+                          and after_intent.get("id") == intent.get("id"))
+        same_participants = _same_allocate_participants(detected, team, sender, destination, target)
+        if state == "delivered" and same_lifecycle and same_participants:
+            return "delivered", None
+        if state == "delivered":
+            return "uncertain", "allocation lifecycle or participant identity changed after transport"
+        return "uncertain", reason or "allocation advisory transport was not confirmed"
 
     return notify

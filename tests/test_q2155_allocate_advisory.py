@@ -314,3 +314,13 @@ def test_replacement_allocator_generation_cannot_retry_same_lifecycle(hc, tmp_pa
     hc.members["dev-sol2"]["status"] = "idle"
     assert allocate_cli() == 1
     assert hc.transport == []
+def test_replacement_between_allocate_binding_and_advisory_resolution(hc, tmp_path, monkeypatch):
+    original = say.notify_advisory
+    def replaced(*args, **kwargs):
+        hc.members['dev-sol2']['pid'] += 1
+        return original(*args, **kwargs)
+    monkeypatch.setattr(say, 'notify_advisory', replaced)
+    assert allocate_cli() == 1
+    assert hc.transport == []
+    assert hc.keys == []
+    assert 'allocate-notice-unsent' in actions(tmp_path)
