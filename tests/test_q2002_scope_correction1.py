@@ -209,7 +209,21 @@ def test_codex_discovery_rejects_links_and_path_escapes(tmp_path, monkeypatch):
     write_rollout(outside, "own", 0, 1)
     root.mkdir()
     link = root / "rollout-2026-12-19T00-00-00-own.jsonl"
-    link.symlink_to(outside)
+    try:
+        link.symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        # Windows can refuse symlink creation without the required privilege.
+        # Use a readable stand-in and simulate the link flag for this path only.
+        # The real symlink remains exercised wherever creation is allowed.
+        link.write_bytes(outside.read_bytes())
+        original_is_symlink = Path.is_symlink
+
+        def is_fixture_link(self):
+            return self == link or original_is_symlink(self)
+
+        monkeypatch.setattr(Path, "is_symlink", is_fixture_link)
     monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(root))
     rows, coverage = busy_minutes.load_evidence(
         roster={"sol2": {"tier": "pod_leads", "kind": "codex", "session_id": "own"}},

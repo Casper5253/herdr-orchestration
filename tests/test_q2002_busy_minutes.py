@@ -495,14 +495,18 @@ def test_multiple_coverage_gaps_for_one_seat_are_all_preserved():
     assert "disconnect" in reason
 
 
-def test_claude_unreadable_bound_transcript_is_incomplete_not_zero(tmp_path):
+def test_claude_unreadable_bound_transcript_is_incomplete_not_zero(tmp_path, monkeypatch):
     path = tmp_path / "claude-session.jsonl"
     path.write_text('{"type":"user","timestamp":"' + iso(at(0)) + '","message":{"content":"brief"}}\n', encoding="utf-8")
-    path.chmod(0)
-    try:
-        rows, issues = busy_minutes.claude_intervals(path, "claude-session")
-    finally:
-        path.chmod(0o600)
+    original_open = Path.open
+
+    def deny_transcript(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError("synthetic unreadable transcript")
+        return original_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny_transcript)
+    rows, issues = busy_minutes.claude_intervals(path, "claude-session")
     assert rows == []
     assert any("unreadable" in row["reason"] for row in issues)
 
