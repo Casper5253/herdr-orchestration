@@ -1230,3 +1230,42 @@ def test_q2040_report_preservation(q2040, capsys):
     kept = _record_by_id(hc, outbox_id)
     assert kept["state"] == "accepted"
     assert kept["body"] == body
+
+
+@pytest.mark.parametrize("change", [
+    {"address": "t999", "created_ms": 999, "session_id": "ses-replacement"},
+    {"turn": 8},
+    {"status": "working"},
+])
+def test_q2046_preflight_churn_after_cursor_never_sends(q2040, monkeypatch, change):
+    from hx import codex_proof
+
+    hc = q2040(padding_rows=0)
+    old_read = hc.read
+    old_capture = codex_proof._capture_cursor
+    changed = []
+
+    def capture(*args, **kwargs):
+        result = old_capture(*args, **kwargs)
+
+        def read_then_replace(*args, **kwargs):
+            screen = old_read(*args, **kwargs)
+            if not changed:
+                changed.append(True)
+                hc.pane.member.update(change)
+            return screen
+
+        monkeypatch.setattr(hc, "read", read_then_replace)
+        return result
+
+    monkeypatch.setattr(codex_proof, "_capture_cursor", capture)
+    body = hc.fixture["owned_body"]
+    assert say.say("sol2", body) != 0
+    assert changed
+    assert hc.checked == []
+    assert hc.pane.composer == ""
+    assert _keys(hc.pane) == []
+    record = _delivery_record(hc, _record_by_body(hc, body)["id"])
+    assert record["send_may_have_occurred"] is False
+    assert record["unresolved"] is False
+    assert not list((hc.root / ".hx" / "delivery" / "payload-gates").glob("*.json"))
