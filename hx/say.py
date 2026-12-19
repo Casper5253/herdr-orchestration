@@ -1428,7 +1428,7 @@ _REPORT_OWNER_LINE = re.compile(r"(?im)^\s*Report\s*:\s*(?:hx\s+say\s+)?([A-Za-z
 _REPORT_OWNER_HEADING = re.compile(
     r"(?im)^[ \t]{0,3}#{1,6}[ \t]+Report[ \t]*\r?\n"
     r"(?:[ \t]*\r?\n)?[ \t]*(?:>[ \t]*)?(?:[-*][ \t]+)?"
-    r"[\`\"']?(?:hx[ \t]+say[ \t]+)?([A-Za-z0-9_-]+)[\`\"']?[ \t]*$"
+    r"[`\"']?(?:hx[ \t]+say[ \t]+)?([A-Za-z0-9_-]+)[`\"']?[ \t]*$"
 )
 
 
