@@ -226,3 +226,31 @@ def test_recover_releases_obsolete_op_when_live_session_unknown(
     result = controller.recover("dev-opencode")
     assert result["action"] == "recovered", (
         f"obsolete operation on ses-old is unreleasable while live sid is unknown: {result}")
+
+
+def test_pending_force_reuses_exact_held_reset_record(fake, led):
+    from hx.__main__ import main
+
+    _seed_reset_hold(led)
+    assert say.say("opencode", "original recovery instructions") == 1
+    assert say.say("opencode", "other held work") == 1
+    records = say.records_for("dev__codex")
+    first = next(record for _, record, _ in records if record["body"] == "original recovery instructions")
+    second = next(record for _, record, _ in records if record["body"] == "other held work")
+    assert main(["say", "--pending", first["id"], "--force"]) == 0
+    assert len(fake.sent) == 1 and "original recovery instructions" in fake.sent[0][1]
+    all_records = {record["id"]: record for record in say._all_records("dev__codex")}
+    assert all_records[first["id"]]["state"] == "delivered"
+    assert all_records[second["id"]]["state"] == "pending"
+    assert "reset:dev-opencode" in json.loads(led.leases_path.read_text(encoding="utf-8"))["sessions"]
+
+
+def test_pending_force_cannot_replay_uncertain_delivery(fake, led):
+    from hx.__main__ import main
+
+    _seed_reset_hold(led)
+    assert say.say("opencode", "unresolved delivery") == 1
+    path, record, _ = say.records_for("dev__codex")[0]
+    say._write_state(path, "uncertain")
+    assert main(["say", "--pending", record["id"], "--force"]) == 1
+    assert fake.sent == []
