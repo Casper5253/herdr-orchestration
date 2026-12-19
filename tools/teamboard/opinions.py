@@ -97,6 +97,14 @@ def _validate_id(value: Any, what: str = "id") -> str:
 validate_id = _validate_id
 
 
+def validate_review_id(value: Any) -> str:
+    review_id = _validate_id(value, "review_id")
+    if (review_id != review_id.lower() or review_id.endswith(".")
+            or re.fullmatch(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])", review_id.split(".", 1)[0])):
+        raise InvalidIdError("Invalid review_id.")
+    return review_id
+
+
 def _require_text(
     value: Any,
     field: str,
@@ -191,9 +199,7 @@ def normalize_manifest(raw: Any) -> dict[str, Any]:
     schema = raw.get("schema", MANIFEST_SCHEMA)
     if schema != MANIFEST_SCHEMA:
         raise ManifestError("Unsupported manifest schema.")
-    review_id = raw.get("review_id")
-    if not isinstance(review_id, str) or not _ID_RE.fullmatch(review_id):
-        raise InvalidIdError("Invalid review_id.")
+    review_id = validate_review_id(raw.get("review_id"))
     review_title_value = raw.get("title", "")
     if review_title_value is None:
         review_title_value = ""
@@ -326,15 +332,15 @@ class OpinionStore:
         self._lock = _root_lock(self.root)
 
     def review_dir(self, review_id: str) -> Path:
-        _validate_id(review_id, "review_id")
+        validate_review_id(review_id)
         return _checked_path(self.root, review_id)
 
     def manifest_path(self, review_id: str) -> Path:
-        _validate_id(review_id, "review_id")
+        validate_review_id(review_id)
         return _checked_path(self.root, review_id, "manifest.json")
 
     def picks_path(self, review_id: str) -> Path:
-        _validate_id(review_id, "review_id")
+        validate_review_id(review_id)
         return _checked_path(self.root, review_id, "picks.json")
 
     def _ensure_review_dir(self, review_id: str) -> Path:
@@ -447,7 +453,7 @@ class OpinionStore:
         pick: str,
         other_text: str = "",
     ) -> dict[str, Any]:
-        _validate_id(review_id, "review_id")
+        validate_review_id(review_id)
         _validate_id(page_id, "page_id")
         if not isinstance(revision, str) or not revision:
             raise InvalidSubmissionError("Missing question revision.")
@@ -527,7 +533,6 @@ def render_sheet(
     normalized = normalize_manifest(manifest)
     review_id = normalized["review_id"]
     pick_map = picks or {}
-    page_ids = {page["page_id"] for page in normalized["pages"]}
     title = normalized["title"] or normalized["review_id"]
     parts: list[str] = [
         "<!doctype html>",
@@ -542,8 +547,7 @@ def render_sheet(
     if error:
         message = error if error.lower().startswith("not saved") else f"Not saved: {error}"
         parts.append(f'<div class="banner error" role="alert">{_escape(message)}</div>')
-    if saved_page and saved_page in page_ids:
-        parts.append('<div class="banner success" role="status">Saved.</div>')
+
     for page in normalized["pages"]:
         page_id = page["page_id"]
         page_title = page["title"] or page_id
@@ -564,6 +568,11 @@ def render_sheet(
         record = pick_map.get(page_id)
         current = record if isinstance(record, Mapping) and record.get("revision") == page["revision"] else None
         stale = record is not None and current is None
+        if current and current.get("pick") not in {option["key"] for option in page["options"]}:
+            current = None
+            stale = True
+        if current and saved_page == page_id and not error:
+            parts.append('<div class="banner success" role="status">Saved.</div>')
         action = f"/opinions/{_escape(review_id)}"
         parts.append(f'<form method="post" action="{action}">')
         parts.append(f'<input type="hidden" name="review_id" value="{_escape(review_id)}">')

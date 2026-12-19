@@ -561,7 +561,7 @@ def make_handler(
             if not tail or "/" in tail:
                 raise opinions.InvalidIdError("Invalid review path.")
             review_id = unquote(tail)
-            opinions.validate_id(review_id, "review_id")
+            opinions.validate_review_id(review_id)
             query = parse_qs(parsed.query, keep_blank_values=True)
             return review_id, query
 

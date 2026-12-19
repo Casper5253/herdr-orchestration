@@ -587,3 +587,31 @@ def test_missing_manifest_route_is_404_and_invalid_manifest_is_visible(tmp_path:
     assert "unavailable" in body_bad.lower() or "manifest" in body_bad.lower()
     assert "Saved." not in body_bad
     assert_no_cors(headers_bad)
+
+
+def test_saved_query_cannot_claim_save_without_current_persisted_pick(tmp_path):
+    store = opinions.OpinionStore(tmp_path / "opinions")
+    current = store.write_manifest(manifest("review-a"))["pages"][0]
+    with running_server(store) as port:
+        status, _, first = request(port, "GET", "/opinions/review-a?saved=page-a")
+        assert status == 200 and "Saved." not in first
+        assert not store.picks_path("review-a").exists()
+        assert post_form(port, "review-a", post_fields("page-a", current["revision"], "a"))[0] == 303
+        assert "Saved." in request(port, "GET", "/opinions/review-a?saved=page-a")[2]
+        revised = manifest("review-a")
+        revised["pages"][0]["question"] = "Changed question?"
+        store.write_manifest(revised)
+        status, _, stale = request(port, "GET", "/opinions/review-a?saved=page-a")
+        assert status == 200 and "Saved." not in stale
+        assert "repick" in stale.lower()
+
+
+@pytest.mark.parametrize("alias", ["Review-A", "review-a.", "con", "aux.txt", "lpt1"])
+def test_review_directory_ids_reject_windows_aliases(tmp_path, alias):
+    store = opinions.OpinionStore(tmp_path / "opinions")
+    original = store.write_manifest(manifest("review-a"))
+    store.save_pick("review-a", "page-a", original["pages"][0]["revision"], "a")
+    before = store.manifest_path("review-a").read_bytes(), store.picks_path("review-a").read_bytes()
+    with pytest.raises(opinions.InvalidIdError):
+        store.write_manifest(manifest(alias))
+    assert before == (store.manifest_path("review-a").read_bytes(), store.picks_path("review-a").read_bytes())
