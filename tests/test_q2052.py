@@ -279,3 +279,21 @@ def test_rechecked_session_turn_or_status_change_stays_held(fake, controller, mo
 
     assert "reset:dev-opencode" in sessions(controller.ledger)
     assert fake.sent == []
+
+
+
+def test_acceptance_from_before_current_reset_request_stays_held(fake, controller):
+    run_unverified_reset(controller, fake)
+    stale_acceptance = context._now() - dt.timedelta(seconds=5)
+
+    def older_success(leases):
+        hold = leases["sessions"]["reset:dev-opencode"]
+        hold["requested_at"] = context._now().isoformat()
+        hold["accepted_at"] = stale_acceptance.isoformat()
+
+    controller.ledger.mutate_leases(older_success)
+
+    assert say.say("opencode", "must not trust acceptance from an older reset") == 1
+
+    assert "reset:dev-opencode" in sessions(controller.ledger)
+    assert fake.sent == []
