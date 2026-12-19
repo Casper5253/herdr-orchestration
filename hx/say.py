@@ -1472,7 +1472,6 @@ def _observed_receiver_model(detected: host.Host, destination: host.Member, poli
     return None
 
 
-_REPORT_OWNER_LINE = re.compile(r"(?im)^\s*Report\s*:\s*[`\"']?(?:hx\s+say\s+)?([A-Za-z0-9_-]+)[`\"']?\s*$")
 _REPORT_OWNER_HEADING = re.compile(
     r"(?im)^[ \t]{0,3}#{1,6}[ \t]+Report[ \t]*\r?\n"
     r"(?:[ \t]*\r?\n)?[ \t]*(?:>[ \t]*)?(?:[-*][ \t]+)?"
