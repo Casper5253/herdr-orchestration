@@ -1488,6 +1488,25 @@ def test_cloud_report_to_busy_sol2_steers_without_flags(v1_steering, monkeypatch
     assert capsys.readouterr().out.endswith("steered\n")
 
 
+def test_astra_message_to_busy_deep_astra_steers_without_flags(v1_steering, monkeypatch, capsys):
+    """A persistent deep Astra turn can run for hours, so a queued correction
+    may never land (19 Dec: Astra's Q-1816 HOLD sat in its queue)."""
+    hc = v1_steering
+    hc.members["dev-astra"] = _member("dev-astra", status="idle", address="t8m")
+    hc.members["dev-astra-deep"] = host.Member(
+        name="dev-astra-deep", team="dev", role="astra-deep", kind="codex", status="working",
+        cwd=r"C:\repo", address="t94", session_id=None, session_reason=None, focused=None, turn=4)
+    hc.views["dev-astra-deep"] = _CODEX_IDLE_EMPTY
+    monkeypatch.setattr(hc, "own", lambda: hc.members["dev-astra"])
+    note = "[team from dev-astra] Q-1816 HOLD: isolate the measured inputs before the replay."
+    hc.on_send = lambda name: hc.views.update({
+        name: f'› <hc from="t8m">{note}</hc>\n\n{_CODEX_IDLE_EMPTY}',
+    })
+    assert say.say("astra-deep", note) == 0
+    assert hc.checked == [{"if_status": "working"}]
+    assert capsys.readouterr().out.endswith("steered\n")
+
+
 @pytest.mark.parametrize(
     "sender,advance,source",
     [("dev-codex", False, "local report"), ("dev-cloud2", True, "cloud finish")],

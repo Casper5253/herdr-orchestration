@@ -1710,7 +1710,7 @@ def _v1_admission(sender: host.Member, destination: host.Member, message: str,
 def _v1_codex_lead(detected: host.Host, destination: host.Member, policy: dict,
                    roster: dict[str, host.Member] | None) -> bool:
     return (isinstance(detected, host.HcHost) and destination.get("kind") == "codex"
-            and destination.get("role") in {str(policy.get("lead_role", "lead")), "astra", "sol1", "sol2"}
+            and destination.get("role") in {str(policy.get("lead_role", "lead")), "astra", "astra-deep", "sol1", "sol2"}
             and bool(team_structure.v1_seats(policy, (m.get("role") for m in (roster or {}).values()))))
 
 
