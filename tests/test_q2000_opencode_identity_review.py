@@ -31,6 +31,11 @@ from test_host_hc import FakeHc, _completed, _parents_chain
 
 ARTIFACTS = Path(__file__).resolve().parent.parent / ".artifacts" / "q2000" / "traces"
 
+FIXTURE_IDLE = (Path(__file__).resolve().parent / "fixtures" / "q1858-opencode-idle.txt").read_text(
+    encoding="utf-8").splitlines()
+FOOTER_LINE = FIXTURE_IDLE[-1]
+BORDER_LINE = "  \u2579" + "\u2580" * 72
+
 
 class ScriptedHc(FakeHc):
     """FakeHc whose opencode pane is a stateful composer model.
@@ -715,3 +720,106 @@ def test_requirement_modal_at_final_verification_is_not_success(fake: ScriptedHc
     monkeypatch.setattr(fake, "_render", render)
     result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
     assert result is not True
+
+
+
+# ---------------------------------------------------------------------------
+# Correction-3 cases: positive provider-footer recognition replaces the
+# blanket single-token pass.
+# ---------------------------------------------------------------------------
+
+def test_requirement_one_word_confirm_after_typing_blocks_enter(fake: ScriptedHc, monkeypatch) -> None:
+    """'Confirm' is one word — the blanket single-token pass lets it through.
+    An unfamiliar one-word prompt is not a provider footer: zero Enters."""
+    original_render = fake._render
+
+    def render():
+        text = original_render()
+        if fake.typed_characters():
+            return text + "\nConfirm"
+        return text
+
+    monkeypatch.setattr(fake, "_render", render)
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is not True
+    assert fake.enters() == 0
+
+
+def test_requirement_one_word_confirm_before_menu_retry(fake: ScriptedHc, monkeypatch) -> None:
+    """Menu open, 'Confirm' appears after the first Enter: exactly one Enter, False."""
+    fake.menu_on_enter = True
+    original_render = fake._render
+
+    def render():
+        text = original_render()
+        if fake.enters() >= 1:
+            return text + "\nConfirm"
+        return text
+
+    monkeypatch.setattr(fake, "_render", render)
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is False
+    assert fake.enters() == 1
+
+
+def test_positive_real_footer_shape_accepted(fake: ScriptedHc, monkeypatch) -> None:
+    """The real provider footer — border then repo/usage/percent/cost/ctrl+p/
+    version line — is legitimate surface: ordinary success, one Enter."""
+    original_render = fake._render
+
+    def render():
+        return original_render() + "\n" + BORDER_LINE + "\n" + FOOTER_LINE
+
+    monkeypatch.setattr(fake, "_render", render)
+    assert host.HcHost().send_slash("dev-opencode", "/compact") is True
+    assert fake.enters() == 1
+
+
+def _fixture_render(fake, monkeypatch):
+    """Render from the untouched sanitized idle fixture: composer appended to
+    rows[-4] at render time, menu line prepended while the menu is open."""
+    rows = list(FIXTURE_IDLE)
+    assert rows[-4].strip() == "\u2503"
+
+    def render():
+        frame = list(rows)
+        frame[-4] = frame[-4] + " " + fake.composer
+        text = "\n".join(frame)
+        if fake._menu_open:
+            text = "compact  Clear the conversation context\n" + text
+        return text
+
+    monkeypatch.setattr(fake, "_render", render)
+
+
+def test_positive_fixture_footer_normal_path(fake: ScriptedHc, monkeypatch) -> None:
+    """The complete real idle fixture shape: True with exactly one Enter."""
+    _fixture_render(fake, monkeypatch)
+    assert host.HcHost().send_slash("dev-opencode", "/compact") is True
+    assert fake.enters() == 1
+
+
+def test_positive_fixture_footer_menu_path(fake: ScriptedHc, monkeypatch) -> None:
+    """The same fixture with the slash menu open: True with exactly two Enters."""
+    _fixture_render(fake, monkeypatch)
+    fake.menu_on_enter = True
+    assert host.HcHost().send_slash("dev-opencode", "/compact") is True
+    assert fake.enters() == 2
+
+
+def test_requirement_modal_on_valid_footer_screen_is_not_success(fake: ScriptedHc, monkeypatch) -> None:
+    """A modal riding an otherwise valid footer screen: extra content anywhere
+    in the suffix obstructs — zero Enters."""
+    original_render = fake._render
+
+    def render():
+        text = original_render()
+        if fake.typed_characters():
+            return (text + "\n" + BORDER_LINE + "\n" + FOOTER_LINE
+                    + "\nConfirm model switch? Enter to accept / Esc to cancel")
+        return text + "\n" + BORDER_LINE + "\n" + FOOTER_LINE
+
+    monkeypatch.setattr(fake, "_render", render)
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is not True
+    assert fake.enters() == 0
