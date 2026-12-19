@@ -581,3 +581,91 @@ def test_requirement_enter_timeout_returns_false_without_propagation(fake: Scrip
     result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
     assert result is False
     assert fake.enters() == 1
+
+
+
+# ---------------------------------------------------------------------------
+# Correction-2 cases: every observed binding must agree, raw terminal
+# liveness, and ownership of the input surface below the composer.
+# ---------------------------------------------------------------------------
+
+def test_requirement_binding_swap_at_last_observation_blocks_typing(fake: ScriptedHc, tmp_path: Path, monkeypatch) -> None:
+    """The session binding file flips to sess-b at the LAST binding lookup
+    before typing. Every observed binding must be used: a discarded lookup
+    that saw the change is no proof. Zero keys.
+
+    The swap point is measured, not hard-coded: a counting dry run records
+    how many binding lookups happen before keys, so the trigger stays at the
+    last actual identity observation however many redundant reads exist.
+    """
+    original_binding = host._hc_binding
+    counts = [0]
+
+    def counting(raw, parents, msys=None):
+        if str(raw.get("address") or "") == "t8" and not fake.keys_sent():
+            counts[0] += 1
+        return original_binding(raw, parents, msys)
+
+    monkeypatch.setattr(host, "_hc_binding", counting)
+    assert host.HcHost().send_slash("dev-opencode", "/compact") is True
+    total = counts[0]
+    assert total > 0
+
+    # Reset to a pristine identical fixture and fire the swap at the last lookup.
+    fake2 = ScriptedHc()
+    fake2.terminals["t8"]["status"] = {"app": "opencode", "state": "idle"}
+    fake2.terminals["t8"]["turn"] = 3
+    _write_binding(fake2, tmp_path)
+    seen = [0]
+    fired = [False]
+
+    def swapping(raw, parents, msys=None):
+        if str(raw.get("address") or "") == "t8" and not fake2.keys_sent():
+            seen[0] += 1
+            if seen[0] == total and not fired[0]:
+                fired[0] = True
+                _write_binding(fake2, tmp_path, session="sess-b")
+        return original_binding(raw, parents, msys)
+
+    monkeypatch.setattr(host.subprocess, "run", fake2.run)
+    monkeypatch.setattr(host, "_hc_binding", swapping)
+    monkeypatch.setattr(host, "_process_parents", lambda: _parents_chain(fake2))
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert fired[0] and not fake2.keys_sent(), "the fault must actually fire before any key"
+    assert result is not True
+    assert not fake2.keys_sent()
+
+
+def test_requirement_finished_terminal_with_idle_status_blocks(fake: ScriptedHc, monkeypatch) -> None:
+    """The raw terminal is finished while the nested provider status still
+    reports idle: liveness is raw terminal authority — zero keys, no success."""
+    original_run = fake.run
+
+    def run(argv, **kwargs):
+        result = original_run(argv, **kwargs)
+        if argv[1] == "read" and not fake.keys_sent():
+            fake.terminals["t8"]["state"] = "finished"
+        return result
+
+    monkeypatch.setattr(host.subprocess, "run", run)
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is not True
+    assert not fake.keys_sent()
+
+
+def test_requirement_modal_below_composer_blocks_enter(fake: ScriptedHc, monkeypatch) -> None:
+    """A confirmation prompt owns the input surface below the composer after
+    typing: Enter would accept it — zero Enters, no success. The check must
+    be ownership-generic, not the literal phrase."""
+    original_render = fake._render
+
+    def render():
+        text = original_render()
+        if fake.typed_characters():
+            return text + "\nConfirm model switch? Enter to accept / Esc to cancel"
+        return text
+
+    monkeypatch.setattr(fake, "_render", render)
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is not True
+    assert fake.enters() == 0
