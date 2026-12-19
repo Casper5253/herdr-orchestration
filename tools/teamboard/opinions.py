@@ -223,6 +223,8 @@ def normalize_manifest(raw: Any) -> dict[str, Any]:
         if title_value is None:
             title_value = ""
         question = _require_text(question_value, f"pages[{index}].question", max_len=MAX_QUESTION)
+        if title_value == "":
+            title_value = question
         page_title = _require_text(title_value, f"pages[{index}].title", allow_empty=True, max_len=MAX_TITLE)
         claims = _normalize_claims(item.get("claims"))
         options = _normalize_options(item.get("options"))
