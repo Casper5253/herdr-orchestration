@@ -733,3 +733,25 @@ def test_codex_usage_null_rate_limits_stays_unknown(tmp_path):
         "info": {"last_token_usage": {"input_tokens": 1}}, "rate_limits": None})
     result = codex_usage({}, sessions_dir=sessions)
     assert result["available"] == "unknown" and result["tag"] == "unknown"
+
+
+@pytest.mark.parametrize("error_text", ["false", "123"])
+def test_opencode_usage_preserves_json_looking_error_strings(tmp_path, policy, now, error_text):
+    db = tmp_path / "opencode.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE message (time_created INTEGER, data TEXT)")
+        conn.execute("INSERT INTO message VALUES (?, ?)", (int(now.timestamp() * 1000), json.dumps({
+            "role": "assistant", "modelID": "test-model", "cost": 0, "error": error_text,
+        })))
+    result = opencode_usage(policy, db_path=db, now=now)
+    assert result["models"]["test-model"]["last_error"] == {"text": error_text, "age_seconds": 0}
+
+
+def test_opencode_usage_rejects_non_numeric_cost_strings(tmp_path, policy, now):
+    db = tmp_path / "opencode.db"
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE message (time_created INTEGER, data TEXT)")
+        conn.execute("INSERT INTO message VALUES (?, ?)", (int(now.timestamp() * 1000), json.dumps({
+            "role": "assistant", "modelID": "test-model", "cost": "true",
+        })))
+    assert opencode_usage(policy, db_path=db, now=now)["tag"] == "unknown"

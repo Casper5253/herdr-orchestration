@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -84,6 +85,7 @@ def evaluate(junit_path: Path | str, meta_path: Path | str, baseline_path: Path 
     all_ids: list[str] = []
     expected_failures: dict[str, dict[str, Any]] = {}
     expected_skips: dict[str, dict[str, Any]] = {}
+    minimum_testcases = 0
     meta: dict[str, Any] = {}
 
     try:
@@ -96,6 +98,11 @@ def evaluate(junit_path: Path | str, meta_path: Path | str, baseline_path: Path 
             problems.append("baseline manifest version is not 1")
         expected_failures = _entries(baseline_raw, "expected_failures", problems)
         expected_skips = _entries(baseline_raw, "expected_skips", problems)
+        minimum = baseline_raw.get("minimum_testcases", 0)
+        if type(minimum) is not int or minimum < 0:
+            problems.append("baseline minimum_testcases is not a nonnegative integer")
+        else:
+            minimum_testcases = minimum
     elif baseline_raw is not None:
         problems.append("baseline manifest is not a JSON object")
 
@@ -147,7 +154,22 @@ def evaluate(junit_path: Path | str, meta_path: Path | str, baseline_path: Path 
             suites = []
             problems.append(f"JUnit XML root is {root.tag}, not testsuite")
         for suite in suites:
-            cases.extend(suite.findall("testcase"))
+            suite_cases = suite.findall("testcase")
+            cases.extend(suite_cases)
+            actual_totals = {
+                "tests": len(suite_cases),
+                "failures": sum(case.find("failure") is not None for case in suite_cases),
+                "errors": sum(case.find("error") is not None for case in suite_cases),
+                "skipped": sum(case.find("skipped") is not None for case in suite_cases),
+            }
+            for field, actual in actual_totals.items():
+                try:
+                    declared = int(suite.get(field, ""))
+                except ValueError:
+                    problems.append(f"JUnit testsuite {field} attribute is missing or invalid")
+                    continue
+                if declared != actual:
+                    problems.append(f"JUnit testsuite {field} declares {declared} but contains {actual}")
         if not cases:
             problems.append("JUnit XML contains no test cases; tests did not run or the report is incomplete")
         seen: set[str] = set()
@@ -168,15 +190,8 @@ def evaluate(junit_path: Path | str, meta_path: Path | str, baseline_path: Path 
             problems.append("duplicate ambiguous testcase identities: " + ", ".join(_ordered(duplicates)))
         if isinstance(collected, int) and collected >= 0 and len(cases) != collected:
             problems.append(f"JUnit report has {len(cases)} test cases but pytest collected {collected}")
-        xml_error_cases = len(errors)
-        suite_error_total = 0
-        for suite in suites:
-            try:
-                suite_error_total += int(suite.get("errors") or 0)
-            except ValueError:
-                problems.append("JUnit XML testsuite errors attribute is not an integer")
-        if suite_error_total > xml_error_cases:
-            problems.append(f"JUnit XML reports {suite_error_total - xml_error_cases} collection or suite error(s)")
+        if len(cases) < minimum_testcases:
+            problems.append(f"JUnit report has {len(cases)} cases, below reviewed minimum {minimum_testcases}")
 
     failures = _ordered(failures)
     errors = _ordered(errors)
@@ -239,15 +254,35 @@ def _collected_from_stdout(text: str) -> tuple[int, int]:
 
 
 def run_pytest(output_dir: Path, baseline: Path, revision: str, pytest_args: list[str]) -> int:
-    output_dir.mkdir(parents=True, exist_ok=True)
+    if pytest_args:
+        print("Full-suite gate does not accept pytest selection or override arguments.", file=sys.stderr)
+        return 1
+    try:
+        head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+        if head.returncode != 0 or head.stdout.strip() != revision or not _HEX40.fullmatch(revision):
+            print("Gate revision does not match the current checkout.", file=sys.stderr)
+            return 1
+        tracked = subprocess.run(["git", "diff", "--quiet", "HEAD", "--"], capture_output=True, text=True, check=False)
+        if tracked.returncode != 0:
+            print("Gate checkout has modified tracked files.", file=sys.stderr)
+            return 1
+        output_dir.mkdir(parents=True, exist_ok=True)
+        if any(output_dir.iterdir()):
+            print("Gate output directory must be empty for a fresh result.", file=sys.stderr)
+            return 1
+    except OSError as exc:
+        print(f"Gate setup failed: {exc}", file=sys.stderr)
+        return 1
     junit = output_dir / "junit.xml"
     stdout_path = output_dir / "pytest.stdout.log"
     stderr_path = output_dir / "pytest.stderr.log"
     meta_path = output_dir / "meta.json"
     report_path = output_dir / "gate-report.json"
-    command = [sys.executable, "-m", "pytest", f"--junitxml={junit}", *pytest_args]
+    command = [sys.executable, "-m", "pytest", f"--junitxml={junit}"]
+    env = os.environ.copy()
+    env.pop("PYTEST_ADDOPTS", None)
     started = time.monotonic()
-    completed = subprocess.run(command, capture_output=True, text=True, check=False)
+    completed = subprocess.run(command, capture_output=True, text=True, check=False, env=env)
     duration = time.monotonic() - started
     stdout_path.write_text(completed.stdout, encoding="utf-8")
     stderr_path.write_text(completed.stderr, encoding="utf-8")

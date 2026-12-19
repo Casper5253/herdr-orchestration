@@ -15,9 +15,7 @@ revision="$(git rev-parse HEAD)"
   --revision "$revision"
 ```
 
-The runner writes `pytest.stdout.log`, `pytest.stderr.log`, `junit.xml`,
-`meta.json`, and `gate-report.json` under the output directory. Extra pytest
-arguments may follow `--`.
+The runner requires the exact current revision, clean tracked files, and a fresh empty output directory. It writes `pytest.stdout.log`, `pytest.stderr.log`, `junit.xml`, `meta.json`, and `gate-report.json` there. It runs the whole suite, refuses extra pytest arguments, and ignores inherited `PYTEST_ADDOPTS` to prevent accidental filtering. The reviewed minimum testcase count is 3165; intentional test removals need a reviewed baseline update.
 
 Existing artifacts can be evaluated without rerunning pytest:
 
