@@ -6,8 +6,8 @@ An experiment, not a final design (Jotarium F-33, inside EXP-P01). Optimise acce
 
 | Space | Seat | Role label | Program | Repo (cwd) | Duty |
 |---|---|---|---|---|---|
-| Leads | Opus | `lead` | Claude Code | any | Co-leads Layer 1. Owns Pod 2, portfolio priorities, releases and the final call. Talks to Casper. |
-| Leads | Astra | `astra` | Codex gpt-6.3-astra, medium | herdr-orchestration | Co-leads Layer 1. Owns Pod 1, critical reviews, systems design and longer-term proposals across pods. |
+| Leads | Opus | `lead` | Claude Code | any | Co-leads Layer 1. Oversees Pod 2 and owns portfolio priorities, reserved publication/merge decisions and the final call. Talks to Casper. |
+| Leads | Astra | `astra` | Codex gpt-6.3-astra, medium | herdr-orchestration | Co-leads Layer 1. Oversees Pod 1, handles both pod report inboxes, critical reviews, systems design and longer-term proposals across pods. |
 | Pod 1 | Sol 1 | `sol1` | Codex gpt-6.2-sol | todo-rpg (Jotarium) | Owns the pod's workstream end to end. |
 | Pod 1 | Devin Cloud 1 | `cloud1` | `devin --cloud -r` slot DEVIN-CLOUD-02 (Free) | cloud box | Implementation worker for Pod 1. |
 | Pod 2 | Sol 2 | `sol2` | Codex gpt-6.2-sol | herdr-orchestration | Owns the pod's workstream end to end. |
@@ -28,14 +28,15 @@ Creator, 18 Dec: "Leads (opus, astra) can communicate with eachother but not exc
 |---|---|---|
 | Opus | Astra, Sol 1, Sol 2 | a worker |
 | Astra | Opus, Sol 1, Sol 2 | a worker |
-| Sol 1, Sol 2 | their own workers; Astra (reports, merge requests, releases) | the other pod's workers, Opus |
+| Sol 1 | Cloud 1; Astra (reports, merge requests, RELEASED/RAM); Sol 2 only for `DEFECT` | Cloud 2, ordinary coordination with Sol 2, Opus |
+| Sol 2 | Cloud 2; Astra (reports, merge requests, RELEASED/RAM); Opus only for reserved merge/publication or the recorded Pod2 allocator release exception | Cloud 1, ordinary coordination with Sol 1, ordinary Opus messages |
 | Cloud 1, Cloud 2 | their own Sol | anyone else |
 | DeepSeek (`dev-opencode`) | the Sol that claimed it | anyone else; unclaimed it waits |
 | Deep Astra | Astra | anyone else |
 
-- Both pod leads report to Astra for Layer 1 review, including Pod 2 tooling gates. Opus receives reserved merge or publication decisions after Astra's check.
+- Both pod leads report to Astra for Layer 1 review, including Pod 2 tooling gates, and both send merge requests to Astra first. Opus receives reserved merge or publication decisions after Astra's check. Ordinary inter-pod messages are denied; coordination goes through Astra.
 - Leads to leads: decisions and reserved actions only, batched, at most one message per subject. No progress updates, no copies.
-- DeepSeek lifecycle: a lead allocates it to a pod (`ALLOCATE opencode pod1|pod2` to that Sol). The Sol claims it with `hx fly claim <Q>`, briefs it, and gates its work exactly like the pod's Devin. When the work is done, the Sol runs `hx fly release` and tells Astra `RELEASED opencode <Q> <outcome>`. Only the holder briefs it.
+- DeepSeek lifecycle: a lead allocates it to a pod (`ALLOCATE opencode pod1|pod2` to that Sol). The Sol claims it with `hx fly claim <Q>`, briefs it, and gates its work exactly like the pod's Devin. When the work is done, the Sol runs `hx fly release` and tells Astra `RELEASED opencode <Q> <outcome>`. For Pod 2, the recorded allocator controls one narrow release exception: when it was Opus, Sol 2 may send `RELEASED` directly to Opus; otherwise release reports go to Astra. Only the holder briefs it.
 - Every worker brief's Report line names its pod lead (`hx say sol1` or `hx say sol2`), never `lead` or `astra`.
 - One-off and headless runs (`hx ocrun`) are a last resort: RAM is tight. A pod uses its own panes first. At most one headless run at a time across the team. Astra approves it and checks free RAM first.
 
@@ -51,7 +52,7 @@ Creator, 18 Dec: "I want to also optimize astra towards its actual strengths (de
 - Measure it: at the day report, split Astra's busy minutes into design and coordination. Target at least half design. If coordination wins, move the cause into a tool or to a Sol.
 
 
-### Report setup failures to Astra
+### Report setup failures to Sol 2
 
 Every seat reports each incident once, even after a workaround succeeds: workers to their pod lead, pod leads and leads to Sol 2, who files it. Include stuck messages, hand keypresses, crashes, holds, refused runs and wrong wakes. The pod lead relays its workers' lines to Sol 2.
 
@@ -63,9 +64,9 @@ At the day report, count manual keypresses needed for `hx say` and messages reac
 
 ### What reaches Opus
 
-Astra and Sol 2 send requests to Opus via `hx say lead` (Astra for Pod 1's reserved actions and design decisions, Sol 2 for Pod 2). Batch compatible actions in one message when possible. Keep the exact revision and evidence with each action. Never forward a progress report or transcript.
+Astra and Sol 2 send requests to Opus via `hx say lead` (Astra for Pod 1's reserved actions and design decisions, Sol 2 for Pod 2). Sol 2's direct route is purpose-limited: merge/publication commands (`MERGE`, `PUSH`, `GOLIVE`, `ACTIVATE`) and the recorded Pod2 allocator release exception only; ordinary Sol 2 messages to Opus are denied. Batch compatible actions in one message when possible. Keep the exact revision and evidence with each action. Never forward a progress report or transcript.
 
-- `MERGE herdr-orchestration <sha> receipt=<path> jotarium=<Q> defect=<Q> test=<name>` from Sol 2 after its gate 1. Name the defect closed and the test that proves it. For unrelated work, use `defect=none` and name the check performed.
+- `MERGE herdr-orchestration <sha> receipt=<path> jotarium=<Q> defect=<Q> test=<name>` from Sol 2 to Opus only after Astra's gate 2 check; Sol 2 first sends the merge request to Astra after gate 1. Name the defect closed and the test that proves it. For unrelated work, use `defect=none` and name the check performed.
 - `PUSH <repo> <sha>`, `GOLIVE todo-rpg <sha> receipt=<cloud browser receipt>` or a request for `hx activate` with the reviewed revision.
 - Something Casper must see or decide, or a genuine disagreement requiring Opus's final call. Give the decision needed, evidence and proposed tradeoff.
 
@@ -81,7 +82,7 @@ At the daily report, compare the board's shares with accepted outcomes and rewor
 
 - Sol decides decomposition, worker assignment, task branches, local commits and up to three fix rounds. Sol sends the reviewed result to the repo owner for merge.
 - Gate 1 belongs to the owning Sol. Check the worker's receipt with `hx check verify`, run the targeted check for the risky part and obtain cross-family review for consequential changes. Cloud workers push their own `cloud/` branches before handoff. Send Astra `MERGE <repo> <sha> receipt=<path> jotarium=<Q>`.
-- At gate 2, Astra reads the receipt and diff stat and opens one risky hunk. Return gaps to the Sol. For tooling, send the checked merge line to Opus for the merge. For other repos, merge locally and request the push. The merging lead closes the item and Astra tells the pod.
+- At gate 2, Astra reads the receipt and diff stat and opens one risky hunk. Return gaps to the Sol. For tooling, Sol 2 sends the checked merge line to Opus for the merge after Astra accepts the gate. For other repos, Astra merges locally and requests the push. The merging lead closes the item and Astra tells the pod.
 - For an already pushed Jotarium release, verify the Linux browser receipt against the exact release commit. Send only the go-live request once it passes.
 - Pod operations
   - A pod lead's turn is a gate, not a build: brief, check, send. Implementation and long test runs go to the pod's cloud pane or the flying seat. A pod lead busy for more than 20 minutes on one item is building; it hands the rest to a worker.
@@ -108,7 +109,7 @@ Creator, 17 Dec: "we need to create an alley where we can enable astra to do the
 
 - The cloud box cannot read laptop files and cannot run `hx say`. Prepare a self-contained brief in the target repository using `hx cloud worker send DEVIN-CLOUD-01 --prompt-file .hx/briefs/q123.md --task-id Q-123 --prepare` (use the slot belonging to your pod). It writes `cloud-briefs/Q-123.md` with the full cloud boundary policy. Include the repository, exact base commit, fresh task branch, acceptance command, `Report: sol1` or `Report: sol2` owner, and final CLOUD-RESULT form. Review the file, commit it, and arrange lead publication on a branch dedicated to that brief. Then run `hx cloud worker send DEVIN-CLOUD-01 --prompt-file cloud-briefs/Q-123.md --task-id Q-123 --published-ref cloud/brief-q123`. hx verifies the published branch tip and exact committed file, and sends a short pointer with the explicit credential-free repository URL, ref, commit and relative path. The provider fetches that repository and reads the full file even when its previous checkout was a different project. No push is performed by either command. The direct attached-cloud message path rejects messages over 1,000 characters or nine lines including the automatic boundary policy. Short explicitly marked controls use `Control: continue Q-123` (or status, pause, stop, resume) only for the currently working, verified published task and session. The compact cloud summary retains its existing full policy. New task instructions use the published brief and its full boundary policy. These conservative limits do not establish an exact Devin rendering threshold.
 - Network and git inside the cloud box (Opus, 17 Dec; scoped by Q-1972): the local laptop Devin deny list does not apply there. `hx say` appends the cloud-only prompt policy from `team/boundary.json` to a verified, attached Free v1 `cloud1`/`cloud2` pane; local Devin panes, print workers and unverified panes keep the local policy. On the disposable cloud VM, in its own fresh private branch `cloud/<item>-<slug>` only, a cloud worker may `git clone` and `git fetch` the team's own GitHub repos, `git checkout`/`git switch` to its base and private branch, and `git add` plus a local `git commit`. It may also install the repo's own locked dependencies and test tooling on the cloud box (`npm ci`, `npx playwright install --with-deps <browser>`, `pip install -r` of the repo's lockfile): the box is disposable and Free. It may push only its own task branch with `git push origin cloud/<item>-<slug>` (lead decision, 17 Dec, cc70d35: every cloud result reaches the pod lead as a pushed branch, with no further approval). Every other remote write stays denied, and the policy explicitly disallows protected `main`/foreign refs, force and history rewrites (`--amend`, reset, rebase, filter, reflog, clean, branch force/delete), deployment and publishing (`gh`, `npm publish`, deploy commands), secrets (`.env`, `.ssh`, credential files), and out-of-scope network commands (`curl`, `wget`, `ssh`, and friends). Nothing else from the network, and never secrets. Start every cloud brief with "First `git fetch origin` and check out <base sha>". Never point a cloud brief at a laptop path such as `~/.claude/skills/...`: put every instruction the worker needs in the published brief.
-- Watching the cloud worker is the owning Sol's job (creator, 19 Dec: "how do we make sure the pod leads pick up on the cloud workers actions and messages. this is their responsibility"). Its report exists only on its own screen. Every cloud pane is a child of the lead's terminal, not of its Sol, so hc's turn-end note never reached the Sol (18 Dec: Cloud 2's finished report sat unread for hours). The lead's stall watch (`~/.herdr-team/stall_watch.py`) sends the owning Sol a ping the moment its cloud ends a turn. On that ping, and before the Sol ends any turn while its cloud works, the Sol runs `hc read dev-cloudN`, gates the result and gives the next unit in the same turn. A cloud seat left idle is a Sol defect.
+- Watching the cloud worker is the owning Sol's job (creator, 19 Dec: "how do we make sure the pod leads pick up on the cloud workers actions and messages. this is their responsibility"). Its report exists only on its own screen. Every cloud pane is a child of the lead's terminal, not of its Sol, so hc's turn-end note never reached the Sol (18 Dec: Cloud 2's finished report sat unread for hours). The lead's stall watch (`~/.herdr-team/stall_watch.py`) sends the owning Sol a ping the moment its cloud ends a turn. On that ping, and before the Sol ends any turn while its cloud works, Sol 1 runs `hc read dev-cloud1` and Sol 2 runs `hc read dev-cloud2`; the owning Sol gates the result and gives the next unit in the same turn. A cloud seat left idle is a Sol defect.
 - Fetch its branch locally, review the diff, run the targeted tests, then send the merge request. Never let a cloud test touch the real `~/.herdr-team` state or the live Jotarium.
 - Free mode only. The footer must read `Cloud · Free`. Never start a new cloud session in a slot's place; mark a dead slot unavailable and tell Astra. Astra asks Opus to open a Jotarium do card for Casper.
 
@@ -116,7 +117,7 @@ Creator, 17 Dec: "we need to create an alley where we can enable astra to do the
 
 1. A lead allocates the seat to a pod. That pod's Sol checks `hx fly status`, then claims it with `hx fly claim Q-123` using the current task reference.
 2. Brief it with `hx say opencode 'New brief: read <abs path> and do exactly that.'`. Only the holder briefs it.
-3. When its work passes gate 1, the Sol runs `hx fly release` and tells Astra `RELEASED opencode <Q> <outcome>`.
+3. When its work passes gate 1, the Sol runs `hx fly release` and sends `RELEASED opencode <Q> <outcome>` on the route above: normally to Astra, with only the recorded Pod2 allocator exception to Opus.
 
 ## RAM (16 GB laptop, measured 17 Dec)
 
