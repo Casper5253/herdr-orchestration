@@ -1802,6 +1802,8 @@ def test_v1_auto_supersession_cancels_only_held_followups_in_the_same_scope(v1_s
     sender = hc.members["dev-codex"]
     key = say._sender_key(sender)
     def held(body, *, target="dev-sol2", task=None, session_id=None):
+        if session_id is None:
+            session_id = hc.members["dev-sol2"]["session_id"]
         path = say._write_outbox(key, sender["name"], target, body, body, task_id=task, session_id=session_id)
         say._write_state(path, "queued-busy")
         return path
