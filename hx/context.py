@@ -151,6 +151,7 @@ def _reset_identity_state(agent: host.Member) -> tuple[Any, ...]:
     return (
         _session(agent), agent.get("turn"), agent.get("status"),
         agent.get("address"), agent.get("team"), agent.get("role"),
+        agent.get("created_ms"), agent.get("pid"), agent.get("session_reason"),
     )
 
 
@@ -189,12 +190,13 @@ def clear_verified_reset_hold(agent: host.Member, led: ledger.Ledger,
         resets_path = default_resets_path(led.leases_path)
         accepted_at = _timestamp(entry.get("accepted_at"))
         grace = (policy.get("context") or {}).get("reset_grace_min", 10)
+        requested = _timestamp(entry.get("requested_at"))
         accepted_recent = bool(
             entry.get("command_accepted") and accepted_at is not None
             and isinstance(grace, (int, float)) and math.isfinite(grace) and grace >= 0
             and 0 <= (_now() - accepted_at).total_seconds() <= grace * 60
+            and (requested is None or accepted_at >= requested)
         )
-        requested = _timestamp(entry.get("requested_at"))
         not_before = requested or accepted_at
         recorded = accepted_recent or _current_reset_record(
             name, held_sid, policy, resets_path, not_before)
