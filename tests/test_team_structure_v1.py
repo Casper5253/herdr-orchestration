@@ -130,18 +130,28 @@ def test_cloud_pane_must_resume_the_mapped_free_slot(monkeypatch):
     assert "provisioned Free" in team_structure.cloud_pane_problem(live, member, spec, roster)
 
 
-@pytest.mark.parametrize(("role", "key", "status", "terminal", "error"), [
-    ("sol2", "ctrl+u", "idle", "t-cloud2", None),
-    ("lead", "enter", "done", "t-cloud2", None),
-    ("sol2", "esc", "working", "t-cloud2", None),
-    ("sol1", "enter", "idle", "t-cloud2", "only the lead or sol2"),
-    ("sol2", "enter", "idle", "t-other", "no matching live attachment"),
-    ("sol2", "enter", "blocked", "t-cloud2", "not ready"),
-    ("sol2", "enter", "working", "t-cloud2", "requires an idle cloud pane"),
-    ("sol2", "tab", "idle", "t-cloud2", "key must be one of"),
+@pytest.mark.parametrize(("role", "key", "status", "terminal", "screen_mode", "error"), [
+    ("sol2", "ctrl+u", "idle", "t-cloud2", "plain", None),
+    ("lead", "enter", "done", "t-cloud2", "plain", None),
+    ("sol2", "esc", "working", "t-cloud2", "plain", None),
+    ("sol1", "enter", "idle", "t-cloud2", "plain", "only the lead or sol2"),
+    ("sol2", "enter", "idle", "t-other", "plain", "no matching live attachment"),
+    ("sol2", "enter", "blocked", "t-cloud2", "plain", "not ready"),
+    ("sol2", "enter", "working", "t-cloud2", "plain", "requires an idle cloud pane"),
+    ("sol2", "tab", "idle", "t-cloud2", "plain", "key must be one of"),
+    ("sol2", "ctrl+o", "idle", "t-cloud2", "truncated", None),
+    ("sol2", "q", "idle", "t-cloud2", "pager", None),
+    ("sol2", "q", "idle", "t-cloud2", "truncated", "requires an open pager"),
+    ("sol2", "ctrl+o", "idle", "t-cloud2", "plain", "requires a truncated draft"),
+    ("sol2", "q", "idle", "t-cloud2", "plain", "requires an open pager"),
+    ("sol2", "q", "idle", "t-cloud2", "pager_in_history", "requires an open pager"),
+    ("sol2", "ctrl+o", "idle", "t-cloud2", "truncation_in_history", "requires a truncated draft"),
+    ("sol1", "q", "idle", "t-cloud2", "pager", "only the lead or sol2"),
+    ("sol2", "ctrl+o", "idle", "t-other", "truncated", "no matching live attachment"),
+    ("sol2", "q", "working", "t-cloud2", "pager", "requires an idle cloud pane"),
 ])
 def test_cloud_pane_keys_validate_authority_and_exact_attachment(
-    monkeypatch, role, key, status, terminal, error,
+    monkeypatch, role, key, status, terminal, screen_mode, error,
 ):
     roster = _roster()
     member = roster["dev-cloud2"]
@@ -159,7 +169,19 @@ def test_cloud_pane_keys_validate_authority_and_exact_attachment(
                     "foreground": {"argv": ["devin", "--cloud", "-r", "example-only"]}}
 
         def read_address(self, address, lines):
-            return "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)"
+            footer = "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)"
+            truncated = ("\u276d synthetic owned brief\n"
+                         "[... 23 lines truncated (ctrl+o to expand) ...]\n"
+                         "  final draft lines\n")
+            pager = " 5823/5863 \N{MIDDLE DOT} 99%   j/k scroll \N{MIDDLE DOT} g/G top/bot \N{MIDDLE DOT} q exit"
+            empty = "\u276d Ask Devin to build features, fix bugs, or work on your code\n"
+            return {
+                "plain": empty + footer,
+                "truncated": truncated + footer,
+                "pager": truncated + footer + "\n" + pager,
+                "pager_in_history": pager + "\n" + empty + footer,
+                "truncation_in_history": truncated + "\n" + empty + footer,
+            }[screen_mode]
 
         def press(self, target, *keys):
             pressed.append((target["address"], keys))
