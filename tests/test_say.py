@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import host, say, usage
+from hx import host, say, say_outbox, usage
 from hx.__main__ import main
 
 AGENTS = {"result": {"agents": [
@@ -58,14 +58,14 @@ def test_role_and_full_name_reach_the_own_team(monkeypatch: pytest.MonkeyPatch, 
 def test_durable_delivery_preserves_uncertainty_after_interrupt(monkeypatch, sent, tmp_path):
     monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
     monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "claude"})
-    original = say._write_state
+    original = say_outbox._write_state
 
     def interrupted(path, state, **fields):
         if state == "delivered":
             raise KeyboardInterrupt
         return original(path, state, **fields)
 
-    monkeypatch.setattr(say, "_write_state", interrupted)
+    monkeypatch.setattr(say_outbox, "_write_state", interrupted)
     delivery_id = "a" * 32
     message = "[muse] fixture payload"
     with pytest.raises(KeyboardInterrupt):
@@ -228,7 +228,7 @@ def test_legacy_retry_claim_stays_held_until_outcome_written(monkeypatch, sent, 
     record = json.loads(path.read_text(encoding="utf-8"))
     record["created_at"] = say._now()
     path.write_text(json.dumps(record), encoding="utf-8")
-    original = say._write_state
+    original = say_outbox._write_state
     observed = []
 
     def write_state(record_path, state, **fields):
@@ -236,7 +236,7 @@ def test_legacy_retry_claim_stays_held_until_outcome_written(monkeypatch, sent, 
             observed.append(say._claim(record_path))
         original(record_path, state, **fields)
 
-    monkeypatch.setattr(say, "_write_state", write_state)
+    monkeypatch.setattr(say_outbox, "_write_state", write_state)
     assert say.retry_pending() == 0
     assert observed == ["busy"]
     assert len(sent) == 1
@@ -723,13 +723,13 @@ def test_the_lead_sweep_flushes_before_marking_the_report(monkeypatch, sent, tmp
     recorder = Recorder()
     monkeypatch.setattr(sys, "stdout", recorder)
     marks: list[tuple[str, bool]] = []
-    real_write_state = say._write_state
+    real_write_state = say_outbox._write_state
 
     def spy(file: Path, state: str, **fields: object) -> None:
         marks.append((state, recorder.flushed))
         real_write_state(file, state, **fields)
 
-    monkeypatch.setattr(say, "_write_state", spy)
+    monkeypatch.setattr(say_outbox, "_write_state", spy)
     assert say._drain_reports_for_lead(host.HerdrHost(), _fixture_lead()) == 1
     assert recorder.flushed
     assert ("swept", True) in marks
@@ -801,21 +801,21 @@ def test_an_interrupted_report_is_still_sweepable(monkeypatch, sent, tmp_path, c
         return {"started": None, "status": "working", "turn": None, "reason": None, "ended": False}
 
     monkeypatch.setattr(host.HerdrHost, "send_checked", send)
-    real_write_state = say._write_state
+    real_write_state = say_outbox._write_state
 
     def interrupted(path, state, **fields):
         if state == "accepted" and transport_called:
             raise KeyboardInterrupt
         return real_write_state(path, state, **fields)
 
-    monkeypatch.setattr(say, "_write_state", interrupted)
+    monkeypatch.setattr(say_outbox, "_write_state", interrupted)
     with pytest.raises(KeyboardInterrupt):
         main(["say", "claude", "[team report from dev-codex] STATUS: done. WHY: interrupted"])
     record = next((tmp_path / ".hx" / "outbox" / "dev__codex").glob("*.json"))
     assert transport_called
     assert say._record_state(say._read_record(record)) == "accepted"
 
-    monkeypatch.setattr(say, "_write_state", real_write_state)
+    monkeypatch.setattr(say_outbox, "_write_state", real_write_state)
     monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
     capsys.readouterr()
     assert main(["say", "--pending"]) == 0
@@ -862,19 +862,19 @@ def test_at_least_once_reporting_prints_a_maybe_posted_report_once(monkeypatch, 
 
 def test_at_least_once_reporting_prints_again_after_the_marker_write_fails(monkeypatch, sent, tmp_path, capsys):
     path = _send_unconfirmed_report(monkeypatch, capsys, "STATUS: done. WHY: duplicate")
-    real_write_state = say._write_state
+    real_write_state = say_outbox._write_state
 
     def fail_marker(file, state, **fields):
         if state == "swept":
             raise OSError("marker unavailable")
         return real_write_state(file, state, **fields)
 
-    monkeypatch.setattr(say, "_write_state", fail_marker)
+    monkeypatch.setattr(say_outbox, "_write_state", fail_marker)
     with pytest.raises(OSError):
         say._drain_reports_for_lead(host.HerdrHost(), _fixture_lead())
     assert say._record_state(say._read_record(path)) == "accepted"
 
-    monkeypatch.setattr(say, "_write_state", real_write_state)
+    monkeypatch.setattr(say_outbox, "_write_state", real_write_state)
     assert say._drain_reports_for_lead(host.HerdrHost(), _fixture_lead()) == 1
     output = capsys.readouterr().out
     assert output.count("WHY: duplicate") == 2

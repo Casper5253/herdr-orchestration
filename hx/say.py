@@ -13,7 +13,14 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from hx import briefs, cloud_brief, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, say_receipts, seat_memory, team_structure, usage
+from hx import briefs, cloud_brief, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, say_outbox, say_receipts, seat_memory, team_structure, usage
+from hx.say_outbox import (
+    CLAIM_STALE_SECONDS,
+    RETRYABLE_STATES,
+    _BRIEF_POINTER,
+    _HISTORY_WORDS,
+    _OUTCOME_WORDS,
+)
 from hx.say_receipts import (
     KEY_SETTLE_SECONDS,
     POLL_INTERVAL_SECONDS,
@@ -21,7 +28,6 @@ from hx.say_receipts import (
     _SAME_TURN_COMPOSERS,
 )
 
-CLAIM_STALE_SECONDS = 120
 DELIVERY_WAIT_SECONDS = 2.0
 # Live probe on 9 Nov: a 103-char message arrived automatically; 1120-1312 char
 UNCONFIRMED_LONG_CHARS = 1000
@@ -35,7 +41,6 @@ UNSENT_REASONS = frozenset({
     "agent_blocked", "agent_prompt_stalled",
 })
 
-RETRYABLE_STATES = frozenset({"pending", "queued-busy"})
 KEPT_FOR_LEAD = "kept for the lead, do not retry"
 BRIEF_POINTER_MAX_AGE_S = 24 * 3600.0
 LEAD_REPORT_MAX_AGE_S = 2 * 3600.0
@@ -100,7 +105,6 @@ def _under_pressure(name: str) -> bool:
         return False
 
 
-_BRIEF_POINTER = re.compile(r"\.hx[\\/]briefs[\\/]", re.IGNORECASE)
 _BRIEF_POINTER_FILE = re.compile(
     r"[\\/]?\.hx[\\/]briefs[\\/][A-Za-z0-9._-]+\.md(?![A-Za-z0-9._-])",
     re.IGNORECASE,
@@ -363,109 +367,28 @@ def _resume_uncertain(
         detected, address, name, sent_turn, seconds, evidence)
 
 
-_OUTCOME_WORDS = {
-    "delivered": "submitted",
-    "swept": "delivered",
-    "queued-busy": "queued-busy",
-    "pending": "pending",
-    "accepted": "kept",
-    "uncertain": "uncertain",
-    "failed": "failed",
-    "cancelled": "cancelled",
-}
-
-_HISTORY_WORDS = {
-    "pending": "held",
-    "queued-busy": "queued-busy",
-    "accepted": "accepted",
-    "swept": "submitted",
-    "delivered": "submitted",
-    "uncertain": "uncertain",
-    "failed": "cancelled",
-    "cancelled": "cancelled",
-    "expired": "cancelled",
-}
-
-
 def _now() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+    return say_outbox._now()
 
 
 def _sender_key(member: host.Member) -> str:
-    """A path-safe outbox key built only from validated team and role labels.
-
-    The separator is not allowed in a label, so tuples that join to the same
-    display name (`dev-foo`+`bar` and `dev`+`foo-bar`) get distinct keys.
-    """
-    team = str(member["team"])
-    role = str(member["role"])
-    if not host.HC_LABEL.fullmatch(team) or not host.HC_LABEL.fullmatch(role):
-        raise ValueError("sender has no valid team and role labels for an outbox key")
-    return f"{team}__{role}"
+    return say_outbox._sender_key(member)
 
 
 def _outbox_dir(sender_key: str, *, legacy: bool = False) -> Path:
-    team, sep, role = sender_key.partition("__")
-    if not sep or not host.HC_LABEL.fullmatch(team) or not host.HC_LABEL.fullmatch(role):
-        raise ValueError("invalid outbox sender key")
-    base = (paths.hx_dir() / "outbox").resolve()
-    directory = (base / (f"{team}-{role}" if legacy else sender_key)).resolve()
-    if directory.parent != base:
-        raise ValueError("outbox path escapes its sender directory")
-    return directory
+    return say_outbox._outbox_dir(sender_key, legacy=legacy)
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    try:
-        with open(tmp, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    finally:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
+    return say_outbox._atomic_write(path, text)
 
 
 def _task_from_brief_pointer(body: str, project_root: Path | None = None) -> str | None:
-    if cloud_brief.is_pointer(body or ""):
-        try:
-            published = cloud_brief.parse(body)
-            return published.task if published else None
-        except ValueError:
-            return None
-    if not _BRIEF_POINTER.search(body or ""):
-        return None
-    directory = (project_root / ".hx" / "briefs") if project_root is not None else None
-    try:
-        pointers = briefs.dispatch_paths(body, directory)
-    except (OSError, ValueError):
-        return None
-    for path in reversed(pointers):
-        try:
-            refs = briefs.refs_for(path)
-        except (OSError, ValueError):
-            refs = []
-        if refs:
-            return refs[-1]
-        match = re.fullmatch(r"([PFQ])[-_](\d+)", path.stem, re.IGNORECASE)
-        if match:
-            return f"{match.group(1).upper()}-{int(match.group(2))}"
-    return None
+    return say_outbox._task_from_brief_pointer(body, project_root)
 
 
 def _record_project_root(path: Path) -> Path | None:
-    try:
-        parents = path.resolve().parents
-    except OSError:
-        return None
-    for index in range(len(parents) - 2):
-        if parents[index].name.lower() == "outbox" and parents[index + 1].name.lower() == ".hx":
-            return parents[index + 2]
-    return None
+    return say_outbox._record_project_root(path)
 
 
 def _record_targets_lead(record: dict, *, team: str = "", policy: dict | None = None) -> bool:
@@ -557,152 +480,55 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
                   control: bool = False, unverified_sender: str | None = None,
                   now: bool = False, auto_supersede: bool = False,
                   message_id: str | None = None, cloud_repo: str | None = None) -> Path:
-    directory = _outbox_dir(sender_key)
-    directory.mkdir(parents=True, exist_ok=True)
-    message_id = message_id or uuid.uuid4().hex
-    created_at = _now()
-    brief_fingerprints = _local_brief_fingerprints(body, _briefs_directory_for_outbox(directory))
-    if task_id is None:
-        task_id = _task_from_brief_pointer(body) or (cloud_brief.control_task(body) if control else None)
-    record = {
-        "id": message_id,
-        "sender": sender,
-        "sender_key": sender_key,
-        "target": target,
-        "body": body,
-        "text": text,
-        "created_at": created_at,
-        "updated_at": created_at,
-        "state": "pending",
-        "history": [{"state": "held", "at": created_at}],
-        "delivered": False,
-        "delivered_at": None,
-        "task_id": task_id,
-        "session_id": session_id,
-        "expires_at": expires_at,
-        **({"brief_fingerprints": brief_fingerprints} if brief_fingerprints else {}),
-        "supersedes": supersedes,
-        **({"now": True} if now else {}),
-        **({"auto_supersede": True} if auto_supersede else {}),
-        **({"cloud_repo": cloud_repo} if cloud_repo else {}),
-        "control": bool(control),
-        "unverified_sender": unverified_sender,
-    }
-    path = directory / f"{message_id}.json"
-    _atomic_write(path, json.dumps(record, indent=2) + "\n")
-    return path
+    return say_outbox._write_outbox(
+        sender_key, sender, target, body, text, task_id=task_id, session_id=session_id,
+        expires_at=expires_at, supersedes=supersedes, control=control,
+        unverified_sender=unverified_sender, now=now, auto_supersede=auto_supersede,
+        message_id=message_id, cloud_repo=cloud_repo)
 
 
 def _read_record(path: Path) -> dict | None:
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return record if isinstance(record, dict) else None
+    return say_outbox._read_record(path)
 
 
 def _record_state(record: dict) -> str:
-    state = record.get("state")
-    if state in ("pending", "queued-busy", "accepted", "swept", "delivered",
-                 "uncertain", "failed", "cancelled", "expired"):
-        return state
-    return "delivered" if record.get("delivered") else "pending"
+    return say_outbox._record_state(record)
 
 
 def _history_entries(record: dict) -> list:
-    history = record.get("history")
-    return history if isinstance(history, list) else []
+    return say_outbox._history_entries(record)
 
 
 def _history_last(record: dict) -> tuple[str, str | None]:
-    for entry in reversed(_history_entries(record)):
-        if isinstance(entry, dict) and entry.get("state"):
-            return str(entry["state"]), entry.get("at")
-    return _HISTORY_WORDS.get(_record_state(record), "held"), (
-        record.get("updated_at") or record.get("created_at"))
+    return say_outbox._history_last(record)
 
 
 def _history_first_held(record: dict) -> str | None:
-    for entry in _history_entries(record):
-        if (isinstance(entry, dict) and entry.get("state") in ("held", "queued-busy")
-                and entry.get("at")):
-            return str(entry["at"])
-    return record.get("created_at") or record.get("updated_at")
+    return say_outbox._history_first_held(record)
 
 
 def _history_line(record: dict) -> str:
-    parts: list[str] = []
-    for entry in _history_entries(record):
-        if not isinstance(entry, dict) or not entry.get("state"):
-            continue
-        part = f"{entry['state']} {entry.get('at') or 'unknown time'}"
-        if entry.get("note"):
-            part += f" ({entry['note']})"
-        parts.append(part)
-    return ", ".join(parts)
+    return say_outbox._history_line(record)
 
 
 def _state_line(record: dict) -> str:
-    last, at = _history_last(record)
-    line = f"{last} since {at}; first held {_history_first_held(record)}"
-    history = _history_line(record)
-    return f"{line}; history: {history}" if history else line
+    return say_outbox._state_line(record)
 
 
 def _write_state(path: Path, state: str, *, history_extra: str | None = None,
                  **fields: object) -> None:
-    record = _read_record(path)
-    if record is None:
-        return
-    history = _history_entries(record)
-    if not history:
-        prior = _HISTORY_WORDS.get(_record_state(record))
-        if prior is not None:
-            history.append({
-                "state": prior,
-                "at": record.get("created_at") or record.get("updated_at") or _now(),
-            })
-    record.update(fields)
-    record["state"] = state
-    record["delivered"] = state == "delivered"
-    record["updated_at"] = _now()
-    if state == "delivered":
-        record["delivered_at"] = record["updated_at"]
-    mapped = _HISTORY_WORDS.get(state)
-    if mapped is not None and (not history or history[-1].get("state") != mapped):
-        entry = {"state": mapped, "at": record["updated_at"]}
-        if fields.get("note") is not None:
-            entry["note"] = fields["note"]
-        history.append(entry)
-    if history_extra and (not history or history[-1].get("state") != history_extra):
-        history.append({"state": history_extra, "at": record["updated_at"]})
-    record["history"] = history
-    _atomic_write(path, json.dumps(record, indent=2) + "\n")
+    return say_outbox._write_state(path, state, history_extra=history_extra, **fields)
 
 
 def _sender_directories(sender_key: str, outbox_root: Path | None = None) -> tuple[Path, Path]:
-    if outbox_root is None:
-        return _outbox_dir(sender_key), _outbox_dir(sender_key, legacy=True)
-    team, sep, role = sender_key.partition("__")
-    if not sep or not host.HC_LABEL.fullmatch(team) or not host.HC_LABEL.fullmatch(role):
-        raise ValueError("invalid outbox sender key")
-    base = outbox_root.resolve()
-    current = (base / sender_key).resolve()
-    legacy = (base / f"{team}-{role}").resolve()
-    if current.parent != base or legacy.parent != base:
-        raise ValueError("outbox path escapes its sender directory")
-    return current, legacy
+    return say_outbox._sender_directories(sender_key, outbox_root)
 
 
 def _scan_sender_entries(
     sender_key: str,
     outbox_root: Path | None = None,
 ) -> list[tuple[Path, dict | None]]:
-    entries = []
-    for directory in set(_sender_directories(sender_key, outbox_root)):
-        for path in directory.glob("*.json"):
-            entries.append((path, _read_record(path)))
-    return entries
+    return say_outbox._scan_sender_entries(sender_key, outbox_root)
 
 
 def _cached_sender_entries(
@@ -710,11 +536,7 @@ def _cached_sender_entries(
     scan_cache: dict,
     outbox_root: Path | None,
 ) -> list[tuple[Path, dict | None]]:
-    directories = sorted(str(path) for path in _sender_directories(sender_key, outbox_root))
-    key = sender_key, tuple(directories)
-    if key not in scan_cache:
-        scan_cache[key] = _scan_sender_entries(sender_key, outbox_root)
-    return scan_cache[key]
+    return say_outbox._cached_sender_entries(sender_key, scan_cache, outbox_root)
 
 
 def records_for(
@@ -722,25 +544,11 @@ def records_for(
     *,
     _entries: list[tuple[Path, dict | None]] | None = None,
 ) -> list[tuple[str, Path, dict | None]]:
-    entries = []
-    scanned = _entries if _entries is not None else _scan_sender_entries(sender)
-    for path, record in scanned:
-        if record is not None and _record_state(record) in (
-                "delivered", "swept", "failed", "cancelled", "expired"):
-            continue
-        stamp = str(record.get("created_at") or "") if record else ""
-        try:
-            stamp = stamp or f"{path.stat().st_mtime:020.6f}"
-        except OSError:
-            stamp = f"{stamp}~"
-        entries.append((stamp, path.name, path, record))
-    entries.sort()
-    return [(path, record, record and _record_state(record) or "corrupt")
-            for _, _, path, record in entries]
+    return say_outbox.records_for(sender, _entries=_entries)
 
 
 def _all_records(sender_key: str) -> list[dict]:
-    return [record for _path, record in _scan_sender_entries(sender_key) if record is not None]
+    return say_outbox._all_records(sender_key)
 
 
 def _report_advisory(sender: host.Member, lead: host.Member, body: str) -> str:
@@ -911,40 +719,19 @@ def _ordinary_followup(body: object) -> bool:
 
 
 def _briefs_directory_for_outbox(outbox: Path) -> Path | None:
-    if outbox.name == "outbox":
-        return outbox.parent / ".hx" / "briefs"
-    if outbox.parent.name == "outbox" and outbox.parent.parent.name == ".hx":
-        return outbox.parent.parent.parent / ".hx" / "briefs"
-    return None
+    return say_outbox._briefs_directory_for_outbox(outbox)
 
 
 def _briefs_directory_for_record_path(path: Path) -> Path | None:
-    root = _record_project_root(path)
-    return (root / ".hx" / "briefs") if root is not None else None
+    return say_outbox._briefs_directory_for_record_path(path)
 
 
 def _is_local_brief_pointer(body: object) -> bool:
-    if not isinstance(body, str) or cloud_brief.is_pointer(body):
-        return False
-    try:
-        return briefs.has_dispatch_pointer(body)
-    except (TypeError, ValueError, OSError):
-        return False
+    return say_outbox._is_local_brief_pointer(body)
 
 
 def _local_brief_fingerprints(body: object, directory: Path | None = None) -> list[str] | None:
-    if not _is_local_brief_pointer(body):
-        return None
-    try:
-        pointers = briefs.dispatch_paths(body, directory)
-    except (briefs.BriefError, OSError, ValueError):
-        return None
-    if not pointers:
-        return None
-    try:
-        return [hashlib.sha256(pointer.read_bytes()).hexdigest() for pointer in pointers]
-    except OSError:
-        return None
+    return say_outbox._local_brief_fingerprints(body, directory)
 
 
 def _valid_brief_fingerprints(value: object) -> bool:
@@ -1173,46 +960,15 @@ def _obsolete_state(
 
 
 def _claim_path(path: Path) -> Path:
-    return path.with_name(f"{path.name}.claim")
+    return say_outbox._claim_path(path)
 
 
 def _release_claim(path: Path) -> None:
-    try:
-        _claim_path(path).unlink()
-    except OSError:
-        pass
+    return say_outbox._release_claim(path)
 
 
 def _claim(path: Path) -> str:
-    claim = _claim_path(path)
-    try:
-        fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        try:
-            age = time.time() - claim.stat().st_mtime
-        except OSError:
-            age = CLAIM_STALE_SECONDS + 1
-        if age <= CLAIM_STALE_SECONDS:
-            return "busy"
-        # An accepted lead report already saw its one transport attempt; a dead
-        # sweep claim must leave it acceptable to the next print sweep.
-        record = _read_record(path)
-        if record is not None and _record_state(record) == "accepted":
-            _release_claim(path)
-            return "stale"
-        # The claimant may have delivered before dying; never replay it.
-        _write_state(path, "uncertain", note="stale delivery claim")
-        _release_claim(path)
-        return "stale"
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({"pid": os.getpid(), "at": _now()}))
-            handle.flush()
-            os.fsync(handle.fileno())
-    except Exception:
-        _release_claim(path)
-        raise
-    return "claimed"
+    return say_outbox._claim(path)
 
 
 def _expire_record_under_claim(
