@@ -47,6 +47,8 @@ class FakeHc:
         self.sent = []
         self.slashes = []
         self.opencode_screen = EMPTY_COMPOSER["opencode"]
+        self.opencode_complete = True
+        self.opencode_how = "screen"
         self.accept_slashes = True
 
     def own(self):
@@ -69,7 +71,8 @@ class FakeHc:
 
     def read(self, name, lines=200):
         if name == "dev-opencode":
-            return self.opencode_screen
+            return host.ReadText(self.opencode_screen, complete=self.opencode_complete,
+                                 how=self.opencode_how)
         return EMPTY_COMPOSER.get(self.members[name]["kind"], "idle\n")
 
     def press(self, member, *keys):
@@ -228,3 +231,28 @@ def test_recover_uses_the_same_bounded_reset_readiness_proof(fake, controller):
     assert "reset:dev-opencode" not in sessions(controller.ledger)
     assert fake.sent == []
     assert fake.slashes == [("dev-opencode", "/new")]
+
+
+
+def test_older_reset_record_does_not_authorize_newer_failed_reset(fake, controller):
+    context.write_reset(controller.resets_path, "dev-opencode", "ses-old",
+                        now=context._now() - __import__("datetime").timedelta(seconds=5))
+    fake.accept_slashes = False
+    run_unverified_reset(controller, fake)
+
+    assert say.say("opencode", "must not trust an older reset record") == 1
+
+    assert "reset:dev-opencode" in sessions(controller.ledger)
+    assert fake.sent == []
+
+
+def test_incomplete_recent_unwrapped_idle_placeholder_does_not_clear(fake, controller):
+    run_unverified_reset(controller, fake)
+    fake.opencode_screen = '┃  Ask anything… "try"\nBuild · opencode'
+    fake.opencode_complete = False
+    fake.opencode_how = "recent-unwrapped"
+
+    assert say.say("opencode", "must not trust an incomplete idle read") == 1
+
+    assert "reset:dev-opencode" in sessions(controller.ledger)
+    assert fake.sent == []
