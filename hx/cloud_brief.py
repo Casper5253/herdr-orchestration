@@ -9,7 +9,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from hx import boundary, briefs, devin, spawn
+from hx import boundary, briefs, cloud_env, devin, spawn
 
 # Conservative transport ceiling for attached cloud panes; actual render limits vary.
 MAX_MESSAGE_CHARS = 1000
@@ -146,8 +146,13 @@ def read_committed(brief: PublishedBrief, cwd: str | Path) -> str:
     text = _git(cwd, "show", f"{brief.commit}:{brief.path}")
     if briefs._refs_from_text(text) != [brief.task]:
         raise ValueError("published brief does not name its task")
-    if not text.rstrip().endswith(_POLICY_HEADING + _policy()):
+    suffix = _POLICY_HEADING + _policy()
+    if not text.rstrip().endswith(suffix):
         raise ValueError("published brief lacks the complete current cloud boundary policy; prepare and publish it again")
+    lock = cloud_env.committed_lock(Path(cwd), brief.commit)
+    environment = cloud_env.section(lock, brief.task, cloud_env.result_kind(text, lock))
+    if not text.rstrip().endswith(environment + suffix):
+        raise ValueError("published brief is missing or has a mismatched Python environment lock contract; prepare and publish it again")
     return text
 
 
@@ -172,10 +177,11 @@ def prepare(source: str | Path, task: str, cwd: Path | None = None) -> Path:
     text = source.read_text(encoding="utf-8-sig").rstrip()
     if briefs._refs_from_text(text) != [task]:
         raise ValueError("brief must name its Jotarium task")
-    suffix = _POLICY_HEADING + _policy()
+    lock = cloud_env.committed_lock(root, "HEAD")
+    suffix = cloud_env.section(lock, task, cloud_env.result_kind(text, lock)) + _POLICY_HEADING + _policy()
     if not text.endswith(suffix):
-        if _POLICY_HEADING in text:
-            raise ValueError("source brief already contains a different cloud policy; prepare from the original brief")
+        if _POLICY_HEADING in text or cloud_env.HEADING in text:
+            raise ValueError("source brief already contains a different cloud policy or lock; prepare from the original brief")
         text += suffix
     text += "\n"
     target.parent.mkdir(parents=True, exist_ok=True)
