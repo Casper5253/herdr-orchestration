@@ -263,3 +263,33 @@ def test_new_brief_bare_retry_still_validates_report_owner(v1_host, tmp_path):
     assert outcome == "failed"
     assert "Report owner mismatch" in note
     assert v1_host.sent == []
+
+
+@pytest.mark.parametrize("template", [
+    "Follow {} and do exactly that.",
+    "{}",
+    "The OpenCode brief is at {}; follow it now.",
+])
+def test_ambiguous_or_imperative_brief_paths_require_validation(v1_host, tmp_path, template):
+    v1_host.own_role = "lead"
+    make_brief(tmp_path, "prior.md", ref="Q-2100", report="sol2")
+    brief = make_brief(tmp_path, "actual.md", ref="Q-2100", report="sol2")
+    with pytest.raises(briefs.BriefError, match="reuses Jotarium Q-2100"):
+        say.say("sol2", template.format(brief))
+    assert v1_host.sent == []
+
+
+def test_direct_imperative_retry_still_requires_report_owner(v1_host, tmp_path):
+    v1_host.own_role = "sol1"
+    brief = make_brief(tmp_path, "actual.md", ref="Q-2122", report="sol2")
+    sender = v1_host.members["dev-sol1"]
+    target = v1_host.members["dev-cloud1"]
+    body = f"Follow {brief} and do exactly that."
+    path = say._write_outbox(say._sender_key(sender), sender["name"], target["name"],
+                             body, body, session_id=target["session_id"])
+    say._write_state(path, "queued-busy")
+    outcome, note, _ = say._deliver(v1_host, sender, "cloud1", body, path, retry=True,
+                                    roster=v1_host.team("dev-"), ram={"free_gb": 4.0})
+    assert outcome == "failed"
+    assert "Report owner mismatch" in note
+    assert v1_host.sent == []
