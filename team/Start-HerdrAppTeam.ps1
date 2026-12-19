@@ -103,8 +103,8 @@ function Format-Command([string[]]$Argv, [switch]$RedactSession) {
     $parts = @()
     for ($i = 0; $i -lt $Argv.Count; $i++) {
         $part = $Argv[$i]
-        if (($RedactSession -and $i -gt 0 -and $Argv[$i - 1] -eq '-r')
-                -or $part -in @($script:PlannedSessionSecrets)) { $part = '<redacted>' }
+        if (($RedactSession -and $i -gt 0 -and $Argv[$i - 1] -eq '-r') -or
+                $part -in @($script:PlannedSessionSecrets)) { $part = '<redacted>' }
         if ($part -match '^[A-Za-z0-9_./\\:=+-]+$') { $parts += $part } else { $parts += "'" + ($part -replace "'", "''") + "'" }
     }
     return ($parts -join ' ')
@@ -168,7 +168,20 @@ function Invoke-Planned([string[]]$Argv, [switch]$RedactSession) {
     # unless it sits in a pipeline, so every call pipes (9 Nov: a plain assignment returned nothing).
     # Native stderr is merged only for command-scoped type separation: stdout stays the return
     # value, while stderr is available redacted when the native command fails.
-    $merged = @(& $hostTools[$Argv[0]] @rest 2>&1)
+    $secrets = Get-SessionSecrets $Argv -RedactSession:$RedactSession
+    $previousPreference = $ErrorActionPreference
+    try {
+        # Windows PowerShell 5.1 turns native stderr into a terminating error
+        # under Stop, before it can be redacted. Keep the override local.
+        $ErrorActionPreference = 'Continue'
+        $merged = @(& $hostTools[$Argv[0]] @rest 2>&1)
+        $exitCode = $LASTEXITCODE
+    } catch {
+        $safeError = Protect-OutputText -Text $_.Exception.Message -Secrets $secrets
+        throw "$(Format-Command $Argv -RedactSession:$RedactSession) failed: $safeError"
+    } finally {
+        $ErrorActionPreference = $previousPreference
+    }
     $stdoutRows = @()
     $stderrRows = @()
     foreach ($row in $merged) {
@@ -178,10 +191,9 @@ function Invoke-Planned([string[]]$Argv, [switch]$RedactSession) {
             $stdoutRows += $row
         }
     }
-    $secrets = Get-SessionSecrets $Argv -RedactSession:$RedactSession
     $out = Protect-OutputText -Text ([string]($stdoutRows | Out-String)) -Secrets $secrets
     $err = Protect-OutputText -Text ([string]($stderrRows | Out-String)) -Secrets $secrets
-    if ($LASTEXITCODE -ne 0) {
+    if ($exitCode -ne 0) {
         $details = @()
         if ($out.Trim()) { $details += $out.TrimEnd() }
         if ($err.Trim()) { $details += $err.TrimEnd() }
