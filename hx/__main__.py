@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, board, boundary, check, checkpoint, cloud, cloud_worker, context, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, check, checkpoint, cloud, cloud_env, cloud_worker, context, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -327,6 +327,21 @@ def _build_parser() -> argparse.ArgumentParser:
         func=lambda args: cloud_worker.send_command(args.slot, args.prompt_file, args.task_id,
                                                      published_ref=args.published_ref, prepare=args.prepare)
     )
+    environment = worker_commands.add_parser("verify-environment", help="Verify a cloud Python result's locked venv evidence.")
+    environment.add_argument("--task-id", required=True)
+    environment.add_argument("--brief-commit", required=True)
+    environment.add_argument("--result-commit", required=True)
+    environment.add_argument("--proof", required=True)
+    environment.set_defaults(func=lambda args: cloud_env.verify_command(
+        args.task_id, args.brief_commit, args.result_commit, args.proof))
+    result = worker_commands.add_parser("verify-result", help="Gate an attached cloud worker result against its published brief.")
+    result.add_argument("--task-id", required=True)
+    result.add_argument("--brief-commit", required=True)
+    result.add_argument("--result-commit", required=True)
+    result.add_argument("--kind", required=True, choices=cloud_env.RESULT_KINDS)
+    result.add_argument("--proof")
+    result.set_defaults(func=lambda args: cloud_env.verify_result_command(
+        args.task_id, args.brief_commit, args.result_commit, args.kind, args.proof))
     worker_set = worker_commands.add_parser("set", help="Replace a worker slot's session id after reprovisioning.")
     worker_set.add_argument("slot", metavar="SLOT")
     worker_set.add_argument("--session", required=True, metavar="ID")
