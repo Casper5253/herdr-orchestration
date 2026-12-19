@@ -1,6 +1,7 @@
 {
   "team_prefix": "hx-",
   "lead_role": "lead",
+  "seat_name_compound_roles": ["astra-deep"],
   "team_v1": {
     "astra": {"kind": "codex", "model": "gpt-6.3-astra", "space": "Leads"},
     "sol1": {"kind": "codex", "space": "Pod 1", "cloud": "cloud1"},

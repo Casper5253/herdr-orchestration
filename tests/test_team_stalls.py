@@ -12,7 +12,7 @@ from hx import host, team_stalls
 
 def member(name: str, status: str = "working", session: str = "s1",
            created: int = 1, turn: int = 1) -> host.Member:
-    team, _, role = name.rpartition("-")
+    team, role = host._split_name(name)
     return host.Member(
         name=name, team=team, role=role, kind="opencode", status=status,
         cwd="", address=name, session_id=session,
