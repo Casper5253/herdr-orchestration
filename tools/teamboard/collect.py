@@ -22,7 +22,7 @@ from typing import Any, Iterable, Sequence
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from hx import fly, ledger, seat_memory, team_structure, usage
+from hx import busy_minutes, fly, ledger, seat_memory, team_structure, usage
 
 from jotarium_adapter import JotariumAdapter, JotariumAdapterError
 
@@ -779,6 +779,8 @@ def collect(
     hc_workers: list[dict[str, Any]] | None = None,
     adapter: JotariumAdapter | None = None,
     window_hours: float = WINDOW_HOURS,
+    busy_reader: Any = None,
+    busy_timezone: str = "UTC",
 ) -> dict[str, Any]:
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     root_list = [Path(root) for root in (roots if roots is not None else find_roots())]
@@ -1599,6 +1601,18 @@ def collect(
 
     live_by_name = {str(worker.get("name") or ""): worker for worker in workers_out}
     hierarchy = _v1_hierarchy(workers_raw, team_prefix)
+    flying = (hierarchy or {}).get("flying") if isinstance(hierarchy, dict) else None
+    busy_roster = busy_minutes.roster_from_workers(workers_raw, flying)
+    reader = busy_reader or busy_minutes.load_evidence
+    try:
+        busy_rows, busy_coverage = reader(
+            roster=busy_roster, as_of=current, roots=root_list, timezone_name=busy_timezone)
+    except Exception as exc:
+        busy_rows, busy_coverage = [], [
+            {"seat": "<reader>", "state": "unreadable", "reason": f"busy evidence reader failed: {type(exc).__name__}"}
+        ]
+    busy_split = busy_minutes.aggregate(
+        busy_rows, busy_roster, as_of=current, timezone_name=busy_timezone, coverage=busy_coverage)
     roster: list[str] = []
     expected_roles = ([seat["role"] for space in hierarchy["spaces"] for seat in space["seats"]]
                       if hierarchy else EXPECTED_ROLES)
@@ -1885,6 +1899,7 @@ def collect(
             "errors": adapter_errors,
         },
         "workers": workers_out,
+        "busy_split": busy_split,
         **({"team_hierarchy": hierarchy} if hierarchy else {}),
         "headless_runs": headless_out,
         "devin_cloud_note": cloud_note,

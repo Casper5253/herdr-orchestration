@@ -175,7 +175,7 @@ def test_unreadable_source_is_incomplete_and_not_an_observed_zero():
 
 def test_unclassified_identity_is_reported_outside_the_split():
     result = busy_minutes.aggregate(
-        [interval("unknown-seat", 0, 10)], canonical_roster(), as_of=at(30), timezone_name="UTC",
+        canonical_rows() + [interval("unknown-seat", 0, 10)], canonical_roster(), as_of=at(30), timezone_name="UTC",
         coverage=complete_coverage("astra", "sol2", "cloud2", "opencode"))
     assert result["observed_minutes"] == 50
     assert result["unclassified_minutes"] == 10
@@ -228,6 +228,7 @@ def test_normal_cli_json_and_text_use_the_same_injected_aggregation(monkeypatch)
         return canonical_rows(), complete_coverage("astra", "sol2", "cloud2", "opencode")
 
     monkeypatch.setattr(busy_minutes, "load_evidence", evidence)
+    monkeypatch.setattr(busy_minutes, "load_roster", canonical_roster)
     out = io.StringIO()
     with mock.patch("sys.stdout", out):
         assert cli.main(["split", "--json", "--as-of", iso(at(30)), "--timezone", "UTC"]) == 0
@@ -247,13 +248,30 @@ def test_normal_cli_json_and_text_use_the_same_injected_aggregation(monkeypatch)
     assert "observed 50 seat-minutes" in line
 
 
-def test_board_payload_and_cli_share_the_same_aggregation_result():
-    def evidence(**kwargs):
-        return canonical_rows(), complete_coverage("astra", "sol2", "cloud2", "opencode")
+def test_board_payload_and_cli_share_the_same_aggregation_result(monkeypatch):
+    rows = []
+    workers = []
+    all_roles = ("lead", "astra", "astra-deep", "sol1", "sol2", "cloud1", "cloud2", "opencode")
+    for role in all_roles:
+        session = "synthetic-" + role
+        workers.append({
+            "name": "dev-" + role, "agent": "synthetic", "terminal": "t-" + role,
+            "cwd": "/nonexistent", "status": "idle", "turn": 1, "title": "",
+            "team": "dev", "role": role, "status_ms": 0, "session_id": session,
+        })
+    for row in canonical_rows():
+        row = dict(row)
+        row["session_id"] = "synthetic-" + row["seat"]
+        rows.append(row)
 
+    def evidence(**kwargs):
+        return rows, complete_coverage(*all_roles)
+
+    monkeypatch.setattr(collect_mod.fly, "status", lambda *args, **kwargs: {"holder": "sol2", "task": "Q-1", "unknown": False})
     board = collect_mod.collect(
-        now=at(30), roots=[], hc_workers=[], adapter=JotariumAdapter.off(), busy_reader=evidence)
+        now=at(30), roots=[], hc_workers=workers, adapter=JotariumAdapter.off(), busy_reader=evidence)
     payload = board["busy_split"]
+    assert payload["coverage"]["status"] == "complete"
     assert payload["observed_minutes"] == 50
     assert payload["tiers"]["workers"]["percent_observed"] == 60
     assert payload["seats"]["cloud2"]["minutes"] == 20
@@ -266,7 +284,7 @@ def test_board_html_has_escaped_compact_daily_split_section_and_missing_split_gu
     assert "if (!split)" in html
     assert "coverage incomplete" in html
     assert "esc(split.timezone)" in html
-    assert "innerHTML" not in "function renderBusySplit".join(html.split("function renderBusySplit")[:1])
+    assert "setHtml($('busy-split')" in html
 
 
 def write_opencode_db(path: Path, *, completed: bool) -> None:
@@ -334,3 +352,240 @@ def test_codex_reader_without_final_assistant_is_incomplete(tmp_path):
     rows, issues = busy_minutes.codex_intervals(path, "codex-session")
     assert rows == []
     assert issues and "end" in issues[0]["reason"]
+
+
+def test_load_evidence_missing_bound_codex_session_is_unknown_not_zero(tmp_path, monkeypatch):
+    sessions = tmp_path / "codex-sessions"
+    path = sessions / "rollout-other.jsonl"
+    write_codex_rollout(path)
+    monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(sessions))
+    seat_roster = {"sol2": {"tier": "pod_leads", "kind": "codex", "session_id": "missing-session"}}
+    rows, coverage = busy_minutes.load_evidence(
+        roster=seat_roster, as_of=at(30), roots=[], timezone_name="UTC")
+    assert rows == []
+    row = next(item for item in coverage if item["seat"] == "sol2")
+    assert row["state"] != "complete"
+    assert "missing" in row["reason"] or "no durable" in row["reason"]
+
+
+def test_load_evidence_missing_bound_opencode_session_is_unknown_not_zero(tmp_path, monkeypatch):
+    db = tmp_path / "opencode.db"
+    write_opencode_db(db, completed=True)
+    monkeypatch.setenv("HX_OPENCODE_DB", str(db))
+    seat_roster = {"opencode": {"tier": "workers", "kind": "opencode", "session_id": "missing-session"}}
+    rows, coverage = busy_minutes.load_evidence(
+        roster=seat_roster, as_of=at(30), roots=[], timezone_name="UTC")
+    assert rows == []
+    row = next(item for item in coverage if item["seat"] == "opencode")
+    assert row["state"] != "complete"
+    assert "missing" in row["reason"] or "no durable" in row["reason"]
+
+
+def test_load_evidence_reads_mirrored_ocrun_once_and_dedupes_decision(tmp_path):
+    end = at(10)
+    outcome = {
+        "kind": "outcome", "decision_id": "decision-shared", "ts": iso(end),
+        "latency_s": 600, "session_id": "run-session", "worker": "opencode",
+    }
+    roots = []
+    for name in ("repo-a", "repo-b"):
+        hxdir = tmp_path / name / ".hx"
+        hxdir.mkdir(parents=True)
+        (hxdir / "routing.jsonl").write_text(json.dumps(outcome) + "\n", encoding="utf-8")
+        roots.append(tmp_path / name)
+    rows, coverage = busy_minutes.load_evidence(roster={}, as_of=at(30), roots=roots, timezone_name="UTC")
+    matching = [row for row in rows if row["seat"] == "ocrun"]
+    assert len(matching) == 1
+    assert matching[0]["start"] == iso(at(0))
+    assert matching[0]["end"] == iso(at(10))
+    assert not [row for row in coverage if row["seat"] == "ocrun" and row["state"] != "complete"]
+
+
+def test_load_evidence_malformed_ocrun_duration_is_incomplete(tmp_path):
+    hxdir = tmp_path / "repo" / ".hx"
+    hxdir.mkdir(parents=True)
+    outcome = {"kind": "outcome", "decision_id": "bad", "ts": iso(at(10)), "session_id": "run-session"}
+    (hxdir / "routing.jsonl").write_text(json.dumps(outcome) + "\n", encoding="utf-8")
+    rows, coverage = busy_minutes.load_evidence(roster={}, as_of=at(30), roots=[tmp_path / "repo"], timezone_name="UTC")
+    assert rows == []
+    assert any(row["seat"] == "ocrun" and row["state"] != "complete" for row in coverage)
+
+
+def test_aggregation_output_never_contains_message_session_or_path_text(tmp_path, monkeypatch):
+    sessions = tmp_path / "codex-sessions"
+    path = sessions / "rollout-test.jsonl"
+    write_codex_rollout(path)
+    monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(sessions))
+    seat_roster = {"sol2": {"tier": "pod_leads", "kind": "codex", "session_id": "codex-session"}}
+    rows, coverage = busy_minutes.load_evidence(
+        roster=seat_roster, as_of=at(30), roots=[], timezone_name="UTC")
+    result = busy_minutes.aggregate(rows, seat_roster, as_of=at(30), timezone_name="UTC", coverage=coverage)
+    rendered = json.dumps(result) + "\n" + busy_minutes.render_line(result)
+    assert "brief" not in rendered
+    assert "done" not in rendered
+    assert "codex-session" not in rendered
+    assert str(tmp_path) not in rendered
+
+
+def test_codex_reader_uses_last_assistant_before_turn_end_not_intermediate_text(tmp_path):
+    path = tmp_path / "sessions" / "rollout-test.jsonl"
+    write_codex_rollout(path)
+    rows = path.read_text(encoding="utf-8").splitlines()
+    intermediate = json.dumps({
+        "type": "response_item", "timestamp": iso(at(5)),
+        "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "working"}]},
+    })
+    tool = json.dumps({
+        "type": "response_item", "timestamp": iso(at(7)),
+        "payload": {"type": "function_call", "name": "shell", "call_id": "c2", "arguments": "{}"},
+    })
+    # Insert an intermediate assistant message and continued tool work before the final answer.
+    path.write_text("\n".join(rows[:-1] + [intermediate, tool, rows[-1]]) + "\n", encoding="utf-8")
+    rows_read, issues = busy_minutes.codex_intervals(path, "codex-session")
+    assert issues == []
+    assert rows_read[0]["end"] == iso(at(10))
+
+
+def test_codex_assistant_without_input_is_missing_start_not_hidden(tmp_path):
+    path = tmp_path / "sessions" / "rollout-test.jsonl"
+    write_codex_rollout(path)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    # Keep the session binding and final assistant row, dropping both user-input aliases.
+    path.write_text("\n".join([lines[0], lines[-1]]) + "\n", encoding="utf-8")
+    rows, issues = busy_minutes.codex_intervals(path, "codex-session")
+    assert rows == []
+    assert any("start" in row["reason"] for row in issues)
+
+
+def test_opencode_completion_without_input_is_missing_start_not_hidden(tmp_path):
+    db = tmp_path / "opencode.db"
+    write_opencode_db(db, completed=True)
+    conn = sqlite3.connect(db)
+    conn.execute("DELETE FROM message WHERE id='u1'")
+    conn.commit()
+    conn.close()
+    rows, issues = busy_minutes.opencode_intervals(db, "ses_busy")
+    assert rows == []
+    assert any("start" in row["reason"] for row in issues)
+
+
+def test_multiple_coverage_gaps_for_one_seat_are_all_preserved():
+    result = busy_minutes.aggregate(
+        [], roster("sol1"), as_of=at(20), timezone_name="UTC",
+        coverage=[
+            {"seat": "sol1", "state": "unreadable", "reason": "source unreadable"},
+            {"seat": "sol1", "state": "incomplete", "reason": "disconnect"},
+        ])
+    reason = result["coverage"]["incomplete"][0]["reason"]
+    assert "source unreadable" in reason
+    assert "disconnect" in reason
+
+
+def test_claude_unreadable_bound_transcript_is_incomplete_not_zero(tmp_path):
+    path = tmp_path / "claude-session.jsonl"
+    path.write_text('{"type":"user","timestamp":"' + iso(at(0)) + '","message":{"content":"brief"}}\n', encoding="utf-8")
+    path.chmod(0)
+    try:
+        rows, issues = busy_minutes.claude_intervals(path, "claude-session")
+    finally:
+        path.chmod(0o600)
+    assert rows == []
+    assert any("unreadable" in row["reason"] for row in issues)
+
+
+def test_claude_malformed_bound_transcript_is_incomplete(tmp_path):
+    path = tmp_path / "claude-session.jsonl"
+    path.write_text('{"type":"user"\n', encoding="utf-8")
+    rows, issues = busy_minutes.claude_intervals(path, "claude-session")
+    assert rows == []
+    assert any("malformed" in row["reason"] for row in issues)
+
+
+def test_normal_cli_reads_existing_teamboard_evidence_roots(tmp_path, monkeypatch):
+    projects = tmp_path / "Projects"
+    (projects / "alpha" / ".hx").mkdir(parents=True)
+    monkeypatch.setenv("TEAMBOARD_PROJECTS_ROOT", str(projects))
+    monkeypatch.setenv("TEAMBOARD_WORKTREES_ROOT", str(tmp_path / "missing-worktrees"))
+    monkeypatch.setattr(busy_minutes, "load_roster", dict)
+    seen = {}
+
+    def evidence(**kwargs):
+        seen.update(kwargs)
+        return [], []
+
+    monkeypatch.setattr(busy_minutes, "load_evidence", evidence)
+    out = io.StringIO()
+    with mock.patch("sys.stdout", out):
+        assert cli.main(["split", "--as-of", iso(at(30)), "--timezone", "UTC"]) == 0
+    assert projects / "alpha" / ".hx" in [Path(row) for row in seen["roots"]]
+
+
+def test_v1_roster_marks_static_offline_seats_as_unknown_coverage_not_zero():
+    seat_roster = busy_minutes.roster_from_workers([], {"holder": None, "task": None, "unknown": False})
+    assert "lead" in seat_roster
+    assert "astra" in seat_roster
+    assert "astra-deep" in seat_roster
+    assert "sol1" in seat_roster
+    assert "sol2" in seat_roster
+    assert "cloud1" in seat_roster
+    assert "cloud2" in seat_roster
+    result = busy_minutes.aggregate(
+        [], seat_roster, as_of=at(20), timezone_name="UTC",
+        coverage=[{"seat": seat, "state": "unknown", "reason": "missing session identity"}
+                  for seat in seat_roster])
+    assert result["coverage"]["status"] == "incomplete"
+    assert result["observed_minutes"] == 0
+    assert result["coverage"]["zero_reliable"] is False
+
+
+def test_codex_trailing_tool_activity_after_intermediate_text_has_no_final_end(tmp_path):
+    path = tmp_path / "sessions" / "rollout-test.jsonl"
+    write_codex_rollout(path)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    intermediate = json.dumps({
+        "type": "response_item", "timestamp": iso(at(5)),
+        "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "working"}]},
+    })
+    # Keep user, intermediate assistant text and a trailing tool call, but drop the final answer.
+    path.write_text("\n".join(lines[:-1] + [intermediate, lines[-2]]) + "\n", encoding="utf-8")
+    rows, issues = busy_minutes.codex_intervals(path, "codex-session")
+    assert rows == []
+    assert any("end" in row["reason"] for row in issues)
+
+
+def test_claude_trailing_tool_use_after_text_has_no_final_end(tmp_path):
+    path = tmp_path / "claude-session.jsonl"
+    rows = [
+        {"type": "user", "timestamp": iso(at(0)), "message": {"content": "brief"}},
+        {"type": "assistant", "timestamp": iso(at(5)), "message": {"content": [{"type": "text", "text": "working"}]}},
+        {"type": "assistant", "timestamp": iso(at(7)), "message": {"content": [{"type": "tool_use", "id": "tool", "name": "Bash", "input": {"command": "pytest"}}]}},
+    ]
+    path.write_text("\n".join(json.dumps(row) for row in rows) + "\n", encoding="utf-8")
+    rows_read, issues = busy_minutes.claude_intervals(path, "claude-session")
+    assert rows_read == []
+    assert any("end" in row["reason"] for row in issues)
+
+
+def test_devin_trailing_tool_step_after_text_has_no_final_end(tmp_path):
+    path = tmp_path / "devin-transcript.json"
+    path.write_text(json.dumps({
+        "session_id": "devin-session",
+        "steps": [
+            {"timestamp": iso(at(0)), "source": "user"},
+            {"timestamp": iso(at(5)), "source": "agent"},
+            {"timestamp": iso(at(7)), "source": "agent", "tool_calls": [{"tool_call_id": "tool"}]},
+        ],
+    }), encoding="utf-8")
+    rows, issues = busy_minutes.devin_intervals(path, "devin-session")
+    assert rows == []
+    assert any("end" in row["reason"] for row in issues)
+
+
+def test_coverage_reasons_are_sanitized_before_output():
+    private = "/tmp/private/secret-root 123e4567-e89b-42d3-a456-426614174000"
+    result = busy_minutes.aggregate(
+        [], roster("sol1"), as_of=at(20), timezone_name="UTC",
+        coverage=[{"seat": "sol1", "state": "unreadable", "reason": "source unreadable at " + private}])
+    rendered = json.dumps(result) + busy_minutes.render_line(result)
+    assert "/tmp/private" not in rendered
+    assert "123e4567-e89b-42d3-a456-426614174000" not in rendered

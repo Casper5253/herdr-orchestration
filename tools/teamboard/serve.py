@@ -95,6 +95,10 @@ h1{font-size:22px;font-weight:700;letter-spacing:-.015em}
 .pct{font-size:11px;font-weight:700;color:var(--soft);font-variant-numeric:tabular-nums;white-space:nowrap}
 .pnote{font-size:10px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .team-layout{margin-bottom:12px}
+.busy-split{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr));gap:10px;padding:11px 16px}
+.busy-cell{border-left:2px solid var(--line2);padding-left:10px}
+.busy-value{font-size:15px;font-weight:700}
+.busy-note{font-size:11px;color:var(--muted)}
 .team-spaces{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;padding:12px 16px}
 .team-space{border-left:2px solid var(--line2);padding-left:10px}
 .team-space h3{margin:0 0 4px;font-size:13px}
@@ -149,6 +153,7 @@ footer{margin-top:10px;font-size:11px;color:var(--muted);display:flex;justify-co
 </div>
 <section id="view-agents">
  <div class="panel team-layout hidden" id="team-layout"></div>
+ <div class="panel hidden" id="busy-split-panel"><div class="panelhead"><span class="kicker">Today · busy seat minutes</span><span class="sub" id="busy-split-sub"></span></div><div class="busy-split" id="busy-split"></div></div>
  <div class="panel">
   <div class="panelhead"><span class="kicker">Agents first · click an agent for its page and history</span><span class="sub" id="agents-sub"></span></div>
   <div class="agent-table">
@@ -374,6 +379,28 @@ function applyVisibility(){
    if (b.dataset.tab === 'history') b.classList.toggle('active', !onAgent && activeTab === 'history');
  });
 }
+function renderBusySplit(split) {
+ const panel = $('busy-split-panel');
+ if (!split) {
+   panel.classList.add('hidden');
+   return;
+ }
+ panel.classList.remove('hidden');
+ const coverage = split.coverage || {};
+ const complete = coverage.status === 'complete';
+ const tiers = split.tiers || {};
+ const order = [['leads','Leads',20],['pod_leads','Pod leads',20],['workers','Workers',60]];
+ const cells = order.map(row => {
+   const tier = tiers[row[0]] || {};
+   const minutes = tier.minutes == null ? 0 : tier.minutes;
+   const valid = tier.comparison === 'valid';
+   const pct = !valid ? 'not comparable' : (tier.percent_observed == null ? '—' : tier.percent_observed + '%');
+   return '<div class="busy-cell"><div class="busy-value">' + esc(minutes + 'm') + '</div><div class="busy-note">' + esc(row[1]) + ' · ' + esc(pct + (valid ? ' observed / ' : ' / ') + row[2] + '% target') + '</div></div>';
+ }).join('') + '<div class="busy-cell"><div class="busy-value">' + esc((split.observed_minutes == null ? 0 : split.observed_minutes) + 'm') + '</div><div class="busy-note">observed denominator</div></div>';
+ const note = complete ? 'complete coverage' : 'coverage incomplete — observed minutes only, not the full split';
+ $('busy-split-sub').textContent = note + ' · ' + String(split.timezone || 'UTC') + ' window';
+ setHtml($('busy-split'), '<div class="busy-cell"><div class="busy-value">' + esc(note) + '</div><div class="busy-note">' + esc(split.timezone) + ' · ' + esc((split.window || {}).start || '') + ' to ' + esc((split.window || {}).end || '') + '</div></div>' + cells);
+}
 function renderHierarchy(layout) {
  const panel = $('team-layout');
  panel.classList.toggle('hidden', !layout);
@@ -398,6 +425,7 @@ function renderCurrent(){
    renderAgentPage(agentId, board, agents);
  } else {
    renderHierarchy(board.team_hierarchy);
+   renderBusySplit(board.busy_split);
    renderAgents(board);
    renderHistory(board, agents);
  }

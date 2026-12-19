@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, board, boundary, check, checkpoint, cloud, cloud_env, cloud_worker, context, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, busy_minutes, check, checkpoint, cloud, cloud_env, cloud_worker, context, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -26,6 +26,26 @@ def _add_pace_parser(subparsers: argparse._SubParsersAction) -> None:
     )
     parser.add_argument("--json", action="store_true", dest="as_json")
     parser.set_defaults(func=lambda args: pace.command(as_json=args.as_json))
+
+
+def _add_split_parser(subparsers: argparse._SubParsersAction) -> None:
+    parser = subparsers.add_parser(
+        "split",
+        help="Daily busy-seat-minute split from durable interval evidence.",
+    )
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("--as-of", help="aware ISO instant used as the report end")
+    parser.add_argument("--timezone", default="UTC", help="reporting IANA timezone (default UTC)")
+
+    def run(args: argparse.Namespace) -> int:
+        as_of = None
+        if args.as_of:
+            as_of = busy_minutes.parse_instant(args.as_of)
+            if as_of is None:
+                parser.error("--as-of must be an aware ISO instant")
+        return busy_minutes.command(as_json=args.as_json, as_of=as_of, timezone_name=args.timezone)
+
+    parser.set_defaults(func=run)
 
 
 def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -249,6 +269,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_activate_parser(subparsers)
     _add_usage_parser(subparsers)
     _add_pace_parser(subparsers)
+    _add_split_parser(subparsers)
     _add_task_parser(subparsers)
     _add_say_parser(subparsers)
     fly_parser = subparsers.add_parser("fly", help="Manage the v1 OpenCode flying seat.")
