@@ -79,7 +79,16 @@ def ensure_server(
     if probe(url):
         return url, False
     launcher = start or bg.command
-    command = ["python", "-I", "-B", str(serve_script()), "--port", str(port)]
+    command = ["python", "-I", "-B", str(serve_script().resolve()), "--port", str(port)]
+    configured_spar = spar_root or os.environ.get("HX_SPAR_ROOT") or os.environ.get("HX_SPARS_ROOT")
+    configured_opinions = opinions_root or os.environ.get("HX_OPINIONS_ROOT") or os.environ.get("HX_OPINION_STORE_ROOT")
+    if configured_spar is None and configured_opinions is None:
+        projects = (Path.home() / "Documents" / "Projects").resolve()
+        default_spar = projects / ".spars" / "2026-12-19"
+        if default_spar.is_dir():
+            spar_root = default_spar
+            opinions_root = projects / "herdr-orchestration" / ".hx" / "spar-opinions"
+            command.append("--register-spars")
     if spar_root is not None:
         command.extend(["--spar-root", str(spar_root)])
     if opinions_root is not None:

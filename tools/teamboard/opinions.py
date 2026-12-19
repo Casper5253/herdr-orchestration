@@ -505,7 +505,7 @@ class OpinionStore:
                 "saved_at": datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
             }
             if "file" in page or "content_sha256" in page:
-                from tools.teamboard import spars
+                import spars
 
                 if spar_root is None:
                     raise spars.SparError("Spar root is unavailable.")

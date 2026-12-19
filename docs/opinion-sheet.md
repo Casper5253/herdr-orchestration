@@ -97,7 +97,7 @@ Configure one local spar root and one opinion store root:
 hx board --port 4190 --spar-root C:/path/to/staged/spar-root --opinions-root C:/path/to/staged/opinions-root
 ```
 
-`serve.py` accepts the same `--spar-root` and `--opinions-root` flags, or `HX_SPAR_ROOT` and `HX_OPINIONS_ROOT`. `hx board` and `serve.py` launch unchanged unless those options or environment variables are set.
+`serve.py` accepts the same `--spar-root` and `--opinions-root` flags, or `HX_SPAR_ROOT` and `HX_OPINIONS_ROOT`. `hx board` uses the dated `.spars/2026-12-19` folder in the user?s `Documents/Projects` directory when it exists and no roots are configured. It passes the absolute paths for that folder and `herdr-orchestration/.hx/spar-opinions` to `serve.py --register-spars`, which builds the manifest before serving and preserves existing picks. Explicit roots or environment overrides retain their existing behavior. An already healthy board is returned without registration or restart. Direct `serve.py` callers can opt into manifest building using `--register-spars` with both roots.
 
 The configured board serves:
 
