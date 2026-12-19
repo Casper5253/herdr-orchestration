@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import host, say
+from hx import host, say, say_receipts
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "q2017-opencode-maxlisteners.txt"
@@ -101,10 +101,10 @@ class FakeHc:
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHc:
-    monkeypatch.setattr(say, "SUBMIT_POLL_SECONDS", 0.03)
-    monkeypatch.setattr(say, "KEY_SETTLE_SECONDS", 0.005)
+    monkeypatch.setattr(say_receipts, "SUBMIT_POLL_SECONDS", 0.03)
+    monkeypatch.setattr(say_receipts, "KEY_SETTLE_SECONDS", 0.005)
     monkeypatch.setattr(say, "RESUBMIT_WAIT_SECONDS", 0.03)
-    monkeypatch.setattr(say, "POLL_INTERVAL_SECONDS", 0.002)
+    monkeypatch.setattr(say_receipts, "POLL_INTERVAL_SECONDS", 0.002)
     monkeypatch.setattr(say, "_resubmit_wait_seconds", lambda policy: 0.03)
     monkeypatch.setattr(say, "_under_pressure", lambda name: False)
     monkeypatch.setattr(say, "_over_pace", lambda name, body: False)
