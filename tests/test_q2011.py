@@ -103,7 +103,8 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     policy = {"lead_role": "lead", "say": {"work_ttl_seconds": 86400, "pending_max_age_s": 1800,
                                             "resubmit_wait_seconds": 0.01}}
     monkeypatch.setattr(say, "_policy", lambda: policy)
-    return types.SimpleNamespace(hc=hc, tmp=tmp_path, clock=clock, policy=policy)
+    monkeypatch.setattr(say, "_jotarium_status", lambda ref: None)
+    return types.SimpleNamespace(hc=hc, tmp=tmp_path, clock=clock, policy=policy, monkeypatch=monkeypatch)
 
 
 def _write_record(root: Path, *, body: str, state: str = "pending",
@@ -153,17 +154,45 @@ def _delivered_record(root: Path, *, body: str, created_at: str | None = None,
         task_id=kwargs.pop("task_id", "Q-2004"), **kwargs)
 
 
+def _real_brief(env, name: str = "q2004.md", text: str = "Jotarium: Q-2004\nImplement revision A\n") -> Path:
+    path = env.tmp / ".hx" / "briefs" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _path_variant(path: Path) -> str:
+    text = path.as_posix()
+    return text.replace("/", "\\") if os.name == "nt" else text
+
+
+def _real_record(env, body: str, *, created_at: str, message_id: str, state: str = "pending",
+                 target: str = "dev-opencode", session_id: str = "ses-opencode",
+                 task_id: str = "Q-2004", expires_at: str | None = None, **fields) -> Path:
+    with env.monkeypatch.context() as context_patch:
+        context_patch.setattr(say, "_now", lambda: created_at)
+        path = say._write_outbox(
+            "dev__codex", "dev-codex", target, body, f"[team from dev-codex] {body}",
+            task_id=task_id, session_id=session_id,
+            expires_at=expires_at if expires_at is not None else iso(3600),
+            message_id=message_id)
+    if state == "delivered":
+        say._write_state(path, "delivered", receipt="submitted")
+    elif state != "pending" or fields:
+        say._write_state(path, state, **fields)
+    return path
+
 def test_q2004_held_pointer_never_replays_after_equivalent_brief_delivered(env, capsys):
-    old_body = "New brief: read C:\\repo\\.hx\\briefs\\q2004-board-cleanup.md and do exactly that."
-    new_body = "New brief: read C:/repo/.hx/briefs/q2004-board-cleanup.md and do exactly that."
-    old = _write_record(
-        env.tmp, body=old_body, state="pending", created_at=iso(-600),
-        expires_at=iso(86400), task_id="Q-2004", session_id="ses-opencode", message_id="q2004old",
-        history=[{"state": "held", "at": iso(-600)}])
+    brief = _real_brief(env, "q2004-board-cleanup.md")
+    old_body = f"New brief: read {_path_variant(brief)} and do exactly that."
+    new_body = f"New brief: read {brief.as_posix()} and do exactly that."
+    old = _real_record(env, old_body, created_at=iso(-600), message_id="q2004old")
+    assert len(_data(old).get("brief_fingerprints", [])) == 1
     assert say.say("opencode", new_body, task="Q-2004") == 0
     assert len(env.hc.sent) == 1
     new = next(path for path in old.parent.glob("*.json") if path != old)
     assert _data(new)["state"] == "delivered"
+    assert _data(new)["brief_fingerprints"] == _data(old)["brief_fingerprints"]
     assert _data(old)["state"] == "pending"
     before = _data(old)
     capsys.readouterr()
@@ -180,21 +209,22 @@ def test_q2004_held_pointer_never_replays_after_equivalent_brief_delivered(env, 
 
 
 def test_old_uncertain_same_intent_is_terminal_when_newer_delivery_receipt_verified(env):
-    body = "New brief: read .hx/briefs/q2004-board-cleanup.md and do exactly that."
+    brief = _real_brief(env, "q2004-board-cleanup.md")
+    body = f"New brief: read {brief.as_posix()} and do exactly that."
     evidence = {"sent_turn": None, "samples": [{"probe": "old-uncertain"}]}
-    old = _write_record(
-        env.tmp, body=body, state="uncertain", created_at=iso(-7200), expires_at=iso(86400),
-        session_id="ses-opencode",
-        history=[{"state": "held", "at": iso(-7200)}, {"state": "uncertain", "at": iso(-7000), "note": "send raised"}],
-        receipt_evidence=evidence, note="send raised")
-    _delivered_record(env.tmp, body=body, created_at=iso(-3600), session_id="ses-opencode")
+    old = _real_record(
+        env, body, created_at=iso(-7200), message_id="old-uncertain", state="uncertain",
+        note="send raised", receipt_evidence=evidence)
+    before = _data(old)
+    new = _real_record(env, body, created_at=iso(-3600), message_id="new-delivered", state="delivered")
+    assert _data(new)["brief_fingerprints"] == before["brief_fingerprints"]
     assert say.retry_pending() == 0
     assert env.hc.sent == []
     after = _data(old)
     assert after["state"] in {"expired", "cancelled"}
     assert after["receipt_evidence"] == evidence
     assert "send raised" in json.dumps(after)
-    assert after["created_at"] == iso(-7200) and after["expires_at"] == iso(86400)
+    assert after["created_at"] == before["created_at"] and after["expires_at"] == before["expires_at"]
     states = [entry.get("state") for entry in after["history"]]
     assert "held" in states and "uncertain" in states
     assert "equivalent" in json.dumps(after).lower() or "delivered" in json.dumps(after).lower()
@@ -387,12 +417,11 @@ def test_no_ttl_refresh_when_pending_retry_succeeds(env):
 
 
 def test_concurrent_active_and_stale_claims_never_duplicate_transport(env):
-    body = "New brief: read .hx/briefs/q2004-board-cleanup.md and do exactly that."
-    old = _write_record(env.tmp, body=body, state="pending", created_at=iso(-600),
-                        expires_at=iso(3600), task_id="Q-2004", session_id="ses-opencode",
-                        message_id="old-claim")
-    _delivered_record(env.tmp, body=body, created_at=iso(-300), task_id="Q-2004",
-                      session_id="ses-opencode", message_id="new-claim")
+    brief = _real_brief(env, "q2004-board-cleanup.md")
+    body = f"New brief: read {brief.as_posix()} and do exactly that."
+    old = _real_record(env, body, created_at=iso(-600), message_id="old-claim")
+    new = _real_record(env, body, created_at=iso(-300), message_id="new-claim", state="delivered")
+    assert _data(old)["brief_fingerprints"] == _data(new)["brief_fingerprints"]
     assert say._claim(old) == "claimed"
     assert say.retry_pending() == 1
     assert env.hc.sent == []
@@ -410,15 +439,14 @@ def test_concurrent_active_and_stale_claims_never_duplicate_transport(env):
     assert env.hc.sent == []
     assert _data(old)["state"] in {"expired", "cancelled"}
 
+
 def test_different_directive_on_same_local_brief_path_is_not_equivalent(env):
-    old_body = "New brief: read C:/repo/.hx/briefs/q2004.md and implement revision A only."
-    new_body = "New brief: read C:/repo/.hx/briefs/q2004.md and implement revision B only."
-    old = _write_record(
-        env.tmp, body=old_body, state="pending", created_at=iso(-600), expires_at=iso(3600),
-        task_id="Q-2004", session_id="ses-opencode", message_id="old-directive-a")
-    new = _delivered_record(
-        env.tmp, body=new_body, created_at=iso(-100), task_id="Q-2004",
-        session_id="ses-opencode", message_id="new-directive-b")
+    brief = _real_brief(env, "q2004.md")
+    old_body = f"New brief: read {brief.as_posix()} and implement revision A only."
+    new_body = f"New brief: read {brief.as_posix()} and implement revision B only."
+    old = _real_record(env, old_body, created_at=iso(-600), message_id="old-directive-a")
+    new = _real_record(env, new_body, created_at=iso(-100), message_id="new-directive-b", state="delivered")
+    assert _data(old)["brief_fingerprints"] == _data(new)["brief_fingerprints"]
     assert say._equivalent_delivered_intent(_data(old), _data(new)) is False
     action, detail = say._classify_sweep(
         old, _data(old), "pending", lead_target=False, policy=env.policy, now=NOW)
@@ -431,14 +459,12 @@ def test_different_directive_on_same_local_brief_path_is_not_equivalent(env):
 
 
 def test_same_normalized_brief_matches_only_when_directive_and_path_canonical_match(env):
-    old_body = "New brief: read C:\\Repo\\.HX\\Briefs\\Q2004.MD and implement revision A only."
-    new_body = "New brief: read c:/repo/.hx/briefs/q2004.md and implement revision A only."
-    old = _write_record(
-        env.tmp, body=old_body, state="pending", created_at=iso(-600), expires_at=iso(3600),
-        task_id="Q-2004", session_id="ses-opencode", message_id="same-brief-old")
-    new = _delivered_record(
-        env.tmp, body=new_body, created_at=iso(-100), task_id="Q-2004",
-        session_id="ses-opencode", message_id="same-brief-new")
+    brief = _real_brief(env, "q2004.md", "Jotarium: Q-2004\nImplement revision A only\n")
+    old_body = f"New brief: read {_path_variant(brief)} and implement revision A only."
+    new_body = f"New brief: read {brief.as_posix()} and implement revision A only."
+    old = _real_record(env, old_body, created_at=iso(-600), message_id="same-brief-old")
+    new = _real_record(env, new_body, created_at=iso(-100), message_id="same-brief-new", state="delivered")
+    assert _data(old)["brief_fingerprints"] == _data(new)["brief_fingerprints"]
     assert say._equivalent_delivered_intent(_data(old), _data(new)) is True
     action, detail = say._classify_sweep(
         old, _data(old), "queued-busy", lead_target=False, policy=env.policy, now=NOW)
@@ -449,29 +475,28 @@ def test_same_normalized_brief_matches_only_when_directive_and_path_canonical_ma
     assert _data(old)["state"] in {"expired", "cancelled"}
 
 
-@pytest.mark.parametrize("revision_case", ["different", "missing"])
-def test_unproven_or_different_revision_metadata_does_not_treat_new_bytes_as_old(env, revision_case):
-    body = "New brief: read C:/repo/.hx/briefs/q2004.md and implement revision A only."
-    old = _write_record(
-        env.tmp, body=body, state="pending", created_at=iso(-600), expires_at=iso(3600),
-        task_id="Q-2004", session_id="ses-opencode", message_id="old-revision-meta",
-        reference="ref-1", **({"revision": "r1"} if revision_case == "missing" else {}))
-    new_kwargs = {"reference": "ref-1"}
-    if revision_case == "different":
-        new_kwargs["revision"] = "r2"
-    new = _delivered_record(
-        env.tmp, body=body, created_at=iso(-100), task_id="Q-2004",
-        session_id="ses-opencode", message_id="new-revision-meta", **new_kwargs)
+def test_changed_brief_bytes_same_pointer_is_held_without_replay(env):
+    brief = _real_brief(env, "q2004.md", "Jotarium: Q-2004\nImplement revision A\n")
+    body = f"New brief: read {brief.as_posix()} and do exactly that."
+    old = _real_record(env, body, created_at=iso(-600), message_id="old-bytes-a")
+    brief.write_text("Jotarium: Q-2004\nImplement revision B\n", encoding="utf-8")
+    new = _real_record(env, body, created_at=iso(-100), message_id="new-bytes-b", state="delivered")
+    assert _data(old)["brief_fingerprints"] != _data(new)["brief_fingerprints"]
     assert say._equivalent_delivered_intent(_data(old), _data(new)) is False
-    assert say.retry_pending() == 0
-    assert len(env.hc.sent) == 1
-    assert _data(old)["state"] == "delivered"
+    assert say.retry_pending() == 1
+    assert env.hc.sent == []
+    after = _data(old)
+    assert after["state"] == "uncertain"
+    assert "brief" in str(after.get("note", "")).lower()
+    assert "reconcile" in str(after.get("note", "")).lower()
     assert _data(new)["state"] == "delivered"
+    assert after["created_at"] == iso(-600)
+    assert any(entry.get("state") == "held" for entry in after["history"])
 
 
 @pytest.mark.parametrize("variant", ["delivered-flag-false", "accepted-receipt", "other-role"])
 def test_receipt_and_role_proof_cases_do_not_equate(env, variant):
-    body = "New brief: read C:/repo/.hx/briefs/q2004.md and implement revision A only."
+    body = "Implement revision A only inline."
     old = _write_record(
         env.tmp, body=body, state="pending", created_at=iso(-600), expires_at=iso(3600),
         task_id="Q-2004", session_id="ses-opencode", message_id="old-proof")
@@ -508,4 +533,78 @@ def test_lead_report_sweep_with_unresolved_role_is_not_expired_as_worker_record(
     output = capsys.readouterr().out
     assert "1 older uncertain records kept" in output
     assert "Expired " not in output
+
+def test_missing_brief_file_holds_equivalent_old_without_replay(env):
+    brief = _real_brief(env, "q2004.md")
+    body = f"New brief: read {brief.as_posix()} and do exactly that."
+    old = _real_record(env, body, created_at=iso(-600), message_id="old-missing-file")
+    new = _real_record(env, body, created_at=iso(-100), message_id="new-missing-file", state="delivered")
+    assert _data(old)["brief_fingerprints"] == _data(new)["brief_fingerprints"]
+    brief.unlink()
+    assert say.retry_pending() == 1
+    assert env.hc.sent == []
+    after = _data(old)
+    assert after["state"] == "uncertain"
+    assert "brief" in str(after.get("note", "")).lower()
+    assert "reconcile" in str(after.get("note", "")).lower()
+    assert _data(new)["state"] == "delivered"
+
+
+def test_legacy_missing_fingerprint_with_competing_delivery_holds_without_replay(env):
+    brief = _real_brief(env, "q2004.md")
+    body = f"New brief: read {brief.as_posix()} and do exactly that."
+    old = _write_record(
+        env.tmp, body=body, state="pending", created_at=iso(-600), expires_at=iso(3600),
+        task_id="Q-2004", session_id="ses-opencode", message_id="legacy-old")
+    _delivered_record(
+        env.tmp, body=body, created_at=iso(-100), task_id="Q-2004",
+        session_id="ses-opencode", message_id="legacy-new")
+    assert "brief_fingerprints" not in _data(old)
+    assert say.retry_pending() == 1
+    assert env.hc.sent == []
+    after = _data(old)
+    assert after["state"] == "uncertain"
+    assert "fingerprint" in str(after.get("note", "")).lower()
+    assert "reconcile" in str(after.get("note", "")).lower()
+    assert any(entry.get("state") == "held" for entry in after["history"])
+
+
+def test_legacy_missing_fingerprint_still_allows_explicit_expiry(env):
+    brief = _real_brief(env, "q2004.md")
+    body = f"New brief: read {brief.as_posix()} and do exactly that."
+    old = _write_record(
+        env.tmp, body=body, state="pending", created_at=iso(-600), expires_at=iso(-60),
+        task_id="Q-2004", session_id="ses-opencode", message_id="legacy-expired")
+    _delivered_record(
+        env.tmp, body=body, created_at=iso(-100), task_id="Q-2004",
+        session_id="ses-opencode", message_id="legacy-expired-new")
+    assert say.retry_pending() == 0
+    assert env.hc.sent == []
+    assert _data(old)["state"] in {"expired", "cancelled"}
+
+
+def test_changed_path_or_inline_directive_is_not_equivalent(env):
+    first = _real_brief(env, "q2004-a.md", "Jotarium: Q-2004\nImplement revision A\n")
+    second = _real_brief(env, "q2004-b.md", "Jotarium: Q-2004\nImplement revision A\n")
+    old_pointer = f"New brief: read {first.as_posix()} and implement revision A only."
+    new_pointer = f"New brief: read {second.as_posix()} and implement revision A only."
+    old = _real_record(env, old_pointer, created_at=iso(-600), message_id="old-path")
+    new = _real_record(env, new_pointer, created_at=iso(-100), message_id="new-path", state="delivered")
+    assert say._equivalent_delivered_intent(_data(old), _data(new)) is False
+    assert say.retry_pending() == 0
+    assert len(env.hc.sent) == 1
+    assert old_pointer in env.hc.sent[0][1]
+    assert _data(old)["state"] == "delivered"
+
+    env2 = env
+    env2.hc.sent.clear()
+    old_inline = _write_record(
+        env2.tmp, body="Implement revision A only inline.", state="pending", created_at=iso(-600),
+        expires_at=iso(3600), task_id="Q-2007", session_id="ses-opencode", message_id="old-inline")
+    _delivered_record(
+        env2.tmp, body="Implement revision B only inline.", created_at=iso(-100), task_id="Q-2007",
+        session_id="ses-opencode", message_id="new-inline")
+    assert say.retry_pending() == 0
+    assert len(env2.hc.sent) == 1
+    assert _data(old_inline)["state"] == "delivered"
 
