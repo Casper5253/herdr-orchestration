@@ -345,7 +345,10 @@ def test_a_notice_exception_is_held_as_uncertain_not_replayed(monkeypatch):
 
 def test_a_positive_pending_notice_no_send_can_retry_until_delivered(monkeypatch):
     hc = FakeHost()
-    hc.members["dev-devin"] = _member("dev-devin", "working", "t46", kind="devin")
+    source = _member("dev-devin", "working", "t46", kind="devin")
+    source["created_ms"] = 44
+    source["session_id"] = "ses-a"
+    hc.members["dev-devin"] = source
     hc.screen = " ✗ cd repo && npm test"
     monkeypatch.setattr(team_watch.say, "has_report_since_brief", lambda worker, lead: False)
     outcomes = iter([("pending", "blocked"), ("delivered", None)])
@@ -360,4 +363,69 @@ def test_a_positive_pending_notice_no_send_can_retry_until_delivered(monkeypatch
     assert rc == 0
     assert len(attempts) == 2
     assert sum(event.get("type") == "notice-pending" for event in events) == 1
+
+def test_a_replaced_source_retires_a_pending_notice_without_resend(monkeypatch):
+    hc = FakeHost()
+    source = _member("dev-devin", "working", "t46", kind="devin")
+    source["created_ms"] = 44
+    source["session_id"] = "ses-a"
+    hc.members["dev-devin"] = source
+    hc.screen = " ✗ cd repo && npm test"
+    monkeypatch.setattr(team_watch.say, "has_report_since_brief", lambda worker, lead: False)
+    outcomes = iter([("pending", "blocked"), ("delivered", None)])
+    attempts = []
+
+    def notify(target, text):
+        attempts.append((target, text))
+        return next(outcomes)
+
+    def replace_source():
+        replacement = _member("dev-devin", "working", "t99", turn=8, kind="devin")
+        replacement["created_ms"] = 99
+        replacement["session_id"] = "ses-b"
+        hc.members["dev-devin"] = replacement
+
+    monkeypatch.setattr(team_watch.say, "notify", notify)
+    rc, events = _watch(hc, FakeController(), [
+        lambda: hc.members["dev-devin"].update(status="idle"),
+        replace_source,
+    ])
+    assert len(attempts) == 1
+    assert rc == 1
+    stale = [event for event in events if event.get("type") == "notice-held"
+             and event.get("outcome") == "stale-source"]
+    assert stale
+
+
+def test_a_newer_turn_on_the_same_address_retires_a_pending_notice(monkeypatch):
+    hc = FakeHost()
+    source = _member("dev-devin", "working", "t46", kind="devin")
+    source["created_ms"] = 44
+    source["session_id"] = "ses-a"
+    hc.members["dev-devin"] = source
+    hc.screen = " ✗ cd repo && npm test"
+    monkeypatch.setattr(team_watch.say, "has_report_since_brief", lambda worker, lead: False)
+    outcomes = iter([("pending", "blocked"), ("delivered", None)])
+    attempts = []
+
+    def notify(target, text):
+        attempts.append((target, text))
+        return next(outcomes)
+
+    def advance_same_seat():
+        newer = _member("dev-devin", "working", "t46", turn=8, kind="devin")
+        newer["created_ms"] = 44
+        newer["session_id"] = "ses-a"
+        hc.members["dev-devin"] = newer
+
+    monkeypatch.setattr(team_watch.say, "notify", notify)
+    rc, events = _watch(hc, FakeController(), [
+        lambda: hc.members["dev-devin"].update(status="idle"),
+        advance_same_seat,
+    ])
+    assert len(attempts) == 1
+    assert rc == 1
+    stale = [event for event in events if event.get("type") == "notice-held"
+             and event.get("outcome") == "stale-source"]
+    assert stale
 
