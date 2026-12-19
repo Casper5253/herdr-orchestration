@@ -1195,7 +1195,7 @@ def test_watch_restart_reuses_confirmed_outbox_after_journal_interruption(journa
     lead = {"name": "dev-lead", "team": "dev", "role": "lead"}
     fake_host = type("FakeHost", (), {"own": lambda self: member})()
     monkeypatch.setattr(say.host, "detect", lambda: fake_host)
-    monkeypatch.setattr(say, "resolve", lambda _member, _target: ("dev-lead", lead))
+    monkeypatch.setattr(say, "resolve", lambda _member, _target, _roster=None: ("dev-lead", lead))
     monkeypatch.setattr(say, "_policy", lambda: {"lead_role": "lead"})
     monkeypatch.setattr(say.paths, "hx_dir", lambda: journal.parent / "hx")
     posts = []
