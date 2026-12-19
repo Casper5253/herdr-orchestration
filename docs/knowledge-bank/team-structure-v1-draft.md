@@ -17,7 +17,7 @@ The tracked record contains useful point-in-time measurements of memory use, clo
 ### Design goals
 
 - **Design rule:** maximise useful work across separate provider subscriptions and keep routine routing, usage checks, checkpointing and compaction deterministic; judgment remains with the lead/review seats. The original architecture initially put OpenCode first, while the later routing-balance section balances Devin and OpenCode toward about 50/50 when both are idle in the active routing-balance window; treat provider ordering as time-dependent rather than a permanent hierarchy. [Architecture — Goals and non-goals](../ARCHITECTURE.md#goals-and-non-goals) and [Architecture — Devin SWE-2.1 worker](../ARCHITECTURE.md#devin-swe-21-worker-updated-2026-11-26)
-- **Design rule:** no daemon, database, broker, dashboard or vector store for `hx`; commands are CLI entry points. [Architecture — Components](../ARCHITECTURE.md#components)
+- **Dated design rule:** the original CLI design listed daemons, databases, brokers, dashboards and vector stores as non-goals. Later tracked documentation describes the team board and its optional opinion-sheet integration; the earlier dashboard non-goal belongs to the original design. [Architecture: Goals and non-goals](../ARCHITECTURE.md#goals-and-non-goals) and [Opinion sheets](../opinion-sheet.md#opinion-sheets)
 - **Design rule:** evaluate the team by accepted outcomes per unit of resource and human attention, not activity. [Team Structure v1.0](../TEAM-STRUCTURE-V1.md#team-structure-v10-live-from-17-dec-2026)
 
 ### Layered authority
