@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import host, say
+from hx import host, say, say_outbox
 from hx.__main__ import main
 
 
@@ -170,7 +170,7 @@ def _real_record(env, body: str, *, created_at: str, message_id: str, state: str
                  target: str = "dev-opencode", session_id: str = "ses-opencode",
                  task_id: str = "Q-2004", expires_at: str | None = None, **fields) -> Path:
     with env.monkeypatch.context() as context_patch:
-        context_patch.setattr(say, "_now", lambda: created_at)
+        context_patch.setattr(say_outbox, "_now", lambda: created_at)
         path = say._write_outbox(
             "dev__codex", "dev-codex", target, body, f"[team from dev-codex] {body}",
             task_id=task_id, session_id=session_id,
