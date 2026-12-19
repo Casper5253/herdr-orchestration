@@ -218,7 +218,8 @@ led.add_task(sys.argv[1], title=sys.argv[1], owner='hx-opencode', files=[sys.arg
     assert {t["id"] for t in tasks} == {"p1", "p2"}
 
 
-def test_case_folded_paths(ledger: ledger_mod.Ledger) -> None:
+def test_case_folded_paths(ledger: ledger_mod.Ledger, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ledger_mod.os.path, "normcase", lambda value: value.lower())
     ledger.add_task("t1", title="First", owner="hx-opencode", files=["src/Foo.py"])
     with pytest.raises(ledger_mod.OwnershipConflict):
         ledger.add_task("t2", title="Second", owner="hx-codex", files=["src/foo.py"])

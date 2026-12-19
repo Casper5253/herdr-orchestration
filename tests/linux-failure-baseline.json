@@ -1,0 +1,1025 @@
+{
+  "version": 1,
+  "minimum_testcases": 3165,
+  "reviewed_revision": "f15a2fb714ccac5440b9481e05166fa308e58c81",
+  "purpose": "Linux full-suite failure-identity baseline reviewed for Q-2143; entries are exact identities, not count allowances",
+  "expected_failures": [
+    {
+      "nodeid": "tests/test_install.py::test_dry_run_prints_and_changes_nothing",
+      "reason": "Windows PowerShell installer integration requires the Windows powershell.exe executable, unavailable on this Linux gate VM",
+      "item": "Q-2143",
+      "classification": "platform",
+      "disposition": "Windows-only follow-up; run on Windows PowerShell before activation"
+    },
+    {
+      "nodeid": "tests/test_install.py::test_existing_entries_are_kept_and_ours_appended_once",
+      "reason": "Windows PowerShell installer integration requires the Windows powershell.exe executable, unavailable on this Linux gate VM",
+      "item": "Q-2143",
+      "classification": "platform",
+      "disposition": "Windows-only follow-up; run on Windows PowerShell before activation"
+    },
+    {
+      "nodeid": "tests/test_install.py::test_fresh_home_installs_the_binding_entry",
+      "reason": "Windows PowerShell installer integration requires the Windows powershell.exe executable, unavailable on this Linux gate VM",
+      "item": "Q-2143",
+      "classification": "platform",
+      "disposition": "Windows-only follow-up; run on Windows PowerShell before activation"
+    },
+    {
+      "nodeid": "tests/test_install.py::test_rerun_is_a_noop_for_hooks_json",
+      "reason": "Windows PowerShell installer integration requires the Windows powershell.exe executable, unavailable on this Linux gate VM",
+      "item": "Q-2143",
+      "classification": "platform",
+      "disposition": "Windows-only follow-up; run on Windows PowerShell before activation"
+    },
+    {
+      "nodeid": "tests/test_install.py::test_unparseable_hooks_json_is_refused_untouched",
+      "reason": "Windows PowerShell installer integration requires the Windows powershell.exe executable, unavailable on this Linux gate VM",
+      "item": "Q-2143",
+      "classification": "platform",
+      "disposition": "Windows-only follow-up; run on Windows PowerShell before activation"
+    },
+    {
+      "nodeid": "tests/test_runtime.py::test_both_shims_follow_the_current_build_after_activation_and_rollback",
+      "reason": "runtime shim activation integration drives Windows PowerShell, unavailable on this Linux gate VM",
+      "item": "Q-2143",
+      "classification": "platform",
+      "disposition": "Windows-only follow-up; run on Windows PowerShell before activation"
+    },
+    {
+      "nodeid": "tests/test_runtime.py::test_new_shim_loads_the_activated_commit_not_a_dirty_checkout",
+      "reason": "runtime shim activation integration drives Windows PowerShell, unavailable on this Linux gate VM",
+      "item": "Q-2143",
+      "classification": "platform",
+      "disposition": "Windows-only follow-up; run on Windows PowerShell before activation"
+    },
+    {
+      "nodeid": "tests/test_test_quality.py::test_js_mocking_the_subject_is_flagged",
+      "reason": "JavaScript test-quality checks require a node executable, which the exact locked Python-only Linux environment does not provide",
+      "item": "Q-2143",
+      "classification": "environment",
+      "disposition": "separate environment follow-up; provision node or implement a reviewed non-node analyzer"
+    },
+    {
+      "nodeid": "tests/test_test_quality.py::test_js_no_assertion_is_flagged",
+      "reason": "JavaScript test-quality checks require a node executable, which the exact locked Python-only Linux environment does not provide",
+      "item": "Q-2143",
+      "classification": "environment",
+      "disposition": "separate environment follow-up; provision node or implement a reviewed non-node analyzer"
+    },
+    {
+      "nodeid": "tests/test_test_quality.py::test_js_truthiness_is_flagged",
+      "reason": "JavaScript test-quality checks require a node executable, which the exact locked Python-only Linux environment does not provide",
+      "item": "Q-2143",
+      "classification": "environment",
+      "disposition": "separate environment follow-up; provision node or implement a reviewed non-node analyzer"
+    },
+    {
+      "nodeid": "tests/test_test_quality.py::test_ts_fixture_covers_each_rule",
+      "reason": "JavaScript test-quality checks require a node executable, which the exact locked Python-only Linux environment does not provide",
+      "item": "Q-2143",
+      "classification": "environment",
+      "disposition": "separate environment follow-up; provision node or implement a reviewed non-node analyzer"
+    }
+  ],
+  "expected_skips": [
+    {
+      "nodeid": "tests/test_bg.py::test_bg_cli_starts_hidden_without_inheriting_capture_pipes",
+      "reason": "pre-existing exact skip: Windows background launch",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_bg.py::test_bg_prefers_a_python_exe_outside_windowsapps",
+      "reason": "pre-existing exact skip: Windows background launch",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_bg.py::test_bg_started_by_headless_worker_is_reaped",
+      "reason": "pre-existing exact skip: Windows background launch",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_check.py::test_open_reader_does_not_mask_child_exit_or_prevent_next_holder",
+      "reason": "pre-existing exact skip: Windows reader denies file deletion",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_check.py::test_status_rejects_holder_metadata_with_reused_pid",
+      "reason": "pre-existing exact skip: Windows process creation time",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_lead_handover.py::test_a_dead_or_missing_target_is_refused",
+      "reason": "pre-existing exact skip: PowerShell is required for the lead handover",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_lead_handover.py::test_a_demoted_family_role_skips_taken_names",
+      "reason": "pre-existing exact skip: PowerShell is required for the lead handover",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_lead_handover.py::test_a_foreign_team_target_is_refused",
+      "reason": "pre-existing exact skip: PowerShell is required for the lead handover",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_lead_handover.py::test_an_unknown_provider_blocks_the_whole_plan",
+      "reason": "pre-existing exact skip: PowerShell is required for the lead handover",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_lead_handover.py::test_dry_run_prints_labels_without_mutating",
+      "reason": "pre-existing exact skip: PowerShell is required for the lead handover",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_lead_handover.py::test_handover_is_idempotent",
+      "reason": "pre-existing exact skip: PowerShell is required for the lead handover",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_lead_handover.py::test_handover_to_a_worker_demotes_by_status_app",
+      "reason": "pre-existing exact skip: PowerShell is required for the lead handover",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_a_foreign_name_squatter_is_a_conflict",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_a_held_muse_lock_reports_external_watcher_and_legacy_task",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_a_labelled_muse_service_is_reused_even_before_it_takes_the_lock",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_a_second_lead_is_refused",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_a_stale_named_teammate_warns_but_never_blocks",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_a_worker_terminal_as_lead_is_refused",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_an_incompatible_labelled_worker_is_a_conflict[cwd]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_an_incompatible_labelled_worker_is_a_conflict[provider]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_an_unnamed_labelled_worker_is_reused",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_conflicting_live_identity_is_refused[argv]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_conflicting_live_identity_is_refused[cwd]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_conflicting_live_identity_is_refused[duplicate]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_conflicting_live_identity_is_refused[labels]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_current_unknown_provider_never_falls_back_to_startup_argv[status0]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_current_unknown_provider_never_falls_back_to_startup_argv[status1]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_current_unknown_provider_never_falls_back_to_startup_argv[status2]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_devin_admission_refuses_before_any_mutation[disabled]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_devin_admission_refuses_before_any_mutation[disallowed]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_devin_admission_refuses_before_any_mutation[paid]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_devin_admission_refuses_before_any_mutation[unavailable]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_dry_run_all_live_starts_nothing",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_dry_run_no_team_starts_all_three",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_dry_run_one_missing_role",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_dry_run_resolves_installed_tools_without_path",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_expired_promo_does_not_require_devin_model_inputs",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_expired_promo_ignores_a_leftover_devin_roster_conflict",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_expired_promo_starts_the_team_without_a_devin_pane",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_failed_queries_refuse_before_mutation[app-ls]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_failed_queries_refuse_before_mutation[hc-get]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_failed_queries_refuse_before_mutation[hc-ls]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_failed_queries_refuse_before_mutation[models]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_finished_terminal_does_not_count_as_live",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_launcher_explains_why_an_unconfigured_muse_watcher_was_skipped[False-missing-reasons2]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_launcher_explains_why_an_unconfigured_muse_watcher_was_skipped[False-set-reasons0]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_launcher_explains_why_an_unconfigured_muse_watcher_was_skipped[True-missing-reasons1]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_launcher_starts_one_muse_watcher_as_a_lead_child",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_live_identity_accepts_canonical_cwd",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_live_run_places_the_grid",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_malformed_rosters_fail_closed[document0-app]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_malformed_rosters_fail_closed[document0-hc]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_malformed_rosters_fail_closed[document1-app]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_malformed_rosters_fail_closed[document1-hc]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_malformed_rosters_fail_closed[document2-app]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_malformed_rosters_fail_closed[document2-hc]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_malformed_rosters_fail_closed[document3-app]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_malformed_rosters_fail_closed[document3-hc]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_missing_codex_pane_is_placed_before_new_opencode",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_only_authorized_dev_team_is_supported",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_opencode_placement_is_reported_as_a_tab",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_recovery_never_splits_an_opencode_lead",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_refuses_outside_hc",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_retry_completes_missing_panes_after_each_placement_failure[t10]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_retry_completes_missing_panes_after_each_placement_failure[t11]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_retry_completes_missing_panes_after_each_placement_failure[t12]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_timezoneless_promo_cutoff_is_refused_before_any_mutation",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_conflicting_live_roster_is_refused_before_mutation",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_deep_astra_flag_adds_the_opt_in_seat_in_leads",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_deep_astra_is_reused_when_already_live",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_deep_astra_restores_beside_an_existing_astra_in_leads",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_default_roster_omits_deep_astra",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_dry_run_prints_full_layout_without_real_session_ids",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_muse_watcher_is_still_started_before_seats",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_pod1_project_is_configurable",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_refuses_an_unusable_cloud_registry_before_mutation[missing_session-no valid provisioned session id]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_refuses_an_unusable_cloud_registry_before_mutation[missing_slot-not registered]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_refuses_an_unusable_cloud_registry_before_mutation[paid-not a Free session]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_refuses_an_unusable_cloud_registry_before_mutation[unavailable-unavailable]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_v1_repeated_dry_run_reuses_everything_and_adopts_cloud_panes",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_hc_team_launcher.py::test_without_muse_switch_no_watcher_starts",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_host_identity.py::test_msys_ps_missing_fails_closed",
+      "reason": "pre-existing exact skip: Git ps.exe is a Windows path",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_host_identity.py::test_msys_ps_nonzero_exit_fails_closed",
+      "reason": "pre-existing exact skip: Git ps.exe is a Windows path",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_host_identity.py::test_msys_ps_timeout_fails_closed",
+      "reason": "pre-existing exact skip: Git ps.exe is a Windows path",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_ledger.py::test_recovery_retries_windows_sharing_violation",
+      "reason": "pre-existing exact skip: Windows read handle blocks unlink",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_ocrun.py::test_headless_worker_reaps_detached_descendants[False]",
+      "reason": "pre-existing exact skip: Windows job and detached process",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_ocrun.py::test_headless_worker_reaps_detached_descendants[True]",
+      "reason": "pre-existing exact skip: Windows job and detached process",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_ocrun_windows_quoting.py::test_codex_run_script_puts_pinned_codex_first",
+      "reason": "pre-existing exact skip: Windows PowerShell 5.1 behaviour",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_ocrun_windows_quoting.py::test_launch_visible_runs_a_script_whose_path_has_spaces",
+      "reason": "pre-existing exact skip: Windows PowerShell 5.1 behaviour",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_ocrun_windows_quoting.py::test_prompt_arg_reaches_native_program_as_one_argument[Heading \"Aggregated asset allocation\" then text]",
+      "reason": "pre-existing exact skip: Windows PowerShell 5.1 behaviour",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_ocrun_windows_quoting.py::test_prompt_arg_reaches_native_program_as_one_argument[ends with a backslash \\\\]",
+      "reason": "pre-existing exact skip: Windows PowerShell 5.1 behaviour",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_ocrun_windows_quoting.py::test_prompt_arg_reaches_native_program_as_one_argument[path C:\\\\a b\\\\ and \"quoted \\\\\" part\" end]",
+      "reason": "pre-existing exact skip: Windows PowerShell 5.1 behaviour",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_ocrun_windows_quoting.py::test_prompt_arg_reaches_native_program_as_one_argument[single 'quotes' and $dollar `backtick]",
+      "reason": "pre-existing exact skip: Windows PowerShell 5.1 behaviour",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_atomic_write_uses_a_temp_file_then_renames",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_binding_failure_does_not_discard_a_permission_prompt",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_binding_overwrites_only_its_own_terminal",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_chat_message_records_a_text_ack_in_the_binding",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_child_completion_and_error_do_not_complete_busy_root",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_child_session_does_not_replace_the_root_binding",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_concurrent_child_prompts_stay_blocked_until_all_resolve",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_event_and_status_mapping",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_failed_binding_io_is_cleaned_and_retried[rename]",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_failed_binding_io_is_cleaned_and_retried[write]",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_install_manifest_installs_the_plugin",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_message_and_unrecognized_ids_cannot_become_sessions",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_multiple_prompts_for_one_child_resolve_independently",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_new_process_invalidates_binding_and_fences_old_writer",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_no_hooks_outside_hc_or_the_team",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_osc_records_are_exact",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_plugin_refuses_a_stale_terminal_with_one_diagnostic",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_plugin_refuses_unset_terminal_with_one_diagnostic",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_previous_root_lifecycle_cannot_undo_local_selection",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_reader_rejects_stale_v1_dead_and_wrong_identity",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_startup_reports_idle_before_any_session_event",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_status_across_a_turn_and_binding_shape",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_opencode_hc_status.py::test_terminal_info_requires_live_ancestor_and_generation",
+      "reason": "pre-existing exact skip: node is required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_runtime.py::test_rollback_keeps_both_pointers_when_reader_stays_open",
+      "reason": "pre-existing exact skip: Windows readers deny pointer replacement",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_runtime.py::test_runtime_retries_when_a_pointer_reader_closes[activate]",
+      "reason": "pre-existing exact skip: Windows readers deny pointer replacement",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_runtime.py::test_runtime_retries_when_a_pointer_reader_closes[rollback]",
+      "reason": "pre-existing exact skip: Windows readers deny pointer replacement",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_spawn.py::test_callers_own_stdin_and_creationflags_win",
+      "reason": "pre-existing exact skip: console window flags exist on Windows only",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_spawn.py::test_check_output_and_popen_share_the_adjustment",
+      "reason": "pre-existing exact skip: console window flags exist on Windows only",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_spawn.py::test_no_console_adds_create_no_window_and_devnull_stdin",
+      "reason": "pre-existing exact skip: console window flags exist on Windows only",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_spawn.py::test_real_detection_matches_getconsolewindow",
+      "reason": "pre-existing exact skip: Windows-only check",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_team_launcher.py::test_devin_launch_refuses_a_model_outside_allowed_models",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_team_launcher.py::test_devin_launch_refuses_an_allowlisted_model_the_live_list_tags_paid",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_team_launcher.py::test_devin_launch_skips_the_pane_after_the_promo",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_team_launcher.py::test_legacy_devin_launch_refuses_an_unusable_policy[disabled-devin_policy0-policy.devin.enabled]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_team_launcher.py::test_legacy_devin_launch_refuses_an_unusable_policy[timezone_missing-devin_policy1-policy.devin.promo.ends_at]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_team_launcher.py::test_opencode_launch_uses_policy_over_stale_overlay[None]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_team_launcher.py::test_opencode_launch_uses_policy_over_stale_overlay[another-policy-model]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_team_launcher.py::test_opencode_launch_uses_policy_over_stale_overlay[deepseek-v4.1-flash]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_team_launcher.py::test_opencode_launch_uses_policy_over_stale_overlay[opencode-go/wrong]",
+      "reason": "pre-existing exact skip: PowerShell is required for the team launcher",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_team_launcher.py::test_runtime_policy_resolver_prefers_the_activated_export",
+      "reason": "pre-existing exact skip: PowerShell is required for the policy resolver",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    },
+    {
+      "nodeid": "tests/test_team_structure_v1.py::test_documented_pod_commands_pass_the_installed_codex_policy",
+      "reason": "pre-existing exact skip: installed Herdr Codex execpolicy required",
+      "item": "Q-2143",
+      "classification": "platform-or-environment",
+      "disposition": "kept visible; remove only when its stated prerequisite is available"
+    }
+  ]
+}

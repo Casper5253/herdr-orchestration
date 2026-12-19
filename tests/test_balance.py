@@ -19,7 +19,7 @@ POLICY = {"team_prefix": "dev-", "lead_role": "lead",
 
 
 def member(name, status="idle"):
-    team, _, role = name.rpartition("-")
+    team, role = host._split_name(name)
     return host.Member(name=name, team=team, role=role, kind=role, status=status,
         cwd="", address=name, session_id="s", session_reason="fixture",
         focused=None, turn=1, created_ms=1)
@@ -153,7 +153,10 @@ def test_process_scan_pattern_and_json_shape(tmp_path, monkeypatch):
         calls.append(args)
         return subprocess.CompletedProcess(args, 0, stdout="3\n", stderr="")
     assert balance.count_oneoff_processes(runner=runner) == 3
-    assert "$_.ProcessId -ne $PID" in calls[0][-1]
+    if os.name == "nt":
+        assert "$_.ProcessId -ne $PID" in calls[0][-1]
+    else:
+        assert calls[0][:2] == ["sh", "-c"] and "ps -ww -eo" in calls[0][-1]
     assert "hx(\.exe)?\"? +ocrun" in calls[0][-1] and "-m hx ocrun" in calls[0][-1]
     rows = snap(tmp_path, members=[member("dev-lead"), member("dev-codex")])
     assert set(rows) >= {"heavy_cap", "running_heavy", "oneoff_count", "free_memory_gb", "slots", "assignments", "stuck", "warnings"}

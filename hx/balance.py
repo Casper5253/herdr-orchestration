@@ -68,7 +68,7 @@ def count_oneoff_processes(*, runner: Callable[..., subprocess.CompletedProcess]
                   "| Measure-Object | Select-Object -ExpandProperty Count")
         args = ["powershell", "-NoProfile", "-Command", script]
     else:
-        script = ("ps -eo pid=,args= | grep -E 'hx(\.exe)?\"? +ocrun|-m hx ocrun|"
+        script = ("ps -ww -eo pid=,args= | grep -E 'hx(\.exe)?\"? +ocrun|-m hx ocrun|"
                   "python(\.exe)?\"?.*-I[[:space:]]+-B[[:space:]]+-c[[:space:]]+.*[[:space:]]ocrun([[:space:]]|$)' "
                   "| grep -v grep | wc -l")
         args = ["sh", "-c", script]
