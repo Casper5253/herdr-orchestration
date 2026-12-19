@@ -62,6 +62,7 @@ VISIBLE_DONE_FILE = "done.json"
 VISIBLE_LAST_FILE = "last.txt"
 VISIBLE_DONE_MARKER = "HX-DONE"
 POLL_INTERVAL_S = 2.0
+DEVIN_START_TIMEOUT_S = 60.0
 TITLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 # Implementation panes only: Codex is reviews-only and idles by design.
 WORKER_PANE_ROLES = re.compile(r"^(?:opencode|devin\d*)$")
@@ -854,6 +855,33 @@ class ActivityWatch:
     prompt: str = ""
     on_tick: Callable[[], None] | None = None
     extra_files: tuple[Path, ...] = ()
+    devin_export: Path | None = None
+
+
+def _devin_session_id(parsed: dict[str, Any] | None) -> str | None:
+    session_id = (parsed or {}).get("session_id")
+    return session_id if isinstance(session_id, str) and session_id.strip() else None
+
+
+@dataclass
+class _DevinStartup:
+    """Only the run's own export proves startup. Later writes may be partial."""
+
+    pending_export: Path | None
+    deadline: float
+
+    def expired(self, now: float) -> bool:
+        if self.pending_export is None:
+            return False
+        if _devin_session_id(devin_mod.parse_export(self.pending_export)):
+            self.pending_export = None
+            return False
+        return now >= self.deadline
+
+    def delay(self, poll: float) -> float:
+        if self.pending_export is None:
+            return poll
+        return min(poll, max(0.0, self.deadline - time.monotonic()))
 
 
 def _fingerprint(path: Path) -> tuple[int, int] | None:
@@ -1171,6 +1199,7 @@ def _capture_watched(
     started = time.monotonic()
     last_activity = started
     seen_output = started
+    startup = _DevinStartup(watch.devin_export, started + DEVIN_START_TIMEOUT_S)
     poll = max(0.01, min(POLL_INTERVAL_S, watch.idle_timeout / 10.0))
     reason: str | None = None
     while True:
@@ -1179,6 +1208,12 @@ def _capture_watched(
             _join_readers(threads)
             return proc.returncode, "".join(out_chunks), "".join(err_chunks), False, True
         now = time.monotonic()
+        if now - started >= watch.max_runtime:
+            reason = "max-runtime"
+            break
+        if startup.expired(now):
+            reason = "no-session"
+            break
         if output_at[0] > seen_output:
             seen_output = output_at[0]
             last_activity = max(last_activity, seen_output)
@@ -1189,13 +1224,11 @@ def _capture_watched(
                 watch.on_tick()
             except Exception:
                 pass
-        if now - started >= watch.max_runtime:
-            reason = "max-runtime"
-            break
         if now - last_activity >= watch.idle_timeout:
             reason = "idle-timeout"
             break
-        time.sleep(min(poll, max(0.001, watch.max_runtime - (time.monotonic() - started))))
+        runtime_left = watch.max_runtime - (time.monotonic() - started)
+        time.sleep(startup.delay(min(poll, max(0.001, runtime_left))))
     if close_job is None:
         terminated = _kill_process_tree(proc)
     else:
@@ -1800,15 +1833,13 @@ def write_devin_run_script(
     return script_path
 
 
-DEVIN_START_TIMEOUT_S = 60.0
-
-
 def _wait_devin_visible(
     done_path: Path,
     pid_path: Path,
     timeout: float,
     start_timeout: float = DEVIN_START_TIMEOUT_S,
     *,
+    devin_export: Path | None = None,
     cwd: Path | None = None,
     prompt: str = "",
     idle_timeout: float | None = None,
@@ -1821,10 +1852,12 @@ def _wait_devin_visible(
     Closing the window cancels the run: its PowerShell pid disappears before
     done.json is written. On timeout the window's process tree is killed. A
     window that never writes its pid within ``start_timeout`` did not start.
+    When supplied, the export must also show a session within that same limit.
     With cwd, idle_timeout and max_runtime it watches cwd files, PROGRESS.md
     and calls on_tick while the run is alive.
     """
     started = time.monotonic()
+    startup = _DevinStartup(devin_export, started + start_timeout)
     watched = cwd is not None and idle_timeout is not None and max_runtime is not None
     tracker = _ActivityTracker(cwd, prompt) if watched and cwd is not None else None
     deadline = started + (float(max_runtime) if watched and max_runtime is not None else timeout)
@@ -1843,16 +1876,13 @@ def _wait_devin_visible(
         if pid is not None and not devin_mod.pid_alive(pid):
             return done_path.exists(), False, True
         now = time.monotonic()
-        if tracker is not None and tracker.poll():
-            last_activity = now
-        if on_tick is not None:
-            try:
-                on_tick()
-            except Exception:
-                pass
         reason: str | None = None
-        if now >= deadline:
-            reason = "max-runtime" if watched else None
+        if watched and now >= deadline:
+            reason = "max-runtime"
+        elif startup.expired(now):
+            reason = "no-session"
+        elif tracker is not None and tracker.poll():
+            last_activity = now
         elif watched and idle_timeout is not None and now - last_activity >= float(idle_timeout):
             reason = "idle-timeout"
         if reason is not None:
@@ -1861,7 +1891,13 @@ def _wait_devin_visible(
             if pid is None:
                 return False, True, False
             return False, True, devin_mod.kill_tree(pid)
-        time.sleep(poll)
+        if on_tick is not None:
+            try:
+                on_tick()
+            except Exception:
+                pass
+        delay = min(poll, max(0.0, deadline - time.monotonic())) if watched else poll
+        time.sleep(startup.delay(delay))
 
 
 def _read_pid(pid_path: Path) -> int | None:
@@ -1869,6 +1905,19 @@ def _read_pid(pid_path: Path) -> int | None:
         return int(pid_path.read_text(encoding="utf-8-sig").strip())
     except (OSError, ValueError):
         return None
+
+
+def _no_session_reason(cwd: Path, reason: str) -> str:
+    try:
+        head = spawn.run(
+            ["git", "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            cwd=str(cwd), capture_output=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return reason
+    if head.returncode == 1:
+        return reason + " (current branch has no commits)"
+    return reason
 
 
 def _git_dirty_files(cwd: Path) -> set[str]:
@@ -1944,7 +1993,7 @@ def run_devin(
         }
         result = _outcome_result(
             failure,
-            (parsed or {}).get("session_id"),
+            _devin_session_id(parsed),
             stats,
             time.monotonic() - started,
             exit_code,
@@ -2018,6 +2067,7 @@ def run_devin(
                 done_path,
                 files["pid"],
                 max_runtime_s,
+                devin_export=files["export"],
                 cwd=cwd,
                 prompt=prompt,
                 idle_timeout=idle_timeout_s,
@@ -2045,6 +2095,7 @@ def run_devin(
                 prompt=prompt,
                 on_tick=renew_lease,
                 extra_files=(files["export"],),
+                devin_export=files["export"],
             )
             exit_code, out, err, timed_out, terminated = _execute_with_activity(
                 cmd,
@@ -2063,6 +2114,9 @@ def run_devin(
             devin_mod.release_slot(slot, slot_info["id"])
 
     parsed = devin_mod.parse_export(files["export"])
+    stop_reason = stop_state.get("reason")
+    if stop_reason == "no-session" and terminated:
+        stop_reason = _no_session_reason(cwd, f"no Devin session ID in export within {DEVIN_START_TIMEOUT_S:g}s")
     failure = devin_mod.detect_failure(
         parsed,
         model,
@@ -2072,8 +2126,13 @@ def run_devin(
         output_text=output,
         classify=classify_error_text,
         expected_mode=permission_mode,
-        stop_reason=stop_state.get("reason"),
+        stop_reason=stop_reason,
     )
+    if not timed_out and not _devin_session_id(parsed) and (failure is None or failure["kind"] == "tool"):
+        reason = "Devin finished without a session ID"
+        if failure:
+            reason += f" ({failure['reason']})"
+        failure = {"kind": "tool", "reason": _no_session_reason(cwd, reason)}
     devin_mod.record_error(failure or {}, model)
     final_message = _report_text((parsed or {}).get("final_message") or "", sender)
     final_path = run_dir / "final.md"
