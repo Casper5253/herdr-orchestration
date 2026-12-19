@@ -351,3 +351,23 @@ def test_valid_accepted_token_can_bind_same_session_proof_without_request_timest
 
     assert "reset:dev-opencode" not in sessions(controller.ledger)
     assert [name for name, _ in fake.sent] == ["dev-opencode"]
+
+
+@pytest.mark.parametrize("bad_token", [None, "", "not-a-token"])
+def test_missing_or_malformed_accepted_token_cannot_clear(fake, controller, bad_token):
+    run_unverified_reset(controller, fake)
+    controller.resets_path.write_text("{}", encoding="utf-8")
+
+    def break_token(leases):
+        hold = leases["sessions"]["reset:dev-opencode"]
+        if bad_token is None:
+            hold.pop("token", None)
+        else:
+            hold["token"] = bad_token
+
+    controller.ledger.mutate_leases(break_token)
+
+    assert say.say("opencode", "must not trust malformed token binding") == 1
+
+    assert "reset:dev-opencode" in sessions(controller.ledger)
+    assert fake.sent == []
