@@ -2024,7 +2024,7 @@ def _wait_devin_visible(
         if reason is not None:
             if stop_state is not None:
                 stop_state["reason"] = reason
-            _record_startup_proof(stop_state, startup)
+            _record_startup_proof(stop_state, startup, prove=False)
             if pid is None:
                 return False, True, False
             return False, True, devin_mod.kill_tree(pid)
