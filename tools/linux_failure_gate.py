@@ -31,9 +31,18 @@ def _case_id(case: ET.Element) -> str:
     classname = str(case.get("classname") or "")
     name = str(case.get("name") or "")
     parts = [part for part in classname.split(".") if part]
-    if len(parts) >= 2:
-        module = "/".join(parts[:2]) + ".py"
-        qualifiers = parts[2:]
+    module_parts = 0
+    if parts:
+        for end in range(len(parts), 0, -1):
+            candidate = Path(*parts[:end])
+            if Path.cwd().joinpath(candidate).with_suffix(".py").exists():
+                module_parts = end
+                break
+    if module_parts == 0:
+        module_parts = min(2, len(parts))
+    if module_parts:
+        module = "/".join(parts[:module_parts]) + ".py"
+        qualifiers = parts[module_parts:]
     elif parts:
         module = parts[0] + ".py"
         qualifiers = []
