@@ -1,0 +1,39 @@
+     + Thought: 751ms
+                                                                                                                                         Reading q2004 board cleanup brief
+     ⚙ jotarium_add_comment [body=Report from dev-opencode: board cleanup complete, awaiting lead verification. Before: 108 open, 37
+       missing a next step, 12 ready to pay out. After: 101 open, 2 missing a next step (Q-1979 and Q-1994 left alone per brief), 12     Context
+       ready to pay out (none closed; goals unmet or parked, each named with a reason in .artifacts/q2004/changes.html). Folded 7        139,578 tokens
+       creator-comment tasks into their parent items and closed them, closed Q-1709 as superseded by Q-1713, added Next and Done         14% used
+       when lines to 25 still-real items and updated 5 more, and split inline lines on the new Q-2008. Evidence: .artifacts/q2004/       $0.05 spent
+       before.txt, after.txt, changes.html., clientRef=q2004-report, kind=note, ref=Q-2004]
+                                                                                                                                         MCP
+     + Thought: 3.2s                                                                                                                     • jotarium Connected
+
+  ┃                                                                                                                                      LSP
+  ┃  $ hx say lead '[team report from dev-opencode] STATUS: done. WHY: Goal: make the open Jotarium board true and short. Playbook:      LSPs are disabled
+  ┃  Refactoring under poteto-mode. Principles applied: Subtract Before You Add and Laziness Protocol (closed superseded items,
+  ┃  folded creator comments instead of adding work), Minimize Reader Load (every open item states Next and Done when), Prove It
+  ┃  Works (ran board digest before and after). CHANGED: Jotarium items only, .artifacts/q2004/changes.html. TESTS: board digest
+  ┃  before 108 open 37 missing a next step 12 ready to pay out, after 101 open 2 missing a next step 12 ready to pay out. NOTES:
+  ┃  remaining missing next step are Q-1979 and Q-1994, left alone per brief. Remaining ready to pay out, none closed because goals
+  ┃  unmet or parked: P-1, P-11, P-13, P-14 parked by creator; P-2 kept by creator; P-20 awaits Q-1998; Q-1262 remains for Q-1913
+  ┃  cut; Q-1379 waits on Q-1378 scorecard; Q-1849 needs full session popup log; Q-1857 silhouette below round 1; Q-1926 awaits go-
+  ┃  live; Q-899 hosting deferred. Folded 7 creator comment tasks into parents, closed Q-1709 as superseded by Q-1713, added or
+  ┃  updated Next and Done when lines on 30 items, fixed new Q-2008.'
+  ┃
+  ┃  2483cbb078e7461c81fec0bb6d9dc08e -> t5n: kept (kept for the lead, do not retry)
+  ┃
+
+     + Thought: 360ms
+
+     Board cleanup complete and reported to lead. Before: 37 missing a next step, 12 ready to pay out. After: 2 missing (Q-1979, Q-
+     1994 left alone per brief), 12 ready to pay out (none closed; goals unmet or parked). Evidence in .artifacts/q2004/ (before.txt,
+      after.txt, changes.html).
+
+     ▣  Build · DeepSeek V4.1 Flash 1214 · 7m 0s
+
+  ┃
+  ┃  (node:33580) MaxListenersExceededWarning: Possible EventEmitter memory leak detected. 11 drain listeners added to [WriteStream]. MaxListeners is 10. Use emitter.setMaxListeners() to increase limit                                                                                                                 /~\Documents\Projects\herdr-
+(Use `opencode.exe --trace-warnings ...` to show where the warning was created)                                                          orchestration:main
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+   C:\Users\caspe\Documents\Projects\herdr-orchestration                                        139.6K (14%) · $0.05  ctrl+p commands    • OpenCode 1.19.5
