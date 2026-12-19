@@ -22,7 +22,7 @@ from typing import Any, Iterable, Sequence
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from hx import busy_minutes, fly, ledger, seat_memory, team_structure, usage
+from hx import busy_minutes, fly, host, ledger, seat_memory, team_structure, usage
 
 from jotarium_adapter import JotariumAdapter, JotariumAdapterError
 
@@ -325,7 +325,9 @@ def _run_hc(args: Sequence[str], exe: str | None = None) -> Any:
         return None
 
 
-def read_hc_workers(exe: str | None = None) -> list[dict[str, Any]]:
+def read_hc_workers(exe: str | None = None, *, trusted_team: str | None = None) -> list[dict[str, Any]]:
+    if not busy_minutes.valid_team_label(trusted_team):
+        trusted_team = None
     listing = _run_hc(["ls", "--json"], exe)
     if not isinstance(listing, dict):
         return []
@@ -333,6 +335,8 @@ def read_hc_workers(exe: str | None = None) -> list[dict[str, Any]]:
     if not isinstance(terminals, list):
         return []
     workers: list[dict[str, Any]] = []
+    binding_parents: dict[int, int] | None = None
+    binding_msys: host._MsysParents | None = None
     for row in terminals:
         if not isinstance(row, dict):
             continue
@@ -365,6 +369,15 @@ def read_hc_workers(exe: str | None = None) -> list[dict[str, Any]]:
         )
         raw_turn = data.get("turn") if isinstance(data.get("turn"), int) else row.get("turn")
         turn = raw_turn if isinstance(raw_turn, int) and not isinstance(raw_turn, bool) else None
+        session_id = None
+        if trusted_team and team == trusted_team:
+            try:
+                if binding_parents is None:
+                    binding_parents = host._process_parents()
+                    binding_msys = host._MsysParents()
+                session_id, _session_reason = host._hc_binding(data, binding_parents, binding_msys)
+            except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+                session_id = None
         workers.append(
             {
                 "name": name,
@@ -381,6 +394,7 @@ def read_hc_workers(exe: str | None = None) -> list[dict[str, Any]]:
                 "team": team,
                 "role": role,
                 "status_ms": status_ms,
+                "session_id": session_id,
             }
         )
     return workers
@@ -781,10 +795,13 @@ def collect(
     window_hours: float = WINDOW_HOURS,
     busy_reader: Any = None,
     busy_timezone: str = "UTC",
+    trusted_team: str | None = None,
 ) -> dict[str, Any]:
     current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    if not isinstance(trusted_team, str) or not busy_minutes.valid_team_label(trusted_team):
+        trusted_team = None
     root_list = [Path(root) for root in (roots if roots is not None else find_roots())]
-    workers_raw = list(hc_workers) if hc_workers is not None else read_hc_workers()
+    workers_raw = list(hc_workers) if hc_workers is not None else read_hc_workers(trusted_team=trusted_team)
     jotarium = adapter or JotariumAdapter.off()
     window = timedelta(hours=window_hours)
     cutoff = current - window
@@ -1602,15 +1619,36 @@ def collect(
     live_by_name = {str(worker.get("name") or ""): worker for worker in workers_out}
     hierarchy = _v1_hierarchy(workers_raw, team_prefix)
     flying = (hierarchy or {}).get("flying") if isinstance(hierarchy, dict) else None
-    busy_roster = busy_minutes.roster_from_workers(workers_raw, flying)
-    reader = busy_reader or busy_minutes.load_evidence
-    try:
-        busy_rows, busy_coverage = reader(
-            roster=busy_roster, as_of=current, roots=root_list, timezone_name=busy_timezone)
-    except Exception as exc:
-        busy_rows, busy_coverage = [], [
-            {"seat": "<reader>", "state": "unreadable", "reason": f"busy evidence reader failed: {type(exc).__name__}"}
+    busy_flying = {"holder": None, "task": None, "unknown": True}
+    if isinstance(trusted_team, str) and trusted_team:
+        if trusted_team == team_prefix and isinstance(flying, dict):
+            busy_flying = flying
+        else:
+            trusted_opencode = [
+                worker for worker in workers_raw
+                if worker.get("team") == trusted_team and worker.get("role") == "opencode"
+            ]
+            try:
+                busy_flying = fly.status(
+                    trusted_team, trusted_opencode[0] if len(trusted_opencode) == 1 else {})
+            except (OSError, ValueError, ledger.LockTimeout):
+                busy_flying = {"holder": None, "task": None, "unknown": True}
+    busy_roster = busy_minutes.roster_from_workers(workers_raw, busy_flying, team=trusted_team)
+    if busy_reader is False or (busy_reader is None and not trusted_team):
+        busy_rows = []
+        busy_coverage = [
+            {"seat": seat, "state": "unknown", "reason": "busy evidence reads disabled"}
+            for seat in busy_roster
         ]
+    else:
+        reader = busy_reader or busy_minutes.load_evidence
+        try:
+            busy_rows, busy_coverage = reader(
+                roster=busy_roster, as_of=current, roots=root_list, timezone_name=busy_timezone)
+        except Exception as exc:
+            busy_rows, busy_coverage = [], [
+                {"seat": "<reader>", "state": "unreadable", "reason": f"busy evidence reader failed: {type(exc).__name__}"}
+            ]
     busy_split = busy_minutes.aggregate(
         busy_rows, busy_roster, as_of=current, timezone_name=busy_timezone, coverage=busy_coverage)
     roster: list[str] = []
@@ -1942,7 +1980,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
         return 1
     now = parse_time(args.now) if args.now else None
-    board = collect(now=now, roots=roots, hc_workers=workers, adapter=adapter)
+    board = collect(now=now, roots=roots, hc_workers=workers, adapter=adapter, trusted_team=busy_minutes.verified_own_team())
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(board, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(str(out))
