@@ -1464,13 +1464,31 @@ def _expected_report_owner(destination: host.Member, policy: dict,
     return None
 
 
+def _report_owner_text_error(text: str, label: str | Path, destination: host.Member,
+                             expected: str) -> str | None:
+    accepted = {expected, f"{destination.get('team')}-{expected}"}
+    owners = [match.group(1) for match in _REPORT_OWNER_LINE.finditer(text)]
+    owners.extend(match.group(1) for match in _REPORT_OWNER_HEADING.finditer(text))
+    distinct = sorted(set(owners))
+    if len(distinct) > 1:
+        return (f"Brief {label} has conflicting Report owners {', '.join(distinct)}; "
+                f"expected only Report: hx say {expected}.")
+    if not owners:
+        return (f"Brief {label} names no Report owner for receiver {destination.get('role')}. "
+                f"To fix it, add `Report: hx say {expected}`.")
+    actual = owners[0]
+    if actual not in accepted:
+        return (f"Brief {label} Report owner mismatch: expected Report: hx say {expected}, "
+                f"actual Report: hx say {actual}. To fix it, change the Report line to "
+                f"`Report: hx say {expected}` or send the brief to the worker owned by {actual}.")
+    return None
+
+
 def _report_owner_error(message: str, destination: host.Member, policy: dict,
                         roster: dict[str, host.Member] | None = None) -> str | None:
     expected = _expected_report_owner(destination, policy, roster)
     if not expected:
         return None
-    team = str(destination.get("team") or "")
-    accepted = {expected, f"{team}-{expected}"}
     try:
         pointers = briefs.pointer_paths(message)
     except briefs.BriefError:
@@ -1480,28 +1498,10 @@ def _report_owner_error(message: str, destination: host.Member, policy: dict,
             text = briefs._brief_text(path)
         except briefs.BriefError:
             continue
-        owners = [match.group(1) for match in _REPORT_OWNER_LINE.finditer(text)]
-        owners.extend(match.group(1) for match in _REPORT_OWNER_HEADING.finditer(text))
-        distinct = sorted(set(owners))
-        if len(distinct) > 1:
-            return (
-                f"Brief {path} has conflicting Report owners {', '.join(distinct)}; "
-                f"expected only Report: hx say {expected}."
-            )
-        if not owners:
-            return (
-                f"Brief {path} names no Report owner for receiver {destination.get('role')}. "
-                f"To fix it, add `Report: hx say {expected}`."
-            )
-        actual = owners[0]
-        if actual not in accepted:
-            return (
-                f"Brief {path} Report owner mismatch: expected Report: hx say {expected}, "
-                f"actual Report: hx say {actual}. To fix it, change the Report line to "
-                f"`Report: hx say {expected}` or send the brief to the worker owned by {actual}."
-            )
+        error = _report_owner_text_error(text, path, destination, expected)
+        if error:
+            return error
     return None
-
 
 def _validate_report_owner(message: str, destination: host.Member, policy: dict,
                            roster: dict[str, host.Member] | None = None) -> None:
@@ -1965,7 +1965,13 @@ def _deliver(
                     raise ValueError("published cloud brief pointer exceeds the safe message size")
                 if current.get("task_id") != published.task:
                     raise ValueError("published cloud brief task does not match the outbox record")
-                cloud_brief.verify(published, current.get("cloud_repo") or destination["cwd"])
+                brief_text = cloud_brief.verify(published, current.get("cloud_repo") or destination["cwd"])
+                owner = _expected_report_owner(destination, policy, roster)
+                if not owner:
+                    raise ValueError("published cloud brief report owner unavailable")
+                owner_error = _report_owner_text_error(brief_text, published.path, destination, owner)
+                if owner_error:
+                    raise ValueError(owner_error)
                 published_cloud = True
             elif spec.get("slot") and destination.get("kind") == devin.PROVIDER:
                 if attached_cloud:

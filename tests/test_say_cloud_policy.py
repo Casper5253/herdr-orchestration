@@ -277,7 +277,7 @@ _Q2089_POINTER = (f"Cloud brief Q-2090: `git fetch {_Q2089_REPO} {_Q2089_REF}` t
                   f"`git show {_Q2089_SHA}:{_Q2089_PATH}`. Read and follow full brief/policy.")
 
 
-def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None, repo=_Q2089_REPO):
+def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None, repo=_Q2089_REPO, owner="sol2"):
     from hx import spawn
 
     calls = []
@@ -293,7 +293,7 @@ def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None,
         if argv == ["git", "ls-remote", "--exit-code", "origin", _Q2089_REF]:
             return SimpleNamespace(returncode=0, stdout=f"{tip}\t{_Q2089_REF}\n", stderr="")
         if argv == ["git", "show", f"{_Q2089_SHA}:{_Q2089_PATH}"]:
-            text = "Jotarium: Q-2090\nSynthetic scoped brief.\n"
+            text = f"Jotarium: Q-2090\nSynthetic scoped brief.\nReport: {owner}\n"
             if policy:
                 text += "\n## Cloud policy\n" + CLOUD_LINE + "\n"
             return SimpleNamespace(returncode=0, stdout=text, stderr="")
@@ -372,7 +372,7 @@ def test_q2089_cli_prepare_then_published_send(cloud_host, monkeypatch, tmp_path
     cloud_host.host.members["dev-cloud2"]["cwd"] = str(tmp_path / "different-repo")
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "source.md"
-    source.write_text("Jotarium: Q-2090\nSynthetic scoped brief.\n", encoding="utf-8")
+    source.write_text("Jotarium: Q-2090\nSynthetic scoped brief.\nReport: sol2\n", encoding="utf-8")
     args = ["cloud", "worker", "send", "DEVIN-CLOUD-01", "--task-id", "Q-2090", "--prompt-file"]
     assert main(args + [str(source), "--prepare"]) == 0
     prepared = tmp_path / _Q2089_PATH
@@ -435,7 +435,7 @@ def test_q2089_queued_cli_pointer_keeps_selected_repository(cloud_host, monkeypa
     detected = cloud_host.host
     detected.members["dev-cloud2"]["cwd"] = str(tmp_path / "different-repo")
     source = tmp_path / "source.md"
-    source.write_text("Jotarium: Q-2090\nSynthetic scoped brief.\n", encoding="utf-8")
+    source.write_text("Jotarium: Q-2090\nSynthetic scoped brief.\nReport: sol2\n", encoding="utf-8")
     args = ["cloud", "worker", "send", "DEVIN-CLOUD-01", "--task-id", "Q-2090", "--prompt-file"]
     assert main(args + [str(source), "--prepare"]) == 0
     detected.read_screen = (Path(__file__).parent / "fixtures" / "q1858-devin-busy.txt").read_text(encoding="utf-8")
@@ -448,3 +448,9 @@ def test_q2089_queued_cli_pointer_keeps_selected_repository(cloud_host, monkeypa
     assert say.retry_pending_for(detected, "dev-cloud2")["delivered"] == 1
     assert len(detected.sent) == 1
     assert _Q2089_POINTER in detected.sent[0][1]
+
+
+def test_q2089_published_pointer_wrong_report_owner_refuses(cloud_host, monkeypatch):
+    _published_brief_git(monkeypatch, owner="sol1")
+    assert say.say("cloud2", _Q2089_POINTER) == 1
+    assert cloud_host.host.sent == []
