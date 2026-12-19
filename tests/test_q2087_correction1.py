@@ -83,13 +83,14 @@ def measure_at(tmp_path, *, now=None, tz=UTC, sessions=("sess-a",), db_rows=(),
     if rollout_events:
         write_rollout(roll_dir, uuid, rollout_events)
     db = make_db(tmp_path / "opencode.db", db_rows) if db_rows else tmp_path / "opencode.db"
-    kwargs = dict(now=now, tz=tz, session_ids=set(sessions),
+    ids = set(sessions)
+    kwargs = dict(now=now, tz=tz, scope={"codex": set(ids), "opencode": set(ids), "devin": set(ids)},
                   codex_sessions_dir=roll_dir, opencode_db_path=db)
     if routing is not None:
         kwargs["routing_paths"] = routing
     if members is not None:
         kwargs["members"] = members
-        kwargs.pop("session_ids")
+        kwargs.pop("scope")
     return fam.measure(**kwargs)
 
 
@@ -358,7 +359,7 @@ def test_adapter_failure_still_returns_wellformed_split(tmp_path):
     bad = tmp_path / "not-a-dir"
     bad.write_text("x")
     result = fam.measure(now=datetime(2026, 12, 19, 20, tzinfo=UTC), tz=UTC,
-                         session_ids={"sess-a"}, codex_sessions_dir=bad,
+                         scope={"codex": {"sess-a"}}, codex_sessions_dir=bad,
                          opencode_db_path=tmp_path / "missing.db")
     assert result["v"] == fam.VERSION
     assert isinstance(result["sources"], list) and len(result["sources"]) >= 4

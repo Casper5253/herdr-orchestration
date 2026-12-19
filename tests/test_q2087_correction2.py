@@ -75,10 +75,10 @@ def ds_row(parent, finish, out, *, model="deepseek-v4.1-flash", mid=None):
 NOW = datetime(2026, 12, 19, 20, tzinfo=UTC)
 
 
-def measure(tmp_path, *, scope, rollouts=None, db_rows=None, routing=None, now=NOW,
+def measure(tmp_path, *, scope=None, rollouts=None, db_rows=None, routing=None, now=NOW,
             policy=None, members=None):
     roll_dir = tmp_path / "codex"
-    roll_dir.mkdir(exist_ok=True)
+    roll_dir.mkdir(parents=True, exist_ok=True)
     for filename_sid, events, ts in (rollouts or []):
         rollout(roll_dir, filename_sid, events, ts=ts)
     db = make_db(tmp_path / "opencode.db", db_rows) if db_rows else tmp_path / "opencode.db"
@@ -226,7 +226,7 @@ def test_equal_snapshots_in_distinct_turns_count_but_copies_dedup(tmp_path):
     dup = tok(2026, 12, 19, 11, 0, 40, turn="t3")
     events2 = [meta("sess-a"), task("task_started", "t3", 2026, 12, 19, 10, 55), dup, dict(dup),
                task("task_complete", "t3", 2026, 12, 19, 11, 5)]
-    result2 = measure(tmp_path, scope={"codex": {"sess-a"}}, rollouts=[("sess-a", events2, "2026-12-19T09-00-00")])
+    result2 = measure(tmp_path / "case2", scope={"codex": {"sess-a"}}, rollouts=[("sess-a", events2, "2026-12-19T09-00-00")])
     src2 = source(result2, "codex-rollouts")
     assert src2["output_tokens"] == 40
 
@@ -335,7 +335,7 @@ def test_members_scope_is_per_provider(tmp_path):
     assert source(result, "codex-rollouts")["turns"] == 1
     # the opencode session id must not authorize codex reads and vice versa
     members2 = [{"name": "dev-opencode", "kind": "opencode", "session_id": "sess-cod"}]
-    result2 = measure(tmp_path, members=members2,
+    result2 = measure(tmp_path / "case3", members=members2,
                       rollouts=[("sess-cod", one_turn_events("sess-cod", "t1", 30), "2026-12-19T09-00-00")],
                       policy={"projects": {"root": str(tmp_path / "nothing"), "extra_folders": []}})
     assert source(result2, "codex-rollouts")["status"] == "unknown", "an opencode binding never scopes codex evidence"

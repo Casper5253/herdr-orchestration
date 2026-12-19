@@ -427,12 +427,13 @@ def command(as_json: bool = False) -> int:
     report = pace.build(usage.usage_snapshot(policy), policy)
     prefix = usage.team_prefix(policy)
     members = list(usage.team_agents(prefix).values())
-    try:
-        from hx import family_usage as split_mod
+    from hx import family_usage as split_mod
 
+    try:
         split_block = split_mod.measure(policy=policy, members=members)
-    except Exception:
-        split_block = None
+    except Exception as exc:
+        split_block = split_mod.unknown_split(
+            reason=f"measurement setup failed closed: {type(exc).__name__}")
     rows = snapshot(ledger=ledger_mod.default_ledger(), members=members, policy=policy,
                     free_gb=usage.free_memory_gb(), oneoff_count=count_oneoff_processes(),
                     pace_report=report, split=split_block)

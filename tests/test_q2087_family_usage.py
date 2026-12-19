@@ -64,8 +64,9 @@ def ms(y, mo, d, h, mi=0, tzoff=0):
     return int(base.timestamp() * 1000)
 
 
-def assistant(model="deepseek-v4", output=None, finish="stop"):
-    data: dict = {"role": "assistant", "modelID": model, "cost": 0.001, "finish": finish}
+def assistant(model="deepseek-v4", output=None, finish="stop", parent="u1"):
+    data: dict = {"role": "assistant", "modelID": model, "cost": 0.001, "finish": finish,
+                  "parentID": parent}
     if output is not None:
         data["tokens"] = {"input": 500, "output": output, "cache": {"read": 0}}
     return data
@@ -77,7 +78,7 @@ SCOPE = {"sess-a", "s1"}
 def measure(**kwargs):
     kwargs.setdefault("now", NOW)
     kwargs.setdefault("tz", dt.timezone.utc)
-    kwargs.setdefault("session_ids", set(SCOPE))
+    kwargs.setdefault("scope", {"codex": set(SCOPE), "opencode": set(SCOPE), "devin": set(SCOPE)})
     return split_mod.measure(**kwargs)
 
 
@@ -169,8 +170,8 @@ def test_codex_reasoning_tokens_never_counted_twice(tmp_path):
 
 def test_opencode_deepseek_turns_and_output_tokens(tmp_path):
     db = opencode_db(tmp_path / "opencode.db", [
-        {"ts": ms(2026, 12, 19, 9), "data": assistant(output=120)},
-        {"ts": ms(2026, 12, 19, 10), "data": assistant(output=80)},
+        {"ts": ms(2026, 12, 19, 9), "data": assistant(output=120, parent="u1")},
+        {"ts": ms(2026, 12, 19, 10), "data": assistant(output=80, parent="u2")},
         {"ts": ms(2026, 12, 19, 11), "data": assistant(model="other-model", output=999)},
     ])
     result = measure(opencode_db_path=db)
@@ -198,7 +199,7 @@ def test_opencode_missing_output_tokens_reported_unknown_not_zero(tmp_path):
 def test_opencode_input_and_cache_tokens_never_counted_as_output(tmp_path):
     db = opencode_db(tmp_path / "opencode.db", [
         {"ts": ms(2026, 12, 19, 9), "data": {"role": "assistant", "modelID": "deepseek-v4",
-                                             "cost": 0.001,
+                                             "cost": 0.001, "parentID": "u1",
                                              "tokens": {"input": 5000, "cache": {"read": 9000}}}},
     ])
     result = measure(opencode_db_path=db)
