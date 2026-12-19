@@ -1718,7 +1718,8 @@ class Controller:
 
     def compact_quick(self, name: str, *, checkpoint_path: Path | None = None,
                       source: str = "quick", watch_guard: bool = False,
-                      expected_session: str | None = None) -> dict[str, Any]:
+                      expected_session: str | None = None,
+                      final_guard: Any = None) -> dict[str, Any]:
         result: dict[str, Any] = {"action": "keep", "agent": name, "source": source}
         try:
             agent = self._agent(name)
@@ -1781,7 +1782,8 @@ class Controller:
 
         def reserve_with_repo(ledger_data: dict[str, Any],
                               leases: dict[str, Any]) -> dict[str, Any]:
-            if any(t.get("owner") == name for t in ledger_data.get("tasks", {}).values()):
+            if any(t.get("owner") == name and t.get("status") not in ledger.Ledger.CLOSED_STATUSES
+                   for t in ledger_data.get("tasks", {}).values()):
                 return {"action": "keep",
                         "reason": "an hx task appeared before the watcher compaction"}
             guards = ledger._load_json(self.guard_path) or {}
@@ -1832,6 +1834,11 @@ class Controller:
             current = self._agent(name)
             if _session(current) != sid or current.get("status") not in READY:
                 raise ValueError("session changed or agent became busy immediately before send")
+            if final_guard is not None:
+                try:
+                    final_guard()
+                except Exception as exc:
+                    raise host.SendNotAttempted(f"watch final guard: {exc}") from exc
             submitted = True
             sent_turn = current.get("turn")
             started = self._send_compaction(current, saved)
@@ -1975,7 +1982,40 @@ class Controller:
 
     def _watch_decision(self, name: str, decision: dict[str, Any]) -> dict[str, Any]:
         if decision.get("action") == "compact":
-            return self.compact(name)
+            if decision.get("mid_task"):
+                return self.compact(name)
+            validation = checkpoint.validate_checkpoint(
+                str(decision.get("task_id") or ""), ledger=self.ledger)
+            if validation["ok"]:
+                return self.compact(name)
+            # Completed ledger history alone must not block an otherwise clean
+            # idle boundary: with no open work remaining, the closed task's
+            # missing or stale checkpoint is not required — the watcher-owned
+            # checkpoint carries the recovery instead. The relevant worktrees
+            # and the no-open-work condition are revalidated at the final send
+            # guard; anything appearing or changing holds without keys.
+            sid = str(decision.get("session_id") or "")
+            if not sid:
+                return {**decision, "action": "keep",
+                        "reason": "watcher checkpoint needs a session id"}
+            task_id = str(decision.get("task_id") or "")
+
+            def final_guard() -> None:
+                current = self._agent(name)
+                if any(t.get("owner") == name and t.get("status") not in ledger.Ledger.CLOSED_STATUSES
+                       for t in self.ledger.list_tasks()):
+                    raise ValueError("an hx task appeared before the watcher compaction")
+                task = self.ledger.get_task(task_id)
+                if not isinstance(task, dict):
+                    raise ValueError("watcher boundary task changed before the watcher compaction")
+                self._check_worktrees(current, task)
+
+            sample = decision.get("telemetry") or {}
+            path = self._write_watch_checkpoint(name, sid, sample)
+            result = self.compact_quick(name, checkpoint_path=path, source="watch",
+                                        watch_guard=True, expected_session=sid,
+                                        final_guard=final_guard)
+            return {**decision, **result, "watch_checkpoint": str(path)}
         if decision.get("action") != "compact-needed":
             return decision
         sample = decision.get("telemetry") or {}
