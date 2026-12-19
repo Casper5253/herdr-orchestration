@@ -132,6 +132,18 @@ def test_lead_mention_of_opencode_brief_path_is_not_a_brief_dispatch(v1_host, tm
     assert record["task_id"] is None
 
 
+def test_quoted_mention_is_not_a_dispatch(v1_host, tmp_path):
+    v1_host.own_role = "lead"
+    make_brief(tmp_path, "Q-2100-earlier.md", ref="Q-2100", report="sol2")
+    brief = make_brief(tmp_path, "Q-2100-opencode.md", ref="Q-2100", report="sol2")
+    message = f'Sol2: the OpenCode brief is at "{brief}"; its Report line is not yours yet.'
+    assert say.say("sol2", message) == 0
+    assert [name for name, _ in v1_host.sent] == ["dev-sol2"]
+    records = say._all_records(say._sender_key(v1_host.members["dev-lead"]))
+    record = next(record for record in records if record.get("body") == message)
+    assert record["task_id"] is None
+
+
 def test_mention_does_not_check_report_owner_for_receiver(v1_host, tmp_path):
     v1_host.own_role = "lead"
     brief = make_brief(tmp_path, "Q-2106-opencode.md", ref="Q-2106", report="sol1")
@@ -162,6 +174,24 @@ def test_new_brief_follow_path_is_a_dispatch(v1_host, tmp_path):
     brief = make_brief(tmp_path, "Q-2100-actual.md", ref="Q-2100", report="sol2")
     with pytest.raises(briefs.BriefError, match="reuses Jotarium Q-2100"):
         say.say("sol2", f"New brief: follow {brief} and do exactly that.")
+    assert v1_host.sent == []
+
+
+def test_new_brief_bare_path_is_a_dispatch(v1_host, tmp_path):
+    v1_host.own_role = "lead"
+    make_brief(tmp_path, "Q-2100-prior.md", ref="Q-2100", report="sol2")
+    brief = make_brief(tmp_path, "Q-2100-bare.md", ref="Q-2100", report="sol2")
+    with pytest.raises(briefs.BriefError, match="reuses Jotarium Q-2100"):
+        say.say("sol2", f"New brief: {brief}")
+    assert v1_host.sent == []
+
+
+def test_new_brief_quoted_path_is_a_dispatch(v1_host, tmp_path):
+    v1_host.own_role = "lead"
+    make_brief(tmp_path, "Q-2100-prior.md", ref="Q-2100", report="sol2")
+    brief = make_brief(tmp_path, "Q-2100-quoted.md", ref="Q-2100", report="sol2")
+    with pytest.raises(briefs.BriefError, match="reuses Jotarium Q-2100"):
+        say.say("sol2", f'New brief: "{brief}"')
     assert v1_host.sent == []
 
 
@@ -204,6 +234,23 @@ def test_actual_dispatch_retry_still_validates_report_owner(v1_host, tmp_path):
     v1_host.own_role = "sol1"
     brief = make_brief(tmp_path, "Q-2114.md", ref="Q-2114", report="sol1")
     body = f"New brief: read {brief} and do exactly that."
+    sender = v1_host.members["dev-sol1"]
+    target = v1_host.members["dev-cloud1"]
+    path = say._write_outbox(say._sender_key(sender), sender["name"], target["name"],
+                             body, body, session_id=target["session_id"])
+    say._write_state(path, "queued-busy")
+    brief.write_text(brief.read_text(encoding="utf-8").replace(
+        "Report: hx say sol1", "Report: hx say astra"), encoding="utf-8")
+    outcome, note, _ = say._deliver(v1_host, sender, "cloud1", body, path, retry=True,
+                                    roster=v1_host.team("dev-"), ram={"free_gb": 4.0})
+    assert outcome == "failed"
+    assert "Report owner mismatch" in note
+    assert v1_host.sent == []
+
+def test_new_brief_bare_retry_still_validates_report_owner(v1_host, tmp_path):
+    v1_host.own_role = "sol1"
+    brief = make_brief(tmp_path, "Q-2115.md", ref="Q-2115", report="sol1")
+    body = f"New brief: {brief}"
     sender = v1_host.members["dev-sol1"]
     target = v1_host.members["dev-cloud1"]
     path = say._write_outbox(say._sender_key(sender), sender["name"], target["name"],
