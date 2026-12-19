@@ -124,6 +124,23 @@ def test_previous_closed_task_and_dirty_pane_remain_held_with_reason(seat, monke
     assert not (seat.led.repo_root / ".hx" / "watch-checkpoints").exists()
     assert seat.events == [dict(type="context-held", seat=NAME, turn=33, stage="decision",
                                 reason="pane-uncheckpointed", utilisation=fraction)]
+    seat.raw["turn"] = 34
+    seat.run()  # a stale ready observation cannot authorise this new turn
+    assert len(seat.events) == 1
+    seat.ready["t8w"] = 34
+    seat.run()
+    assert [event["turn"] for event in seat.events] == [33, 34]
+    assert not seat.keys
+
+
+def test_unreadable_worktree_omits_git_error_and_private_paths(seat, monkeypatch, tmp_path):
+    previous_work(seat, monkeypatch, tmp_path)
+    monkeypatch.setattr(checkpoint, "_run_git", lambda *_: (1, "", "private path and contents"))
+    seat.publish(.84)
+    seat.run()
+    assert not seat.keys and not seat.reads
+    assert seat.events == [dict(type="context-held", seat=NAME, turn=33, stage="decision",
+                                reason="worktree-unverified", utilisation=.84)]
 
 
 def test_invalid_checkpoint_stays_held_and_omits_validation_details(seat, monkeypatch, tmp_path):
