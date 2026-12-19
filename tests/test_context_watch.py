@@ -270,9 +270,9 @@ def foreground(watch, monkeypatch):
 
     monkeypatch.setattr(context_watch, "time", SimpleNamespace(
         sleep=sleep, monotonic=lambda: sum(watch.sleeps)), raising=False)
-    watch.launch = lambda minutes=0: context_watch.run_peer(
+    watch.launch = lambda minutes=0, **options: context_watch.run_peer(
         lambda: watch.ready, watch.events.append, lock_path=watch.lock,
-        runtime_current=lambda: watch.current, interval=20, heartbeat_min=minutes)
+        runtime_current=lambda: watch.current, interval=20, heartbeat_min=minutes, **options)
     return watch
 
 
@@ -352,6 +352,82 @@ def test_duplicate_peer_refused_until_process_lock_released(foreground):
         assert_no_input(w)
     assert w.launch() == 0
     assert w.keys == ["t1"]
+
+
+def test_activation_restarts_under_one_guard_with_original_deadline(foreground):
+    w = foreground
+    w.ready = {}
+    starts = []
+
+    def activate():
+        if len(w.sleeps) >= 2:
+            w.current = False
+
+    def restart():
+        with ledger._recovery_guard(w.lock) as acquired:
+            assert not acquired, "the lock must span the runtime handoff"
+        starts.append(sum(w.sleeps))
+        w.current = True
+        w.ready = {"t1": 8}
+        return context_watch._peer_session
+
+    w.on_sleep = activate
+    assert w.launch(minutes=.6, restart=restart) == 0
+    assert starts == [25, 45]
+    assert w.sleeps == [5, 20, 20]
+    assert w.keys == ["t1"]
+    assert w.events[-1]["type"] == "heartbeat"
+
+
+def test_restart_cannot_repin_owner_or_retry_ancestry_failure(foreground):
+    w = foreground
+    w.on_sleep = lambda: setattr(w, "current", False)
+    starts = []
+
+    def restart():
+        starts.append(True)
+        w.current = True
+        w.seats[w.caller]["created_ms"] += 1
+        return context_watch._peer_session
+
+    assert w.launch(restart=restart) != 0
+    assert starts == [True] and not w.keys
+    assert w.events[-1]["reason"] == "owner-changed"
+
+
+def test_runtime_change_during_reservation_drops_stale_turn_before_restart(foreground):
+    w = foreground
+
+    def activate():
+        if w.led.leases_path.exists():
+            w.current = False
+
+    def restart():
+        assert not json.loads(w.led.leases_path.read_text())["sessions"]
+        w.current = True
+        w.ready = {}
+        return context_watch._peer_session
+
+    w.on_read = activate
+    assert w.launch(restart=restart) == 0
+    assert not w.keys and w.events[-1]["type"] == "heartbeat"
+
+
+def test_parent_loss_takes_priority_over_pending_restart(foreground):
+    w = foreground
+    own = w.hc.own
+
+    def detach():
+        raise host.IdentityError("no parent")
+
+    def activate():
+        w.hc.own = detach
+        w.current = False
+        return own()
+
+    w.on_read = lambda: setattr(w.hc, "own", activate)
+    assert w.launch(restart=lambda: pytest.fail("lost identity cannot restart")) != 0
+    assert not w.keys and w.events[-1]["reason"] == "owner-unverified"
 
 
 def test_target_must_still_be_idle_after_final_owner_verification(foreground):
