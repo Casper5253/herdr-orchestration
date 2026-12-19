@@ -179,3 +179,15 @@ def test_spoofed_header_cannot_use_an_otherwise_allowed_route(v1_host):
     refusal = say._v1_route_refusal(rows["dev-sol1"], rows["dev-cloud1"],
                                     "[team from dev-lead] ordinary", say._policy(), rows)
     assert refusal and "verified sender" in refusal
+
+
+def test_verified_team_envelope_preserves_merge_ram_and_release_purposes(v1_host):
+    rows = roster()
+
+    def refusal(source, target, body):
+        return say._v1_route_refusal(rows[f"dev-{source}"], rows[f"dev-{target}"], body, say._policy(), rows)
+
+    assert refusal("sol2", "lead", "[team from dev-sol2] MERGE repo abc123 receipt=/tmp/r jotarium=Q-2") is None
+    assert refusal("sol2", "astra", "[team from dev-sol2] RAM request: 1.1 GB free") is None
+    assert refusal("sol2", "astra", "[team from dev-sol2] RELEASED opencode Q-3 accepted") is None
+    assert refusal("sol1", "astra", "[team from dev-sol1] MERGE repo abc123 receipt=/tmp/r jotarium=Q-1") is None
