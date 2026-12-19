@@ -402,6 +402,19 @@ class Member(TypedDict):
     flying_task: NotRequired[str | None]
 
 
+def _same_bound_member(before: Member, after: Member | None) -> bool:
+    """Require positive terminal generation and PID for a bound transport."""
+    if after is None:
+        return False
+    fields = ("name", "team", "role", "kind", "address", "created_ms", "session_id", "pid")
+    return bool(
+        before.get("address") and before.get("session_id")
+        and all(type(row.get(field)) is int and row[field] > 0
+                for row in (before, after) for field in ("created_ms", "pid"))
+        and all(before.get(field) == after.get(field) for field in fields)
+    )
+
+
 class SendResult(TypedDict):
 
     started: bool | None
@@ -1438,8 +1451,22 @@ class HcHost:
         until: tuple[str, ...] = (),
         timeout_ms: int | None = None,
         if_status: str | None = None,
+        expected_member: Member | None = None,
     ) -> SendResult:
-        terminal = self._send_address(name)
+        if expected_member is None:
+            terminal = self._send_address(name)
+        else:
+            try:
+                current = self._member_named(name)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise SendNotAttempted(str(exc)) from exc
+            if (not _same_bound_member(expected_member, current)
+                    or current.get("turn") != expected_member.get("turn")
+                    or current.get("status") != expected_member.get("status")):
+                raise SendNotAttempted("receiver changed before conditional send")
+            terminal = str(current.get("address") or "")
+            if not terminal:
+                raise SendNotAttempted("receiver terminal is unknown")
         args = ["send", terminal, text, "--json"]
         if if_status is not None:
             args.extend(("--if", if_status))

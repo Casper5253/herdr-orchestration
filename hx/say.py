@@ -248,32 +248,17 @@ def _turn_advanced(member: host.Member, sent_turn: int | None) -> bool:
 
 
 def _await_advance(detected: host.Host, name: str, sent_turn: int | None, seconds: float) -> bool:
-    """Submission evidence: the receiver's turn number advanced past ours.
-
-    `hc get` reports no progress counter finer than `turn`. Status alone is
-    never proof — a stale or unrelated working status would mark an
-    unsubmitted message delivered and prevent retry.
-    """
-    deadline = time.monotonic() + seconds
-    while True:
-        member = _host_member(detected, name)
-        if member is None:
-            return False
-        if _turn_advanced(member, sent_turn):
-            return True
-        if member["status"] in ("blocked", "error"):
-            return False
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(POLL_INTERVAL_SECONDS)
+    """Only a turn advance proves submission. A busy pane may be doing unrelated work."""
+    return _poll_turn(detected, name, sent_turn, seconds, stop_on_working=False) == "turn"
 
 
 def _wait_started(detected: host.Host, name: str, sent_turn: int | None, seconds: float) -> str:
-    """The start signal within the bound: "turn", "working", or "".
+    """A working pane must not take another submit key, even without a new turn."""
+    return _poll_turn(detected, name, sent_turn, seconds, stop_on_working=True)
 
-    A working pane is not proof that this message started, but it is proof the
-    pane is busy and must not take a submit-key press.
-    """
+
+def _poll_turn(detected: host.Host, name: str, sent_turn: int | None, seconds: float,
+               *, stop_on_working: bool) -> str:
     deadline = time.monotonic() + seconds
     while True:
         member = _host_member(detected, name)
@@ -281,7 +266,7 @@ def _wait_started(detected: host.Host, name: str, sent_turn: int | None, seconds
             return ""
         if _turn_advanced(member, sent_turn):
             return "turn"
-        if member["status"] == "working":
+        if stop_on_working and member["status"] == "working":
             return "working"
         if member["status"] in ("blocked", "error"):
             return ""
@@ -300,14 +285,14 @@ def _queue_visible(screen: str, kind: str) -> bool:
     return "Queued follow-up inputs" in (screen or "")
 
 
-def _read_composer(detected: host.Host, name: str, kind: str) -> tuple[str, str | None]:
+def _read_composer(detected: host.Host, name: str, kind: str, *, require_complete: bool = False) -> tuple[str, str | None]:
     try:
         screen = detected.read(name, 60)
     except Exception:
         return "", None
     # hc marks a live screen read incomplete (no full history), but the
     if (getattr(screen, "complete", None) is False
-            and getattr(screen, "how", None) not in ("screen", "history")):
+            and (require_complete or getattr(screen, "how", None) not in ("screen", "history"))):
         return str(screen), None
     return str(screen), host._composer_text(str(screen), kind, allow_full_devin=True)
 
@@ -390,18 +375,6 @@ def _screen_history_shows_message(screen: str, kind: str, sent: str, before: str
     after = _history_message_count(_history_region(screen, kind), sent)
     prior = _history_message_count(_history_region(before, kind), sent)
     return after > prior
-
-
-def _post_send_confirmed(
-    screen: str,
-    before_screen: str,
-    kind: str,
-    text: str,
-    observed: host.Member | None,
-    status_before: str,
-    result: host.SendResult | None,
-) -> bool:
-    return _screen_history_shows_message(screen, kind, text, before_screen)
 
 
 def _flush_queued_send(
@@ -650,7 +623,7 @@ def _submission_evidence(
                     provider = {"devin": "Devin", "opencode": "OpenCode"}[kind]
                     return "uncertain", f"staged {provider} text differs from send"
             if not paste_summary:
-                if _post_send_confirmed(screen, before_screen, kind, text, observed, status_before, result):
+                if _screen_history_shows_message(screen, kind, text, before_screen):
                     return "submitted", None
                 break
         if observed is None or observed["address"] != member["address"]:
@@ -681,7 +654,7 @@ def _submission_evidence(
     key, word = host._submit_key(screen, kind)
     observed = _host_member(detected, name)
     if member["status"] not in ("idle", "done", "working"):
-        if _post_send_confirmed(screen, before_screen, kind, text, observed, status_before, result):
+        if _screen_history_shows_message(screen, kind, text, before_screen):
             return "submitted", None
         return "pending", f"paste staged; receiver {member['status']}"
     try:
@@ -689,7 +662,7 @@ def _submission_evidence(
     except Exception:
         pressed = False
     if not pressed:
-        if _post_send_confirmed(screen, before_screen, kind, text, observed, status_before, result):
+        if _screen_history_shows_message(screen, kind, text, before_screen):
             return "submitted", None
         return "pending", f"paste staged; {key} press failed"
     time.sleep(KEY_SETTLE_SECONDS)
@@ -698,7 +671,7 @@ def _submission_evidence(
     if staged is None:
         return "uncertain", f"no composer identified after {key}"
     if not host._composer_empty(staged, kind):
-        if _post_send_confirmed(screen, before_screen, kind, text, observed, status_before, result):
+        if _screen_history_shows_message(screen, kind, text, before_screen):
             return "submitted", None
         return "pending", f"paste still staged after {key}"
     if same_turn and (queued_before or host._queue_holds(screen, kind, text)):
@@ -1099,17 +1072,13 @@ def _scan_sender_entries(
     return entries
 
 
-def _sender_scan_key(sender_key: str, outbox_root: Path | None) -> tuple:
-    directories = sorted(str(path) for path in _sender_directories(sender_key, outbox_root))
-    return sender_key, tuple(directories)
-
-
 def _cached_sender_entries(
     sender_key: str,
     scan_cache: dict,
     outbox_root: Path | None,
 ) -> list[tuple[Path, dict | None]]:
-    key = _sender_scan_key(sender_key, outbox_root)
+    directories = sorted(str(path) for path in _sender_directories(sender_key, outbox_root))
+    key = sender_key, tuple(directories)
     if key not in scan_cache:
         scan_cache[key] = _scan_sender_entries(sender_key, outbox_root)
     return scan_cache[key]
@@ -1198,31 +1167,27 @@ DEFAULT_WORK_TTL_SECONDS = 86400.0
 DEFAULT_PENDING_MAX_AGE_S = 1800.0
 
 
-def _work_ttl_seconds(policy: dict) -> float:
+def _say_duration(policy: dict, key: str, default: float) -> float:
     say_policy = policy.get("say")
-    raw = say_policy.get("work_ttl_seconds") if isinstance(say_policy, dict) else None
-    if (isinstance(raw, (int, float)) and not isinstance(raw, bool)
-            and math.isfinite(raw) and raw > 0):
-        return float(raw)
-    return DEFAULT_WORK_TTL_SECONDS
+    raw = say_policy.get(key) if isinstance(say_policy, dict) else None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return default
+    # Pending age rejects negative integers before isfinite can overflow on conversion.
+    valid = (raw > 0 and math.isfinite(raw) if key == "pending_max_age_s"
+             else math.isfinite(raw) and raw > 0)
+    return float(raw) if valid else default
+
+
+def _work_ttl_seconds(policy: dict) -> float:
+    return _say_duration(policy, "work_ttl_seconds", DEFAULT_WORK_TTL_SECONDS)
 
 
 def _resubmit_wait_seconds(policy: dict) -> float:
-    say_policy = policy.get("say")
-    raw = say_policy.get("resubmit_wait_seconds") if isinstance(say_policy, dict) else None
-    if (isinstance(raw, (int, float)) and not isinstance(raw, bool)
-            and math.isfinite(raw) and raw > 0):
-        return float(raw)
-    return RESUBMIT_WAIT_SECONDS
+    return _say_duration(policy, "resubmit_wait_seconds", RESUBMIT_WAIT_SECONDS)
 
 
 def _pending_max_age_s(policy: dict) -> float:
-    say_policy = policy.get("say")
-    raw = say_policy.get("pending_max_age_s") if isinstance(say_policy, dict) else None
-    if (isinstance(raw, (int, float)) and not isinstance(raw, bool)
-            and raw > 0 and math.isfinite(raw)):
-        return float(raw)
-    return DEFAULT_PENDING_MAX_AGE_S
+    return _say_duration(policy, "pending_max_age_s", DEFAULT_PENDING_MAX_AGE_S)
 
 
 def _pending_age_expiry_reason(
@@ -1474,39 +1439,28 @@ def _sibling_records(
     return [record for _path, record in entries if record is not None]
 
 
-def _newer_delivered_textual_match(
-    record: dict,
-    sender_key: str | None = None,
-    *,
-    scan_cache: dict | None = None,
-    scan_root: Path | None = None,
-) -> dict | None:
+def _intent_candidates(record: dict, sender_key: str | None,
+                       scan_cache: dict | None, scan_root: Path | None) -> list[dict]:
     key = sender_key or record.get("sender_key")
     if not isinstance(key, str) or not key:
-        return None
+        return []
     try:
-        siblings = _sibling_records(key, scan_cache, scan_root)
+        return _sibling_records(key, scan_cache, scan_root)
     except (OSError, ValueError):
-        return None
+        return []
+
+
+def _newer_delivered_textual_match(record: dict, sender_key: str | None = None, *,
+                                   scan_cache: dict | None = None, scan_root: Path | None = None) -> dict | None:
+    siblings = _intent_candidates(record, sender_key, scan_cache, scan_root)
     return next((sibling for sibling in siblings
                  if _record_state(sibling) == "delivered" and sibling.get("delivered") is True
                  and _base_intent_match(record, sibling)), None)
 
 
-def _newer_delivered_equivalent(
-    record: dict,
-    sender_key: str | None = None,
-    *,
-    scan_cache: dict | None = None,
-    scan_root: Path | None = None,
-) -> dict | None:
-    key = sender_key or record.get("sender_key")
-    if not isinstance(key, str) or not key:
-        return None
-    try:
-        siblings = _sibling_records(key, scan_cache, scan_root)
-    except (OSError, ValueError):
-        return None
+def _newer_delivered_equivalent(record: dict, sender_key: str | None = None, *,
+                               scan_cache: dict | None = None, scan_root: Path | None = None) -> dict | None:
+    siblings = _intent_candidates(record, sender_key, scan_cache, scan_root)
     return next((sibling for sibling in siblings if _equivalent_delivered_intent(record, sibling)), None)
 
 
@@ -1862,6 +1816,10 @@ def _validate_brief_for_receiver(
 
 
 _TEAM_HEADER = re.compile(r"^\[team( report)? from ([A-Za-z0-9_-]+)\]\s*(.*)$", re.DOTALL)
+_ROUTE_PURPOSES = {
+    "MERGE": "merge", "PUSH": "merge", "GOLIVE": "merge", "ACTIVATE": "merge",
+    "RELEASED": "release", "RAM": "ram", "DEFECT": "defect",
+}
 
 
 def _purpose(message: str, sender: host.Member | None = None) -> str:
@@ -1876,15 +1834,7 @@ def _purpose(message: str, sender: host.Member | None = None) -> str:
     elif stripped.lower().startswith("[team report"):
         return "report"
     first = stripped.split(None, 1)[0].upper().rstrip(":") if stripped else ""
-    if first in {"MERGE", "PUSH", "GOLIVE", "ACTIVATE"}:
-        return "merge"
-    if first == "RELEASED":
-        return "release"
-    if first == "RAM":
-        return "ram"
-    if first == "DEFECT":
-        return "defect"
-    return "ordinary"
+    return _ROUTE_PURPOSES.get(first, "ordinary")
 
 
 def _route_error(sender: host.Member, destination: host.Member, correct: str) -> str:
@@ -1923,7 +1873,8 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
         return None
     if source == target:
         return _route_error(sender, destination, "another seat")
-    if _purpose(message, sender) == "spoofed":
+    purpose = _purpose(message, sender)
+    if purpose == "spoofed":
         return _route_error(sender, destination, "a message header naming the verified sender")
 
     if target == "opencode":
@@ -1966,28 +1917,17 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
             return None
         return _route_error(sender, destination, "`hx say astra`")
 
-    if source == lead_role:
-        if target in {"astra", "sol1", "sol2"}:
-            return None
-        return _route_error(sender, destination, "the owning Sol instead of a worker")
-    if source == "astra":
-        if target in {lead_role, "sol1", "sol2"}:
+    if source in {lead_role, "astra"}:
+        if target in {lead_role, "astra", "sol1", "sol2"}:
             return None
         return _route_error(sender, destination, "the owning Sol instead of a worker")
 
-    purpose = _purpose(message, sender)
     if source == "sol1":
-        if target == "cloud1":
-            return None
-        if target == "astra" and purpose in {"report", "merge", "release", "ram"}:
-            return None
-        if target == "sol2" and purpose == "defect":
+        if target == "cloud1" or (target == "sol2" and purpose == "defect"):
             return None
         correct = "`hx say astra` for reports/merge or `DEFECT ...` to sol2"
     elif source == "sol2":
-        if target == "cloud2":
-            return None
-        if target == lead_role and purpose == "merge":
+        if target == "cloud2" or (target == lead_role and purpose == "merge"):
             return None
         if target == lead_role and purpose == "release":
             seat = roster.get(f"{sender['team']}-opencode")
@@ -1997,10 +1937,10 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
                         return None
                 except (OSError, ValueError, ledger.LockTimeout):
                     pass
-        if target == "astra" and purpose in {"report", "merge", "release", "ram"}:
-            return None
         correct = "`hx say astra` for reports/merge requests, RELEASED/RAM; `hx say lead` for reserved merge or recorded Pod2 RELEASED"
     else:
+        return None
+    if target == "astra" and purpose in {"report", "merge", "release", "ram"}:
         return None
     return _route_error(sender, destination, correct)
 
@@ -2120,21 +2060,33 @@ def _drop_codex_followup(detected: host.Host, sender: host.Member, destination: 
 OPENCODE_WARNING_REFUSAL_KIND = "opencode-warning-hides-composer"
 
 
-def _refuse_opencode_warning(path: Path, screen: str, kind: str, staged: str | None,
-                             where: str) -> tuple[str, str, tuple[str, str]] | None:
-    if kind != "opencode" or not host.opencode_max_listeners_warning(screen):
-        return None
-    if staged is not None and not host.opencode_warning_hides_composer(screen):
-        return None
-    reason = (
-        f"{OPENCODE_WARNING_REFUSAL_KIND}: OpenCode MaxListenersExceededWarning hides the composer; "
-        "no message was sent and no Enter/Tab or recovery key was pressed; "
-        "owner safe recovery: inspect and restart the leaking OpenCode pane, confirm an empty composer, "
-        "then retry or send a new message; do not force."
-    )
-    _write_state(path, "failed", note=f"refused: {reason}", refusal_kind=OPENCODE_WARNING_REFUSAL_KIND,
-                 refusal_reason=reason, no_send=True)
-    return "failed", reason, (where, "refused")
+def _composer_refusal(path: Path, where: str, kind: str, screen: str, staged: str | None,
+                      current_state: str) -> tuple[str, str | None, tuple[str, str]] | None:
+    if (kind == "opencode" and host.opencode_max_listeners_warning(screen)
+            and (staged is None or host.opencode_warning_hides_composer(screen))):
+        reason = (
+            f"{OPENCODE_WARNING_REFUSAL_KIND}: OpenCode MaxListenersExceededWarning hides the composer; "
+            "no message was sent and no Enter/Tab or recovery key was pressed; "
+            "owner safe recovery: inspect and restart the leaking OpenCode pane, confirm an empty composer, "
+            "then retry or send a new message; do not force."
+        )
+        _write_state(path, "failed", note=f"refused: {reason}", refusal_kind=OPENCODE_WARNING_REFUSAL_KIND,
+                     refusal_reason=reason, no_send=True)
+        return "failed", reason, (where, "refused")
+    if staged is None:
+        return _record_outcome(path, where, "uncertain", "no composer identified")
+    if not host._composer_empty(staged, kind):
+        held = "queued-busy" if current_state == "queued-busy" else "pending"
+        _write_state(path, held, note="composer not empty")
+        return held, "composer not empty", (where, _OUTCOME_WORDS.get(held, "pending"))
+    return None
+
+
+def _record_outcome(path: Path, where: str, state: str,
+                    note: str | None) -> tuple[str, str | None, tuple[str, str]]:
+    """Persist a simple delivery outcome whose display word is the state itself."""
+    _write_state(path, state, note=note)
+    return state, note, (where, state)
 
 
 def _deliver(
@@ -2211,20 +2163,17 @@ def _deliver(
         if retry and current_state != "queued-busy":
             if work and (created is None or created > datetime.datetime.now(datetime.timezone.utc)):
                 note = "missing or invalid created_at; reconcile before resend"
-                _write_state(path, "uncertain", note=note)
-                return "uncertain", note, (where, "uncertain")
+                return _record_outcome(path, where, "uncertain", note)
         if resolution_error is not None:
             note = f"undeliverable: {resolution_error}"
-            _write_state(path, "failed", note=note)
-            return "failed", note, (target, "failed")
+            return _record_outcome(path, target, "failed", note)
         where = str(destination["address"]) or name
         sender_key = _sender_key(sender_member)
         try:
             _validate_report_owner(body, destination, policy, roster)
         except briefs.BriefError as exc:
             note = f"refused: {exc}"
-            _write_state(path, "failed", note=note)
-            return "failed", note, (where, "failed")
+            return _record_outcome(path, where, "failed", note)
         if work:
             transition = _obsolete_state(path, sender_key, current, destination, policy)
             if transition is not None:
@@ -2234,8 +2183,7 @@ def _deliver(
         route_refusal = _v1_route_refusal(sender_member, destination, body, policy, roster or {})
         if route_refusal:
             note = f"refused: {route_refusal}"
-            _write_state(path, "failed", note=note)
-            return "failed", note, (where, "failed")
+            return _record_outcome(path, where, "failed", note)
         if (destination.get("role") == "opencode"
                 and team_structure.v1_seats(policy, (member.get("role") for member in (roster or {}).values()))):
             ownership, problem = _opencode_ownership(sender_member, roster or {}, destination)
@@ -2243,30 +2191,25 @@ def _deliver(
             claim_task = str((ownership or {}).get("task") or "")
             if problem or ownership is None:
                 note = "refused: flying seat ownership unavailable"
-                _write_state(path, "failed", note=note)
-                return "failed", note, (where, "failed")
+                return _record_outcome(path, where, "failed", note)
             if not record_task or claim_task.casefold() != record_task.casefold():
                 note = (f"refused: flying seat claim is for {claim_task or 'no task'}, "
                         f"not {record_task or 'an unbound message'}; claim the exact task before replay")
-                _write_state(path, "failed", note=note)
-                return "failed", note, (where, "failed")
+                return _record_outcome(path, where, "failed", note)
         lead_seat = _v1_codex_lead(detected, destination, policy, roster)
         brief = _is_brief_pointer_message(body)
         steering = explicit_now or (lead_seat and not brief and not marker)
         if explicit_now:
             refusal = _steering_refusal(detected, sender_member, destination, policy, bool(marker))
             if refusal:
-                _write_state(path, "failed", note=refusal)
-                return "failed", refusal, (where, "failed")
+                return _record_outcome(path, where, "failed", refusal)
         if marker and work:
-            _write_state(path, "failed", note="unverified sender may only report to the lead")
-            return "failed", "unverified sender may only report to the lead", (where, "failed")
+            return _record_outcome(path, where, "failed", "unverified sender may only report to the lead")
         admission = _v1_admission(sender_member, destination, body, policy, roster or {},
                                   (ram or {}).get("free_gb"), control=bool(force or control or current.get("control")))
         if admission:
             state, note = admission
-            _write_state(path, state, note=note)
-            return state, note, (where, state)
+            return _record_outcome(path, where, state, note)
         if work and not force and not current.get("control"):
             try:
                 _validate_brief_for_receiver(body, destination, policy, detected, emit_notes=retry, roster=roster)
@@ -2297,8 +2240,7 @@ def _deliver(
             reason = None if usability["usable"] else usability["reason"]
         if reason:
             note = f"refused: {reason}"
-            _write_state(path, "failed", note=note)
-            return "failed", note, (where, "failed")
+            return _record_outcome(path, where, "failed", note)
         published_cloud = False
         published_policy_digest = None
         compact_task = None
@@ -2346,13 +2288,11 @@ def _deliver(
                     raise ValueError("cloud message too long including boundary policy; prepare and publish a brief, then use hx cloud worker send --published-ref")
         except (ValueError, KeyError) as exc:
             note = f"refused: {exc}"
-            _write_state(path, "failed", note=note)
-            return "failed", note, (where, "failed")
+            return _record_outcome(path, where, "failed", note)
         if not force and not steering and _under_pressure(name):
             return "pending", "pressure", (where, "pending")
         if work and not force and not steering and not current.get("control") and _over_pace(name, body):
-            _write_state(path, "failed", note="refused: pool ahead of pace")
-            return "failed", "refused: pool ahead of pace", (where, "failed")
+            return _record_outcome(path, where, "failed", "refused: pool ahead of pace")
         composer_kind = None
         screen = ""
         staged = None
@@ -2374,8 +2314,7 @@ def _deliver(
                 return "queued-busy", hold, (where, "queued-busy")
             if worker_status == "unknown":
                 hold = "worker state unreadable"
-                _write_state(path, "uncertain", note=hold)
-                return "uncertain", hold, (where, "uncertain")
+                return _record_outcome(path, where, "uncertain", hold)
         line = "" if published_cloud else cloud_line
         if line is None:
             line = _prompt_policy_line(detected, destination, policy, roster)
@@ -2391,8 +2330,7 @@ def _deliver(
         if pointer:
             short = _pointer_message(sender, path, marker=marker)
             if short is None:
-                _write_state(path, "pending", note="pointer too long")
-                return "pending", "pointer too long", (where, "pending")
+                return _record_outcome(path, where, "pending", "pointer too long")
             text = short
         if not work and (advisory := _report_advisory(sender_member, destination, body)):
             text += f"\n{advisory}"
@@ -2415,24 +2353,16 @@ def _deliver(
         # A control message must still arrive when the ledger itself is unreadable.
         unavailable = (reason or "").startswith("admission unavailable")
         if not admitted and not (message_control and unavailable):
-            _write_state(path, "pending", note=reason or "compaction active")
-            return "pending", reason or "compaction active", (where, "pending")
+            return _record_outcome(path, where, "pending", reason or "compaction active")
         if admitted:
             delivery_agent, delivery_holder = name, holder
         status_before = "unknown"
         before_screen = screen
         if composer_kind is not None:
             kind = composer_kind
-            refused = _refuse_opencode_warning(path, screen, kind, staged, where)
+            refused = _composer_refusal(path, where, kind, screen, staged, current_state)
             if refused is not None:
                 return refused
-            if staged is None:
-                _write_state(path, "uncertain", note="no composer identified")
-                return "uncertain", "no composer identified", (where, "uncertain")
-            if not host._composer_empty(staged, kind):
-                held = "queued-busy" if current_state == "queued-busy" else "pending"
-                _write_state(path, held, note="composer not empty")
-                return held, "composer not empty", (where, _OUTCOME_WORDS.get(held, "pending"))
             if kind in _SAME_TURN_COMPOSERS or kind == "codex":
                 status_before = _host_status(detected, name)
                 if kind in _SAME_TURN_COMPOSERS and screen_state == "idle":
@@ -2455,19 +2385,11 @@ def _deliver(
             _write_state(path, "accepted", note=KEPT_FOR_LEAD)
         if composer_kind in ("opencode", "devin"):
             before_screen, before_staged = _read_composer(detected, name, composer_kind)
-            refused = _refuse_opencode_warning(path, before_screen, composer_kind, before_staged, where)
+            refused = _composer_refusal(path, where, composer_kind, before_screen, before_staged, current_state)
             if refused is not None:
                 return refused
-            if before_staged is None:
-                _write_state(path, "uncertain", note="no composer identified")
-                return "uncertain", "no composer identified", (where, "uncertain")
-            if not host._composer_empty(before_staged, composer_kind):
-                held = "queued-busy" if current_state == "queued-busy" else "pending"
-                _write_state(path, held, note="composer not empty")
-                return held, "composer not empty", (where, _OUTCOME_WORDS.get(held, "pending"))
         if steering and status_before not in {"working", "idle", "done"}:
-            _write_state(path, "pending", note="Codex state unreadable before steer")
-            return "pending", "Codex state unreadable before steer", (where, "pending")
+            return _record_outcome(path, where, "pending", "Codex state unreadable before steer")
         steer_busy = steering and status_before == "working"
         if lead_seat and brief and not explicit_now and status_before == "working":
             hold = "worker working; queued until idle"
@@ -2476,12 +2398,10 @@ def _deliver(
         if steering and current.get("supersedes"):
             reason = _drop_codex_followup(detected, sender_member, destination, name, current)
             if reason:
-                _write_state(path, "pending", note=reason)
-                return "pending", reason, (where, "pending")
+                return _record_outcome(path, where, "pending", reason)
             before_screen, before_staged = _read_composer(detected, name, "codex")
             if before_staged is None or not host._composer_empty(before_staged, "codex"):
-                _write_state(path, "pending", note="composer not empty after supersession")
-                return "pending", "composer not empty after supersession", (where, "pending")
+                return _record_outcome(path, where, "pending", "composer not empty after supersession")
         idle_codex = (isinstance(detected, host.HcHost) and composer_kind == "codex"
                       and status_before in {"idle", "done"})
         idle_report = idle_codex and lead_seat and body.startswith("[team report")
@@ -2502,16 +2422,14 @@ def _deliver(
                     or live_cloud.get("created_ms") != destination.get("created_ms")
                     or live_cloud.get("session_id") != destination.get("session_id")):
                 note = "refused: cloud attachment changed before transport"
-                _write_state(path, "failed", note=note)
-                return "failed", note, (where, "failed")
+                return _record_outcome(path, where, "failed", note)
             initial_cloud_binding = cloud_brief.pane_binding(live_cloud)
             if compact_task:
                 try:
                     _bound_cloud_control(sender_member, live_cloud, body, current)
                 except ValueError as exc:
                     note = f"refused: {exc}"
-                    _write_state(path, "failed", note=note)
-                    return "failed", note, (where, "failed")
+                    return _record_outcome(path, where, "failed", note)
         if work:
             transition = _obsolete_state(path, sender_key, current, destination, policy)
             if transition is not None:
@@ -2725,29 +2643,70 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str, tex
     if not admitted and not unavailable:
         return "pending", reason or "compaction active"
     try:
-        if (claim_enter and isinstance(detected, host.HcHost) and destination["kind"] == "codex"
-                and destination["status"] in {"idle", "done"}):
-            return _notify_idle_codex(
-                detected, name, destination, sender_member, text, claim_enter if admitted else None,
-            )
+        if claim_enter and isinstance(detected, host.HcHost) and destination["kind"] == "codex":
+            if not admitted:
+                return "pending", reason or "advisory held without delivery admission"
+            return _notify_handoff_advisory(detected, name, destination, text)
         return _delivery_state(detected.send_checked(name, text))
     finally:
         if admitted:
             _release_delivery(name, holder)
 
 
-def _notify_idle_codex(detected: host.HcHost, name: str, destination: host.Member,
-                       sender: host.Member, text: str,
-                       claim_enter: Callable[[], None] | None) -> tuple[str, str | None]:
-    before, staged = _read_composer(detected, name, "codex")
-    if staged is None or not host._composer_empty(staged, "codex"):
-        return "pending", "cannot verify an empty idle composer for the notice"
-    result = detected.send_checked(name, text)
+def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host.Member,
+                             text: str) -> tuple[str, str | None]:
+    """Send the one-shot handoff advisory only through conditional idle transport.
+
+    The advisory is allowed zero automatic transport attempts when the receiver
+    is busy, its composer cannot be proven empty, or seat evidence is stale.
+    Unlike an ordinary report receipt, there is no rendered-draft Enter repair:
+    that key cannot be made race-safe for a nonessential notice.
+    """
+    initial = _host_member(detected, name)
+    if (not host._same_bound_member(destination, initial)
+            or initial.get("turn") != destination.get("turn")
+            or initial.get("status") != destination.get("status")):
+        return "pending", "receiver identity, status or turn changed before the advisory; held without transport"
+    screen, staged = _read_composer(detected, name, "codex", require_complete=True)
+    live = _host_member(detected, name)
+    if (not host._same_bound_member(initial, live)
+            or live["status"] != initial["status"] or live.get("turn") != initial.get("turn")):
+        return "pending", "receiver changed while the advisory composer was checked; held without transport"
+    if live["status"] not in {"idle", "done"}:
+        return "pending", f"receiver {live['status']}; advisory held without transport"
+    if not live.get("session_id"):
+        return "pending", "receiver session is unknown; advisory held without transport"
+    if type(live.get("turn")) is not int:
+        return "pending", "receiver turn is unknown; advisory held without transport"
+    if staged is None:
+        return "pending", "composer could not be read completely; advisory held without transport"
+    if staged != "":
+        return "pending", "composer is occupied; advisory held without transport"
+    if host._below_codex_status(screen):
+        return "pending", "popup or footer content owns the composer; advisory held without transport"
+    try:
+        result = detected.send_checked(name, text, if_status=live["status"], expected_member=live)
+    except host.SendNotAttempted as exc:
+        return "pending", f"advisory not sent: {exc}"
+    except Exception as exc:
+        return "uncertain", f"advisory transport result is unknown: {exc}"
+    after = _host_member(detected, name)
+    if not host._same_bound_member(initial, after):
+        return "uncertain", "receiver identity changed during advisory transport"
     state, reason = _delivery_state(result)
     if state == "pending":
-        return state, reason
-    outcome, reason = _idle_codex_receipt(detected, name, destination, sender, text, before, result, claim_enter)
-    return ("delivered" if outcome == "submitted" else "uncertain"), reason
+        return "pending", f"advisory not sent: {reason or 'conditional status mismatch'}"
+    if state == "delivered" and type(result["turn"]) is int:
+        after_screen, after_staged = _read_composer(detected, name, "codex", require_complete=True)
+        confirmed = _host_member(detected, name)
+        if (host._same_bound_member(initial, confirmed)
+                and _turn_advanced(confirmed, initial["turn"])
+                and after_staged is not None and host._composer_empty(after_staged, "codex")
+                and not host._below_codex_status(after_screen)):
+            return "delivered", None
+    if state == "delivered":
+        return "uncertain", "advisory transport lacked observed receiver turn and empty composer evidence"
+    return "uncertain", reason or "advisory transport was not confirmed"
 
 
 def cancel(message_id: str) -> int:
@@ -2846,19 +2805,6 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
     is_lead = _is_lead(sender_member, policy)
     counts = {"expire": 0, "keep": 0, "resend": 0}
     status_lookup = _cached_status_lookup()
-    if not records:
-        inbound = 0
-        if is_lead:
-            if list_only or dry_run:
-                inbound = _list_inbound_reports_for_lead(
-                    sender_member, dry_run=dry_run, counts=counts if dry_run else None)
-            else:
-                inbound = _drain_reports_for_lead(detected, sender_member)
-        if inbound == 0 and not dry_run:
-            print(f"No pending messages for {sender}.")
-        if dry_run:
-            print(f"Dry run: expire {counts['expire']} keep {counts['keep']} resend {counts['resend']}")
-        return 0
     unresolved = 0
     kept_uncertain: list[tuple[str, str, dict]] = []
     for path, record, state in records:
@@ -2899,34 +2845,25 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
         if action == "keep" and state in RETRYABLE_STATES and list_only:
             print(f"Held {message_id} -> {target}: {detail}")
             continue
-        if state == "uncertain":
+        if state in ("uncertain", "accepted"):
             if dry_run:
-                print(f"Would keep {message_id} -> {target}: uncertain delivery, reconcile before resend")
+                reason = ("uncertain delivery, reconcile before resend" if state == "uncertain"
+                          else "accepted; the lead sweep reads it")
+                print(f"Would keep {message_id} -> {target}: {reason}")
                 counts["keep"] += 1
                 continue
-            if not list_only and action == "expire":
+            if not list_only and (state == "accepted" or action == "expire"):
                 expired, expiry_reason = _expire_record_under_claim(
                     path, team=str(sender_member.get("team") or ""), policy=policy,
                     status_lookup=status_lookup)
                 if expired == "expired":
                     print(f"Expired {message_id} -> {target}: {expiry_reason}")
                     continue
-            kept_uncertain.append((message_id, target, record))
-            unresolved += 1
-            continue
-        if state == "accepted":
-            if dry_run:
-                print(f"Would keep {message_id} -> {target}: accepted; the lead sweep reads it")
-                counts["keep"] += 1
-                continue
-            if not list_only:
-                expired, expiry_reason = _expire_record_under_claim(
-                    path, team=str(sender_member.get("team") or ""), policy=policy,
-                    status_lookup=status_lookup)
-                if expired == "expired":
-                    print(f"Expired {message_id} -> {target}: {expiry_reason}")
-                    continue
-            print(f"Kept {message_id} -> {target}: the lead sweep reads it; not resending")
+            if state == "uncertain":
+                kept_uncertain.append((message_id, target, record))
+                unresolved += 1
+            else:
+                print(f"Kept {message_id} -> {target}: the lead sweep reads it; not resending")
             continue
         pending_line = f"Pending {message_id} -> {target}: {_state_line(record)}"
         if dry_run:
@@ -2955,15 +2892,17 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
                       f"uncertain delivery, reconcile before resend")
         print(f"{len(kept_uncertain)} older uncertain records kept; "
               f"hx say --pending --list to show them")
+    inbound = 0
     if is_lead:
         if list_only or dry_run:
-            _list_inbound_reports_for_lead(
+            inbound = _list_inbound_reports_for_lead(
                 sender_member, dry_run=dry_run, counts=counts if dry_run else None)
         else:
-            _drain_reports_for_lead(detected, sender_member)
+            inbound = _drain_reports_for_lead(detected, sender_member)
+    if not records and inbound == 0 and not dry_run:
+        print(f"No pending messages for {sender}.")
     if dry_run:
         print(f"Dry run: expire {counts['expire']} keep {counts['keep']} resend {counts['resend']}")
-        return 0 if unresolved == 0 else 1
     return 0 if unresolved == 0 else 1
 
 
@@ -3001,20 +2940,12 @@ def dry_run_outbox(
         if not isinstance(body, str) or not body or not target or not sender:
             counts["keep"] += 1
             continue
-        sender_key = str(record.get("sender_key") or "")
-        team = sender_key.partition("__")[0] if "__" in sender_key else (
-            sender.rsplit("-", 1)[0] if "-" in sender else "")
-        lead_target = _record_targets_lead(record, team=team, policy=policy)
+        lead_target = _record_targets_lead(record, policy=policy)
         action, detail = _classify_sweep(
             path, record, state, lead_target=lead_target, policy=policy,
             now=current, status_lookup=status_lookup,
             scan_cache=scan_cache, scan_root=base)
-        if action == "expire":
-            counts["expire"] += 1
-        elif action == "resend":
-            counts["resend"] += 1
-        else:
-            counts["keep"] += 1
+        counts[action] += 1
         print(f"{action} {path.stem} -> {target}: {detail}", file=stream)
     print(f"Summary: expire {counts['expire']} keep {counts['keep']} resend {counts['resend']}", file=stream)
     return counts
