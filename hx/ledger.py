@@ -752,9 +752,17 @@ class Ledger:
                 exclude_task_id=task_id,
                 new_worktree=worktree,
             )
-            files = [f for f in task.get("files", []) if f not in removed]
+            previous = list(task.get("files", []))
+            files = [f for f in previous if f not in removed]
             files.extend(f for f in added if f not in files)
             task["files"] = files
+            # Ownership is cumulative for the whole task lifetime: a path once
+            # owned stays ownership evidence even when removed before close.
+            cumulative = list(task.get("files_cumulative") or [])
+            for candidate in previous + added:
+                if candidate not in cumulative:
+                    cumulative.append(candidate)
+            task["files_cumulative"] = cumulative
             task["updated"] = _utcnow().isoformat()
             task["rev"] = task.get("rev", 0) + 1
             self._next_rev(ledger)
@@ -778,7 +786,23 @@ class Ledger:
         worktree: str | None = None,
         method: str | None = None,
         agent: str | None = None,
+        seat: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        # The pre-task evidence scan is bounded local disk work staged outside
+        # the dual lock; the immutable acquisition record itself is committed
+        # atomically with the assignment inside the lock, so no worker can
+        # ever observe the assignment before its evidence is decided.
+        from hx import pretask
+
+        evidence = None
+        ineligible_reason = "acquisition-unverified"
+        if seat is not None:
+            try:
+                evidence = pretask.prepare(self, task_id, owner, seat)
+            except Exception:
+                evidence = None
+            if evidence is None:
+                ineligible_reason = "capture-ineligible"
         with self._dual_lock():
             ledger = self._load_ledger()
             leases = self._load_leases()
@@ -862,20 +886,15 @@ class Ledger:
             self._next_rev(ledger)
             leases = self._recompute_leases(ledger, leases)
             self._save(ledger, leases)
-        # The assignment is the one trusted pre-task moment: capture the
-        # untracked baseline once, before any worker command can start. A
-        # retry or re-claim never recaptures, and a capture failure records
-        # no proof rather than weakening later dirty checks. Best effort
-        # only: acquisition itself never fails over the snapshot.
-        try:
-            from hx import pretask
-
-            pretask.capture(self, task_id, owner,
-                            session_id=(sessions.get(agent) or {}).get("session_id")
-                            if agent and isinstance(sessions.get(agent), dict) else None)
-        except Exception:
-            pass
-        return task
+            # Atomic with the assignment: exactly one immutable acquisition
+            # record — verified proof or durable ineligible marker. A retry,
+            # re-claim or reopen can never overwrite or retroactively repair
+            # it, and acquisition itself never fails over the snapshot.
+            try:
+                pretask.commit(self, task_id, owner, evidence, ineligible_reason)
+            except Exception:
+                pass
+            return task
 
     def set_status(self, task_id: str, status: str) -> dict[str, Any]:
         if status not in {*self.OPEN_STATUSES, *self.CLOSED_STATUSES}:

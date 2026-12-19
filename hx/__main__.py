@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, board, boundary, check, checkpoint, cloud, cloud_env, cloud_worker, context, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, check, checkpoint, cloud, cloud_env, cloud_worker, context, doctor, fly, host, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -504,12 +504,26 @@ def _task_assign(args: argparse.Namespace) -> None:
     if ledger.is_persistent_method(args.method) and not args.agent:
         raise ValueError(f"task assign --method {args.method} requires --agent")
     led = ledger.default_ledger()
+    # Resolve the seat's live verified terminal identity through the host so
+    # the acquisition proof binds to real evidence, never worker-supplied
+    # data. When no verified identity exists the assignment still proceeds
+    # and the durable ineligible marker preserves the dirty hold.
+    seat = None
+    try:
+        detected = host.detect()
+        if detected is not None:
+            candidate = detected.info(args.owner)
+            if isinstance(candidate, dict) and candidate.get("name") == args.owner:
+                seat = candidate
+    except Exception:
+        seat = None
     task = led.assign_task(
         args.id,
         owner=args.owner,
         worktree=args.worktree,
         method=args.method,
         agent=args.agent,
+        seat=seat,
     )
     print(json.dumps(task, indent=2))
 

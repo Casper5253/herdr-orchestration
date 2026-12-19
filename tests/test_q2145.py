@@ -73,6 +73,7 @@ def _write_opencode_db(db: Path, sid: str, tokens: int, *, offset_ms: int = 0) -
 class WatchHarness:
     def __init__(self, tmp_path: Path, monkeypatch, utilisation: float, *,
                  with_history: bool, dirty_pane: bool = False, open_task: bool = False):
+        self.mp = monkeypatch
         monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
         monkeypatch.setenv("HX_HERDR_PREFIX", "dev-")
         self.tmp = tmp_path

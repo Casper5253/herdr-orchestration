@@ -1289,9 +1289,10 @@ class Controller:
             return False
         from hx import pretask
 
-        return pretask.validate(
-            self.ledger, task, sorted(pane_untracked),
-            session_id=agent.get("session_id") or _session(agent))
+        member = dict(agent)
+        if not member.get("session_id"):
+            member["session_id"] = _session(agent)
+        return pretask.validate(self.ledger, task, sorted(pane_untracked), member=member)
 
     def _decide_lead(self, result: dict[str, Any], agent: host.Member, session_id: str | None,
                      task_id: str | None, work_item: str | None) -> dict[str, Any]:
@@ -2036,14 +2037,15 @@ class Controller:
                 # absence. Retrying can never fix it, so the refusal poisons
                 # the watch loop guard: the next pass reports the guard.
                 sid0 = str(decision.get("session_id") or "")
-                guards = ledger._load_json(self.guard_path) or {}
-                guard0 = guards.setdefault(sid0, {"tasks": {}})
-                task_guard0 = guard0.setdefault("tasks", {}).setdefault("watch", {"count": 0})
-                if task_guard0.get("failed"):
-                    return {**decision, "action": "keep",
-                            "reason": "watch compaction loop guard"}
-                task_guard0["failed"] = True
-                ledger._atomic_write_json(self.guard_path, guards)
+                with self.ledger._leases_lock():
+                    guards = ledger._load_json(self.guard_path) or {}
+                    guard0 = guards.setdefault(sid0, {"tasks": {}})
+                    task_guard0 = guard0.setdefault("tasks", {}).setdefault("watch", {"count": 0})
+                    if task_guard0.get("failed"):
+                        return {**decision, "action": "keep",
+                                "reason": "watch compaction loop guard"}
+                    task_guard0["failed"] = True
+                    ledger._atomic_write_json(self.guard_path, guards)
                 return {**decision, "action": "keep",
                         "reason": "checkpoint validation failed: " + "; ".join(str(e) for e in errors)}
             # Completed ledger history alone must not block an otherwise clean

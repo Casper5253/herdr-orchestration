@@ -32,22 +32,28 @@ def watch(tmp_path, monkeypatch):
     return build
 
 
-def acquire(harness: WatchHarness, *, preexisting: dict[str, str] | None = None) -> None:
-    """Real acquisition: write pre-task untracked files first, then add and
-    assign the task through the genuine ledger entry points, then close it."""
+def acquire(harness: WatchHarness, monkeypatch=None, *, preexisting: dict[str, str] | None = None) -> None:
+    """Real acquisition: write pre-task untracked files first, then add the
+    task and assign it through the genuine CLI entry point with a fake
+    verified host, then close it."""
     for rel, content in (preexisting or {}).items():
         target = harness.pane_repo / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
     harness.led.add_task("t-done", "Completed earlier work", "dev-opencode",
                          ["owned.py"], worktree=str(harness.other))
-    harness.led.assign_task("t-done", owner="dev-opencode")
+    mp = monkeypatch if monkeypatch is not None else getattr(harness, "mp", None)
+    if mp is not None:
+        from test_q2145_snapshot_r2 import cli_assign
+        cli_assign(harness, mp)
+    else:
+        harness.led.assign_task("t-done", owner="dev-opencode")
     harness.led.set_status("t-done", "failed")
 
 
-def build(watch, level=0.51, preexisting=None):
+def build(watch, level=0.51, preexisting=None, monkeypatch=None):
     harness = watch(level, with_history=False)
-    acquire(harness, preexisting=preexisting)
+    acquire(harness, monkeypatch, preexisting=preexisting)
     return harness
 
 
