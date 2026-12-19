@@ -63,6 +63,34 @@ def _member_turn(member: host.Member) -> int | None:
     return turn if isinstance(turn, int) and not isinstance(turn, bool) else None
 
 
+def _notice_source(member: host.Member, status: str) -> dict[str, Any]:
+    return {
+        "address": str(member.get("address") or ""),
+        "created_ms": member.get("created_ms"),
+        "session_id": member.get("session_id"),
+        "status": status,
+        "turn": _member_turn(member),
+    }
+
+
+def _notice_source_current(member: host.Member | None, source: dict[str, Any] | None) -> bool:
+    if member is None or source is None:
+        return False
+    status = str(member.get("status") or "unknown")
+    if status not in SETTLED | BUSY:
+        status = "unknown"
+    if status != source["status"]:
+        return False
+    if str(member.get("address") or "") != source["address"]:
+        return False
+    if _member_turn(member) != source["turn"]:
+        return False
+    for key in ("created_ms", "session_id"):
+        if member.get(key) != source.get(key):
+            return False
+    return True
+
+
 def _decision(controller: context.Controller, name: str) -> dict[str, Any]:
     try:
         result = controller.decide(name)
@@ -133,7 +161,7 @@ def watch(
     seen: dict[str, dict[str, Any]] = {}
     retried: set[str] = set()
     delivery_retried: set[str] = set()
-    notices: list[tuple[str, str]] = []
+    notices: list[dict[str, Any]] = []
     event_seen = False
     deadline = clock() + timeout if timeout else None
     while True:
@@ -178,6 +206,7 @@ def watch(
                     notice = _blocked_notice(detected, name, member, lead)
                     if notice:
                         event["notice"] = notice
+                        event["_notice_source"] = _notice_source(member, status)
                 if delivery is not None:
                     event["delivery"] = delivery
                 if status in usage.READY and name not in retried:
@@ -205,10 +234,12 @@ def watch(
         if events:
             event_seen = True
             for event in events:
+                source = event.pop("_notice_source", None)
                 emit(json.dumps(event))
                 notice = event.get("notice")
                 if notice:
-                    notices.append((event["name"], notice))
+                    notices.append({"name": event["name"], "notice": notice,
+                                    "source": source, "held": False})
             for name, decision in pending:
                 recovery = {
                     "type": "recovery",
@@ -220,18 +251,32 @@ def watch(
                 if result.get("action") == "compacted":
                     recovery["delivery"] = _deliver_pending(detected, name)
                 emit(json.dumps(recovery))
-        for name, notice in notices[:]:
+        for item in notices[:]:
+            if item["held"]:
+                continue
+            name, notice = item["name"], item["notice"]
+            if not _notice_source_current(say._host_member(detected, name), item["source"]):
+                item["held"] = True
+                emit(json.dumps({"type": "notice-held", "name": name,
+                                 "outcome": "stale-source",
+                                 "reason": "source identity changed before retry"}))
+                continue
             try:
                 outcome, reason = say.notify(lead, notice)
             except Exception as exc:
-                outcome, reason = "pending", str(exc)
+                outcome, reason = "uncertain", str(exc)
             if outcome == "delivered":
-                notices.remove((name, notice))
-            else:
+                notices.remove(item)
+            elif outcome == "pending":
+                # ``say.notify`` uses pending only for a positive pre-send refusal.
                 emit(json.dumps({"type": "notice-pending", "name": name,
                                  "outcome": outcome, "reason": reason}))
-        if event_seen and not notices:
-            return 0
+            else:
+                item["held"] = True
+                emit(json.dumps({"type": "notice-held", "name": name,
+                                 "outcome": outcome, "reason": reason}))
+        if event_seen and not any(not item["held"] for item in notices):
+            return 1 if notices else 0
         if deadline is not None and clock() >= deadline:
             return 1 if notices else 0
         sleep(interval)
