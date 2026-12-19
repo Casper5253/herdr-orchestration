@@ -16,6 +16,11 @@ CLOUD_FOOTER_ATTEMPTS = 6
 CLOUD_FOOTER_RETRY_SECONDS = 0.5
 _CLOUD_FOOTER_LINE = re.compile(r"^Cloud\s+\N{MIDDLE DOT}\s*(.*)$")
 _CLOUD_FOOTER_MODE = re.compile(r"^([A-Za-z][\w-]*)\b")
+_CLOUD_FREE_FOOTER = re.compile(
+    r"Free(?:\s+\(powered by [A-Za-z0-9._-]+\))?"
+    r"(?:\s+(?:Alt\+Enter for multiline prompts|ctrl\+o details(?:\s+\N{MIDDLE DOT}\s+alt\+t thinking)?|alt\+t thinking))?",
+    re.IGNORECASE,
+)
 
 
 def v1_seats(policy: dict[str, Any], roles: Iterable[str]) -> dict[str, dict]:
@@ -37,6 +42,8 @@ def cloud_footer_state(screen: str) -> str:
             continue
         mode = _CLOUD_FOOTER_MODE.match(footer.group(1))
         latest = mode.group(1).casefold() if mode else "unknown"
+        if latest == "free" and not _CLOUD_FREE_FOOTER.fullmatch(footer.group(1).strip()):
+            latest = "unknown"
     if latest is None:
         return "absent"
     if latest == "free":
@@ -59,6 +66,8 @@ def cloud_footer_problem(screen: str) -> str | None:
 
 def _cloud_pane_identity_problem(detail: dict[str, Any], member: host.Member) -> str | None:
     fresh = host.hc_member(detail)
+    if fresh["kind"] != "devin" or host._foreground_kind(detail.get("foreground")) != "devin":
+        return "cloud pane provider identity is missing or changed"
     if not fresh["address"] or fresh["address"] != member["address"]:
         return "cloud pane terminal identity is missing or changed"
     if (fresh["created_ms"] is None or member.get("created_ms") is None
