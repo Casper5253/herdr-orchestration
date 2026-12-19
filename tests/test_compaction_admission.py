@@ -28,13 +28,13 @@ POLICY = {
 
 def _member(name: str, role: str | None = None, kind: str = "opencode",
             status: str = "idle", address: str = "t1", session_id: str | None = None,
-            turn: int = 4) -> host.Member:
+            turn: int = 4, created_ms: int = 1_000) -> host.Member:
     team = name.rsplit("-", 1)[0]
     return host.Member(
         name=name, team=team, role=role or name.rsplit("-", 1)[-1], kind=kind,
         status=status, cwd="C:\\repo", address=address,
-        session_id=session_id or f"ses-{name}", session_reason=None,
-        focused=None, turn=turn)
+        session_id=session_id or f"ses-{name}", session_reason="v2 binding",
+        focused=None, turn=turn, created_ms=created_ms)
 
 
 _EMPTY_COMPOSER = {
@@ -58,6 +58,9 @@ class FakeHc:
 
     def own(self) -> host.Member:
         return self.members["dev-codex"]
+
+    def all_members(self) -> list[host.Member]:
+        return [copy.deepcopy(row) for row in self.members.values()]
 
     def team(self, prefix: str) -> dict[str, host.Member]:
         return {m["name"]: m for m in self.members.values() if m["name"].startswith(prefix)}
@@ -121,12 +124,24 @@ def controller(monkeypatch: pytest.MonkeyPatch, led: ledger.Ledger) -> context.C
     monkeypatch.setattr(context, "agent_info", lambda name: copy.deepcopy(c.member))
     monkeypatch.setattr(context, "telemetry", lambda *args: dict(c.sample))
 
+    class Roster:
+        @staticmethod
+        def all_members():
+            return [copy.deepcopy(c.member)]
+
+    monkeypatch.setattr(context, "_detect", lambda: Roster())
+
     def send_slash(member: host.Member, command: str) -> bool:
         c.calls.append((member["name"], command))
         leases = json.loads(led.leases_path.read_text(encoding="utf-8"))
         lease = leases["sessions"]["ses-target"]
         assert lease["state"] == "compacting"
         assert lease.get("token")
+        assert lease["team"] == member["team"]
+        assert lease["role"] == member["role"]
+        assert lease["provider_kind"] == member["kind"]
+        assert lease["address"] == member["address"]
+        assert lease["terminal_created_ms"] == member["created_ms"]
         c.sample.update(utilisation=.2, sampled_at=context._now().isoformat())
         return True
 
@@ -137,7 +152,8 @@ def controller(monkeypatch: pytest.MonkeyPatch, led: ledger.Ledger) -> context.C
 def _seed_operation(led: ledger.Ledger, agent: str = "dev-opencode",
                     sid: str = "ses-target", *, state: str = "compacting",
                     phase: str = "requested", before: float | None = 1.03,
-                    requested_at: str | None = None, token: str = "op-1") -> None:
+                    requested_at: str | None = None, token: str = "op-1",
+                    replacement_identity: bool = False) -> None:
     stamp = requested_at or (
         datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=30)
     ).isoformat()
@@ -154,6 +170,12 @@ def _seed_operation(led: ledger.Ledger, agent: str = "dev-opencode",
     if before is not None:
         record["before_utilisation"] = before
         record["before_sampled_at"] = stamp
+    if replacement_identity:
+        team, role = agent.rsplit("-", 1)
+        record.update({
+            "team": team, "role": role, "provider_kind": "opencode",
+            "address": "t1", "terminal_created_ms": 1_000,
+        })
 
     def add(leases: dict) -> None:
         leases.setdefault("sessions", {})[sid] = record
@@ -217,7 +239,8 @@ def test_reserved_operation_releases_without_keys(controller: context.Controller
 def test_session_replacement_releases_only_obsolete_operation(
     controller: context.Controller
 ) -> None:
-    _seed_operation(controller.ledger, sid="ses-old", token="old")
+    _seed_operation(controller.ledger, sid="ses-old", token="old", state="compact-unknown",
+                    phase="unknown", replacement_identity=True)
     _seed_operation(controller.ledger, agent="dev-codex", sid="ses-codex", token="other")
     controller.member["session_id"] = "ses-new"
     controller.sample.update(session_id="ses-new", utilisation=.2, sampled_at=context._now().isoformat())
@@ -379,7 +402,8 @@ def test_recovery_wrong_token_keeps_operation(controller: context.Controller) ->
 
 def test_recovery_token_releases_only_that_operation(controller: context.Controller) -> None:
     _seed_operation(controller.ledger, sid="ses-target", token="one")
-    _seed_operation(controller.ledger, sid="ses-other", token="two")
+    _seed_operation(controller.ledger, sid="ses-other", token="two", state="compact-unknown",
+                    phase="unknown", replacement_identity=True)
     assert controller.recover("dev-opencode", token="two")["action"] == "recovered"
     sessions = json.loads(controller.ledger.leases_path.read_text(encoding="utf-8"))["sessions"]
     assert "ses-target" in sessions
