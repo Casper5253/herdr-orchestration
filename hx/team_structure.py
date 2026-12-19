@@ -59,15 +59,17 @@ def cloud_footer_problem(screen: str) -> str | None:
 
 def _cloud_pane_identity_problem(detail: dict[str, Any], member: host.Member) -> str | None:
     fresh = host.hc_member(detail)
-    if "address" in detail and fresh["address"] != member["address"]:
-        return "cloud pane terminal identity changed"
-    for key in ("created_ms", "session_id"):
-        if key in detail and member.get(key) is not None and detail.get(key) != member.get(key):
-            return "cloud pane terminal generation changed"
-        if fresh.get(key) is not None and member.get(key) is not None and fresh.get(key) != member.get(key):
-            return "cloud pane terminal generation changed"
-    if "labels" in detail and (not fresh["team"] or not fresh["role"] or fresh["name"] != member["name"]):
-        return "cloud pane member identity changed"
+    if not fresh["address"] or fresh["address"] != member["address"]:
+        return "cloud pane terminal identity is missing or changed"
+    if (fresh["created_ms"] is None or member.get("created_ms") is None
+            or fresh["created_ms"] != member.get("created_ms")):
+        return "cloud pane terminal generation is missing or changed"
+    fresh_session = fresh.get("session_id")
+    member_session = member.get("session_id")
+    if (fresh_session is not None or member_session is not None) and fresh_session != member_session:
+        return "cloud pane session identity is missing or changed"
+    if not fresh["team"] or not fresh["role"] or fresh["name"] != member["name"]:
+        return "cloud pane member identity is missing or changed"
     return None
 
 
@@ -85,8 +87,10 @@ def cloud_pane_binding_problem(detected: host.Host, member: host.Member, spec: d
         identity = _cloud_pane_identity_problem(detail, member)
         if identity:
             return identity
-        foreground = detail.get("foreground") or {}
-        argv = foreground.get("argv") or []
+        foreground = detail.get("foreground")
+        foreground = foreground if isinstance(foreground, dict) else {}
+        argv = foreground.get("argv")
+        argv = argv if isinstance(argv, list) else []
         if detail.get("state") != "live" or "--cloud" not in argv or host.argv_option(
                 argv, "-r", "--resume") != entry["session_id"]:
             return f"pane must resume Free slot {spec['slot']}"
