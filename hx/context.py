@@ -103,7 +103,7 @@ def reset_pending(name: str, session_id: str, policy: dict[str, Any], *,
 
 
 def _reset_member_matches(agent: host.Member, name: str) -> bool:
-    team, sep, role = str(name or "").rpartition("-")
+    team, sep, role = str(name or "").partition("-")
     return bool(
         sep and agent.get("name") == name and agent.get("team") == team
         and agent.get("role") == role and agent.get("address")
@@ -298,32 +298,14 @@ def _roster_verified_replacement(agent: host.Member, held_sessions: set[str]) ->
 
 def _lease_identity_matches(lease: dict[str, Any], agent: host.Member) -> bool:
     identity = _seat_identity(agent)
-    recorded = ("team", "role", "provider_kind", "address", "terminal_created_ms")
     requested = _timestamp(lease.get("requested_at") or lease.get("reserved_at"))
     if requested is None:
         return False
-    request_ms = requested.timestamp() * 1000
-    if any(key in lease for key in recorded):
-        return bool(
-            _valid_seat_identity(identity)
-            and all(lease.get(key) == value for key, value in identity.items())
-            and lease.get("terminal_created_ms") <= request_ms
-        )
-    # Legacy compact leases have no seat columns. They are still positive evidence
-    # for one narrow case: an OpenCode terminal generation that already existed
-    # when the operation was reserved. A newer same-name terminal is not proof.
-    if agent.get("kind") != "opencode":
-        return False
-    created = agent.get("created_ms")
     return bool(
-        isinstance(created, (int, float)) and not isinstance(created, bool)
-        and created <= request_ms
+        _valid_seat_identity(identity)
+        and all(lease.get(key) == value for key, value in identity.items())
+        and lease.get("terminal_created_ms") <= requested.timestamp() * 1000
     )
-
-
-def _replacement_proof_kind(lease: dict[str, Any]) -> str:
-    recorded = ("team", "role", "provider_kind", "address", "terminal_created_ms")
-    return "recorded-seat" if any(key in lease for key in recorded) else "terminal-generation"
 
 
 def _obsolete_compact_candidates(
@@ -370,8 +352,7 @@ def release_verified_compact_replacement(
 ) -> list[tuple[str, dict[str, Any]]]:
     """Release only exact dead compact-unknown leases for a proven same-seat replacement.
 
-    The proof is positive at both ends: a recorded seat identity, or the
-    narrower legacy terminal-generation proof, ties the prior operation to the
+    The proof is positive at both ends: a recorded seat identity ties the prior operation to the
     same seat whose current roster row has a positively bound replacement
     session. Age and names are never sufficient. Host proof is repeated immediately
     before the atomic lease mutation; the mutation compares every complete
@@ -415,7 +396,7 @@ def release_verified_compact_replacement(
             audit.append({
                 "released_at": _now().isoformat(),
                 "release": "verified-session-replacement",
-                "proof": _replacement_proof_kind(expected),
+                "proof": "recorded-seat",
                 "operation_session": expected.get("session_id"),
                 "replacement": copy.deepcopy(replacement),
                 "operation": copy.deepcopy(expected),

@@ -230,18 +230,30 @@ def test_unknown_held_identity_never_releases(case) -> None:
     assert sessions(led)["ses-A"] == original
 
 
-def test_legacy_same_terminal_generation_recovers_but_newer_same_name_seat_does_not(case) -> None:
+@pytest.mark.parametrize("address, created_ms", [
+    ("t13", SEAT_CREATED_MS), ("t99", SEAT_CREATED_MS - 10000),
+    ("t99", SEAT_CREATED_MS + 3700000),
+])
+def test_identity_free_legacy_lease_requires_reconciliation(case, address, created_ms):
     led, controller, fake = case
     original = seed_compact_unknown(led, identity=False)
-
-    assert controller.recover("dev-opencode")["action"] == "recovered"
-    assert "ses-A" not in sessions(led)
-    assert recovery_audit(led)[-1]["proof"] == "terminal-generation"
-
-    seed_compact_unknown(led, identity=False)
-    fake.members = [member(created_ms=SEAT_CREATED_MS + 3_700_000, session_id="ses-C")]
+    fake.members = [member(address=address, created_ms=created_ms)]
     assert controller.recover("dev-opencode")["action"] == "keep"
     assert sessions(led)["ses-A"] == original
+    assert recovery_audit(led) == []
+    assert fake.sent == [] and fake.keys == []
+
+
+def test_recorded_hyphenated_role_replacement_recovers(case):
+    led, controller, fake = case
+    seed_compact_unknown(led)
+    fake.members = [member("dev-astra-deep", role="astra-deep", kind="codex")]
+    led.mutate_leases(lambda db: db["sessions"]["ses-A"].update(
+        agent="dev-astra-deep", role="astra-deep", provider_kind="codex"))
+    assert controller.recover("dev-astra-deep")["action"] == "recovered"
+    assert "ses-A" not in sessions(led)
+    assert recovery_audit(led)[-1]["proof"] == "recorded-seat"
+    assert fake.sent == [] and fake.keys == []
 
 
 @pytest.mark.parametrize(
@@ -327,7 +339,7 @@ def test_replacement_roster_race_before_mutation_keeps_lease(case, monkeypatch) 
 
 def test_real_decision_admission_clears_proven_dead_lease_without_input(case, monkeypatch) -> None:
     led, controller, fake = case
-    seed_compact_unknown(led, identity=False)
+    seed_compact_unknown(led)
     monkeypatch.setattr(context, "telemetry", lambda *args: {
         "session_id": "ses-B", "utilisation": 0.2, "sampled_at": FIXED_NOW.isoformat(),
     })
@@ -337,7 +349,7 @@ def test_real_decision_admission_clears_proven_dead_lease_without_input(case, mo
     assert result["action"] == "keep"
     assert "session is leased" not in result.get("reason", "")
     assert "ses-A" not in sessions(led)
-    assert recovery_audit(led)[-1]["proof"] == "terminal-generation"
+    assert recovery_audit(led)[-1]["proof"] == "recorded-seat"
     assert fake.sent == []
     assert fake.keys == []
 
