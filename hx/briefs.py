@@ -51,7 +51,24 @@ def parse_report_line(line: str) -> ReportLine | None:
 
 
 _FENCE_MARKER_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
-_INDENTED_SHAPE_RE = re.compile(r"^(?:    |\t)\S")
+
+
+def _indent_columns(line: str) -> int:
+    """Leading indentation width in columns, Markdown tab stops of four.
+
+    A tab advances to the next multiple of four columns, so mixed space/tab
+    indentation is measured the way Markdown sees it; any line reaching four
+    or more columns is indented code.
+    """
+    columns = 0
+    for char in line:
+        if char == " ":
+            columns += 1
+        elif char == "\t":
+            columns = (columns // 4 + 1) * 4
+        else:
+            break
+    return columns
 
 
 @dataclasses.dataclass(frozen=True)
@@ -78,7 +95,7 @@ def classify_lines(lines: list[str]) -> list[LineClass]:
     fence_len = 0
     in_fence = False
     for line in lines:
-        indented = bool(_INDENTED_SHAPE_RE.match(line))
+        indented = _indent_columns(line) >= 4
         content = in_fence
         marker = False
         match = _FENCE_MARKER_RE.match(line)
@@ -126,11 +143,58 @@ def normalize_report_metadata(text: str) -> str:
 
 
 def scan_report_lines(text: str) -> list[ReportLine]:
-    """All Report metadata lines in a text, in order of appearance."""
-    return [
-        ReportLine(owner=match.group(3), uses_command=bool(match.group(2)))
-        for match in REPORT_LINE_RE.finditer(text)
-    ]
+    """All active Report metadata lines in a text, in order of appearance.
+
+    Only physical lines outside fences and indented code count — a fenced or
+    code example is never an owner declaration.
+    """
+    lines = text.splitlines()
+    classes = classify_lines(lines)
+    owners: list[ReportLine] = []
+    for cls in classes:
+        if cls.in_fence or cls.fence_marker or cls.indented:
+            continue
+        parsed = parse_report_line(cls.text)
+        if parsed is not None:
+            owners.append(parsed)
+    return owners
+
+
+_REPORT_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+Report[ \t]*$", re.IGNORECASE)
+_REPORT_HEADING_OWNER_RE = re.compile(
+    r"^[ \t]*(?:>[ \t]*)?(?:[-*][ \t]+)?"
+    r"[`\"']?(?:hx[ \t]+say[ \t]+)?([A-Za-z0-9_-]+)"
+    r"(?:[ \t]+(?:'[^'\r\n]*'|\"[^\"\r\n]*\"))?[`\"']?[ \t]*$"
+)
+
+
+def scan_report_heading_owners(text: str) -> list[str]:
+    """Owners declared in `# Report` heading form, active physical lines only.
+
+    The heading line, the optional single blank line and the owner line must
+    all be active: a fenced or code-indented heading or owner line is an
+    example, never a declaration.
+    """
+    lines = text.splitlines()
+    classes = classify_lines(lines)
+    owners: list[str] = []
+    for index, cls in enumerate(classes):
+        if cls.in_fence or cls.fence_marker or cls.indented:
+            continue
+        if not _REPORT_HEADING_RE.match(cls.text):
+            continue
+        target_index = index + 1
+        if target_index < len(classes) and not classes[target_index].text.strip():
+            target_index += 1
+        if target_index >= len(classes):
+            continue
+        target = classes[target_index]
+        if target.in_fence or target.fence_marker or target.indented:
+            continue
+        match = _REPORT_HEADING_OWNER_RE.match(target.text)
+        if match is not None:
+            owners.append(match.group(1))
+    return owners
 
 
 _BRIEFS_SEGMENT = re.compile(r"(?i)\.hx[\\/]briefs")
