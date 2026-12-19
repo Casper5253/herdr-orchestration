@@ -17,7 +17,8 @@ OTHER = "tests/test_a.py::test_other_failure"
 SKIP = "tests/test_a.py::test_expected_skip"
 
 
-def write_junit(path: Path, cases: list[tuple[str, str | None]], *, suite_errors: int = 0) -> None:
+def write_junit(path: Path, cases: list[tuple[str, str | None]], *, suite_errors: int = 0,
+                tests_total: int | None = None) -> None:
     failures = sum(kind == "failure" for _name, kind in cases)
     errors = sum(kind == "error" for _name, kind in cases)
     skipped = sum(kind == "skipped" for _name, kind in cases)
@@ -28,7 +29,7 @@ def write_junit(path: Path, cases: list[tuple[str, str | None]], *, suite_errors
             rows.append(f'<{kind} message="{kind}"/>')
         rows.append('</testcase>')
     path.write_text(
-        f'<testsuite name="pytest" tests="{len(cases)}" failures="{failures}" '
+        f'<testsuite name="pytest" tests="{len(cases) if tests_total is None else tests_total}" failures="{failures}" '
         f'errors="{suite_errors or errors}" skipped="{skipped}">'
         + "".join(rows)
         + '</testsuite>',
@@ -36,12 +37,16 @@ def write_junit(path: Path, cases: list[tuple[str, str | None]], *, suite_errors
 
 
 def write_meta(path: Path, *, exit_code: int = 1, revision: str = REV,
-               collected: int = 1, deselected: int = 0, collection_errors: int = 0) -> None:
-    path.write_text(json.dumps({
+               collected: int = 1, deselected: int = 0, collection_errors: int = 0,
+               proof: dict | None = None) -> None:
+    data = {
         "exit_code": exit_code, "revision": revision, "collected": collected,
         "deselected": deselected, "collection_errors": collection_errors,
         "command": [".artifacts/cloud-env/Q-2143/bin/python", "-m", "pytest"],
-    }), encoding="utf-8")
+    }
+    if proof:
+        data.update(proof)
+    path.write_text(json.dumps(data), encoding="utf-8")
 
 
 def write_baseline(path: Path, *, failures: list[str] | None = None,
@@ -189,6 +194,72 @@ def test_junit_suite_totals_must_match_case_rows(tmp_path):
     write_meta(meta, exit_code=0, collected=1)
     write_baseline(baseline)
     assert gate.evaluate(junit, meta, baseline)["ok"] is False
+
+
+def witness(nodeids: list[str], *, subtests_passed: int = 0, passed: int | None = None) -> dict:
+    return {
+        "collection_nodeids": nodeids,
+        "subtest_reports": {"passed": subtests_passed, "failed": 0, "skipped": 0, "error": 0},
+        "terminal_counts": {
+            "passed": len(nodeids) if passed is None else passed,
+            "failed": 0, "skipped": 0, "error": 0,
+        },
+    }
+
+
+def write_proof_case(tmp_path: Path, *, tests_total: int, proof: dict) -> dict:
+    junit, meta, baseline = (tmp_path / name for name in ("junit.xml", "meta.json", "baseline.json"))
+    write_junit(junit, [("test_passes", None)], tests_total=tests_total)
+    write_meta(meta, exit_code=0, collected=1, proof=proof)
+    write_baseline(baseline)
+    return gate.evaluate(junit, meta, baseline)
+
+
+def test_passed_unittest_subtests_explain_the_suite_aggregate_only_with_exact_witness(tmp_path):
+    report = write_proof_case(tmp_path, tests_total=4, proof=witness([PASS], subtests_passed=3, passed=1))
+    assert report["ok"] is True
+    assert report["testcases"] == 1
+    assert report["subtest_aggregate_surplus"] == 3
+
+
+def test_subtest_aggregate_surplus_rejects_wrong_witness_count(tmp_path):
+    report = write_proof_case(tmp_path, tests_total=4, proof=witness([PASS], subtests_passed=2, passed=1))
+    assert report["ok"] is False
+    assert any("subtest" in problem for problem in report["problems"])
+
+
+def test_witness_rejects_an_equal_count_testcase_identity_substitution(tmp_path):
+    junit, meta, baseline = (tmp_path / name for name in ("junit.xml", "meta.json", "baseline.json"))
+    write_junit(junit, [("test_passes", None), ("test_other_failure", None)])
+    proof = witness([PASS, "tests/test_a.py::test_missing"], passed=2)
+    write_meta(meta, exit_code=0, collected=2, proof=proof)
+    write_baseline(baseline)
+    report = gate.evaluate(junit, meta, baseline)
+    assert report["ok"] is False
+    assert any("collection identity" in problem for problem in report["problems"])
+
+
+def test_witness_rejects_terminal_counts_that_do_not_match_testcase_rows(tmp_path):
+    proof = witness([PASS], subtests_passed=3, passed=0)
+    report = write_proof_case(tmp_path, tests_total=4, proof=proof)
+    assert report["ok"] is False
+    assert any("terminal outcome" in problem for problem in report["problems"])
+
+
+def test_failed_or_skipped_subtests_are_not_an_accepted_aggregate_explanation(tmp_path):
+    proof = witness([PASS], subtests_passed=3, passed=1)
+    proof["subtest_reports"]["failed"] = 1
+    report = write_proof_case(tmp_path, tests_total=4, proof=proof)
+    assert report["ok"] is False
+    assert any("failed or skipped subtest" in problem for problem in report["problems"])
+
+
+def test_malformed_witness_proof_is_rejected(tmp_path):
+    proof = witness([PASS], subtests_passed=3, passed=1)
+    proof["collection_nodeids"] = PASS
+    report = write_proof_case(tmp_path, tests_total=4, proof=proof)
+    assert report["ok"] is False
+    assert any("collection_nodeids" in problem for problem in report["problems"])
 
 
 def test_full_gate_rejects_subset_arguments_before_running_pytest(tmp_path, monkeypatch):
