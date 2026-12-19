@@ -1,0 +1,264 @@
+"""Q-2155: allocation advisories use the safe one-shot Codex advisory path."""
+
+from __future__ import annotations
+
+import copy
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from hx import fly, host
+from hx.__main__ import main
+
+STATUS = "  gpt-5.2-codex high · 91% context left"
+EMPTY = f"› \n\n{STATUS}\n"
+USER_DRAFT = f"› keep my exact draft\n\n{STATUS}\n"
+FOREIGN_DRAFT = f'› <hc from="t8w dev-opencode">foreign note</hc>\n\n{STATUS}\n'
+POPUP = f"› \n\n{STATUS}\nApprove this action?\n"
+TERMINALS = {
+    "lead": "t5n", "astra": "t8m", "sol1": "t8n", "sol2": "t8r",
+    "cloud1": "t8p", "cloud2": "t8s", "opencode": "t8w", "astra-deep": "t8t",
+}
+KINDS = {
+    "lead": "claude", "astra": "codex", "sol1": "codex", "sol2": "codex",
+    "cloud1": "devin", "cloud2": "devin", "opencode": "opencode", "astra-deep": "codex",
+}
+
+
+class Incomplete(str):
+    complete = False
+    how = "ocr"
+
+
+def member(role: str, *, status: str = "idle") -> host.Member:
+    return host.Member(
+        name=f"dev-{role}", team="dev", role=role, kind=KINDS[role], status=status,
+        cwd="/repo", address=TERMINALS[role], session_id=f"session-{role}",
+        session_reason="synthetic verified binding", focused=None, turn=4,
+        created_ms=100 + len(role), pid=4000 + len(role),
+    )
+
+
+def events_path(tmp_path: Path) -> Path:
+    return tmp_path / "state" / "fly-dev.jsonl"
+
+
+def events(tmp_path: Path) -> list[dict]:
+    path = events_path(tmp_path)
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def append_lifecycle_event(tmp_path: Path, action: str) -> None:
+    event = {
+        "at": "synthetic", "action": action, "id": f"{action}-stale",
+        "by": "dev-sol2", "holder": "dev-sol2", "task": "Q-2155",
+        "terminal": "t8r", "session": "session-sol2",
+    }
+    with events_path(tmp_path).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(event) + "\n")
+
+
+class AllocateHc(host.HcHost):
+    def __init__(self) -> None:
+        super().__init__(TERMINALS["lead"])
+        self.members = {f"dev-{role}": member(role) for role in TERMINALS}
+        self.own_role = "lead"
+        self.views = {name: EMPTY for name in self.members}
+        self.transport: list[tuple[str, str]] = []
+        self.checked: list[dict] = []
+        self.keys: list[tuple[str, ...]] = []
+        self.mode = "success"
+        self.lock = threading.Lock()
+        self.tmp_path: Path | None = None
+
+    def own(self):
+        return copy.deepcopy(self.members[f"dev-{self.own_role}"])
+
+    def info(self, name: str):
+        return copy.deepcopy(self.members[name])
+
+    def team(self, prefix: str):
+        return {row["name"]: copy.deepcopy(row) for row in self.members.values() if row["name"].startswith(prefix)}
+
+    def read(self, name: str, lines: int = 60):
+        if self.mode == "identity-turn-change":
+            self.members[name]["turn"] += 1
+            self.mode = "raced"
+        elif self.mode == "identity-created-change":
+            self.members[name]["created_ms"] += 1
+            self.mode = "raced"
+        elif self.mode == "identity-pid-change":
+            self.members[name]["pid"] += 1
+            self.mode = "raced"
+        elif self.mode == "identity-session-change":
+            self.members[name]["session_id"] = "session-replaced"
+            self.mode = "raced"
+        return self.views[name]
+
+    def send_checked(self, name: str, text: str, **kwargs):
+        with self.lock:
+            current = self.members[name]
+            self.checked.append({key: value for key, value in kwargs.items() if key != "expected_member"})
+            if self.mode == "race-status-in-send":
+                current["status"] = "working"
+                self.mode = "raced"
+            elif self.mode == "identity-created-in-send":
+                current["created_ms"] += 1
+                self.mode = "raced"
+            expected = kwargs.get("expected_member")
+            if expected is not None and (
+                not host._same_bound_member(expected, current)
+                or current.get("turn") != expected.get("turn")
+                or current.get("status") != expected.get("status")
+            ):
+                raise host.SendNotAttempted("receiver changed before conditional send")
+            wanted = kwargs.get("if_status")
+            if wanted is not None and current["status"] != wanted:
+                return host.SendResult(started=False, status=current["status"], turn=None,
+                                       ended=False, reason="status_mismatch")
+            self.transport.append((name, text))
+            if self.mode == "ambiguous":
+                return host.SendResult(started=None, status="idle", turn=None, ended=False, reason=None)
+            current["turn"] += 1
+            current["status"] = "working"
+            if self.mode == "lifecycle-in-send" and self.tmp_path is not None:
+                append_lifecycle_event(self.tmp_path, "claim")
+                self.mode = "raced"
+            return host.SendResult(started=True, status="working", turn=4, ended=False, reason=None)
+
+    def press(self, member, *keys: str) -> bool:
+        self.keys.append(tuple(keys))
+        return True
+
+
+@pytest.fixture
+def hc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AllocateHc:
+    monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setenv("HX_LEDGER_PATH", str(tmp_path / ".hx" / "ledger.json"))
+    monkeypatch.setenv("HX_LEASES_PATH", str(tmp_path / "leases.json"))
+    monkeypatch.setenv("HX_LEASES_LOCK_PATH", str(tmp_path / "leases.lock"))
+    monkeypatch.setenv("HX_LOCK_PATH", str(tmp_path / ".hx" / "ledger.lock"))
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
+    fake = AllocateHc()
+    fake.tmp_path = tmp_path
+    monkeypatch.setattr(host, "detect", lambda: fake)
+    return fake
+
+
+def allocate_cli() -> int:
+    return main(["fly", "allocate", "pod2"])
+
+
+def actions(tmp_path: Path) -> list[str]:
+    return [event["action"] for event in events(tmp_path)]
+
+
+def test_busy_sol2_empty_composer_gets_no_allocate_transport(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    assert hc.transport == []
+    assert hc.keys == []
+    assert hc.views["dev-sol2"] == EMPTY
+    assert "allocate-notice-unsent" in actions(tmp_path)
+
+
+def test_busy_sol2_existing_draft_is_preserved_byte_for_byte(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    hc.views["dev-sol2"] = USER_DRAFT
+    assert allocate_cli() == 1
+    assert hc.transport == []
+    assert hc.keys == []
+    assert hc.views["dev-sol2"] == USER_DRAFT
+
+
+@pytest.mark.parametrize("view", [USER_DRAFT, FOREIGN_DRAFT, POPUP, Incomplete(EMPTY)])
+def test_idle_occupied_ambiguous_or_popup_composer_gets_no_transport(hc, tmp_path, view):
+    hc.views["dev-sol2"] = view
+    assert allocate_cli() == 1
+    assert hc.transport == []
+    assert hc.keys == []
+    assert hc.views["dev-sol2"] == view
+
+
+@pytest.mark.parametrize("mode", [
+    "identity-turn-change", "identity-created-change", "identity-pid-change", "identity-session-change",
+    "race-status-in-send", "identity-created-in-send",
+])
+def test_receiver_generation_pid_session_turn_or_status_race_gets_no_transport(hc, tmp_path, mode):
+    hc.mode = mode
+    assert allocate_cli() == 1
+    assert hc.transport == []
+    assert hc.keys == []
+    assert "allocate-notice-unsent" in actions(tmp_path)
+
+
+def test_positive_idle_allocate_is_one_conditional_send_without_keys(hc, tmp_path):
+    assert allocate_cli() == 0
+    assert hc.transport == [("dev-sol2", "ALLOCATE opencode pod2")]
+    assert hc.checked == [{"if_status": "idle"}]
+    assert hc.keys == []
+    assert "allocate-notice-delivered" in actions(tmp_path)
+
+
+def test_busy_unsent_retry_after_fresh_idle_proof_delivers_exactly_once(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    assert hc.transport == []
+    hc.members["dev-sol2"]["status"] = "idle"
+    assert allocate_cli() == 0
+    assert len(hc.transport) == 1
+    assert hc.checked == [{"if_status": "idle"}]
+    assert actions(tmp_path).count("allocate-notice-delivered") == 1
+    assert actions(tmp_path).count("allocate-notice-intent") == 1
+
+
+def test_ambiguous_transport_is_uncertain_and_never_replayed(hc, tmp_path):
+    hc.mode = "ambiguous"
+    assert allocate_cli() == 1
+    assert len(hc.transport) == 1
+    assert "allocate-notice-uncertain" in actions(tmp_path)
+    assert allocate_cli() == 1
+    assert len(hc.transport) == 1
+    assert actions(tmp_path).count("allocate-notice-uncertain") == 1
+
+
+def test_lifecycle_claim_during_transport_is_uncertain_and_never_replayed(hc, tmp_path):
+    hc.mode = "lifecycle-in-send"
+    assert allocate_cli() == 1
+    assert len(hc.transport) == 1
+    assert "allocate-notice-uncertain" in actions(tmp_path)
+    assert allocate_cli() == 1
+    assert len(hc.transport) == 1
+
+
+def test_claimed_allocation_notice_is_stale_and_not_sent(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    assert hc.transport == []
+    append_lifecycle_event(tmp_path, "claim")
+    hc.members["dev-sol2"]["status"] = "idle"
+    assert allocate_cli() == 1
+    assert hc.transport == []
+
+
+def test_replacement_allocator_cannot_retry_same_lifecycle(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    hc.members["dev-lead"]["session_id"] = "session-replaced-lead"
+    hc.members["dev-sol2"]["status"] = "idle"
+    assert allocate_cli() == 1
+    assert hc.transport == []
+
+
+def test_concurrent_allocate_has_at_most_one_transport_and_one_delivered_notice(hc, tmp_path):
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _index: allocate_cli(), range(2)))
+    assert sorted(results) == [0, 1]
+    assert len(hc.transport) <= 1
+    assert actions(tmp_path).count("allocate-notice-delivered") == 1
+    assert actions(tmp_path).count("allocate-notice-intent") == 1
