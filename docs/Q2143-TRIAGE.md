@@ -3,19 +3,25 @@
 Exact unchanged-base command:
 
 ```sh
-/usr/bin/time -f 'WALL_SECONDS=%e' -o .artifacts/q2143-baseline/time.txt \
+/usr/bin/time -f 'WALL_SECONDS=%e' -o .artifacts/q2143-baseline-rerun/time.txt \
   .artifacts/cloud-env/Q-2143/bin/python -m pytest \
-  --junitxml=.artifacts/q2143-baseline/junit.xml \
-  > .artifacts/q2143-baseline/pytest.log 2>&1
+  --junitxml=.artifacts/q2143-baseline-rerun/junit.xml \
+  > .artifacts/q2143-baseline-rerun/pytest.stdout.log \
+  2> .artifacts/q2143-baseline-rerun/pytest.stderr.log
 ```
 
-Observed at `f15a2fb714ccac5440b9481e05166fa308e58c81`: exit 1, 2,976 passed,
-41 failed, 134 skipped, 3,151 collected/testcases, 149.57 seconds. The two
+First observed at `f15a2fb714ccac5440b9481e05166fa308e58c81`: exit 1, 2,976
+passed, 41 failed, 134 skipped, 3,151 collected/testcases, 149.57 seconds. An
+independent exact-base rerun with separate stdout/stderr observed exit 1, 2,975
+passed, 42 failed, 134 skipped, 161.50 seconds; its only additional identity was
+the intermittent checkpoint timestamp failure below. The union is therefore 42
+unique baseline failure identities, not a blind count increment. The two
 reported NameErrors were independently confirmed as exactly
 `tests/test_host_tools.py::test_a_failed_read_raises` and
 `tests/test_host_tools.py::test_a_malformed_read_response_raises`; the other 39
-failure identities were the non-NameError residue. Raw stdout/stderr and JUnit
-XML are retained under `.artifacts/q2143-baseline/`.
+first-run failure identities were the non-NameError residue. Raw separated
+stdout/stderr and JUnit XML are retained under `.artifacts/q2143-baseline-rerun/`;
+the first combined capture and XML remain under `.artifacts/q2143-baseline/`.
 
 | Exact identity | Root cause and evidence | Class | Disposition |
 | --- | --- | --- | --- |
@@ -27,6 +33,7 @@ XML are retained under `.artifacts/q2143-baseline/`.
 | `tests/test_host_tools.py::test_run_uses_the_resolved_executable` | `pathlib.Path` does not parse Windows backslash paths on Linux | fixture/platform | fixed with Windows-path-aware assertion |
 | `tests/test_host_tools.py::test_a_failed_read_raises` | production `NameError: name` in `read_address` error path | production | fixed to name the terminal |
 | `tests/test_host_tools.py::test_a_malformed_read_response_raises` | same production `NameError` | production | fixed |
+| `tests/test_cli.py::test_checkpoint_includes_committed_changes_for_owned_files` | intermittent precision loss: a checkpoint written hundreds of nanoseconds after the ledger update could compare equal after float/datetime microsecond conversion | production timing | fixed with nanosecond-order validation plus a deterministic sub-microsecond regression test |
 | `tests/test_install.py::test_fresh_home_installs_the_binding_entry` | integration invokes `C:\Windows\...\powershell.exe`, absent on Linux | platform | remains exact expected failure; Windows follow-up |
 | `tests/test_install.py::test_existing_entries_are_kept_and_ours_appended_once` | same missing Windows PowerShell prerequisite | platform | remains exact expected failure; Windows follow-up |
 | `tests/test_install.py::test_rerun_is_a_noop_for_hooks_json` | same missing Windows PowerShell prerequisite | platform | remains exact expected failure; Windows follow-up |

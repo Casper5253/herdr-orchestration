@@ -546,12 +546,15 @@ def validate_checkpoint(
     if not path.exists():
         return {"ok": False, "errors": [f"Checkpoint file not found: {path}"]}
 
-    mtime = datetime.datetime.fromtimestamp(path.stat().st_mtime, tz=datetime.timezone.utc)
+    stat = path.stat()
+    mtime = datetime.datetime.fromtimestamp(stat.st_mtime, tz=datetime.timezone.utc)
     task_updated = task.get("updated")
     if task_updated:
         try:
             updated_dt = datetime.datetime.fromisoformat(task_updated)
-            if mtime <= updated_dt:
+            updated_ns = (int(updated_dt.timestamp()) * 1_000_000_000
+                          + updated_dt.microsecond * 1000)
+            if stat.st_mtime_ns <= updated_ns:
                 errors.append("Checkpoint is not newer than the last ledger update")
         except ValueError:
             pass
@@ -562,7 +565,7 @@ def validate_checkpoint(
 
     worktree_owned = {_canonical_path(workdir / f) for f in task.get("files", [])}
     for owned_path in [Path(f) for f in worktree_owned]:
-        if owned_path.exists() and owned_path.stat().st_mtime > path.stat().st_mtime:
+        if owned_path.exists() and owned_path.stat().st_mtime > stat.st_mtime:
             errors.append(
                 f"git status shows owned file changed after checkpoint: {owned_path.name}"
             )
