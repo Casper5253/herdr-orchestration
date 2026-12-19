@@ -1355,6 +1355,8 @@ def _admit_delivery(
 ) -> tuple[bool, str]:
     try:
         led = ledger.default_ledger()
+        if not control:
+            context.clear_verified_reset_hold(destination, led, _policy())
         return led.admit_delivery(
             name,
             holder,
