@@ -155,7 +155,9 @@ def cloud_keys_command(role: str, key: str) -> int:
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             raise ValueError(f"could not verify {role} view mode") from exc
         lines = screen.rstrip().splitlines()
-        if not any(re.match(r"^Cloud\s+\N{MIDDLE DOT}\s+Free\b", line.strip()) for line in lines[-3:]):
+        latest_footer = next((line.strip() for line in reversed(lines[-3:])
+                              if re.match(r"^Cloud\s+\N{MIDDLE DOT}\s+", line.strip())), "")
+        if not re.match(r"^Cloud\s+\N{MIDDLE DOT}\s+Free\b", latest_footer):
             raise ValueError("live view does not show the Cloud Free footer")
         pager = bool(lines and re.fullmatch(
             r"\s*\d+/\d+\s+\N{MIDDLE DOT}\s+\d+%\s+j/k scroll\s+"
