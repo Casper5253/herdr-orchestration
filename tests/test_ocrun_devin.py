@@ -7,6 +7,7 @@ import json
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -103,6 +104,178 @@ def devin_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, li
 
     monkeypatch.setattr(ocrun, "execute", fake_execute)
     return policy, calls
+
+
+@pytest.fixture
+def local_start(devin_run, tmp_path, monkeypatch):
+    """Run both real wait loops with a synthetic clock, window and child."""
+    policy, _ = devin_run
+    policy["ocrun"] = {"idle_timeout_s": 90, "max_runtime_s": 105}
+    stopped = []
+
+    class Clock:
+        now = 0.0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+            if self.now > 120:
+                pytest.fail("worker did not stop")
+
+    clock = Clock()
+    monkeypatch.setattr(ocrun, "time", clock)
+    monkeypatch.setattr(ocrun, "POLL_INTERVAL_S", 7.0)
+
+    def active():
+        # A periodic git scan can take seconds. It must not delay an already due stop.
+        if clock.now == 60:
+            clock.sleep(5)
+        return True
+
+    monkeypatch.setattr(ocrun, "_ActivityTracker", lambda *args: SimpleNamespace(poll=active))
+    monkeypatch.setattr(devin_mod, "run_env", lambda: {})
+
+    def run(mode, *, evidence=None, finish=98, timeout=None, empty_repo=False, confirmed=True,
+            session_id="ses_devin_1", write_final=True, windows_job=False):
+        def stop(child):
+            stopped.append(clock.now)
+            return confirmed
+
+        monkeypatch.setattr(devin_mod, "kill_tree", stop)
+        monkeypatch.setattr(ocrun, "_kill_process_tree", pytest.fail if windows_job else stop)
+        cwd = tmp_path / "work"
+        cwd.mkdir()
+        if empty_repo:
+            subprocess.run(["git", "init", "-q"], cwd=cwd, check=True, capture_output=True)
+        directory = cwd / ".hx" / "runs" / "startup"
+        export = directory / devin_mod.EXPORT_FILE
+
+        def poll():
+            if clock.now >= finish:
+                if write_final:
+                    export.write_text(json.dumps(dict(_export_doc(MODEL), session_id=session_id)), encoding="utf-8")
+                return 0
+            if evidence:
+                export.write_text(evidence(clock.now), encoding="utf-8")
+            return None
+
+        def execute(cmd, cwd, timeout, *, env, activity, stop_state):
+            def wait(timeout):
+                if not confirmed:
+                    raise subprocess.TimeoutExpired("synthetic", timeout)
+                return 0
+
+            child = SimpleNamespace(poll=poll, wait=wait, stdout=None, stderr=None, returncode=0)
+            close_job = (lambda: stop(child)) if windows_job else None
+            return ocrun._capture_watched(child, activity, close_job, ocrun._ActivityTracker(cwd), stop_state)
+
+        def launch(script):
+            (directory / devin_mod.PID_FILE).write_text("123", encoding="ascii")
+            return True
+
+        def alive(pid):
+            assert pid == 123
+            if poll() is None:
+                return True
+            (directory / ocrun.VISIBLE_DONE_FILE).write_text('{"exit_code": 0}', encoding="utf-8")
+            return False
+
+        monkeypatch.setattr(ocrun, "execute", execute)
+        monkeypatch.setattr(ocrun, "launch_visible", launch)
+        monkeypatch.setattr(devin_mod, "pid_alive", alive)
+        log = tmp_path / "outcomes.jsonl"
+        result = ocrun.run_devin(
+            "synthetic", MODEL, cwd, timeout=timeout, title="startup",
+            mode=mode, policy=policy, models_lister=_free_lister, routing_log=log,
+        )
+        record = json.loads(log.read_text(encoding="utf-8"))
+        assert record["failure"] == result["failure"]
+        assert record["session_id"] == result["session_id"]
+        return result, stopped
+
+    return run
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+def test_devin_no_session_in_empty_repo_stops_with_reason(local_start, mode):
+    result, stopped = local_start(mode, empty_repo=True)
+    assert stopped == [60.0]
+    assert not result["ok"] and result["session_id"] is None
+    assert result["failure"]["kind"] == "tool"
+    assert "session" in result["failure"]["reason"] and "60s" in result["failure"]["reason"]
+    assert "no commits" in result["failure"]["reason"]
+    assert devin_mod.active_slots() == []
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+@pytest.mark.parametrize("data", ['{', '{"session_id": " "}', '{"session_id": 1}', '{"other": {"session_id": "x"}}'])
+def test_devin_no_session_invalid_export_cannot_extend_startup(local_start, mode, data):
+    result, stopped = local_start(mode, evidence=lambda t: data)
+    assert stopped == [60.0]
+    assert result["session_id"] is None
+    assert "session" in result["failure"]["reason"]
+    assert "no commits" not in result["failure"]["reason"]
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+def test_devin_no_session_unconfirmed_stop_retains_slot(local_start, mode):
+    result, stopped = local_start(mode, confirmed=False)
+    assert stopped == [60.0]
+    assert result["failure"] == {"kind": "tool", "reason": "termination-unconfirmed"}
+    assert result["retry_safe"] is False
+    assert len(devin_mod.active_slots()) == 1
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_devin_no_session_windows_job_cleanup(local_start, confirmed):
+    result, stopped = local_start("headless", windows_job=True, confirmed=confirmed)
+    assert stopped == [60.0]
+    assert not result["ok"]
+    assert result.get("retry_safe", True) is confirmed
+    assert len(devin_mod.active_slots()) == (0 if confirmed else 1)
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+@pytest.mark.parametrize("write_final", [True, False])
+def test_devin_no_session_on_clean_exit_is_not_success(local_start, mode, write_final):
+    result, stopped = local_start(mode, finish=7, session_id=None, write_final=write_final, empty_repo=True)
+    assert stopped == []
+    assert not result["ok"] and "session" in result["failure"]["reason"]
+    assert "no commits" in result["failure"]["reason"]
+    assert "60s" not in result["failure"]["reason"]
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+@pytest.mark.parametrize("published", [56, 60])
+def test_devin_startup_latches_session_even_during_later_partial_write(local_start, mode, published):
+    result, stopped = local_start(
+        mode, evidence=lambda t: '{"session_id": "ses_devin_1"}' if t == published else '{', finish=77)
+    assert result["ok"] and result["session_id"] == "ses_devin_1"
+    assert stopped == []
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+def test_devin_startup_respects_shorter_max_runtime(local_start, mode):
+    result, stopped = local_start(mode, timeout=13)
+    assert stopped == [13.0]
+    assert result["failure"] == {"kind": "tool", "reason": "max-runtime"}
+
+
+def test_non_devin_activity_watch_has_no_session_deadline(monkeypatch, tmp_path):
+    now = 0.0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(ocrun, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    monkeypatch.setattr(ocrun, "_kill_process_tree", pytest.fail)
+    child = SimpleNamespace(poll=lambda: 0 if now >= 72 else None, stdout=None, stderr=None, returncode=0)
+    watch = ocrun.ActivityWatch(90, 100, extra_files=(tmp_path / "export.json",))
+    result = ocrun._capture_watched(child, watch, None, SimpleNamespace(poll=lambda: True), {})
+    assert result == (0, "", "", False, True)
 
 
 def test_devin_headless_ok(devin_run: tuple[dict, list], tmp_path: Path) -> None:
