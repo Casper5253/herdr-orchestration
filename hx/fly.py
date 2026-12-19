@@ -643,7 +643,8 @@ def command(action: str, task: str | None = None, *, for_seat: str | None = None
         if sol is None:
             raise ValueError(f"allocated pod has no live sol{task[-1]} seat")
         held = allocate(sender, seat, task, lead_role,
-                        notifier=_notify_allocate_advisory(team), proof=proof, serialize_notice=True)
+                        notifier=_notify_allocate_advisory(team, copy.deepcopy(sol)),
+                        proof=proof, serialize_notice=True)
     elif action == "release":
         held = release_with_notice(sender, seat, outcome or "completed", lead_role,
                                    notifier=_notify_release, proof=proof)
@@ -764,7 +765,7 @@ def _same_allocate_participants(detected: host.HcHost, team: str, sender: dict,
             and host._same_bound_member(destination, after_destination))
 
 
-def _notify_allocate_advisory(team: str):
+def _notify_allocate_advisory(team: str, initial_destination: dict):
     """Notifier for the real allocate CLI, scoped only to allocation advisories."""
     path = _location(team)
 
@@ -778,6 +779,10 @@ def _notify_allocate_advisory(team: str):
         detected, sender, destination, error = _allocate_participants(team, allocation, target)
         if error is not None:
             return "not-attempted", error
+        if (not host._same_bound_member(initial_destination, destination)
+                or initial_destination.get("turn") != destination.get("turn")
+                or initial_destination.get("status") != destination.get("status")):
+            return "not-attempted", "allocation recipient changed after CLI roster resolution"
         state, reason = say.notify_advisory(
             target, text, detected=detected, sender_member=sender,
             expected_destination=destination,

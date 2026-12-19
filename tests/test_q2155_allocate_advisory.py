@@ -324,3 +324,26 @@ def test_replacement_between_allocate_binding_and_advisory_resolution(hc, tmp_pa
     assert hc.transport == []
     assert hc.keys == []
     assert 'allocate-notice-unsent' in actions(tmp_path)
+
+@pytest.mark.parametrize('change', ['replacement', 'turn', 'status'])
+def test_initial_cli_roster_change_gets_no_transport(hc, tmp_path, monkeypatch, change):
+    original_team = hc.team
+    count = 0
+    def changing_team(prefix):
+        nonlocal count
+        result = original_team(prefix)
+        count += 1
+        if count == 1:
+            receiver = hc.members['dev-sol2']
+            if change == 'replacement':
+                receiver.update(pid=8888, created_ms=9999, address='t999', session_id='new')
+            elif change == 'turn':
+                receiver['turn'] += 1
+            else:
+                receiver['status'] = 'working'
+        return result
+    monkeypatch.setattr(hc, 'team', changing_team)
+    assert allocate_cli() == 1
+    assert hc.transport == []
+    assert hc.keys == []
+    assert 'allocate-notice-unsent' in actions(tmp_path)
