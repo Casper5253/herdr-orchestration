@@ -369,11 +369,15 @@ def _build_parser() -> argparse.ArgumentParser:
     board_parser.add_argument("--tui", action="store_true", help="compact worker strip and task tree, redraw every 15s")
     board_parser.add_argument("--once", action="store_true", help=argparse.SUPPRESS)
     board_parser.add_argument("--port", type=int, default=board.PORT)
+    board_parser.add_argument("--spar-root", "--spars-root", dest="spar_root", default=None)
+    board_parser.add_argument("--opinions-root", "--opinion-store-root", dest="opinions_root", default=None)
     board_parser.set_defaults(
         func=lambda args: board.main(
             (["--tui"] if args.tui else [])
             + (["--once"] if args.once else [])
             + ["--port", str(args.port)]
+            + (["--spar-root", args.spar_root] if args.spar_root else [])
+            + (["--opinions-root", args.opinions_root] if args.opinions_root else [])
         )
     )
     subparsers.add_parser(
