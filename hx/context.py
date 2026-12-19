@@ -202,15 +202,14 @@ def clear_verified_reset_hold(agent: host.Member, led: ledger.Ledger,
         grace = (policy.get("context") or {}).get("reset_grace_min", 10)
         requested = _timestamp(entry.get("requested_at"))
         accepted_recent = bool(
-            entry.get("command_accepted") and _valid_reset_token(entry.get("token"))
+            entry.get("command_accepted") is True and _valid_reset_token(entry.get("token"))
             and accepted_at is not None
             and isinstance(grace, (int, float)) and math.isfinite(grace) and grace >= 0
             and 0 <= (_now() - accepted_at).total_seconds() <= grace * 60
             and (requested is None or accepted_at >= requested)
         )
-        not_before = requested or accepted_at
         recorded = accepted_recent or _current_reset_record(
-            name, held_sid, policy, resets_path, not_before)
+            name, held_sid, policy, resets_path, requested)
         if recorded and _empty_ready_pane(agent):
             proof = "recorded reset and empty ready pane"
     if proof is None:
