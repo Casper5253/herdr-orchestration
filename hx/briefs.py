@@ -216,6 +216,9 @@ def pointer_paths(message: str, directory: Path | None = None) -> list[Path]:
     return found
 
 
+_NEW_BRIEF_PREFIX = re.compile(
+    r"(?i)^\s*(?:\[team\s+from\s+[A-Za-z0-9_-]+\]\s*)?new\s+brief\s*:"
+)
 _DISPATCH_TAIL = re.compile(
     r"(?i)(?:^|[^A-Za-z0-9_-])(?:re-?)?read"
     r"(?:\s+(?:and\s+follow|the|brief|file|at|this|exactly|full))*\s*$"
@@ -238,7 +241,7 @@ def _pointer_entries(message: str) -> list[tuple[int, str]]:
 
 def _is_dispatch_pointer(message: str, token_start: int) -> bool:
     tail = message[:token_start].rstrip(_POINTER_TRAIL)
-    return bool(_DISPATCH_TAIL.search(tail))
+    return bool(_DISPATCH_TAIL.search(tail) or _NEW_BRIEF_PREFIX.match(tail))
 
 
 def has_dispatch_pointer(message: str) -> bool:
