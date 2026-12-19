@@ -407,7 +407,14 @@ class Host(Protocol):
 
 
 def _split_name(name: str) -> tuple[str, str]:
-    head, sep, role = name.rpartition("-")
+    """Canonical seat-name split at the first hyphen.
+
+    Team segments never contain hyphens while roles may (dev-astra-deep is
+    team dev, role astra-deep), so the split is at the first separator.
+    Names with no separator or an empty team/role segment are invalid and
+    fall back to an empty team with the raw name as role.
+    """
+    head, sep, role = name.partition("-")
     if not sep or not head or not role:
         return "", name
     return head, role

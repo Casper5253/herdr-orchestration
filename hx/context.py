@@ -103,9 +103,9 @@ def reset_pending(name: str, session_id: str, policy: dict[str, Any], *,
 
 
 def _reset_member_matches(agent: host.Member, name: str) -> bool:
-    team, sep, role = str(name or "").rpartition("-")
+    team, role = host._split_name(str(name or ""))
     return bool(
-        sep and agent.get("name") == name and agent.get("team") == team
+        team and role and agent.get("name") == name and agent.get("team") == team
         and agent.get("role") == role and agent.get("address")
     )
 

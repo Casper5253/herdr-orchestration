@@ -116,7 +116,7 @@ def test_reset_member_no_false_identity_match():
 # ---------- AST guard: no direct rpartition('-') seat splitting ----------
 
 def _rpartition_dash_calls(path: Path) -> list[int]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    tree = ast.parse(path.read_bytes().decode("utf-8-sig"), filename=str(path))
     lines = []
     for node in ast.walk(tree):
         if (
