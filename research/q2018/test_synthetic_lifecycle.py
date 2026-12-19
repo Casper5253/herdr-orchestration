@@ -64,10 +64,15 @@ def case(tmp_path: Path):
 
 def finish_work(sup: Supervisor, epoch: str = "epoch-1", start_seq: int = 101) -> list[str]:
     rows = roster()
-    return sup.process_events(epoch, [
+    assert sup.process_events(epoch, [
         event(start_seq, rows[0], "working", 6),
         event(start_seq + 8, rows[0], "idle", 7),
-    ], now_ms=2_000, roster=roster())
+    ], now_ms=2_000, roster=rows) == []
+    wrong = {"generation": rows[0], "task_id": "Q-2018", "dispatch_outbox_id": "dispatch-1",
+             "turn": 6, "receipt": "wrong-turn"}
+    assert sup.recheck_result("cloud2", wrong, 2_050, rows) == "pending"
+    assert sup.recheck_result("cloud2", wrong, 2_060, rows) == "pending"
+    return list(sup.snapshot()["notices"])
 
 
 def test_exact_uncertain_restart_proof_is_durable_and_never_duplicated(case):
@@ -92,11 +97,14 @@ def test_cross_epoch_repeat_observation_uses_one_stable_notice_id(case):
     ids = finish_work(sup)
     assert len(ids) == 1
     sup.connect_snapshot("epoch-2", 200, roster(), now_ms=4_000)
-    again = sup.process_events("epoch-2", [
+    assert sup.process_events("epoch-2", [
         event(201, roster()[0], "working", 6),
         event(209, roster()[0], "idle", 7),
-    ], now_ms=4_100, roster=roster())
-    assert again == ids
+    ], now_ms=4_100, roster=roster()) == []
+    wrong = {"generation": roster()[0], "task_id": "Q-2018", "dispatch_outbox_id": "dispatch-1",
+             "turn": 6, "receipt": "wrong-turn"}
+    assert sup.recheck_result("cloud2", wrong, 4_200, roster()) == "pending"
+    assert list(sup.snapshot()["notices"]) == ids
     assert len(sup.snapshot()["notices"]) == 1
 
 
@@ -218,34 +226,33 @@ def test_terminal_receipts_are_retained_and_never_replayed(case, terminal):
 def test_same_turn_sleep_is_attention_not_completion_and_exact_late_result_reconciles(case):
     sup, _root = case
     rows = roster()
-    ids = sup.process_events("epoch-1", [event(101, rows[0], "sleep", 6)], 2_000, rows)
-    assert len(ids) == 1
+    assert sup.process_events("epoch-1", [event(101, rows[0], "sleep", 6)], 2_000, rows) == []
     seat = sup.snapshot()["seats"]["cloud2"]
     assert seat["result"]["state"] == "pending-result"
     assert seat["observed_state"] == "sleep"
     exact = {"generation": rows[0], "task_id": "Q-2018", "dispatch_outbox_id": "dispatch-1",
              "turn": 6, "receipt": "late-result-1"}
-    assert sup.recheck_result("cloud2", exact, 2_100) == "done"
+    assert sup.recheck_result("cloud2", exact, 2_100, rows) == "done"
     assert sup.snapshot()["escalations"] == []
+    assert sup.snapshot()["notices"] == {}
 
 
 def test_wrong_result_rechecks_escalate_once_and_do_not_finish(case):
     sup, _root = case
     rows = roster()
-    ids = sup.process_events("epoch-1", [
+    assert sup.process_events("epoch-1", [
         event(103, rows[0], "working", 6),
         event(104, rows[0], "idle", 7),
-    ], 2_100, rows)
-    assert len(ids) == 1
+    ], 2_100, rows) == []
     wrong = {"generation": rows[0], "task_id": "Q-2018", "dispatch_outbox_id": "dispatch-1",
              "turn": 6, "receipt": "wrong-turn"}
-    assert sup.recheck_result("cloud2", wrong, 2_200) == "pending"
-    assert sup.recheck_result("cloud2", wrong, 2_300) == "pending"
-    assert sup.recheck_result("cloud2", wrong, 2_400) == "pending"
+    assert sup.recheck_result("cloud2", wrong, 2_200, rows) == "pending"
+    assert sup.recheck_result("cloud2", wrong, 2_300, rows) == "pending"
+    assert sup.recheck_result("cloud2", wrong, 2_400, rows) == "pending"
     assert len(sup.snapshot()["escalations"]) == 1
     assert sup.snapshot()["seats"]["cloud2"]["result"]["state"] == "pending-result"
     exact = dict(wrong, turn=7, receipt="result-1")
-    assert sup.recheck_result("cloud2", exact, 2_500) == "done"
+    assert sup.recheck_result("cloud2", exact, 2_500, rows) == "done"
 
 
 def test_startup_idle_and_turn_advance_alone_are_only_baselines(case):
@@ -321,10 +328,14 @@ def test_unclaimed_flying_seat_has_no_owner_fallback_and_claimed_owner_is_genera
             flying["flying_holder"] = holder
         rows = [flying, row("sol1", "idle", turn=1), row("sol2", "idle", turn=1)]
         sup.connect_snapshot("epoch-1", 100, rows, now_ms=1)
-        ids = sup.process_events("epoch-1", [
+        assert sup.process_events("epoch-1", [
             event(101, flying, "working", 2), event(102, flying, "idle", 3),
-        ], 1_000, rows)
-        return sup, rows, ids
+        ], 1_000, rows) == []
+        wrong = {"generation": flying, "task_id": "Q-2018", "dispatch_outbox_id": "dispatch-1",
+                 "turn": 2, "receipt": "wrong-turn"}
+        assert sup.recheck_result("opencode", wrong, 1_010, rows) == "pending"
+        assert sup.recheck_result("opencode", wrong, 1_020, rows) == "pending"
+        return sup, rows, list(sup.snapshot()["notices"])
 
     unclaimed, _rows, ids = flying_case(None)
     assert ids == []

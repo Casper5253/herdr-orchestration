@@ -392,9 +392,7 @@ class Supervisor:
                                "attention_epoch": epoch, "owner_escalated": False})
         evidence["attention_turn"] = new_turn
         evidence.setdefault("proof_expires_ms", self._proof_expiry(seat, now_ms))
-        kind = "sleep-attention" if sleep_attention else "pending-result-attention"
-        return self._ensure_notice(state, seat, row, kind,
-                                   "sleep" if sleep_attention else None, now_ms, roster)
+        return None
 
     def _dispatch_times(self, seat: dict[str, Any], now_ms: int) -> tuple[int, int]:
         dispatch = seat.get("dispatch") or {}
@@ -527,7 +525,8 @@ class Supervisor:
             self._save(state)
         return acted
 
-    def recheck_result(self, role: str, result: dict[str, Any], now_ms: int) -> str:
+    def recheck_result(self, role: str, result: dict[str, Any], now_ms: int,
+                       roster: list[dict[str, Any]] | None = None) -> str:
         """Reconcile only exact same-generation/task/dispatch/turn result proof."""
         def apply(state):
             seat = state["seats"].get(role)
@@ -552,10 +551,14 @@ class Supervisor:
             pending["read_only_rechecks"] = count
             if count >= MAX_RESULT_RECHECKS and not pending.get("owner_escalated"):
                 pending["owner_escalated"] = True
+                escalation_notice = self._ensure_notice(
+                    state, seat, {}, "unresolved-result-escalation", "pending-result",
+                    now_ms, roster or [])
                 state["escalations"].append({
                     "role": role, "generation": seat["generation"], "task_id": (seat.get("dispatch") or {}).get("task_id"),
                     "turn": seat.get("turn"), "owner": self._route(role), "at_ms": now_ms,
                     "reason": "pending result unresolved after bounded read-only rechecks",
+                    "notice_id": escalation_notice,
                 })
             seat["result"] = pending
             return "pending"

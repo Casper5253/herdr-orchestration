@@ -52,9 +52,14 @@ def one_run(index: int) -> dict:
         supervisor.connect_snapshot("epoch-a", 100, roster(), now_ms=1)
         rows = roster()
         repeated = event(101, rows[0], "working", 6)
-        ids = supervisor.process_events("epoch-a", [
+        assert supervisor.process_events("epoch-a", [
             repeated, dict(repeated), event(109, rows[0], "idle", 7),
-        ], now_ms=2_000, roster=rows)
+        ], now_ms=2_000, roster=rows) == []
+        wrong = {"generation": rows[0], "task_id": "Q-2018", "dispatch_outbox_id": "dispatch-1",
+                 "turn": 6, "receipt": "wrong-turn"}
+        assert supervisor.recheck_result("cloud2", wrong, 2_050, rows) == "pending"
+        assert supervisor.recheck_result("cloud2", wrong, 2_060, rows) == "pending"
+        ids = list(supervisor.snapshot()["notices"])
         assert len(ids) == 1
 
         transport = FakeTransport()
@@ -82,10 +87,11 @@ def one_run(index: int) -> dict:
 
         # Cross-epoch repetition resolves to the same deterministic logical notice,
         # but terminal uncertainty still cannot replay.
-        again = restarted.process_events("epoch-b", [
+        assert restarted.process_events("epoch-b", [
             event(201, rows[0], "working", 6), event(209, rows[0], "idle", 7),
-        ], now_ms=3_500, roster=rows)
-        assert again == ids
+        ], now_ms=3_500, roster=rows) == []
+        assert restarted.recheck_result("cloud2", wrong, 3_550, rows) == "pending"
+        assert list(restarted.snapshot()["notices"]) == ids
         assert restarted.process_notices(rows, transport, now_ms=3_600) == []
         state = restarted.snapshot()
         notice = state["notices"][ids[0]]
