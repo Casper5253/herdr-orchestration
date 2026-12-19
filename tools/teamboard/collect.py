@@ -334,15 +334,16 @@ def read_hc_workers(exe: str | None = None, *, trusted_team: str | None = None) 
     terminals = listing.get("terminals")
     if not isinstance(terminals, list):
         return []
+
+    rows = [row for row in terminals if isinstance(row, dict) and isinstance(row.get("address"), str) and row.get("address")]
+    address_counts: dict[str, int] = {}
+    for row in rows:
+        address = str(row.get("address") or "")
+        address_counts[address] = address_counts.get(address, 0) + 1
     workers: list[dict[str, Any]] = []
-    binding_parents: dict[int, int] | None = None
-    binding_msys: host._MsysParents | None = None
-    for row in terminals:
-        if not isinstance(row, dict):
-            continue
-        address = row.get("address")
-        if not isinstance(address, str) or not address:
-            continue
+    binding_candidates: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for row in rows:
+        address = row["address"]
         detail = _run_hc(["get", address, "--json"], exe)
         data = detail if isinstance(detail, dict) else row
         raw_labels = data.get("labels") if isinstance(data.get("labels"), dict) else {}
@@ -353,7 +354,7 @@ def read_hc_workers(exe: str | None = None, *, trusted_team: str | None = None) 
         team = _safe_label(raw_labels.get("team"))
         role = _safe_label(raw_labels.get("role"))
         name = data.get("name") if isinstance(data.get("name"), str) else row.get("name")
-        if team and role:
+        if (not isinstance(name, str) or not name) and team and role:
             name = f"{team}-{role}"
         if not isinstance(name, str) or not name:
             continue
@@ -369,15 +370,6 @@ def read_hc_workers(exe: str | None = None, *, trusted_team: str | None = None) 
         )
         raw_turn = data.get("turn") if isinstance(data.get("turn"), int) else row.get("turn")
         turn = raw_turn if isinstance(raw_turn, int) and not isinstance(raw_turn, bool) else None
-        session_id = None
-        if trusted_team and team == trusted_team:
-            try:
-                if binding_parents is None:
-                    binding_parents = host._process_parents()
-                    binding_msys = host._MsysParents()
-                session_id, _session_reason = host._hc_binding(data, binding_parents, binding_msys)
-            except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
-                session_id = None
         workers.append(
             {
                 "name": name,
@@ -394,9 +386,35 @@ def read_hc_workers(exe: str | None = None, *, trusted_team: str | None = None) 
                 "team": team,
                 "role": role,
                 "status_ms": status_ms,
-                "session_id": session_id,
+                "session_id": None,
             }
         )
+        if (
+            trusted_team
+            and address_counts.get(address) == 1
+            and isinstance(detail, dict)
+            and busy_minutes.terminal_detail_authorizes_binding(row, detail, trusted_team)
+        ):
+            binding_candidates.append((len(workers) - 1, row, detail))
+
+    candidate_roles = [
+        str((detail.get("labels") or {}).get("role") or "")
+        for _index, _row, detail in binding_candidates
+    ]
+    binding_parents: dict[int, int] | None = None
+    binding_msys: host._MsysParents | None = None
+    for worker_index, _row, detail in binding_candidates:
+        detail_role = str((detail.get("labels") or {}).get("role") or "")
+        if candidate_roles.count(detail_role) != 1:
+            continue
+        try:
+            if binding_parents is None:
+                binding_parents = host._process_parents()
+                binding_msys = host._MsysParents()
+            session_id, _session_reason = host._hc_binding(detail, binding_parents, binding_msys)
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            session_id = None
+        workers[worker_index]["session_id"] = session_id
     return workers
 
 

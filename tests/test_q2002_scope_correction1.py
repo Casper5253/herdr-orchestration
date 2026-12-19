@@ -314,7 +314,7 @@ def test_read_hc_workers_binds_only_trusted_team_sessions(tmp_path, monkeypatch)
         address = args[1]
         team = "dev" if address == "t-own" else "other"
         return {
-            "address": address, "name": address, "pid": 123, "created_ms": 10,
+            "address": address, "name": f"{team}-sol2", "pid": 123, "created_ms": 10,
             "labels": {"team": team, "role": "sol2"},
             "status": {"app": "codex", "state": "idle"}, "cwd": "", "title": "",
         }
@@ -374,7 +374,7 @@ def test_normal_board_adapter_end_to_end_uses_only_trusted_team_evidence(tmp_pat
         address = args[1]
         team = "dev" if address == "t-own" else "other"
         return {
-            "address": address, "name": address, "pid": 123, "created_ms": 10,
+            "address": address, "name": f"{team}-sol2", "pid": 123, "created_ms": 10,
             "labels": {"team": team, "role": "sol2"},
             "status": {"app": "codex", "state": "idle"}, "cwd": "", "title": "",
         }

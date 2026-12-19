@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 from pathlib import Path
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -697,6 +698,33 @@ def _provider_matches(role: str, worker: dict[str, Any]) -> bool:
     return bool(expected and actual == expected)
 
 
+def valid_logical_identity(value: Any) -> bool:
+    """A logical host identity whose raw name, labels and provider corroborate."""
+    if not isinstance(value, dict):
+        return False
+    team = value.get("team")
+    role = str(value.get("role") or "")
+    name = str(value.get("name") or "")
+    if not valid_team_label(team) or role not in ROLE_TIERS:
+        return False
+    if name != f"{team}-{role}" or not str(value.get("address") or ""):
+        return False
+    return _provider_matches(role, value)
+
+
+def valid_member_identity(value: Any) -> bool:
+    """A complete fresh terminal identity including process-generation proof."""
+    if not valid_logical_identity(value):
+        return False
+    pid = value.get("pid")
+    created_ms = value.get("created_ms")
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if not isinstance(created_ms, (int, float)) or isinstance(created_ms, bool):
+        return False
+    return True
+
+
 def roster_from_workers(
     workers: Iterable[dict[str, Any]],
     flying: dict[str, Any] | None = None,
@@ -758,6 +786,61 @@ def roster_from_workers(
         if role in roster:
             roster[role] = row
     return roster
+
+
+
+def hc_provider(raw: dict[str, Any]) -> str:
+    status = raw.get("status") if isinstance(raw.get("status"), dict) else {}
+    return str(status.get("app") or raw.get("agent") or "")
+
+
+def terminal_identity_view(raw: dict[str, Any]) -> dict[str, Any]:
+    labels = raw.get("labels") if isinstance(raw.get("labels"), dict) else {}
+    return {
+        "name": raw.get("name"),
+        "team": labels.get("team"),
+        "role": labels.get("role"),
+        "kind": hc_provider(raw),
+        "address": raw.get("address"),
+        "pid": raw.get("pid"),
+        "created_ms": raw.get("created_ms"),
+    }
+
+
+def _terminal_identity_scalar(raw: dict[str, Any], key: str) -> Any:
+    if key in {"team", "role"}:
+        labels = raw.get("labels") if isinstance(raw.get("labels"), dict) else {}
+        return labels.get(key)
+    if key == "provider":
+        return hc_provider(raw)
+    return raw.get(key)
+
+
+def terminal_identity_consistent(row: dict[str, Any], detail: dict[str, Any]) -> bool:
+    for key in ("name", "address", "pid", "created_ms", "team", "role", "provider"):
+        listed = _terminal_identity_scalar(row, key)
+        fresh = _terminal_identity_scalar(detail, key)
+        if listed not in (None, "") and fresh not in (None, "") and listed != fresh:
+            return False
+    return True
+
+
+def terminal_detail_authorizes_binding(row: dict[str, Any], detail: Any, trusted_team: str) -> bool:
+    """Fresh terminal detail may authorize a binding read only after exact corroboration."""
+    if not isinstance(detail, dict):
+        return False
+    detail_labels = detail.get("labels") if isinstance(detail.get("labels"), dict) else {}
+    row_labels = row.get("labels") if isinstance(row.get("labels"), dict) else {}
+    if detail_labels.get("service") or row_labels.get("service"):
+        return False
+    view = terminal_identity_view(detail)
+    if view.get("team") != trusted_team:
+        return False
+    if not valid_member_identity(view):
+        return False
+    if str(detail.get("address") or "") != str(row.get("address") or ""):
+        return False
+    return terminal_identity_consistent(row, detail)
 
 
 def _routing_logs(roots: Iterable[Path]) -> list[Path]:
@@ -885,6 +968,77 @@ def default_evidence_roots(roster: dict[str, dict[str, Any]] | None = None) -> l
     return _trusted_cwds(roster or {})
 
 
+def _trusted_hc_members(adapter: Any, team: str, host_module: Any) -> list[dict[str, Any]] | None:
+    """Selectively read HC members without binding foreign terminals.
+
+    Returns None when the injected adapter does not expose HC's raw read seams;
+    fake adapters may instead supply already host-validated members.
+    """
+    run = getattr(adapter, "_run", None)
+    detail_reader = getattr(adapter, "_detail", None)
+    if not callable(run) or not callable(detail_reader):
+        return None
+    completed = run("ls", "--json")
+    try:
+        listing = json.loads(completed.stdout)
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("hc returned no valid terminal list") from exc
+    terminals = listing.get("terminals") if isinstance(listing, dict) else None
+    if getattr(completed, "returncode", 1) != 0 or not isinstance(terminals, list):
+        raise ValueError("hc returned no valid terminal list")
+    rows = [
+        row for row in terminals
+        if isinstance(row, dict) and isinstance(row.get("address"), str) and row.get("address")
+    ]
+    address_counts: dict[str, int] = {}
+    for row in rows:
+        address = str(row.get("address") or "")
+        address_counts[address] = address_counts.get(address, 0) + 1
+    candidates: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for row in rows:
+        address = row["address"]
+        if address_counts.get(address) != 1:
+            continue
+        detail = detail_reader(address)
+        if terminal_detail_authorizes_binding(row, detail, team):
+            candidates.append((row, detail))
+
+    roles = [str((detail.get("labels") or {}).get("role") or "") for _row, detail in candidates]
+    parents: dict[int, int] | None = None
+    msys = None
+    members: list[dict[str, Any]] = []
+    for _row, detail in candidates:
+        labels = detail.get("labels") if isinstance(detail.get("labels"), dict) else {}
+        role = str(labels.get("role") or "")
+        if roles.count(role) != 1:
+            continue
+        try:
+            if parents is None:
+                parents = host_module._process_parents()
+                msys = host_module._MsysParents()
+            session_id, session_reason = host_module._hc_binding(detail, parents, msys)
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            session_id, session_reason = None, "no verified binding"
+        status = detail.get("status") if isinstance(detail.get("status"), dict) else {}
+        provider = hc_provider(detail)
+        members.append({
+            "name": str(detail.get("name") or ""),
+            "team": str(labels.get("team") or ""),
+            "role": role,
+            "kind": _PROVIDER_ALIASES.get(provider, provider),
+            "status": str(status.get("state") or "unknown"),
+            "cwd": str(detail.get("cwd") or ""),
+            "address": str(detail.get("address") or ""),
+            "session_id": session_id,
+            "session_reason": session_reason,
+            "focused": None,
+            "turn": detail.get("turn") if isinstance(detail.get("turn"), int) and not isinstance(detail.get("turn"), bool) else None,
+            "created_ms": detail.get("created_ms"),
+            "pid": detail.get("pid"),
+        })
+    return members
+
+
 def verified_own_team() -> str | None:
     """The positively verified team of this process's own seat, if any."""
     try:
@@ -893,10 +1047,21 @@ def verified_own_team() -> str | None:
         own = adapter.own() if adapter is not None else None
     except Exception:
         return None
-    if not isinstance(own, dict):
+    if not valid_logical_identity(own):
         return None
-    team = str(own.get("team") or "")
-    return team if valid_team_label(team) else None
+    return str(own.get("team") or "")
+
+
+class TrustedRoster(dict):
+    """Roster plus whether its live owner chain authorizes evidence reads."""
+
+    def __init__(self, rows: dict[str, dict[str, Any]], *, evidence_trusted: bool):
+        super().__init__(rows)
+        self.evidence_trusted = evidence_trusted
+
+
+def _untrusted_roster() -> TrustedRoster:
+    return TrustedRoster(roster_from_workers([]), evidence_trusted=False)
 
 
 def load_roster() -> dict[str, dict[str, Any]]:
@@ -905,17 +1070,16 @@ def load_roster() -> dict[str, dict[str, Any]]:
         from hx import fly, host
         adapter = host.detect()
         if adapter is None:
-            return roster_from_workers([])
+            return _untrusted_roster()
         own = adapter.own()
-        members = adapter.all_members() or []
+        if not valid_logical_identity(own):
+            return _untrusted_roster()
+        team = str(own.get("team") or "")
+        members = _trusted_hc_members(adapter, team, host)
+        if members is None:
+            members = adapter.all_members() or []
     except (OSError, RuntimeError, ValueError, AttributeError):
-        return roster_from_workers([])
-    if not isinstance(own, dict):
-        return roster_from_workers([])
-    team = str(own.get("team") or "")
-    role = str(own.get("role") or "")
-    if not valid_team_label(team) or role not in ROLE_TIERS:
-        return roster_from_workers([])
+        return _untrusted_roster()
     local_opencode = [
         member for member in members
         if isinstance(member, dict) and member.get("team") == team and member.get("role") == "opencode"
@@ -925,7 +1089,7 @@ def load_roster() -> dict[str, dict[str, Any]]:
         flying = fly.status(team, opencode)
     except (OSError, ValueError, ledger.LockTimeout):
         flying = {"unknown": True}
-    return roster_from_workers(members, flying, team=team)
+    return TrustedRoster(roster_from_workers(members, flying, team=team), evidence_trusted=True)
 
 
 def load_evidence(
@@ -1047,8 +1211,15 @@ def command(
 ) -> int:
     current = (as_of or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
     seat_roster = roster if roster is not None else load_roster()
-    intervals, coverage = load_evidence(
-        roster=seat_roster, as_of=current, roots=roots or default_evidence_roots(seat_roster), timezone_name=timezone_name)
+    if getattr(seat_roster, "evidence_trusted", True):
+        intervals, coverage = load_evidence(
+            roster=seat_roster, as_of=current, roots=roots or default_evidence_roots(seat_roster), timezone_name=timezone_name)
+    else:
+        intervals = []
+        coverage = [
+            {"seat": seat, "state": "unknown", "reason": "no verified owner team; evidence reads disabled"}
+            for seat in seat_roster
+        ]
     result = aggregate(intervals, seat_roster, as_of=current, timezone_name=timezone_name, coverage=coverage)
     print(json.dumps(result, indent=2) if as_json else render_line(result))
     return 0

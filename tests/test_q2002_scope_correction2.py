@@ -63,6 +63,12 @@ def test_contradictory_owner_name_blocks_before_roster_flying_or_evidence(monkey
 
     team = busy_minutes.verified_own_team()
     roster = busy_minutes.load_roster()
+    import io
+    from unittest import mock
+    from hx import __main__ as cli
+    out = io.StringIO()
+    with mock.patch("sys.stdout", out):
+        assert cli.main(["split", "--json", "--timezone", "UTC"]) == 0
 
     assert team is None
     assert roster["sol2"].get("session_id") is None
@@ -183,3 +189,89 @@ def test_compound_role_valid_control_reaches_binding(monkeypatch):
 
     assert calls == ["t-deep"]
     assert workers[0].get("session_id") == "deep-session"
+
+
+def test_raw_hc_adapter_never_binds_foreign_members(monkeypatch):
+    import subprocess
+
+    own = member("dev", "sol2", "own", address="t-own", pid=10, created_ms=2)
+    foreign = member("other", "sol2", "foreign", address="t-foreign", pid=10, created_ms=2)
+
+    def detail_from(member_row):
+        return {
+            "address": member_row["address"], "name": member_row["name"],
+            "pid": member_row["pid"], "created_ms": member_row["created_ms"],
+            "labels": {"team": member_row["team"], "role": member_row["role"]},
+            "status": {"app": member_row["kind"], "state": "idle"},
+            "cwd": "", "title": "",
+        }
+
+    details = {row["address"]: detail_from(row) for row in (own, foreign)}
+
+    class RawAdapter(FakeAdapter):
+        def _run(self, *args, timeout=30):
+            if args[:2] == ("ls", "--json"):
+                import json
+                return subprocess.CompletedProcess(["hc"], 0, json.dumps({"terminals": [{"address": "t-own"}, {"address": "t-foreign"}]}), "")
+            raise AssertionError(args)
+
+        def _detail(self, address):
+            return dict(details[address])
+
+    adapter = RawAdapter(own, [])
+    install_adapter(monkeypatch, adapter)
+    monkeypatch.setattr("hx.fly.status", lambda *args, **kwargs: {"holder": None, "unknown": False})
+    monkeypatch.setattr(host, "_process_parents", lambda: {10: 0})
+    calls = []
+    monkeypatch.setattr(host, "_hc_binding", lambda raw, *args: calls.append(raw.get("address")) or ("own", "spy"))
+    roster = busy_minutes.load_roster()
+
+    assert adapter.member_calls == 0
+    assert calls == ["t-own"]
+    assert roster["sol2"].get("session_id") == "own"
+
+
+def test_list_side_conflicts_service_rows_and_duplicate_addresses_reject_before_binding(monkeypatch):
+    valid = hc_row("dev-sol2", "t-valid")
+    stale_listed = dict(valid, pid=11)
+    team_conflict = dict(valid, labels={"team": "other", "role": "sol2"})
+    service = hc_row("dev-sol1", "t-service", role="sol1")
+    service["labels"]["service"] = "board"
+    duplicate_a = hc_row("dev-astra", "t-dupe", role="astra")
+    duplicate_b = hc_row("dev-astra", "t-dupe", role="astra")
+    rows = [valid, stale_listed, team_conflict, service, duplicate_a, duplicate_b]
+    # Distinct addresses exercise independent rejection; t-valid remains the positive control.
+    stale_listed["address"] = "t-stale"
+    team_conflict["address"] = "t-team-conflict"
+    details = {
+        "t-valid": valid,
+        "t-stale": hc_row("dev-sol2", "t-stale"),
+        "t-team-conflict": hc_row("dev-sol2", "t-team-conflict"),
+        "t-service": service,
+        "t-dupe": duplicate_a,
+    }
+    install_hc(monkeypatch, rows, details)
+    calls = []
+    monkeypatch.setattr(host, "_hc_binding", lambda raw, *args: calls.append(raw.get("address")) or ("valid-session", "spy"))
+    workers = collect_mod.read_hc_workers(trusted_team="dev")
+    by_address = {worker["terminal"]: worker for worker in workers}
+
+    assert calls == ["t-valid"]
+    assert by_address["t-stale"].get("session_id") is None
+    assert by_address["t-team-conflict"].get("session_id") is None
+    assert "t-service" not in by_address
+    assert by_address["t-dupe"].get("session_id") is None
+
+
+def test_missing_raw_name_preserves_display_but_not_evidence_authority(monkeypatch):
+    listed = hc_row("dev-sol2", "t-valid")
+    detail = hc_row("dev-sol2", "t-valid")
+    detail["name"] = None
+    install_hc(monkeypatch, [listed], {"t-valid": detail})
+    calls = []
+    monkeypatch.setattr(host, "_hc_binding", lambda raw, *args: calls.append(raw.get("address")) or ("valid-session", "spy"))
+    workers = collect_mod.read_hc_workers(trusted_team="dev")
+
+    assert calls == []
+    assert workers[0]["name"] == "dev-sol2"
+    assert workers[0].get("session_id") is None
