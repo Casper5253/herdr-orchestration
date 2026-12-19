@@ -166,7 +166,9 @@ def pane_state(screen: str, kind: str) -> str:
 
 
 # The key a staged paste still needs, by (provider kind, screen evidence), and
-_SUBMIT_KEYS = {}
+_SUBMIT_KEYS = {
+    ("codex", "tab to queue message"): ("tab", "queued"),
+}
 _SUBMIT_KEY_FALLBACK = ("enter", "submitted")
 
 
