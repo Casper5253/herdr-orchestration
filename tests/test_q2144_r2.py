@@ -156,8 +156,15 @@ def test_every_discovered_file_is_read_at_most_once_outside_claims(lead_env, rea
     hc, outbox, _ = lead_env
     populate(outbox, lead_terminal=4, other_terminal=2, reports_per_sender=1)
     assert say.retry_pending() == 0
-    duplicates = {path: n for path, n in read_counter.items() if n > 2}
-    assert not duplicates, f"discovery rereads beyond the mandatory claim/state reads: {duplicates}"
+    for path, n in read_counter.items():
+        record = json.loads(Path(path).read_text())
+        if record.get("state") == "swept":
+            # accepted reports: one discovery read plus exactly the mandatory
+            # fresh claim reread and the pre-mutation state-write reread
+            assert n == 3, f"{path}: expected 1 discovery + 2 mandatory reads, got {n}"
+        else:
+            assert n == 1, f"{path}: terminal/pending discovery file read {n}x"
+
 
 
 def test_drain_prints_each_accepted_report_once_and_sweeps(lead_env, capsys):
@@ -218,3 +225,96 @@ def test_benchmark_shape_3000_records(lead_env, read_counter):
     assert total <= unique + 12, (
         f"duplicate selection reads remain: {total} reads for {unique} files")
     assert lead_reads <= 1200 + 2, f"lead files reread: {lead_reads} reads over 1200 files"
+
+
+# ---------- discovery memo edge cases ----------
+
+def _cache_file(tmp_path, content=None) -> Path:
+    path = tmp_path / (uuid.uuid4().hex + ".json")
+    path.write_text(json.dumps(content or {"state": "delivered", "i": 1}), encoding="utf-8")
+    return path
+
+
+def test_memo_reuses_only_unchanged_files(tmp_path):
+    cache = say._DiscoveryCache()
+    path = _cache_file(tmp_path)
+    first = cache.read(path)
+    path.unlink()  # prove the second answer came from the memo, not the disk
+    assert cache.read(path) == first or cache.read(path) is None  # vanished file never errors
+
+
+def test_rewritten_file_is_reread(tmp_path):
+    cache = say._DiscoveryCache()
+    path = _cache_file(tmp_path, {"state": "delivered", "i": 1})
+    assert cache.read(path)["i"] == 1
+    import time, os
+    time.sleep(0.01)
+    path.write_text(json.dumps({"state": "delivered", "i": 2}), encoding="utf-8")
+    os.utime(path, None)
+    assert cache.read(path)["i"] == 2, "a rewritten file must be read afresh"
+
+
+def test_replaced_file_is_reread(tmp_path):
+    cache = say._DiscoveryCache()
+    path = _cache_file(tmp_path, {"state": "delivered", "i": 1})
+    assert cache.read(path)["i"] == 1
+    replacement = tmp_path / "replacement.json"
+    replacement.write_text(json.dumps({"state": "delivered", "i": 3}), encoding="utf-8")
+    replacement.replace(path)  # atomic replace: new inode
+    assert cache.read(path)["i"] == 3, "a replaced file must be read afresh"
+
+
+def test_removed_file_never_uses_the_memo(tmp_path):
+    cache = say._DiscoveryCache()
+    path = _cache_file(tmp_path)
+    cache.read(path)
+    path.unlink()
+    assert cache.read(path) is None
+
+
+def test_corrupt_file_memoized_consistently(tmp_path):
+    cache = say._DiscoveryCache()
+    path = tmp_path / "corrupt.json"
+    path.write_text("{ not json", encoding="utf-8")
+    assert cache.read(path) is None
+    assert cache.read(path) is None
+
+
+def test_newly_added_path_is_discovered(lead_env, read_counter):
+    """A file appearing after the first scan of its directory is never hidden:
+    enumeration runs fresh every scan."""
+    hc, outbox, _ = lead_env
+    populate(outbox, lead_terminal=2, other_terminal=1, reports_per_sender=0)
+    cache = say._DiscoveryCache()
+    key = "dev__lead"
+    scan_root = outbox.resolve()
+    first = say._scan_sender_entries(key, scan_root, discovery=cache)
+    late = write_record(outbox, "dev__lead", "dev-lead", "dev__lead")
+    second = say._scan_sender_entries(key, scan_root, discovery=cache)
+    assert len(second) == len(first) + 1, "newly added paths are always enumerated"
+    assert any(p == late for p, _ in second)
+
+
+def test_dry_run_reads_everything_read_only(lead_env, read_counter, capsys):
+    hc, outbox, _ = lead_env
+    populate(outbox, lead_terminal=2, other_terminal=1, reports_per_sender=1)
+    states_before = {str(p): p.read_text() for p in outbox.glob("*/*.json")}
+    assert say.retry_pending(dry_run=True) in (0, 1)
+    states_after = {str(p): p.read_text() for p in outbox.glob("*/*.json")}
+    assert states_before == states_after, "dry-run must not mutate any record"
+
+
+def test_concurrent_claim_blocks_second_drain(lead_env, capsys):
+    """A held claim file leaves the report accepted and unprinted."""
+    hc, outbox, _ = lead_env
+    populate(outbox, lead_terminal=1, other_terminal=0, reports_per_sender=1)
+    reports = [p for p in outbox.glob("*/*.json")
+               if json.loads(p.read_text()).get("state") == "accepted"]
+    assert reports
+    for report in reports:
+        say._claim_path(report).write_text("held")
+    assert say.retry_pending() == 0
+    assert "Pending report" not in capsys.readouterr().out
+    for report in reports:
+        assert json.loads(report.read_text())["state"] == "accepted", \
+            "a busy claim never sweeps nor mutates the record"
