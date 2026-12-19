@@ -300,14 +300,14 @@ def _queue_visible(screen: str, kind: str) -> bool:
     return "Queued follow-up inputs" in (screen or "")
 
 
-def _read_composer(detected: host.Host, name: str, kind: str) -> tuple[str, str | None]:
+def _read_composer(detected: host.Host, name: str, kind: str, *, require_complete: bool = False) -> tuple[str, str | None]:
     try:
         screen = detected.read(name, 60)
     except Exception:
         return "", None
     # hc marks a live screen read incomplete (no full history), but the
     if (getattr(screen, "complete", None) is False
-            and getattr(screen, "how", None) not in ("screen", "history")):
+            and (require_complete or getattr(screen, "how", None) not in ("screen", "history"))):
         return str(screen), None
     return str(screen), host._composer_text(str(screen), kind, allow_full_devin=True)
 
@@ -2709,29 +2709,70 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str, tex
     if not admitted and not unavailable:
         return "pending", reason or "compaction active"
     try:
-        if (claim_enter and isinstance(detected, host.HcHost) and destination["kind"] == "codex"
-                and destination["status"] in {"idle", "done"}):
-            return _notify_idle_codex(
-                detected, name, destination, sender_member, text, claim_enter if admitted else None,
-            )
+        if claim_enter and isinstance(detected, host.HcHost) and destination["kind"] == "codex":
+            if not admitted:
+                return "pending", reason or "advisory held without delivery admission"
+            return _notify_handoff_advisory(detected, name, destination, text)
         return _delivery_state(detected.send_checked(name, text))
     finally:
         if admitted:
             _release_delivery(name, holder)
 
 
-def _notify_idle_codex(detected: host.HcHost, name: str, destination: host.Member,
-                       sender: host.Member, text: str,
-                       claim_enter: Callable[[], None] | None) -> tuple[str, str | None]:
-    before, staged = _read_composer(detected, name, "codex")
-    if staged is None or not host._composer_empty(staged, "codex"):
-        return "pending", "cannot verify an empty idle composer for the notice"
-    result = detected.send_checked(name, text)
+def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host.Member,
+                             text: str) -> tuple[str, str | None]:
+    """Send the one-shot handoff advisory only through conditional idle transport.
+
+    The advisory is allowed zero automatic transport attempts when the receiver
+    is busy, its composer cannot be proven empty, or seat evidence is stale.
+    Unlike an ordinary report receipt, there is no rendered-draft Enter repair:
+    that key cannot be made race-safe for a nonessential notice.
+    """
+    initial = _host_member(detected, name)
+    if (not host._same_bound_member(destination, initial)
+            or initial.get("turn") != destination.get("turn")
+            or initial.get("status") != destination.get("status")):
+        return "pending", "receiver identity, status or turn changed before the advisory; held without transport"
+    screen, staged = _read_composer(detected, name, "codex", require_complete=True)
+    live = _host_member(detected, name)
+    if (not host._same_bound_member(initial, live)
+            or live["status"] != initial["status"] or live.get("turn") != initial.get("turn")):
+        return "pending", "receiver changed while the advisory composer was checked; held without transport"
+    if live["status"] not in {"idle", "done"}:
+        return "pending", f"receiver {live['status']}; advisory held without transport"
+    if not live.get("session_id"):
+        return "pending", "receiver session is unknown; advisory held without transport"
+    if type(live.get("turn")) is not int:
+        return "pending", "receiver turn is unknown; advisory held without transport"
+    if staged is None:
+        return "pending", "composer could not be read completely; advisory held without transport"
+    if staged != "":
+        return "pending", "composer is occupied; advisory held without transport"
+    if host._below_codex_status(screen):
+        return "pending", "popup or footer content owns the composer; advisory held without transport"
+    try:
+        result = detected.send_checked(name, text, if_status=live["status"], expected_member=live)
+    except host.SendNotAttempted as exc:
+        return "pending", f"advisory not sent: {exc}"
+    except Exception as exc:
+        return "uncertain", f"advisory transport result is unknown: {exc}"
+    after = _host_member(detected, name)
+    if not host._same_bound_member(initial, after):
+        return "uncertain", "receiver identity changed during advisory transport"
     state, reason = _delivery_state(result)
     if state == "pending":
-        return state, reason
-    outcome, reason = _idle_codex_receipt(detected, name, destination, sender, text, before, result, claim_enter)
-    return ("delivered" if outcome == "submitted" else "uncertain"), reason
+        return "pending", f"advisory not sent: {reason or 'conditional status mismatch'}"
+    if state == "delivered" and type(result["turn"]) is int:
+        after_screen, after_staged = _read_composer(detected, name, "codex", require_complete=True)
+        confirmed = _host_member(detected, name)
+        if (host._same_bound_member(initial, confirmed)
+                and _turn_advanced(confirmed, initial["turn"])
+                and after_staged is not None and host._composer_empty(after_staged, "codex")
+                and not host._below_codex_status(after_screen)):
+            return "delivered", None
+    if state == "delivered":
+        return "uncertain", "advisory transport lacked observed receiver turn and empty composer evidence"
+    return "uncertain", reason or "advisory transport was not confirmed"
 
 
 def cancel(message_id: str) -> int:
