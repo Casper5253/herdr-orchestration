@@ -179,3 +179,71 @@ def test_capture_records_inventory_and_rejects_system_site_packages(tmp_path, mo
     cfg.write_text("include-system-site-packages = true\n", encoding="utf-8")
     with pytest.raises(ValueError, match="isolated"):
         cloud_env.capture("Q-2014")
+
+
+def test_legacy_published_brief_without_environment_is_refused(tmp_path):
+    root = repo(tmp_path, None)
+    path = root / cloud_brief.brief_path("Q-2014")
+    path.parent.mkdir()
+    path.write_text("Jotarium: Q-2014\nReport: sol1\nRun python -m pytest." +
+                    cloud_brief._POLICY_HEADING + cloud_brief._policy() + "\n", encoding="utf-8")
+    revision = commit(root)
+    with pytest.raises(ValueError, match="environment"):
+        cloud_brief.read_committed(cloud_brief.PublishedBrief("Q-2014", "", "", revision), root)
+
+
+def test_published_no_lock_section_cannot_hide_actual_lock(tmp_path):
+    root = repo(tmp_path, None)
+    cloud_brief.prepare(root / "source.md", "Q-2014")
+    (root / "requirements-test.txt").write_text(LOCK, encoding="utf-8", newline="\n")
+    revision = commit(root)
+    with pytest.raises(ValueError, match="environment lock contract"):
+        cloud_brief.read_committed(cloud_brief.PublishedBrief("Q-2014", "", "", revision), root)
+
+
+def invoke_result_gate(root, brief_commit, result_commit, kind, capsys, monkeypatch, proof=None):
+    monkeypatch.chdir(root)
+    args = ["cloud", "worker", "verify-result", "--task-id", "Q-2014", "--brief-commit", brief_commit,
+            "--result-commit", result_commit, "--kind", kind]
+    if proof is not None:
+        args.extend(["--proof", str(proof)])
+    try:
+        rc = main(args)
+    except SystemExit as exc:
+        rc = exc.code
+    return rc, capsys.readouterr()
+
+
+def test_python_result_acceptance_requires_proof_and_rejects_transport_waiver(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path)
+    cloud_brief.prepare(root / "source.md", "Q-2014")
+    revision = commit(root)
+    rc, output = invoke_result_gate(root, revision, revision, "python", capsys, monkeypatch)
+    assert rc == 1 and "proof" in output.err
+    rc, output = invoke_result_gate(root, revision, revision, "transport-only", capsys, monkeypatch)
+    assert rc == 1 and "kind" in output.err
+    proof = root / "proof.json"
+    data = {"version": 1, "task": "Q-2014", "commit": revision, "python": "3.11.9",
+            "platform": "linux", "isolated": True, "lock_sha256": hashlib.sha256(LOCK.encode()).hexdigest(),
+            "packages": {**PACKAGES, "requests": "2.32.5"}}
+    proof.write_text(json.dumps(data), encoding="utf-8")
+    rc, output = invoke_result_gate(root, revision, revision, "python", capsys, monkeypatch, proof)
+    assert rc == 1 and "extra" in output.err
+    data["packages"] = PACKAGES
+    proof.write_text(json.dumps(data), encoding="utf-8")
+    rc, output = invoke_result_gate(root, revision, revision, "python", capsys, monkeypatch, proof)
+    assert rc == 0 and "verified" in output.out
+
+
+def test_transport_only_is_bound_to_read_receipt_and_cannot_accept_tests(tmp_path, capsys, monkeypatch):
+    root = repo(tmp_path)
+    (root / "source.md").write_text("Jotarium: Q-2014\nReport: sol1\nResult kind: transport-only\nRead the markers only.\n",
+                                    encoding="utf-8")
+    cloud_brief.prepare(root / "source.md", "Q-2014")
+    revision = commit(root)
+    rc, output = invoke_result_gate(root, revision, revision, "transport-only", capsys, monkeypatch)
+    assert rc == 0 and "transport-only" in output.out
+    rc, output = invoke_result_gate(root, revision, revision, "python", capsys, monkeypatch)
+    assert rc == 1 and "kind" in output.err
+    rc, output = invoke_result_gate(root, revision, "0" * 40, "transport-only", capsys, monkeypatch)
+    assert rc == 1 and "commit" in output.err
