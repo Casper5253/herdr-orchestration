@@ -180,3 +180,11 @@ def test_flat_local_devin_reset_contract_is_not_disabled(case: ResetCase):
     assert case.slashes == [("dev-devin", "/clear")]
     hold = json.loads(case.ledger.leases_path.read_text(encoding="utf-8"))["sessions"]["reset:dev-devin"]
     assert hold["state"] == "reset-unknown"
+
+
+@pytest.mark.parametrize("kind", ["codex", "opencode", "unknown"])
+def test_canonical_cloud_role_refuses_inconsistent_provider_metadata(case, monkeypatch, capsys, kind):
+    case.members["dev-cloud2"].update(kind=kind, process_mode="unknown", devin_resume_fingerprint=None)
+    monkeypatch.setattr(cli.context, "Controller", lambda: case.controller)
+    rc = cli.main(["reset", "cloud2"])
+    assert_cloud_refusal(rc, capsys.readouterr().err, case)

@@ -292,12 +292,13 @@ def _cloud_reset_refusal(name: str) -> RuntimeError:
 def _devin_cloud_reset_problem(
     agent: host.Member, policy: dict[str, Any], name: str,
 ) -> RuntimeError | None:
-    if agent.get("kind") != "devin":
-        return None
+    # A configured cloud seat must remain protected even when the current
+    # provider telemetry is missing or contradicts its canonical role.
+    role = name.removeprefix(usage.team_prefix(policy))
+    canonical = _canonical_cloud_role_state(policy, role)
     mode = str(agent.get("process_mode") or "unknown")
     fingerprint = agent.get("devin_resume_fingerprint")
     positive_cloud = mode == "cloud" or bool(fingerprint)
-    canonical = _canonical_cloud_role_state(policy, str(agent.get("role") or ""))
     if positive_cloud or canonical != "none":
         return _cloud_reset_refusal(name)
     return None
