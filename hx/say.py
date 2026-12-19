@@ -834,7 +834,7 @@ def _task_from_brief_pointer(body: str, project_root: Path | None = None) -> str
         return None
     directory = (project_root / ".hx" / "briefs") if project_root is not None else None
     try:
-        pointers = briefs.pointer_paths(body, directory)
+        pointers = briefs.dispatch_paths(body, directory)
     except (OSError, ValueError):
         return None
     for path in reversed(pointers):
@@ -879,7 +879,7 @@ def _record_targets_lead(record: dict, *, team: str = "", policy: dict | None = 
 def _is_brief_pointer_message(body: str) -> bool:
     if not isinstance(body, str):
         return False
-    return cloud_brief.is_pointer(body) or (bool(_BRIEF_POINTER_FILE.search(body))
+    return cloud_brief.is_pointer(body) or (briefs.has_dispatch_pointer(body)
                                          and not body.lstrip().lower().startswith("[team report"))
 
 
@@ -1530,7 +1530,7 @@ def _report_owner_error(message: str, destination: host.Member, policy: dict,
     if not expected:
         return None
     try:
-        pointers = briefs.pointer_paths(message)
+        pointers = briefs.dispatch_paths(message)
     except briefs.BriefError:
         return None
     for path in pointers:
@@ -1743,7 +1743,7 @@ def _v1_admission(sender: host.Member, destination: host.Member, message: str,
         return None
     texts = [message]
     if pointer:
-        for path in briefs.pointer_paths(message):
+        for path in briefs.dispatch_paths(message):
             try:
                 texts.append(briefs._brief_text(path))
             except briefs.BriefError:

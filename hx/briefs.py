@@ -196,10 +196,15 @@ def _resolved_pointer(raw: str, directory: Path) -> Path:
     )
 
 
-def _pointer_token(message: str, start: int, end: int) -> str:
+def _pointer_start(message: str, start: int) -> int:
     left = start
     while left > 0 and message[left - 1] not in _DELIMITERS:
         left -= 1
+    return left
+
+
+def _pointer_token(message: str, start: int, end: int) -> str:
+    left = _pointer_start(message, start)
     return message[left:end].strip().rstrip(".,;:!?)]}")
 
 
@@ -214,6 +219,40 @@ def pointer_paths(message: str, directory: Path | None = None) -> list[Path]:
         if path not in found:
             found.append(path)
     return found
+
+
+_COORDINATION_PREFIX = re.compile(
+    r"(?i)\s*(?:\[team\s+from\s+[\w-]+\]\s*)?(?:[\w-]+:\s*)?"
+    r"(?:the\s+)?(?:[\w-]+\s+)?brief\s+(?:is|lives)\s+at\s*[`'\"<]?\s*"
+)
+_COORDINATION_SUFFIX = re.compile(
+    r"(?i)[`'\">]?\s*(?:;\s*(?:its report line(?: and jotarium item)?\s+"
+    r"(?:names [\w-]+|is not yours yet|belong to the [\w-]+ handoff, not to you yet)"
+    r"|hold dispatch until the claim lands))?\.?\s*"
+)
+
+
+def _coordination_mention(message: str) -> bool:
+    # Only a single, declarative location with optional ownership or deferral
+    # information is exempt. Unknown wording retains normal brief validation.
+    matches = list(_BRIEF_MARKER.finditer(message))
+    if len(matches) != 1:
+        return False
+    match = matches[0]
+    token = _pointer_token(message, match.start(), match.end())
+    left = _pointer_start(message, match.start())
+    return bool(_COORDINATION_PREFIX.fullmatch(message[:left])
+                and _COORDINATION_SUFFIX.fullmatch(message[left + len(token):]))
+
+
+def has_dispatch_pointer(message: str) -> bool:
+    return bool(_BRIEF_MARKER.search(message)) and not _coordination_mention(message)
+
+
+def dispatch_paths(message: str, directory: Path | None = None) -> list[Path]:
+    if _coordination_mention(message):
+        return []
+    return pointer_paths(message, directory)
 
 
 def _brief_text(path: Path) -> str:
@@ -454,7 +493,7 @@ def validate_message(
     model_lookup=None,
     notes_out: list[str] | None = None,
 ) -> None:
-    pointers = pointer_paths(message, directory)
+    pointers = dispatch_paths(message, directory)
     errors: list[str] = []
     notes = notes_out if notes_out is not None else []
     model_cache: dict[str, str | None] = {}
