@@ -306,12 +306,16 @@ def _build_parser() -> argparse.ArgumentParser:
     worker_list = worker_commands.add_parser("list", help="List reusable worker slots.")
     worker_list.add_argument("--json", action="store_true")
     worker_list.set_defaults(func=lambda args: cloud_worker.list_command(args.json))
-    worker_send = worker_commands.add_parser("send", help="Send a prompt to an available reusable worker slot.")
+    worker_send = worker_commands.add_parser("send", help="Send a reusable worker prompt or a short published brief to an attached pane.")
     worker_send.add_argument("slot", metavar="SLOT")
     worker_send.add_argument("--prompt-file", required=True)
     worker_send.add_argument("--task-id", required=True)
+    brief_mode = worker_send.add_mutually_exclusive_group()
+    brief_mode.add_argument("--prepare", action="store_true", help="Prepare a local tracked brief with cloud policy for review and publication.")
+    brief_mode.add_argument("--published-ref", help="Send a short pointer to the exact published branch tip (attached Free slot only).")
     worker_send.set_defaults(
-        func=lambda args: cloud_worker.send_command(args.slot, args.prompt_file, args.task_id)
+        func=lambda args: cloud_worker.send_command(args.slot, args.prompt_file, args.task_id,
+                                                     published_ref=args.published_ref, prepare=args.prepare)
     )
     worker_set = worker_commands.add_parser("set", help="Replace a worker slot's session id after reprovisioning.")
     worker_set.add_argument("slot", metavar="SLOT")
