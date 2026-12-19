@@ -615,3 +615,30 @@ def test_review_directory_ids_reject_windows_aliases(tmp_path, alias):
     with pytest.raises(opinions.InvalidIdError):
         store.write_manifest(manifest(alias))
     assert before == (store.manifest_path("review-a").read_bytes(), store.picks_path("review-a").read_bytes())
+
+
+def test_oversized_manifest_cannot_replace_readable_existing_review(tmp_path):
+    store = opinions.OpinionStore(tmp_path / "opinions")
+    original = store.write_manifest(manifest("review-a"))
+    before = store.manifest_path("review-a").read_bytes()
+    oversized = manifest("review-a", [
+        page(f"page-{index}", claims=[{"claim": "x" * 2000, "evidence": ""}] * 20,
+             options=[option("other", "Other", "Other detail")])
+        for index in range(30)
+    ])
+    with pytest.raises(opinions.OpinionError):
+        store.write_manifest(oversized)
+    assert store.manifest_path("review-a").read_bytes() == before
+    assert store.load_manifest("review-a") == original
+
+
+def test_oversized_pick_cannot_replace_readable_existing_pick(tmp_path, monkeypatch):
+    store = opinions.OpinionStore(tmp_path / "opinions")
+    page_a = store.write_manifest(manifest("review-a"))["pages"][0]
+    original = store.save_pick("review-a", "page-a", page_a["revision"], "a")
+    before = store.picks_path("review-a").read_bytes()
+    monkeypatch.setattr(opinions, "MAX_PICKS_BYTES", len(before) + 10)
+    with pytest.raises(opinions.OpinionError):
+        store.save_pick("review-a", "page-a", page_a["revision"], "other", "é" * 10)
+    assert store.picks_path("review-a").read_bytes() == before
+    assert store.load_picks("review-a") == {"page-a": original}

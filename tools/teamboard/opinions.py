@@ -290,7 +290,7 @@ def _checked_path(root: Path, *parts: str) -> Path:
     return current
 
 
-def _atomic_write_json(path: Path, payload: Any, root: Path) -> None:
+def _atomic_write_json(path: Path, payload: Any, root: Path, max_bytes: int) -> None:
     relative = path.relative_to(root)
     parent = path.parent
     temp_path: Path | None = None
@@ -299,6 +299,8 @@ def _atomic_write_json(path: Path, payload: Any, root: Path) -> None:
         parent.mkdir(parents=True, exist_ok=True)
         _checked_path(root, *relative.parts)
         text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        if len(text.encode("utf-8")) > max_bytes:
+            raise StorageError("Opinion storage size limit exceeded.")
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
@@ -362,7 +364,7 @@ class OpinionStore:
         with self._lock:
             path = self.manifest_path(review_id)
             self._ensure_review_dir(review_id)
-            _atomic_write_json(path, normalized, self.root)
+            _atomic_write_json(path, normalized, self.root, MAX_MANIFEST_BYTES)
         return normalized
 
     def load_manifest(self, review_id: str) -> dict[str, Any]:
@@ -484,7 +486,7 @@ class OpinionStore:
             }
             picks[page_id] = record
             self._ensure_review_dir(review_id)
-            _atomic_write_json(self.picks_path(review_id), picks, self.root)
+            _atomic_write_json(self.picks_path(review_id), picks, self.root, MAX_PICKS_BYTES)
             return record
 
 
