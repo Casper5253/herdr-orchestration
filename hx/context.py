@@ -137,14 +137,24 @@ def _current_reset_record(name: str, session_id: str, policy: dict[str, Any],
             return False
         reset_at = _timestamp(record.get("reset_at"))
         grace = (policy.get("context") or {}).get("reset_grace_min", 10)
-        if (reset_at is None or not isinstance(grace, (int, float))
+        if (reset_at is None or not_before is None or not isinstance(grace, (int, float))
                 or not math.isfinite(grace) or grace < 0):
             return False
         if not 0 <= (_now() - reset_at).total_seconds() <= grace * 60:
             return False
-        return not_before is None or reset_at >= not_before
+        return reset_at >= not_before
     except (OSError, ValueError, TypeError):
         return False
+
+
+def _valid_reset_token(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        uuid.UUID(value)
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return True
 
 
 def _reset_identity_state(agent: host.Member) -> tuple[Any, ...]:
@@ -192,7 +202,8 @@ def clear_verified_reset_hold(agent: host.Member, led: ledger.Ledger,
         grace = (policy.get("context") or {}).get("reset_grace_min", 10)
         requested = _timestamp(entry.get("requested_at"))
         accepted_recent = bool(
-            entry.get("command_accepted") and accepted_at is not None
+            entry.get("command_accepted") and _valid_reset_token(entry.get("token"))
+            and accepted_at is not None
             and isinstance(grace, (int, float)) and math.isfinite(grace) and grace >= 0
             and 0 <= (_now() - accepted_at).total_seconds() <= grace * 60
             and (requested is None or accepted_at >= requested)
