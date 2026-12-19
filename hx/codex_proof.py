@@ -886,6 +886,18 @@ def deliver(
     record["updated_at"] = _now_iso()
     save_record(record)
 
+    # The final screen read and journal writes may have taken long enough
+    # for the named seat to be replaced or its work state to change.
+    live_before_send = _member_snapshot(detected, name)
+    changed = (_identity_changed(recipient_binding, live_before_send)
+               or _turn_status_changed(turn_before, status_before, live_before_send))
+    if changed:
+        attempt["state"] = "refused"
+        attempt["result"] = changed
+        _release_gate(record)
+        return _failed_result(record, changed, unresolved=False,
+                              send_may_have_occurred=False, keys=[])
+
     try:
         if status_before == "working":
             send_result = detected.send_checked(name, text, if_status="working")
