@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import host, say, say_outbox
+from hx import host, say, say_outbox, say_routing
 from hx.__main__ import main
 
 
@@ -96,12 +96,12 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("HX_LOCK_PATH", str(tmp_path / ".hx" / "ledger.lock"))
     monkeypatch.setenv("HX_LEASES_PATH", str(tmp_path / "leases.json"))
     monkeypatch.setenv("HX_LEASES_LOCK_PATH", str(tmp_path / "leases.lock"))
-    monkeypatch.setattr(say, "_policy", lambda: dict(POLICY))
+    monkeypatch.setattr(say_routing, "_policy", lambda: dict(POLICY))
     monkeypatch.setattr(say, "_jotarium_status", lambda ref: None)
     monkeypatch.setattr(say, "_under_pressure", lambda name: False)
     monkeypatch.setattr(say, "_over_pace", lambda *args, **kwargs: False)
-    monkeypatch.setattr(say, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
-    monkeypatch.setattr(say, "_validate_report_owner", lambda *args, **kwargs: None)
+    monkeypatch.setattr(say_routing, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
+    monkeypatch.setattr(say_routing, "_validate_report_owner", lambda *args, **kwargs: None)
     return types.SimpleNamespace(tmp=tmp_path, fake=fake, monkeypatch=monkeypatch)
 
 
