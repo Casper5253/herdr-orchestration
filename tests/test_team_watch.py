@@ -484,3 +484,34 @@ def test_a_source_lookup_failure_blocks_the_first_notice_send(monkeypatch):
              and event.get("outcome") == "stale-source"]
     assert stale
 
+def test_an_idle_replacement_is_a_new_baseline_not_old_work_completing():
+    hc = FakeHost()
+    old = _member("dev-codex", "working", "t46", turn=7)
+    old["created_ms"] = 44
+    old["session_id"] = "ses-old"
+    hc.members["dev-codex"] = old
+    replacement = _member("dev-codex", "idle", "t99", turn=1)
+    replacement["created_ms"] = 99
+    replacement["session_id"] = "ses-new"
+    decisions = []
+
+    class RecordingController(FakeController):
+        def decide(self, name):
+            member = hc.members[name]
+            decisions.append((name, member["address"], member["turn"], member["created_ms"]))
+            return super().decide(name)
+
+    def replace_with_idle_seat():
+        hc.members["dev-codex"] = replacement
+
+    rc, events = _watch(hc, RecordingController(), [
+        replace_with_idle_seat,
+        lambda: replacement.update(status="working", turn=8),
+        lambda: replacement.update(status="idle", turn=9),
+    ])
+    assert rc == 0
+    assert len(events) == 1
+    assert events[0]["address"] == "t99"
+    assert events[0]["turn"] == 9
+    assert decisions == [("dev-codex", "t99", 9, 99)]
+
