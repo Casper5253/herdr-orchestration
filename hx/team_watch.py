@@ -133,7 +133,7 @@ def watch(
     seen: dict[str, dict[str, Any]] = {}
     retried: set[str] = set()
     delivery_retried: set[str] = set()
-    notices: list[tuple[str, str]] = []
+    notices: list[dict[str, Any]] = []
     event_seen = False
     deadline = clock() + timeout if timeout else None
     while True:
@@ -208,7 +208,7 @@ def watch(
                 emit(json.dumps(event))
                 notice = event.get("notice")
                 if notice:
-                    notices.append((event["name"], notice))
+                    notices.append({"name": event["name"], "notice": notice, "held": False})
             for name, decision in pending:
                 recovery = {
                     "type": "recovery",
@@ -220,18 +220,26 @@ def watch(
                 if result.get("action") == "compacted":
                     recovery["delivery"] = _deliver_pending(detected, name)
                 emit(json.dumps(recovery))
-        for name, notice in notices[:]:
+        for item in notices[:]:
+            if item["held"]:
+                continue
+            name, notice = item["name"], item["notice"]
             try:
                 outcome, reason = say.notify(lead, notice)
             except Exception as exc:
-                outcome, reason = "pending", str(exc)
+                outcome, reason = "uncertain", str(exc)
             if outcome == "delivered":
-                notices.remove((name, notice))
-            else:
+                notices.remove(item)
+            elif outcome == "pending":
+                # ``say.notify`` uses pending only for a positive pre-send refusal.
                 emit(json.dumps({"type": "notice-pending", "name": name,
                                  "outcome": outcome, "reason": reason}))
-        if event_seen and not notices:
-            return 0
+            else:
+                item["held"] = True
+                emit(json.dumps({"type": "notice-held", "name": name,
+                                 "outcome": outcome, "reason": reason}))
+        if event_seen and not any(not item["held"] for item in notices):
+            return 1 if notices else 0
         if deadline is not None and clock() >= deadline:
             return 1 if notices else 0
         sleep(interval)
