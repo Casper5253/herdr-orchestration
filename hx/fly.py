@@ -1,5 +1,6 @@
 """Exclusive ownership of the v1 OpenCode seat."""
 
+import copy
 import datetime as dt
 import json
 import os
@@ -186,6 +187,8 @@ def _notice_intent(kind: str, lifecycle: str, sender: dict, target: str, text: s
         "by": sender["name"],
         "by_terminal": sender.get("address"),
         "by_session": sender.get("session_id"),
+        "by_created_ms": sender.get("created_ms"),
+        "by_pid": sender.get("pid"),
         "target": target,
         "text": text,
     }
@@ -366,7 +369,11 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
             if open_intent is not None and state == "retryable":
                 target = str(open_intent.get("target") or target)
                 text = str(open_intent.get("text") or text)
-            if notifier is not None:
+                if notifier is not None:
+                    intent = dict(open_intent)
+                    intent["target"] = target
+                    intent["text"] = text
+            elif notifier is not None:
                 intent = _notice_intent("allocate", lifecycle, sender, target, text)
                 _append(path, intent)
         else:
@@ -379,6 +386,7 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
                 "at": _now(), "action": "allocate", "id": lifecycle,
                 "by": sender["name"], "by_terminal": sender.get("address"),
                 "by_session": sender.get("session_id"), "by_role": sender.get("role"), "pod": pod,
+                "by_created_ms": sender.get("created_ms"), "by_pid": sender.get("pid"),
             }
             _append(path, allocation)
             events.append(allocation)
@@ -627,7 +635,8 @@ def command(action: str, task: str | None = None, *, for_seat: str | None = None
         sol = roster.get(f"{team}-sol{task[-1]}")
         if sol is None:
             raise ValueError(f"allocated pod has no live sol{task[-1]} seat")
-        held = allocate(sender, seat, task, lead_role, notifier=_notify_release, proof=proof)
+        held = allocate(sender, seat, task, lead_role,
+                        notifier=_notify_allocate_advisory(team), proof=proof)
     elif action == "release":
         held = release_with_notice(sender, seat, outcome or "completed", lead_role,
                                    notifier=_notify_release, proof=proof)
@@ -650,3 +659,135 @@ def _notify_release(target: str, text: str) -> tuple[str, str | None]:
     from hx import say
 
     return say.notify(target, text)
+
+
+def _positive_bound_member(member: dict | None) -> bool:
+    return bool(member) and host._same_bound_member(member, copy.deepcopy(member))
+
+
+def _allocate_notice_proof(path: Path, target: str, text: str, *, locked: bool = False) -> tuple[dict | None, dict | None, str | None]:
+    """Return the one open allocate intent only while its lifecycle is current."""
+    if locked:
+        events = _events(path)
+    else:
+        with ledger.LeaseLock(path.with_suffix(".lock")):
+            events = _events(path)
+    intent_positions = [(index, event) for index, event in enumerate(events)
+                        if event["action"] == "allocate-notice-intent"]
+    if not intent_positions:
+        return None, None, "allocation notice intent is missing"
+    intent_index, intent = intent_positions[-1]
+    if intent.get("target") != target or intent.get("text") != text:
+        return None, None, "a newer allocation notice intent owns transport"
+    lifecycle = str(intent.get("lifecycle") or "")
+    if not lifecycle:
+        return None, None, "allocation notice lifecycle is empty"
+    same_lifecycle = [event for _index, event in intent_positions
+                      if event.get("lifecycle") == lifecycle]
+    if len(same_lifecycle) != 1:
+        return None, None, "allocation notice lifecycle has ambiguous duplicate intents"
+    for event in events[intent_index + 1:]:
+        if (event["action"].startswith("allocate-notice-")
+                and event.get("lifecycle") == lifecycle
+                and event["action"] != "allocate-notice-unsent"):
+            return None, None, "allocation notice already has a terminal or uncertain outcome"
+    allocation_index = next((index for index in range(len(events) - 1, -1, -1)
+                             if events[index]["action"] == "allocate"
+                             and events[index].get("id") == lifecycle), None)
+    if allocation_index is None:
+        return None, None, "allocation lifecycle is missing"
+    latest_allocation = _latest(events, "allocate")
+    if latest_allocation is None or latest_allocation.get("id") != lifecycle:
+        return None, None, "allocation lifecycle was replaced"
+    for event in events[allocation_index + 1:]:
+        if event["action"] in {"allocate", "claim", "release"}:
+            return None, None, "allocation lifecycle is stale after claim, release, or reallocation"
+    pod = str(latest_allocation.get("pod") or "")
+    expected = f"sol{pod[-1]}" if pod in {"pod1", "pod2"} else ""
+    if target != expected or text != f"ALLOCATE opencode {pod}":
+        return None, None, "allocation notice target or text no longer matches its lifecycle"
+    if (intent.get("by") != latest_allocation.get("by")
+            or intent.get("by_terminal") != latest_allocation.get("by_terminal")
+            or intent.get("by_session") != latest_allocation.get("by_session")
+            or intent.get("by_created_ms") != latest_allocation.get("by_created_ms")
+            or intent.get("by_pid") != latest_allocation.get("by_pid")):
+        return None, None, "allocation notice allocator does not match its lifecycle"
+    return intent, latest_allocation, None
+
+
+def _allocate_participants(team: str, allocation: dict, target: str):
+    from hx import say
+
+    try:
+        detected = host.detect()
+        sender = copy.deepcopy(detected.own()) if detected is not None else None
+    except Exception as exc:
+        return None, None, None, f"allocation advisory host evidence is unavailable: {exc}"
+    if not isinstance(detected, host.HcHost):
+        return None, None, None, "allocation advisory requires positive Hc host evidence"
+    if not sender or not _positive_bound_member(sender):
+        return None, None, None, "allocator terminal generation, PID, address, or session is unverified"
+    if (sender.get("created_ms") != allocation.get("by_created_ms")
+            or sender.get("pid") != allocation.get("by_pid")):
+        return None, None, None, "current allocator terminal generation or PID does not match the allocation lifecycle owner"
+    if not _same_allocator(sender, allocation):
+        return None, None, None, "current allocator does not match the allocation lifecycle owner"
+    try:
+        roster = detected.team(team + "-")
+        _name, destination = say.resolve(sender, target, roster)
+    except Exception as exc:
+        return None, None, None, f"allocation advisory target binding is unavailable: {exc}"
+    destination = copy.deepcopy(destination)
+    if destination.get("kind") != "codex" or not _positive_bound_member(destination):
+        return None, None, None, "allocation advisory receiver terminal generation, PID, address, or session is unverified"
+    return detected, sender, destination, None
+
+
+def _same_allocate_participants(detected: host.HcHost, team: str, sender: dict,
+                                destination: dict, target: str) -> bool:
+    from hx import say
+
+    try:
+        after_sender = copy.deepcopy(detected.own())
+        roster = detected.team(team + "-")
+        _name, after_destination = say.resolve(after_sender, target, roster)
+    except Exception:
+        return False
+    return (host._same_bound_member(sender, after_sender)
+            and host._same_bound_member(destination, after_destination))
+
+
+def _notify_allocate_advisory(team: str):
+    """Notifier for the real allocate CLI, scoped only to allocation advisories."""
+    path = _location(team)
+
+    def notify(target: str, text: str) -> tuple[str, str | None]:
+        from hx import say
+
+        # Serialize the lifecycle check, conditional transport, and post-send
+        # revalidation through the same fly lock used by allocate/claim/release.
+        # The advisory path is bounded and performs no delivery wait while this
+        # lock is held; unresolved transport remains uncertain rather than safe.
+        with ledger.LeaseLock(path.with_suffix(".lock")):
+            intent, allocation, error = _allocate_notice_proof(path, target, text, locked=True)
+            if error is not None:
+                return "not-attempted", error
+            detected, sender, destination, error = _allocate_participants(team, allocation, target)
+            if error is not None:
+                return "not-attempted", error
+            state, reason = say.notify_advisory(
+                target, text, detected=detected, sender_member=sender)
+            if state == "not-attempted":
+                return "not-attempted", reason
+            after_intent, _after_allocation, after_error = _allocate_notice_proof(
+                path, target, text, locked=True)
+            same_lifecycle = (after_error is None and after_intent is not None
+                              and after_intent.get("id") == intent.get("id"))
+            same_participants = _same_allocate_participants(detected, team, sender, destination, target)
+            if state == "delivered" and same_lifecycle and same_participants:
+                return "delivered", None
+            if state == "delivered":
+                return "uncertain", "allocation lifecycle or participant identity changed after transport"
+            return "uncertain", reason or "allocation advisory transport was not confirmed"
+
+    return notify

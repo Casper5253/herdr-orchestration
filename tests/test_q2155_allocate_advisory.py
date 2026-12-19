@@ -5,12 +5,12 @@ from __future__ import annotations
 import copy
 import json
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import time
 from pathlib import Path
 
 import pytest
 
-from hx import fly, host
+from hx import host, say
 from hx.__main__ import main
 
 STATUS = "  gpt-5.2-codex high · 91% context left"
@@ -63,6 +63,7 @@ def append_lifecycle_event(tmp_path: Path, action: str) -> None:
         handle.write(json.dumps(event) + "\n")
 
 
+
 class AllocateHc(host.HcHost):
     def __init__(self) -> None:
         super().__init__(TERMINALS["lead"])
@@ -74,6 +75,8 @@ class AllocateHc(host.HcHost):
         self.keys: list[tuple[str, ...]] = []
         self.mode = "success"
         self.lock = threading.Lock()
+        self.send_started = threading.Event()
+        self.finish_send = threading.Event()
         self.tmp_path: Path | None = None
 
     def own(self):
@@ -102,6 +105,9 @@ class AllocateHc(host.HcHost):
 
     def send_checked(self, name: str, text: str, **kwargs):
         with self.lock:
+            if self.mode == "slow":
+                self.send_started.set()
+                self.finish_send.wait(2.0)
             current = self.members[name]
             self.checked.append({key: value for key, value in kwargs.items() if key != "expected_member"})
             if self.mode == "race-status-in-send":
@@ -256,9 +262,55 @@ def test_replacement_allocator_cannot_retry_same_lifecycle(hc, tmp_path):
 
 
 def test_concurrent_allocate_has_at_most_one_transport_and_one_delivered_notice(hc, tmp_path):
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _index: allocate_cli(), range(2)))
-    assert sorted(results) == [0, 1]
-    assert len(hc.transport) <= 1
+    hc.mode = "slow"
+    first = threading.Thread(target=lambda: setattr(hc, "first_result", allocate_cli()))
+    second = threading.Thread(target=lambda: setattr(hc, "second_result", allocate_cli()))
+    first.start()
+    assert hc.send_started.wait(2.0)
+    second.start()
+    time.sleep(0.05)
+    hc.finish_send.set()
+    first.join(2.0)
+    second.join(2.0)
+    assert not first.is_alive() and not second.is_alive()
+    assert hc.first_result == 0
+    assert hc.second_result in {0, 1}
+    assert len(hc.transport) == 1
     assert actions(tmp_path).count("allocate-notice-delivered") == 1
     assert actions(tmp_path).count("allocate-notice-intent") == 1
+    assert actions(tmp_path).count("allocate") == 1
+
+
+@pytest.mark.parametrize(("field", "value"), [("created_ms", None), ("pid", None), ("session_id", None), ("pid", 0)])
+def test_initially_unverified_receiver_binding_gets_no_transport(hc, tmp_path, field, value):
+    hc.members["dev-sol2"][field] = value
+    assert allocate_cli() == 1
+    assert hc.transport == []
+    assert hc.keys == []
+
+
+def test_unavailable_delivery_admission_gets_no_transport(hc, tmp_path, monkeypatch):
+    monkeypatch.setattr(say, "_admit_delivery", lambda *args, **kwargs: (False, "admission unavailable: synthetic"))
+    assert allocate_cli() == 1
+    assert hc.transport == []
+    assert hc.keys == []
+    assert "allocate-notice-unsent" in actions(tmp_path)
+
+
+def test_busy_allocate_deferral_does_not_block_later_ordinary_delivery(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    assert hc.transport == []
+    hc.members["dev-sol2"]["status"] = "idle"
+    assert say.say("sol2", "[team from dev-lead] ordinary follow-up") == 0
+    assert hc.transport == [("dev-sol2", "[team from dev-lead] ordinary follow-up")]
+    assert hc.keys == []
+
+
+def test_replacement_allocator_generation_cannot_retry_same_lifecycle(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    hc.members["dev-lead"]["pid"] += 1
+    hc.members["dev-sol2"]["status"] = "idle"
+    assert allocate_cli() == 1
+    assert hc.transport == []

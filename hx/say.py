@@ -2631,19 +2631,23 @@ def notify(target: str, text: str) -> tuple[str, str | None]:
 
 
 def _notify_as(detected: host.Host, sender_member: host.Member, target: str, text: str,
-               *, claim_enter: Callable[[], None] | None = None) -> tuple[str, str | None]:
+               *, claim_enter: Callable[[], None] | None = None,
+               safe_advisory: bool = False) -> tuple[str, str | None]:
     if not text or "\n" in text:
         raise ValueError("a notice is one line")
     name, destination = resolve(sender_member, target, detected.team(sender_member["team"] + "-"))
     if destination["status"] == "blocked":
         return "pending", "blocked"
+    use_advisory = claim_enter is not None or safe_advisory
+    if use_advisory and (not isinstance(detected, host.HcHost) or destination["kind"] != "codex"):
+        return "pending", "advisory receiver is not a positively bound Hc Codex pane"
     holder = "notice-" + uuid.uuid4().hex
     admitted, reason = _admit_delivery(name, holder, destination, control=True)
     unavailable = (reason or "").startswith("admission unavailable")
     if not admitted and not unavailable:
         return "pending", reason or "compaction active"
     try:
-        if claim_enter and isinstance(detected, host.HcHost) and destination["kind"] == "codex":
+        if use_advisory and isinstance(detected, host.HcHost) and destination["kind"] == "codex":
             if not admitted:
                 return "pending", reason or "advisory held without delivery admission"
             return _notify_handoff_advisory(detected, name, destination, text)
@@ -2707,6 +2711,27 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
     if state == "delivered":
         return "uncertain", "advisory transport lacked observed receiver turn and empty composer evidence"
     return "uncertain", reason or "advisory transport was not confirmed"
+
+
+def notify_advisory(target: str, text: str, *, detected: host.Host | None = None,
+                    sender_member: host.Member | None = None) -> tuple[str, str | None]:
+    """Send a nonessential advisory through the explicit safe admission path.
+
+    In this path ``pending`` is only produced before transport: admission was
+    refused, the receiver was ineligible, or conditional sending was not
+    attempted.  Preserve that trusted classification distinctly for durable
+    callers instead of asking them to infer it from reason text.
+    """
+    detected = detected or host.detect()
+    if detected is None:
+        raise ValueError("hx advisory notice runs only in a team host")
+    sender_member = sender_member or detected.own()
+    if not sender_member:
+        raise ValueError("hx advisory notice has no live sender identity")
+    state, reason = _notify_as(detected, sender_member, target, text, safe_advisory=True)
+    if state == "pending":
+        return "not-attempted", reason or "advisory not attempted"
+    return state, reason
 
 
 def cancel(message_id: str) -> int:

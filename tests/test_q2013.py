@@ -1,3 +1,4 @@
+import copy
 import json
 from pathlib import Path
 
@@ -26,6 +27,7 @@ def member(role, terminal=None, *, status="idle", session="session-18dec"):
         name=name, team="dev", role=role, kind=KINDS[role], status=status,
         cwd="C:\\repo", address=terminal or TERMINALS[role], session_id=session,
         session_reason="synthetic verified binding", focused=None, turn=4,
+        created_ms=100 + len(role), pid=5000 + len(role),
     )
 
 
@@ -43,16 +45,16 @@ class RosterHc(host.HcHost):
         self.views = {}
 
     def own(self):
-        return self.members[f"dev-{self.own_role}"]
+        return copy.deepcopy(self.members[f"dev-{self.own_role}"])
 
     def all_members(self):
         return list(self.members.values())
 
     def team(self, prefix):
-        return {row["name"]: row for row in self.members.values() if row["name"].startswith(prefix)}
+        return {row["name"]: copy.deepcopy(row) for row in self.members.values() if row["name"].startswith(prefix)}
 
     def info(self, name):
-        return self.members[name]
+        return copy.deepcopy(self.members[name])
 
     def read(self, name, lines=200):
         if name in self.views:
@@ -67,10 +69,22 @@ class RosterHc(host.HcHost):
     def send(self, name, text):
         return 0
 
-    def send_checked(self, name, text, **_):
+    def send_checked(self, name, text, **kwargs):
+        current = self.members[name]
+        expected = kwargs.get("expected_member")
+        if expected is not None and (
+            not host._same_bound_member(expected, current)
+            or current.get("turn") != expected.get("turn")
+            or current.get("status") != expected.get("status")
+        ):
+            raise host.SendNotAttempted("receiver changed before conditional send")
+        wanted = kwargs.get("if_status")
+        if wanted is not None and current["status"] != wanted:
+            return host.SendResult(started=False, status=current["status"], turn=None,
+                                   ended=False, reason="status_mismatch")
         self.sent.append((name, text))
-        self.members[name]["turn"] += 1
-        return host.SendResult(started=True, status=self.members[name]["status"], turn=4, ended=False, reason=None)
+        current["turn"] += 1
+        return host.SendResult(started=True, status=current["status"], turn=4, ended=False, reason=None)
 
     def send_slash(self, member, command):
         return True
