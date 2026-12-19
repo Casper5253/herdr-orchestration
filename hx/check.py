@@ -6,6 +6,7 @@ import datetime as dt
 import errno
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Sequence
@@ -29,6 +31,7 @@ _BRIEFS = ":(top,literal).hx/briefs"
 
 _HEAVY_LOCK_NAME = "hx-check.lock"
 _MIN_FREE_MEMORY_GB = 4.0
+_HARD_FLOOR_GIB = 1.2
 _MEMORY_TIMEOUT_SECONDS = 600.0
 _MEMORY_POLL_SECONDS = 15.0
 _HEAVY_LOCK_BYTE = 1 << 30
@@ -252,11 +255,12 @@ def _try_heavy_lock(handle: BinaryIO) -> bool:
 
 
 def lock_holder(path: Path | None = None) -> dict[str, Any] | None:
+    """None means unlocked. An empty record means locked with no verified owner."""
     target = Path(path) if path is not None else heavy_lock_path()
     try:
         with open(target, "r+b", buffering=0, opener=_open_lock_file) as handle:
             if not _try_heavy_lock(handle):
-                return _read_lock(target)
+                return _read_lock(target) or {}
     except FileNotFoundError:
         pass
     return None
@@ -323,7 +327,26 @@ def _min_free_memory_gb() -> float:
         value = float(usage.load_policy().get("check_min_free_memory_gb"))
     except Exception:
         return _MIN_FREE_MEMORY_GB
-    return value if value >= 0 else _MIN_FREE_MEMORY_GB
+    return value if math.isfinite(value) and value >= 0 else _MIN_FREE_MEMORY_GB
+
+
+def _free_memory_gib(reader: Callable[[], float | None] | None = None) -> float | None:
+    try:
+        value = usage.free_memory_gb() if reader is None else reader()
+        if type(value) in (float, int) and math.isfinite(value) and value >= 0:
+            return float(value)
+    except Exception:
+        # A failed system query is unknown. Its exception can contain private paths.
+        pass
+    return None
+
+
+def _memory_problem(free: float | None, required: float) -> str | None:
+    if free is None:
+        return "free RAM is unknown"
+    if free < required:
+        return f"only {free} GiB free, below the {required} GiB minimum"
+    return None
 
 
 def wait_for_memory(*, threshold_gb: float | None = None,
@@ -332,7 +355,6 @@ def wait_for_memory(*, threshold_gb: float | None = None,
                     reader: Any = None, now: Any = None, sleep: Any = None,
                     stream: Any = None, label: str = "hx check") -> bool:
     threshold = _min_free_memory_gb() if threshold_gb is None else threshold_gb
-    read = usage.free_memory_gb if reader is None else reader
     clock = time.monotonic if now is None else now
     pause = time.sleep if sleep is None else sleep
     err = sys.stderr if stream is None else stream
@@ -340,36 +362,45 @@ def wait_for_memory(*, threshold_gb: float | None = None,
     started = clock()
     announced = False
     while True:
-        free = read()
-        if free is not None and free >= threshold:
+        free = _free_memory_gib(reader)
+        reason = _memory_problem(free, threshold)
+        remaining = timeout - (clock() - started)
+        if remaining <= 0 and (announced or reason):
+            detail = reason or f"deadline elapsed before recovery ({free} GiB now)"
+            print(f"{label}: refused after {minutes} minutes, {detail}", file=err)
+            return False
+        if not reason:
             if announced:
-                print(f"{label}: memory is {free:.1f} GB; starting", file=err)
+                print(f"{label}: {free} GiB free after waiting", file=err)
             return True
         if not announced:
-            reason = ("free memory is unknown" if free is None else
-                      f"only {free:.1f} GB free, below the {threshold:.1f} GB policy threshold")
-            print(f"{label}: {reason}; waiting up to {minutes} minutes for other heavy runs to finish",
+            print(f"{label}: {reason}. Waiting up to {minutes} minutes for memory",
                   file=err)
             announced = True
-        remaining = timeout - (clock() - started)
-        if remaining <= 0:
-            reason = "free memory is still unknown" if free is None else f"still only {free:.1f} GB free"
-            print(f"{label}: {reason} after {minutes} minutes; starting anyway", file=err)
-            return False
         pause(min(poll, remaining))
 
 
 def status(lock: Path | None = None) -> int:
     info = lock_holder(lock)
-    if info:
+    free = _free_memory_gib()
+    required = max(_HARD_FLOOR_GIB, _min_free_memory_gb())
+    problem = _memory_problem(free, required)
+    memory = problem or f"{free} GiB free, {required} GiB required"
+    if info is not None:
+        if not info:
+            print(f"hx check: busy (holder unreadable), {memory}")
+            return 1
         print(
-            "hx check: "
+            "hx check: busy, "
             f"{info.get('command') or 'unknown command'} in "
             f"{info.get('repo') or 'unknown repo'} "
-            f"(pid {info.get('pid')}, started {info.get('started_at') or 'unknown'})"
+            f"(pid {info.get('pid')}, started {info.get('started_at') or 'unknown'}), {memory}"
         )
-    else:
-        print("hx check: free")
+        return 1
+    if problem:
+        print(f"hx check: refused, {problem}")
+        return 1
+    print(f"hx check: free, {memory}")
     return 0
 
 
@@ -391,13 +422,29 @@ def run_locked(command: Sequence[str], *, cwd: Path | None = None,
     try:
         lock_wait_s = clock() - lock_started
         memory_started = clock()
-        memory_ok = wait_for_memory(
-            threshold_gb=memory_threshold_gb, reader=memory_reader,
-            label=label, now=now, sleep=sleep)
+        threshold = _min_free_memory_gb() if memory_threshold_gb is None else memory_threshold_gb
+        if not wait_for_memory(threshold_gb=threshold, reader=memory_reader,
+                               label=label, now=now, sleep=sleep):
+            return 1
         memory_wait_s = clock() - memory_started
-        waits = WaitStats(lock_wait_s, memory_wait_s, not memory_ok)
+        required = max(_HARD_FLOOR_GIB, threshold)
+
+        def admit(*, announce: bool = True) -> float | None:
+            free = _free_memory_gib(memory_reader)
+            problem = _memory_problem(free, required)
+            if problem:
+                print(f"{label}: refused, {problem}", file=sys.stderr)
+                return None
+            if announce:
+                print(f"{label}: admitted with {free} GiB free, {required} GiB required", file=sys.stderr)
+            return free
+
+        # Refuse before any potentially expensive tree preparation.
+        if admit(announce=False) is None:
+            return 1
+        waits = WaitStats(lock_wait_s, memory_wait_s)
         return run(command, cwd=cwd, stream=stream, waits=waits, record=record,
-                   label=label)
+                   label=label, recheck_memory=admit)
     finally:
         held.release()
 
@@ -412,11 +459,9 @@ def _execute(command: Sequence[str], *, cwd: Path | None = None,
     start_dir = Path(cwd) if cwd is not None else Path.cwd()
     output = sys.stdout if stream is None else stream
     tail: list[str] = []
-    executable = shutil.which(argv[0])
-    launch = [executable or argv[0], *argv[1:]]
     try:
         process = spawn.Popen(
-            launch, cwd=str(start_dir), stdout=subprocess.PIPE,
+            argv, cwd=str(start_dir), stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8",
             errors="replace", bufsize=1,
         )
@@ -458,35 +503,42 @@ def _execute(command: Sequence[str], *, cwd: Path | None = None,
 
 def run(command: Sequence[str], *, cwd: Path | None = None,
         stream: Any = None, waits: WaitStats | None = None,
-        record: bool = True, label: str = "hx check") -> int:
-    if not record:
-        return _execute(command, cwd=cwd, stream=stream, label=label)[0]
+        record: bool = True, label: str = "hx check",
+        recheck_memory: Callable[[], float | None] | None = None) -> int:
     argv = [str(part) for part in command]
     if not argv:
         return _execute(command, cwd=cwd, stream=stream, label=label)[0]
     waits = WaitStats() if waits is None else waits
     start_dir = Path(cwd) if cwd is not None else Path.cwd()
     output = sys.stdout if stream is None else stream
-    try:
-        root = repo_root(start_dir)
-        commit = _git(root, "rev-parse", "HEAD")
-        head_tree = commit_tree(root, commit)
-        if worktree_status(root):
-            tree = working_tree(root)
+    if record:
+        try:
+            root = repo_root(start_dir)
+            commit = _git(root, "rev-parse", "HEAD")
+            head_tree = commit_tree(root, commit)
+            tree = working_tree(root) if worktree_status(root) else head_tree
             dirty = tree != head_tree
-        else:
-            tree = head_tree
-            dirty = False
-    except CheckError as exc:
-        print(f"{label}: {exc}", file=sys.stderr)
-        return 1
+        except CheckError as exc:
+            print(f"{label}: {exc}", file=sys.stderr)
+            return 1
 
+    # Snapshotting and executable lookup can take time. Both entry points
+    # recheck under the same lock here. Keep the original argv for receipts.
+    launch = [shutil.which(argv[0]) or argv[0], *argv[1:]]
+    free = recheck_memory() if recheck_memory is not None else None
+    if recheck_memory is not None and free is None:
+        return 1
     started = time.time()
-    exit_code, tail = _execute(command, cwd=cwd, stream=stream, label=label)
+    exit_code, tail = _execute(launch, cwd=cwd, stream=stream, label=label)
+    if not record:
+        return exit_code
     ended = time.time()
-    path = _write_receipt(root, _receipt(
+    receipt = _receipt(
         root, start_dir, commit, tree, dirty, argv, started, ended, exit_code,
-        tail, waits))
+        tail, waits)
+    if free is not None:
+        receipt.update(free_memory_gib=free, memory_disposition="admitted")
+    path = _write_receipt(root, receipt)
     _write_output(output, f"{label}: receipt {path}\n")
     return exit_code
 

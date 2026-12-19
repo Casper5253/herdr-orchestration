@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -220,7 +221,9 @@ def test_check_cli_writes_unicode_receipt_with_cp1252_stdout(tmp_path):
     payload = (line + "\n").encode("utf-8")
     child = f"import sys; sys.stdout.buffer.write({payload!r})"
     result = subprocess.run(
-        [sys.executable, "-m", "hx", "check", "--", sys.executable, "-c", child],
+        [sys.executable, "-c", "import runpy; from hx import usage; usage.free_memory_gb = lambda: 8; "
+         "runpy.run_module('hx', run_name='__main__', alter_sys=True)",
+         "check", "--", sys.executable, "-c", child],
         cwd=root,
         env={**os.environ, "PYTHONPATH": str(Path(check.__file__).resolve().parents[1]),
              "PYTHONUTF8": "1", "PYTHONIOENCODING": "cp1252:strict",
@@ -393,6 +396,173 @@ def test_a_dead_holders_lock_is_taken_over(tmp_path):
     assert check.lock_holder(lock) is None
 
 
+@pytest.mark.parametrize("free", [.76, None, 2.0])
+def test_heavy_probe_never_launches_after_600_second_timeout(tmp_path, monkeypatch, capsys, free):
+    # Astra's Q-2157 probe. Even a value above the floor cannot override a timed-out policy.
+    clock = [0.0]
+    lock, run = Mock(), Mock(return_value=0)
+    monkeypatch.setattr(check, "repo_root", lambda cwd: tmp_path)
+    monkeypatch.setattr(check, "acquire_heavy_lock", lambda *a, **k: lock)
+    monkeypatch.setattr(check, "_min_free_memory_gb", lambda: 4.0)
+    monkeypatch.setattr(check, "run", run)
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    rc = check.run_locked(["fake-only"], record=False, memory_reader=lambda: free,
+                          now=lambda: clock[0], sleep=sleep)
+    assert clock[0] == 600
+    lock.release.assert_called_once_with()
+    run.assert_not_called()
+    assert rc != 0
+    reason = capsys.readouterr().err.splitlines()[-1]
+    assert "refused" in reason and "10 minutes" in reason
+    assert ("unknown" if free is None else str(free)) in reason
+
+
+@pytest.mark.parametrize("free,busy,allowed", [
+    (.76, False, False), (None, False, False), (2., False, False),
+    (5, True, False), (5, False, True),
+])
+def test_heavy_status_checks_memory_even_with_a_holder(monkeypatch, capsys, free, busy, allowed):
+    monkeypatch.setattr(check, "lock_holder", lambda path: {"command": "fake-busy"} if busy else None)
+    read = Mock(return_value=free)
+    monkeypatch.setattr(check.usage, "free_memory_gb", read)
+    monkeypatch.setattr(check, "_min_free_memory_gb", lambda: 4.0)
+    assert (check.heavy_main(["--status"]) == 0) is allowed
+    read.assert_called_once_with()
+    out = capsys.readouterr().out
+    assert ("unknown" if free is None else str(free)) in out
+    assert ("fake-busy" in out) is busy
+
+
+def test_memory_recovery_after_the_deadline_cannot_authorize_launch(tmp_path, monkeypatch, capsys):
+    clock = [0.]
+    run = Mock(return_value=0)
+    monkeypatch.setattr(check, "repo_root", lambda cwd: tmp_path)
+    monkeypatch.setattr(check, "run", run)
+
+    def oversleep(_):
+        clock[0] += 601
+
+    rc = check.run_locked(["fake-only"], lock_path=tmp_path / "lock", record=False,
+                          memory_threshold_gb=4, memory_reader=lambda: 8 if clock[0] else .76,
+                          now=lambda: clock[0], sleep=oversleep)
+    run.assert_not_called()
+    assert rc != 0 and "refused" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("record", [False, True])
+@pytest.mark.parametrize("final", [.76, None, False, "8", float("nan"), float("inf"),
+                                   OSError("private reader details")])
+def test_last_read_under_lock_can_stop_a_baseline_or_rerun(tmp_path, monkeypatch, capsys, record, final):
+    lock, run = Mock(), Mock(return_value=0)
+    state = []
+    monkeypatch.setattr(check, "repo_root", lambda cwd: tmp_path)
+    monkeypatch.setattr(check, "run", run)
+
+    def acquire(*args, **kwargs):
+        state.append("locked")
+        return lock
+
+    monkeypatch.setattr(check, "acquire_heavy_lock", acquire)
+    values = iter([.5, 6, final])
+
+    def read():
+        assert state[0] == "locked" and not lock.release.called
+        state.append("read")
+        value = next(values)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    rc = check.run_locked(["fake-only"], record=record, memory_reader=read, memory_threshold_gb=4,
+                          now=lambda: state.count("wait") * 15, sleep=lambda seconds: state.append("wait"))
+    assert state == ["locked", "read", "wait", "read", "read"]
+    run.assert_not_called()
+    lock.release.assert_called_once_with()
+    assert rc != 0
+    err = capsys.readouterr().err
+    assert "refused" in err and "private" not in err and "starting" not in err
+
+
+@pytest.mark.parametrize("target,free,allowed", [
+    (0, 1_288_490_188 / 2**30, False), (0, 1_288_490_189 / 2**30, True),
+    (0, 2.0, True), (4, 3.9, False), (4, 4.0, True),
+])
+def test_hard_floor_and_stricter_target_at_launch(tmp_path, monkeypatch, capsys, target, free, allowed):
+    monkeypatch.setattr(check, "repo_root", lambda cwd: tmp_path)
+    execute = Mock(return_value=(0, []))
+    monkeypatch.setattr(check, "_execute", execute)
+    monkeypatch.setattr(check.shutil, "which", lambda name: name)
+    readings = iter([8, free, free])
+    lock = tmp_path / "lock"
+    rc = check.run_locked(["fake-only"], lock_path=lock, record=False, memory_threshold_gb=target,
+                          memory_reader=lambda: next(readings))
+    assert execute.call_count == int(allowed)
+    assert (rc == 0) is allowed
+    assert check.lock_holder(lock) is None
+    err = capsys.readouterr().err
+    assert "GiB" in err and ("admitted" if allowed else "refused") in err
+
+
+def test_heavy_rechecks_after_resolving_the_executable(tmp_path, monkeypatch, capsys):
+    free = [8.0]
+    lock = tmp_path / "lock"
+    monkeypatch.setattr(check, "repo_root", lambda cwd: tmp_path)
+    monkeypatch.setattr(check, "heavy_lock_path", lambda: lock)
+    monkeypatch.setattr(check.usage, "free_memory_gb", lambda: free[0])
+    execute = Mock(return_value=(0, []))
+    monkeypatch.setattr(check, "_execute", execute)
+
+    def lookup(name):
+        assert check.lock_holder(lock) is not None
+        free[0] = .76
+        return name
+
+    monkeypatch.setattr(check.shutil, "which", lookup)
+    rc = check.heavy_main(["--", "fake-only"])
+    execute.assert_not_called()
+    assert rc != 0 and check.lock_holder(lock) is None
+    err = capsys.readouterr().err
+    assert "refused" in err and "0.76" in err and "admitted" not in err
+
+
+def test_recorded_run_rechecks_after_building_tree_and_leaves_prior_receipt(tmp_path, monkeypatch):
+    monkeypatch.setattr(check, "repo_root", lambda cwd: tmp_path)
+    monkeypatch.setattr(check, "_git", lambda *a: "fake-commit")
+    monkeypatch.setattr(check, "commit_tree", lambda *a: "fake-tree")
+    monkeypatch.setattr(check, "worktree_status", lambda root: "changed")
+    monkeypatch.setattr(check.shutil, "which", lambda name: name)
+    free = [8.0]
+    execute = Mock(return_value=(0, []))
+    monkeypatch.setattr(check, "_execute", execute)
+    command = ["fake-only"]
+    lock = tmp_path / "heavy.lock"
+
+    def launch(after_snapshot):
+        free[0] = 8.0
+
+        def snapshot(root):
+            free[0] = after_snapshot
+            return "dirty-tree"
+
+        monkeypatch.setattr(check, "working_tree", snapshot)
+        return check.run_locked(command, cwd=tmp_path, lock_path=lock, memory_reader=lambda: free[0],
+                                memory_threshold_gb=4)
+
+    assert launch(5.5) == 0
+    path, = receipts(tmp_path)
+    baseline = path.read_bytes()
+    assert launch(.76) != 0
+    assert launch(None) != 0
+    execute.assert_called_once()
+    assert path.read_bytes() == baseline
+    assert json.loads(baseline)["free_memory_gib"] == 5.5
+    assert json.loads(baseline)["memory_disposition"] == "admitted"
+    assert check.lock_holder(lock) is None
+
+
 def test_the_memory_wait_prints_why_and_starts_when_memory_recovers(capsys):
     readings = iter([1.0, 1.0, 5.0])
     clock = [0.0]
@@ -404,8 +574,8 @@ def test_the_memory_wait_prints_why_and_starts_when_memory_recovers(capsys):
         threshold_gb=4.0, timeout=600, poll=15,
         reader=lambda: next(readings), now=lambda: clock[0], sleep=sleep) is True
     err = capsys.readouterr().err
-    assert "below the 4.0 GB" in err
-    assert "memory is 5.0 GB; starting" in err
+    assert "below the 4.0 GiB" in err
+    assert "5.0 GiB" in err and "starting" not in err
 
 
 def test_the_memory_wait_times_out_after_ten_minutes_and_says_so(capsys):
@@ -417,17 +587,18 @@ def test_the_memory_wait_times_out_after_ten_minutes_and_says_so(capsys):
     assert check.wait_for_memory(
         threshold_gb=4.0, timeout=600, poll=15, reader=lambda: 1.0,
         now=lambda: clock[0], sleep=sleep) is False
-    assert "starting anyway" in capsys.readouterr().err
+    assert "refused" in capsys.readouterr().err
 
 
-def test_status_prints_free_or_the_live_holder(tmp_path, capsys):
+def test_status_prints_free_or_the_live_holder(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(check.usage, "free_memory_gb", lambda: 8.0)
     lock = tmp_path / "heavy.lock"
     assert check.status(lock) == 0
     assert "free" in capsys.readouterr().out
 
     held = check.acquire_heavy_lock(lock, command=["npm", "run", "check"], repo=tmp_path)
     try:
-        assert check.status(lock) == 0
+        assert check.status(lock) != 0
         out = capsys.readouterr().out
         assert "npm run check" in out
         assert str(os.getpid()) in out
@@ -436,6 +607,7 @@ def test_status_prints_free_or_the_live_holder(tmp_path, capsys):
 
 
 def test_cli_status_reports_free_when_no_check_is_running(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(check.usage, "free_memory_gb", lambda: 8.0)
     monkeypatch.setattr(check, "heavy_lock_path", lambda: tmp_path / "heavy.lock")
     assert check.main(["--status"]) == 0
     assert "free" in capsys.readouterr().out
@@ -472,7 +644,7 @@ def test_run_locked_records_wait_fields(tmp_path):
     root = repo(tmp_path)
     lock = tmp_path / "heavy.lock"
     clock = [0.0]
-    readings = iter([1.0, 1.0, 8.0])
+    readings = iter([1.0, 1.0, 8.0, 7.0, 6.0])
 
     def sleep(seconds):
         clock[0] += seconds
@@ -487,9 +659,11 @@ def test_run_locked_records_wait_fields(tmp_path):
     assert data["lock_wait_s"] == 0.0
     assert data["memory_wait_s"] == 30.0
     assert data["memory_wait_timed_out"] is False
+    assert data["free_memory_gib"] == 6.0
+    assert data["memory_disposition"] == "admitted"
 
 
-def test_run_locked_records_a_memory_timeout(tmp_path):
+def test_run_locked_refuses_a_memory_timeout_without_creating_a_receipt(tmp_path, capsys):
     root = repo(tmp_path)
     lock = tmp_path / "heavy.lock"
     clock = [0.0]
@@ -500,18 +674,19 @@ def test_run_locked_records_a_memory_timeout(tmp_path):
     command = [sys.executable, "-c", "print('timeout')"]
     assert check.run_locked(
         command, cwd=root, lock_path=lock, memory_threshold_gb=4.0,
-        memory_reader=lambda: 1.0, now=lambda: clock[0], sleep=sleep) == 0
+        memory_reader=lambda: 1.0, now=lambda: clock[0], sleep=sleep) != 0
 
-    data = json.loads(check.receipt_path(root, head(root), command).read_text(encoding="utf-8"))
-    assert data["memory_wait_timed_out"] is True
-    assert data["memory_wait_s"] == 600.0
+    assert "refused" in capsys.readouterr().err
+    assert clock[0] == 600
+    assert receipts(root) == []
+    assert check.lock_holder(lock) is None
 
 
 def test_heavy_runs_without_a_receipt_and_passes_the_exit_code(tmp_path, monkeypatch):
     root = repo(tmp_path)
     monkeypatch.chdir(root)
     monkeypatch.setattr(check, "heavy_lock_path", lambda: tmp_path / "heavy.lock")
-    monkeypatch.setattr(check, "wait_for_memory", lambda *args, **kwargs: True)
+    monkeypatch.setattr(check.usage, "free_memory_gb", lambda: 8.0)
 
     assert check.heavy_main(
         ["--", sys.executable, "-c", "import sys; sys.exit(5)"]) == 5
@@ -519,6 +694,7 @@ def test_heavy_runs_without_a_receipt_and_passes_the_exit_code(tmp_path, monkeyp
 
 
 def test_heavy_status_matches_check_status(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(check.usage, "free_memory_gb", lambda: 8.0)
     monkeypatch.setattr(check, "heavy_lock_path", lambda: tmp_path / "heavy.lock")
     capsys.readouterr()
 
@@ -663,7 +839,8 @@ def test_lock_path_is_shared_with_different_shell_temp_directories(tmp_path, mon
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows process creation time")
-def test_status_rejects_holder_metadata_with_reused_pid(tmp_path):
+def test_status_rejects_holder_metadata_with_reused_pid(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(check.usage, "free_memory_gb", lambda: 8.0)
     lock = tmp_path / "heavy.lock"
     held = check.acquire_heavy_lock(lock, command=["current process"])
     try:
@@ -671,7 +848,9 @@ def test_status_rejects_holder_metadata_with_reused_pid(tmp_path):
         payload = json.loads(lock.read_text(encoding="utf-8"))
         payload.update(started_at="2000-01-01T00:00:00+00:00", process_started=1)
         lock.write_text(json.dumps(payload), encoding="utf-8")
-        assert check.lock_holder(lock) is None
+        assert check.lock_holder(lock) == {}
+        assert check.status(lock) != 0
+        assert "current process" not in capsys.readouterr().out
     finally:
         held.release()
 
