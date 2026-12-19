@@ -83,9 +83,13 @@ def test_other_teams_and_unknown_names_are_refused(monkeypatch: pytest.MonkeyPat
     assert sent == []
 
 
-def test_hyphenated_team(monkeypatch: pytest.MonkeyPatch, sent: list[list[str]]) -> None:
+def test_hyphenated_role(monkeypatch: pytest.MonkeyPatch, sent: list[list[str]]) -> None:
+    # Canonical seat names split at the first hyphen: my-team-codex is team my,
+    # role team-codex. The compound role is addressable in full; a suffix of it
+    # is not a role, and a foreign full name stays refused.
     monkeypatch.setenv("HERDR_PANE_ID", "w11:p3")
-    assert main(["say", "codex", "hi"]) == 0
+    assert main(["say", "team-codex", "hi"]) == 0
+    assert main(["say", "codex", "hi"]) == 1
     assert main(["say", "dev-codex", "hi"]) == 1
     assert sent == [["herdr", "agent", "prompt", "my-team-codex", "[team from my-team-opencode] hi"]]
 
