@@ -297,3 +297,57 @@ def test_acceptance_from_before_current_reset_request_stays_held(fake, controlle
 
     assert "reset:dev-opencode" in sessions(controller.ledger)
     assert fake.sent == []
+
+
+def test_missing_request_and_acceptance_cannot_use_older_reset_record(fake, controller):
+    context.write_reset(controller.resets_path, "dev-opencode", "ses-old",
+                        now=context._now() - dt.timedelta(seconds=5))
+    fake.accept_slashes = False
+    run_unverified_reset(controller, fake)
+
+    def strip_timestamps(leases):
+        hold = leases["sessions"]["reset:dev-opencode"]
+        hold.pop("requested_at", None)
+        hold.pop("accepted_at", None)
+
+    controller.ledger.mutate_leases(strip_timestamps)
+
+    assert say.say("opencode", "must not trust untied reset evidence") == 1
+
+    assert "reset:dev-opencode" in sessions(controller.ledger)
+    assert fake.sent == []
+
+
+@pytest.mark.parametrize("bad_acceptance", [None, "not-a-timestamp"])
+def test_missing_or_malformed_acceptance_alone_cannot_clear(fake, controller, bad_acceptance):
+    run_unverified_reset(controller, fake)
+    controller.resets_path.write_text("{}", encoding="utf-8")
+
+    def break_acceptance(leases):
+        hold = leases["sessions"]["reset:dev-opencode"]
+        if bad_acceptance is None:
+            hold.pop("accepted_at", None)
+        else:
+            hold["accepted_at"] = bad_acceptance
+
+    controller.ledger.mutate_leases(break_acceptance)
+
+    assert say.say("opencode", "must not trust malformed token acceptance") == 1
+
+    assert "reset:dev-opencode" in sessions(controller.ledger)
+    assert fake.sent == []
+
+
+def test_valid_accepted_token_can_bind_same_session_proof_without_request_timestamp(fake, controller):
+    run_unverified_reset(controller, fake)
+    controller.resets_path.write_text("{}", encoding="utf-8")
+
+    def strip_request(leases):
+        leases["sessions"]["reset:dev-opencode"].pop("requested_at", None)
+
+    controller.ledger.mutate_leases(strip_request)
+
+    assert say.say("opencode", "token-bound accepted reset may clear") == 0
+
+    assert "reset:dev-opencode" not in sessions(controller.ledger)
+    assert [name for name, _ in fake.sent] == ["dev-opencode"]
