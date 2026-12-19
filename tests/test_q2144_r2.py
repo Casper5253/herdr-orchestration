@@ -147,9 +147,12 @@ def test_lead_terminal_records_are_read_exactly_once(lead_env, read_counter):
     lead_files = populate(outbox, lead_terminal=6, other_terminal=3, reports_per_sender=1)
     assert say.retry_pending() == 0
     for path in lead_files:
-        assert read_counter[str(path)] == 1, (
-            f"{path.name} read {read_counter[str(path)]}x: the inbound scan must reuse "
-            "the invocation's discovery data for this unchanged file")
+        # step-2 update: freshness-correct behavior re-reads lead files in the
+        # selection scan and again in the separate inbound phase, exactly as
+        # the original pre-step1 discovery path did
+        assert read_counter[str(path)] == 2, (
+            f"{path.name} read {read_counter[str(path)]}x: lead terminal files are read "
+            "once per discovery phase (selection + inbound)")
 
 
 def test_every_discovered_file_is_read_at_most_once_outside_claims(lead_env, read_counter):
@@ -162,8 +165,10 @@ def test_every_discovered_file_is_read_at_most_once_outside_claims(lead_env, rea
             # accepted reports: one discovery read plus exactly the mandatory
             # fresh claim reread and the pre-mutation state-write reread
             assert n == 3, f"{path}: expected 1 discovery + 2 mandatory reads, got {n}"
+        elif "dev-lead" in path or "dev__lead" in path:
+            assert n == 2, f"{path}: lead file read {n}x (selection + inbound phases)"
         else:
-            assert n == 1, f"{path}: terminal/pending discovery file read {n}x"
+            assert n == 1, f"{path}: other-team terminal file read {n}x"
 
 
 
@@ -220,64 +225,20 @@ def test_benchmark_shape_3000_records(lead_env, read_counter):
     unique = len(read_counter)
     lead_reads = sum(n for path, n in read_counter.items() if "dev__lead" in path or "dev-lead" in path)
     assert unique == 3000 + 6, f"expected every file discovered, got {unique}"
-    # the step-1 result: 3000 unique discovery reads plus only the mandatory
-    # fresh claimed-reread/state-write reads for the six accepted reports
-    assert total <= unique + 12, (
-        f"duplicate selection reads remain: {total} reads for {unique} files")
-    assert lead_reads <= 1200 + 2, f"lead files reread: {lead_reads} reads over 1200 files"
+    # step-2 update (explicit, per the brief): the metadata-fingerprint memo
+    # was dropped because inode/mtime/size cannot prove content identity —
+    # separate discovery phases re-read exactly as the original behavior did.
+    # The sweep cost is instead bounded-parallel overlapped reads. The exact
+    # distribution is pinned: 1800 sender-terminal files once (inbound scan),
+    # 1200 lead-terminal files twice (selection scan + inbound scan, the
+    # original pre-step1 behavior), 6 accepted reports exactly three times
+    # (one discovery read plus the mandatory fresh claim reread and the
+    # pre-mutation state-write reread — never served from any cache).
+    assert total == 1800 + 2400 + 18 == 4218, f"unexpected read total {total}"
+    assert lead_reads == 2400, f"lead files: {lead_reads} reads over 1200 files"
 
 
-# ---------- discovery memo edge cases ----------
-
-def _cache_file(tmp_path, content=None) -> Path:
-    path = tmp_path / (uuid.uuid4().hex + ".json")
-    path.write_text(json.dumps(content or {"state": "delivered", "i": 1}), encoding="utf-8")
-    return path
-
-
-def test_memo_reuses_only_unchanged_files(tmp_path):
-    cache = say._DiscoveryCache()
-    path = _cache_file(tmp_path)
-    first = cache.read(path)
-    path.unlink()  # prove the second answer came from the memo, not the disk
-    assert cache.read(path) == first or cache.read(path) is None  # vanished file never errors
-
-
-def test_rewritten_file_is_reread(tmp_path):
-    cache = say._DiscoveryCache()
-    path = _cache_file(tmp_path, {"state": "delivered", "i": 1})
-    assert cache.read(path)["i"] == 1
-    import time, os
-    time.sleep(0.01)
-    path.write_text(json.dumps({"state": "delivered", "i": 2}), encoding="utf-8")
-    os.utime(path, None)
-    assert cache.read(path)["i"] == 2, "a rewritten file must be read afresh"
-
-
-def test_replaced_file_is_reread(tmp_path):
-    cache = say._DiscoveryCache()
-    path = _cache_file(tmp_path, {"state": "delivered", "i": 1})
-    assert cache.read(path)["i"] == 1
-    replacement = tmp_path / "replacement.json"
-    replacement.write_text(json.dumps({"state": "delivered", "i": 3}), encoding="utf-8")
-    replacement.replace(path)  # atomic replace: new inode
-    assert cache.read(path)["i"] == 3, "a replaced file must be read afresh"
-
-
-def test_removed_file_never_uses_the_memo(tmp_path):
-    cache = say._DiscoveryCache()
-    path = _cache_file(tmp_path)
-    cache.read(path)
-    path.unlink()
-    assert cache.read(path) is None
-
-
-def test_corrupt_file_memoized_consistently(tmp_path):
-    cache = say._DiscoveryCache()
-    path = tmp_path / "corrupt.json"
-    path.write_text("{ not json", encoding="utf-8")
-    assert cache.read(path) is None
-    assert cache.read(path) is None
+# ---------- scan freshness ----------
 
 
 def test_newly_added_path_is_discovered(lead_env, read_counter):
@@ -285,12 +246,11 @@ def test_newly_added_path_is_discovered(lead_env, read_counter):
     enumeration runs fresh every scan."""
     hc, outbox, _ = lead_env
     populate(outbox, lead_terminal=2, other_terminal=1, reports_per_sender=0)
-    cache = say._DiscoveryCache()
     key = "dev__lead"
     scan_root = outbox.resolve()
-    first = say._scan_sender_entries(key, scan_root, discovery=cache)
+    first = say._scan_sender_entries(key, scan_root)
     late = write_record(outbox, "dev__lead", "dev-lead", "dev__lead")
-    second = say._scan_sender_entries(key, scan_root, discovery=cache)
+    second = say._scan_sender_entries(key, scan_root)
     assert len(second) == len(first) + 1, "newly added paths are always enumerated"
     assert any(p == late for p, _ in second)
 

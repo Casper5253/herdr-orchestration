@@ -968,45 +968,64 @@ def _read_record(path: Path) -> dict | None:
     return record if isinstance(record, dict) else None
 
 
-class _DiscoveryCache:
-    """One invocation's read-only discovery memo.
+# Bounded parallel read-only discovery. Independent JSON outbox records are
+# scanned with a small worker pool because per-file read latency (virus
+# scanning, network filesystems) is the dominant measured cold cost of the
+# sweep, and reads of independent files overlap. The bound is deliberately
+# conservative: Q-2144 step2 profiling on the reproducible 3000-record fixture
+# under the Windows-measured per-read latency regime scaled 1.94x/3.61x/6.49x
+# at 2/4/8 workers with no plateau within the measured range (9.2x at 12);
+# 8 keeps at most eight concurrent read-only file handles, modest for a
+# shared host, while capturing the majority of the overlap gain. Workers only read and
+# parse; they never write, claim, print, expire, send, supersede or touch
+# live state. Results are placed by enumeration index, so output order is the
+# deterministic sorted enumeration order regardless of completion order, and
+# every scan re-reads freshly: nothing is memoized across reads or phases.
+_PARALLEL_SCAN_WORKERS = 8
+_PARALLEL_SCAN_MIN_BATCH = 16
 
-    Selection and inbound scans in a single retry_pending invocation enumerate
-    the same sender directories. Re-reading every unchanged file duplicates the
-    dominant cost of the sweep, so a verified-unchanged record may be reused
-    within the invocation. The memo is never authority for a mutation, print,
-    send, expiry, receipt or supersession decision: those paths re-read fresh
-    under the record claim exactly as before. Nothing persists across
-    invocations, and directory enumeration always runs fresh, so files added
-    or removed between scans are never hidden by the memo.
-    """
 
-    def __init__(self) -> None:
-        self._entries: dict[str, tuple[tuple, dict | None]] = {}
+def _read_records_bounded(paths: list[Path]) -> list[dict | None]:
+    """Read-only parallel scan of independent record files.
 
-    @staticmethod
-    def _fingerprint(path: Path) -> tuple | None:
+    Results align with *paths* by index. Small batches and any executor-level
+    failure fall back to the plain serial loop; individual unreadable or
+    corrupt files keep the original fail-closed None semantics."""
+    if len(paths) < _PARALLEL_SCAN_MIN_BATCH:
+        return [_read_record(path) for path in paths]
+    import concurrent.futures
+
+    try:
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=_PARALLEL_SCAN_WORKERS, thread_name_prefix="hx-scan")
+    except Exception:
+        return [_read_record(path) for path in paths]
+    results: list[dict | None] = [None] * len(paths)
+    chunk = _PARALLEL_SCAN_WORKERS * 4  # bounded task queue: never submit everything at once
+    try:
+        for start in range(0, len(paths), chunk):
+            batch = paths[start:start + chunk]
+            futures = []
+            for offset, path in enumerate(batch):
+                futures.append((start + offset, executor.submit(_read_record, path)))
+            for index, future in futures:
+                try:
+                    results[index] = future.result()
+                except Exception:
+                    results[index] = None
+    except Exception:
+        # executor-level failure mid-scan: correct serial fallback for the
+        # whole batch, exactly the original semantics
         try:
-            info = path.stat()
-        except OSError:
-            return None
-        return (info.st_ino, info.st_mtime_ns, info.st_size)
-
-    def read(self, path: Path) -> dict | None:
-        key = str(path)
-        before = self._fingerprint(path)
-        if before is None:
-            # Unreadable or vanished: plain fail-closed behaviour, nothing cached.
-            return _read_record(path)
-        hit = self._entries.get(key)
-        if hit is not None and hit[0] == before:
-            return hit[1]
-        record = _read_record(path)
-        # Cache only when the file was stable across the read itself; a file
-        # rewritten or replaced in between is never treated as settled.
-        if self._fingerprint(path) == before:
-            self._entries[key] = (before, record)
-        return record
+            executor.shutdown(wait=False)
+        except Exception:
+            pass
+        return [_read_record(path) for path in paths]
+    try:
+        executor.shutdown(wait=True)
+    except Exception:
+        pass
+    return results
 
 
 def _record_state(record: dict) -> str:
@@ -1105,28 +1124,25 @@ def _sender_directories(sender_key: str, outbox_root: Path | None = None) -> tup
 def _scan_sender_entries(
     sender_key: str,
     outbox_root: Path | None = None,
-    *,
-    discovery: _DiscoveryCache | None = None,
 ) -> list[tuple[Path, dict | None]]:
-    entries = []
-    read = discovery.read if discovery is not None else _read_record
-    for directory in set(_sender_directories(sender_key, outbox_root)):
-        for path in directory.glob("*.json"):
-            entries.append((path, read(path)))
-    return entries
+    # Directory enumeration is always fresh and deterministic, so files added
+    # or removed since any earlier scan are seen exactly as in the original
+    # behavior; every read is fresh — nothing is memoized across phases.
+    paths: list[Path] = []
+    for directory in sorted(set(_sender_directories(sender_key, outbox_root))):
+        paths.extend(sorted(directory.glob("*.json")))
+    return list(zip(paths, _read_records_bounded(paths)))
 
 
 def _cached_sender_entries(
     sender_key: str,
     scan_cache: dict,
     outbox_root: Path | None,
-    *,
-    discovery: _DiscoveryCache | None = None,
 ) -> list[tuple[Path, dict | None]]:
     directories = sorted(str(path) for path in _sender_directories(sender_key, outbox_root))
     key = sender_key, tuple(directories)
     if key not in scan_cache:
-        scan_cache[key] = _scan_sender_entries(sender_key, outbox_root, discovery=discovery)
+        scan_cache[key] = _scan_sender_entries(sender_key, outbox_root)
     return scan_cache[key]
 
 
@@ -1277,7 +1293,6 @@ def _classify_sweep(
     status_lookup=None,
     scan_cache: dict | None = None,
     scan_root: Path | None = None,
-    discovery: _DiscoveryCache | None = None,
 ) -> tuple[str, str]:
     """The read-only sweep decision for one unresolved outbox record."""
     if lead_target is None:
@@ -1296,14 +1311,14 @@ def _classify_sweep(
     if not lead_target and state in {"pending", "queued-busy", "uncertain"}:
         directory = _briefs_directory_for_record_path(path)
         replacement = _newer_delivered_equivalent(
-            record, scan_cache=scan_cache, scan_root=scan_root, discovery=discovery)
+            record, scan_cache=scan_cache, scan_root=scan_root)
         if replacement is not None:
             problem = _brief_identity_problem(record, directory, require_proof=True)
             if problem is None:
                 return "expire", f"equivalent delivered by {replacement.get('id')}; no send"
             return "keep", problem
         competes = _newer_delivered_textual_match(
-            record, scan_cache=scan_cache, scan_root=scan_root, discovery=discovery) is not None
+            record, scan_cache=scan_cache, scan_root=scan_root) is not None
         problem = _brief_identity_problem(record, directory, require_proof=competes)
         if problem is not None:
             return "keep", problem
@@ -1479,39 +1494,35 @@ def _sibling_records(
     key: str,
     scan_cache: dict | None,
     scan_root: Path | None,
-    discovery: _DiscoveryCache | None = None,
 ) -> list[dict]:
     if scan_cache is None:
         return _all_records(key)
-    entries = _cached_sender_entries(key, scan_cache, scan_root, discovery=discovery)
+    entries = _cached_sender_entries(key, scan_cache, scan_root)
     return [record for _path, record in entries if record is not None]
 
 
 def _intent_candidates(record: dict, sender_key: str | None,
-                       scan_cache: dict | None, scan_root: Path | None,
-                       discovery: _DiscoveryCache | None = None) -> list[dict]:
+                       scan_cache: dict | None, scan_root: Path | None) -> list[dict]:
     key = sender_key or record.get("sender_key")
     if not isinstance(key, str) or not key:
         return []
     try:
-        return _sibling_records(key, scan_cache, scan_root, discovery=discovery)
+        return _sibling_records(key, scan_cache, scan_root)
     except (OSError, ValueError):
         return []
 
 
 def _newer_delivered_textual_match(record: dict, sender_key: str | None = None, *,
-                                   scan_cache: dict | None = None, scan_root: Path | None = None,
-                                   discovery: _DiscoveryCache | None = None) -> dict | None:
-    siblings = _intent_candidates(record, sender_key, scan_cache, scan_root, discovery=discovery)
+                                   scan_cache: dict | None = None, scan_root: Path | None = None) -> dict | None:
+    siblings = _intent_candidates(record, sender_key, scan_cache, scan_root)
     return next((sibling for sibling in siblings
                  if _record_state(sibling) == "delivered" and sibling.get("delivered") is True
                  and _base_intent_match(record, sibling)), None)
 
 
 def _newer_delivered_equivalent(record: dict, sender_key: str | None = None, *,
-                               scan_cache: dict | None = None, scan_root: Path | None = None,
-                               discovery: _DiscoveryCache | None = None) -> dict | None:
-    siblings = _intent_candidates(record, sender_key, scan_cache, scan_root, discovery=discovery)
+                               scan_cache: dict | None = None, scan_root: Path | None = None) -> dict | None:
+    siblings = _intent_candidates(record, sender_key, scan_cache, scan_root)
     return next((sibling for sibling in siblings if _equivalent_delivered_intent(record, sibling)), None)
 
 
@@ -2845,9 +2856,8 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
     key = _sender_key(sender_member)
     scan_cache: dict = {}
     scan_root = (paths.hx_dir() / "outbox").resolve()
-    discovery = _DiscoveryCache()
     records = records_for(key, _entries=_cached_sender_entries(
-        key, scan_cache, scan_root, discovery=discovery))
+        key, scan_cache, scan_root))
     if record_id is not None:
         records = [(path, record, state) for path, record, state in records
                    if str((record or {}).get("id") or path.stem) == record_id]
@@ -2886,8 +2896,7 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
             record, team=str(sender_member.get("team") or ""), policy=policy)
         action, detail = _classify_sweep(
             path, record, state, lead_target=lead_target, policy=policy,
-            status_lookup=status_lookup, scan_cache=scan_cache, scan_root=scan_root,
-            discovery=discovery)
+            status_lookup=status_lookup, scan_cache=scan_cache, scan_root=scan_root)
         if action == "expire" and dry_run:
             print(f"Would expire {message_id} -> {target}: {detail}")
             counts["expire"] += 1
@@ -2950,10 +2959,9 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
     if is_lead:
         if list_only or dry_run:
             inbound = _list_inbound_reports_for_lead(
-                sender_member, dry_run=dry_run, counts=counts if dry_run else None,
-                discovery=discovery)
+                sender_member, dry_run=dry_run, counts=counts if dry_run else None)
         else:
-            inbound = _drain_reports_for_lead(detected, sender_member, discovery=discovery)
+            inbound = _drain_reports_for_lead(detected, sender_member)
     if not records and inbound == 0 and not dry_run:
         print(f"No pending messages for {sender}.")
     if dry_run:
@@ -3023,10 +3031,9 @@ def _list_inbound_reports_for_lead(
     *,
     dry_run: bool = False,
     counts: dict[str, int] | None = None,
-    discovery: _DiscoveryCache | None = None,
 ) -> int:
     """Show accepted inbound reports without sweeping or printing their bodies."""
-    reports = _lead_inbound_reports(lead_member, discovery=discovery)
+    reports = _lead_inbound_reports(lead_member)
     for path, record in reports:
         message_id = str(record.get("id") or path.stem)
         sender = str(record.get("sender") or "")
@@ -3042,8 +3049,7 @@ def _list_inbound_reports_for_lead(
     return len(reports)
 
 
-def _drain_reports_for_lead(detected: host.Host, lead_member: host.Member,
-                            *, discovery: _DiscoveryCache | None = None) -> int:
+def _drain_reports_for_lead(detected: host.Host, lead_member: host.Member) -> int:
     """Print each accepted inbound report once, then resolve it.
 
     A report whose transport may have accepted the text is held as ``accepted``
@@ -3053,7 +3059,7 @@ def _drain_reports_for_lead(detected: host.Host, lead_member: host.Member,
     again. A stale sweep claim leaves an accepted fresh record printable.
     """
     delivered = 0
-    for path, _ in _lead_inbound_reports(lead_member, discovery=discovery):
+    for path, _ in _lead_inbound_reports(lead_member):
         claimed = "busy"
         for _ in range(2):
             claimed = _claim(path)
@@ -3085,39 +3091,41 @@ def _drain_reports_for_lead(detected: host.Host, lead_member: host.Member,
             _release_claim(path)
     return delivered
 
-def _lead_inbound_reports(lead_member: host.Member,
-                          *, discovery: _DiscoveryCache | None = None) -> list[tuple[Path, dict]]:
+def _lead_inbound_reports(lead_member: host.Member) -> list[tuple[Path, dict]]:
     """List accepted reports addressed to this lead from its own team."""
     lead_name = str(lead_member["name"])
     lead_role = str(lead_member["role"])
     lead_team = str(lead_member["team"])
     base = (paths.hx_dir() / "outbox").resolve()
-    read = discovery.read if discovery is not None else _read_record
     try:
         directories = sorted(path for path in base.iterdir() if path.is_dir())
     except OSError:
         return []
-    reports: list[tuple[Path, dict]] = []
+    candidates: list[Path] = []
     for directory in directories:
         name = directory.name
         if not (name.startswith(f"{lead_team}__") or name.startswith(f"{lead_team}-")):
             continue
-        for path in sorted(directory.glob("*.json")):
-            record = read(path)
-            if record is None or _record_state(record) != "accepted":
-                continue
-            sender = str(record.get("sender") or "")
-            target = str(record.get("target") or "")
-            if not sender or sender == lead_name or target not in (lead_name, lead_role):
-                continue
-            sender_key = record.get("sender_key")
-            if (isinstance(sender_key, str) and sender_key
-                    and sender_key.partition("__")[0] != lead_team):
-                continue
-            body = record.get("body", record.get("text"))
-            if not isinstance(body, str) or not body.startswith("[team report"):
-                continue
-            reports.append((path, record))
+        candidates.extend(sorted(directory.glob("*.json")))
+    # bounded parallel read-only scan; filtering is deterministic because the
+    # enumerated path order is preserved regardless of completion order
+    scanned = zip(candidates, _read_records_bounded(candidates))
+    reports: list[tuple[Path, dict]] = []
+    for path, record in scanned:
+        if record is None or _record_state(record) != "accepted":
+            continue
+        sender = str(record.get("sender") or "")
+        target = str(record.get("target") or "")
+        if not sender or sender == lead_name or target not in (lead_name, lead_role):
+            continue
+        sender_key = record.get("sender_key")
+        if (isinstance(sender_key, str) and sender_key
+                and sender_key.partition("__")[0] != lead_team):
+            continue
+        body = record.get("body", record.get("text"))
+        if not isinstance(body, str) or not body.startswith("[team report"):
+            continue
+        reports.append((path, record))
     return reports
 
 
