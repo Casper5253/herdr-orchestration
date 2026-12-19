@@ -1472,7 +1472,6 @@ def _observed_receiver_model(detected: host.Host, destination: host.Member, poli
     return None
 
 
-_REPORT_OWNER_LINE = re.compile(r"(?im)^\s*Report\s*:\s*[`\"']?(?:hx\s+say\s+)?([A-Za-z0-9_-]+)[`\"']?\s*$")
 _REPORT_OWNER_HEADING = re.compile(
     r"(?im)^[ \t]{0,3}#{1,6}[ \t]+Report[ \t]*\r?\n"
     r"(?:[ \t]*\r?\n)?[ \t]*(?:>[ \t]*)?(?:[-*][ \t]+)?"
@@ -1507,7 +1506,7 @@ def _expected_report_owner(destination: host.Member, policy: dict,
 def _report_owner_text_error(text: str, label: str | Path, destination: host.Member,
                              expected: str) -> str | None:
     accepted = {expected, f"{destination.get('team')}-{expected}"}
-    owners = [match.group(1) for match in _REPORT_OWNER_LINE.finditer(text)]
+    owners = [line.owner for line in briefs.scan_report_lines(text)]
     owners.extend(match.group(1) for match in _REPORT_OWNER_HEADING.finditer(text))
     distinct = sorted(set(owners))
     if len(distinct) > 1:
