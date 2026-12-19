@@ -77,6 +77,8 @@ If any item is absent, implementation is blocked on an hc-core capability change
 
 One authority file per team, one event cursor, per-seat lifecycle records, and notification records. All JSON writes are atomic; every side effect is fenced by the authority token.
 
+State that must survive restart: authority generation/fencing token, event cursor/degraded marker, per-seat baseline/work/idle proof with exact generation and park bit, notification intent/claim/attempts/terminal receipt state, and references to existing outbox/handoff records. State that must not survive as executable truth: in-flight ordering buffers, screen reads, point-in-time roster snapshots, and any crashed side-effect claim. A crashed claim is evidence only for `uncertain`, never for replay.
+
 ```json
 {
   "v": 1,
@@ -190,7 +192,7 @@ Canonical routing is data-driven from `policy.json` and the Q-2013 route rules:
 Compaction boundary:
 
 - The supervisor emits only a completion/pressure observation. `hx context` remains the sole owner of decide/compact admission, leases, session reset and proof.
-- No compaction starts when identity is ambiguous, when RAM is below the accepted floor, or when the seat is parked. The current accepted floor remains the v1 1.2 GiB free-memory rule unless Astra approves a different value.
+- No compaction starts when identity is ambiguous, when RAM is below the accepted floor, or when the seat is parked. The tracked sources are inconsistent about the exact unit (`1.2 GB` in docs/TEAM-STRUCTURE-V1.md, `1.2 GiB` in policy.json); Astra must choose one value before implementation.
 - The hidden process itself is small and starts no model or headless run.
 
 Explicit park:
@@ -254,7 +256,7 @@ The future scratch gate must pass 20/20 deterministic runs with restart, duplica
 - Final state schema and retention/expiry values.
 - Whether `hc events` already satisfies the minimum contract or requires hc-core work.
 - Whether a verified notice-receipt capability can exist; without it, uncertain remains terminal and manual reconciliation is required.
-- Final RAM floor value and exact park/control interface.
+- Final RAM floor value, resolving the current GB/GiB inconsistency, and exact park/control interface.
 
 ## Immediate blockers
 
