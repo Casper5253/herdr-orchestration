@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -954,6 +955,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
     directory.mkdir(parents=True, exist_ok=True)
     message_id = message_id or uuid.uuid4().hex
     created_at = _now()
+    brief_fingerprints = _local_brief_fingerprints(body, _briefs_directory_for_outbox(directory))
     if task_id is None:
         task_id = _task_from_brief_pointer(body) or (cloud_brief.control_task(body) if control else None)
     record = {
@@ -972,6 +974,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
         "task_id": task_id,
         "session_id": session_id,
         "expires_at": expires_at,
+        **({"brief_fingerprints": brief_fingerprints} if brief_fingerprints else {}),
         "supersedes": supersedes,
         **({"now": True} if now else {}),
         **({"auto_supersede": True} if auto_supersede else {}),
@@ -1201,6 +1204,19 @@ def _pending_age_expiry_reason(
     return f"age {int(age_s)}s"
 
 
+def _record_expiry_reason(record: dict, *, now: datetime.datetime | None = None) -> str | None:
+    expires_at = record.get("expires_at")
+    if expires_at is None:
+        return None
+    expires = context._timestamp(expires_at)
+    if expires is None:
+        return None
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    if expires <= current:
+        return f"expired {expires.isoformat()}"
+    return None
+
+
 def _classify_sweep(
     path: Path,
     record: dict,
@@ -1213,13 +1229,31 @@ def _classify_sweep(
     status_lookup=None,
 ) -> tuple[str, str]:
     """The read-only sweep decision for one unresolved outbox record."""
+    if lead_target is None:
+        lead_target = _record_targets_lead(record, team=team, policy=policy)
     reason = _retry_expiry_reason(
         path, record, lead_target=lead_target, team=team, policy=policy,
         now=now, status_lookup=status_lookup)
     if reason is None and state in RETRYABLE_STATES and state != "queued-busy":
         reason = _pending_age_expiry_reason(record, policy or {}, now=now)
+    if reason is None and not lead_target and state == "uncertain":
+        reason = _record_expiry_reason(record, now=now)
+        if reason is None and _task_closed(record.get("task_id")):
+            reason = f"task {record.get('task_id')} is closed"
     if reason is not None:
         return "expire", reason
+    if not lead_target and state in {"pending", "queued-busy", "uncertain"}:
+        directory = _briefs_directory_for_record_path(path)
+        replacement = _newer_delivered_equivalent(record)
+        if replacement is not None:
+            problem = _brief_identity_problem(record, directory, require_proof=True)
+            if problem is None:
+                return "expire", f"equivalent delivered by {replacement.get('id')}; no send"
+            return "keep", problem
+        competes = _newer_delivered_textual_match(record) is not None
+        problem = _brief_identity_problem(record, directory, require_proof=competes)
+        if problem is not None:
+            return "keep", problem
     if state in RETRYABLE_STATES:
         return "resend", state
     return "keep", state
@@ -1236,7 +1270,185 @@ def _ordinary_followup(body: object) -> bool:
             and not body.lstrip().lower().startswith("[team report"))
 
 
+
+def _briefs_directory_for_outbox(outbox: Path) -> Path | None:
+    if outbox.name == "outbox":
+        return outbox.parent / ".hx" / "briefs"
+    if outbox.parent.name == "outbox" and outbox.parent.parent.name == ".hx":
+        return outbox.parent.parent.parent / ".hx" / "briefs"
+    return None
+
+
+def _briefs_directory_for_record_path(path: Path) -> Path | None:
+    root = _record_project_root(path)
+    return (root / ".hx" / "briefs") if root is not None else None
+
+
+def _is_local_brief_pointer(body: object) -> bool:
+    if not isinstance(body, str) or cloud_brief.is_pointer(body):
+        return False
+    try:
+        return briefs.has_dispatch_pointer(body)
+    except (TypeError, ValueError, OSError):
+        return False
+
+
+def _local_brief_fingerprints(body: object, directory: Path | None = None) -> list[str] | None:
+    if not _is_local_brief_pointer(body):
+        return None
+    try:
+        pointers = briefs.dispatch_paths(body, directory)
+    except (briefs.BriefError, OSError, ValueError):
+        return None
+    if not pointers:
+        return None
+    try:
+        return [hashlib.sha256(pointer.read_bytes()).hexdigest() for pointer in pointers]
+    except OSError:
+        return None
+
+
+def _valid_brief_fingerprints(value: object) -> bool:
+    return (isinstance(value, list) and bool(value)
+            and all(isinstance(item, str) and re.fullmatch(r"[0-9a-f]{64}", item) for item in value))
+
+
+def _intent_revision(record: dict) -> tuple:
+    result = [
+        (field, str(record.get(field)).strip())
+        for field in ("revision", "brief_revision", "reference")
+        if record.get(field) is not None
+    ]
+    fingerprints = record.get("brief_fingerprints")
+    if _valid_brief_fingerprints(fingerprints):
+        result.append(("brief_fingerprints", tuple(fingerprints)))
+    return tuple(result)
+
+
+def _normalised_intent_reference(record: dict) -> tuple[str, str] | None:
+    body = record.get("body", record.get("text"))
+    if not isinstance(body, str) or not body.strip() or body.lstrip().lower().startswith("[team report"):
+        return None
+    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    pieces = []
+    last = 0
+    for match in _BRIEF_POINTER_FILE.finditer(text):
+        left = match.start()
+        while left > 0 and text[left - 1] not in " \t\n`'\"<>()[]{}":
+            left -= 1
+        if left < last:
+            left = last
+        pieces.append(text[last:left])
+        pieces.append(text[left:match.end()].replace("\\", "/").casefold())
+        last = match.end()
+    pieces.append(text[last:])
+    return ("text", "".join(pieces))
+
+
+def _base_intent_match(older: dict, newer: dict) -> bool:
+    if older.get("id") is not None and older.get("id") == newer.get("id"):
+        return False
+    if older.get("control") or newer.get("control") or older.get("unverified_sender") or newer.get("unverified_sender"):
+        return False
+    if not older.get("sender") or older.get("sender") != newer.get("sender"):
+        return False
+    old_key, new_key = older.get("sender_key"), newer.get("sender_key")
+    if old_key and new_key and old_key != new_key:
+        return False
+    old_target = str(older.get("target") or "").strip().casefold()
+    new_target = str(newer.get("target") or "").strip().casefold()
+    old_session = str(older.get("session_id") or "").strip()
+    new_session = str(newer.get("session_id") or "").strip()
+    old_task = str(older.get("task_id") or "").strip().upper()
+    new_task = str(newer.get("task_id") or "").strip().upper()
+    if (not old_target or old_target != new_target or not old_session or old_session != new_session
+            or not old_task or old_task != new_task):
+        return False
+    before = _normalised_intent_reference(older)
+    after = _normalised_intent_reference(newer)
+    if not before or before != after:
+        return False
+    old_created = context._timestamp(older.get("created_at"))
+    new_created = context._timestamp(newer.get("created_at"))
+    return old_created is not None and new_created is not None and old_created < new_created
+
+
+def _equivalent_delivered_intent(older: dict, newer: dict) -> bool:
+    if _record_state(newer) != "delivered" or newer.get("delivered") is not True:
+        return False
+    if not _base_intent_match(older, newer):
+        return False
+    if _intent_revision(older) != _intent_revision(newer):
+        return False
+    old_body = older.get("body", older.get("text"))
+    new_body = newer.get("body", newer.get("text"))
+    old_local = _is_local_brief_pointer(old_body)
+    new_local = _is_local_brief_pointer(new_body)
+    if old_local or new_local:
+        if not (old_local and new_local):
+            return False
+        old_fingerprints = older.get("brief_fingerprints")
+        new_fingerprints = newer.get("brief_fingerprints")
+        if not (_valid_brief_fingerprints(old_fingerprints)
+                and _valid_brief_fingerprints(new_fingerprints)):
+            return False
+        if old_fingerprints != new_fingerprints:
+            return False
+    return True
+
+
+def _brief_identity_problem(record: dict, directory: Path | None, *,
+                            require_proof: bool = False) -> str | None:
+    body = record.get("body", record.get("text"))
+    if not _is_local_brief_pointer(body):
+        return None
+    expected = record.get("brief_fingerprints")
+    if not _valid_brief_fingerprints(expected):
+        return "brief fingerprint missing; reconcile before resend" if require_proof else None
+    try:
+        pointers = briefs.dispatch_paths(body, directory)
+    except (briefs.BriefError, OSError, ValueError):
+        return "brief pointer unreadable; reconcile before resend"
+    if len(pointers) != len(expected):
+        return "brief identity changed; reconcile before resend"
+    current = []
+    try:
+        for pointer in pointers:
+            current.append(hashlib.sha256(pointer.read_bytes()).hexdigest())
+    except OSError:
+        return "brief content unreadable; reconcile before resend"
+    if tuple(current) != tuple(expected):
+        return "brief content changed; reconcile before resend"
+    return None
+
+
+def _newer_delivered_textual_match(record: dict, sender_key: str | None = None) -> dict | None:
+    key = sender_key or record.get("sender_key")
+    if not isinstance(key, str) or not key:
+        return None
+    try:
+        siblings = _all_records(key)
+    except (OSError, ValueError):
+        return None
+    return next((sibling for sibling in siblings
+                 if _record_state(sibling) == "delivered" and sibling.get("delivered") is True
+                 and _base_intent_match(record, sibling)), None)
+
+
+def _newer_delivered_equivalent(record: dict, sender_key: str | None = None) -> dict | None:
+    key = sender_key or record.get("sender_key")
+    if not isinstance(key, str) or not key:
+        return None
+    try:
+        siblings = _all_records(key)
+    except (OSError, ValueError):
+        return None
+    return next((sibling for sibling in siblings if _equivalent_delivered_intent(record, sibling)), None)
+
+
 def _replaces_followup(older: dict, newer: dict) -> bool:
+    if _equivalent_delivered_intent(older, newer):
+        return True
     if (not newer.get("auto_supersede") or newer.get("unverified_sender")
             or not _ordinary_followup(older.get("body", older.get("text")))
             or not _ordinary_followup(newer.get("body", newer.get("text")))):
@@ -1287,13 +1499,25 @@ def _obsolete_state(
         return "cancelled", f"destination session changed from {old_session} to {new_session}"
     record_id = str(record.get("id") or path.stem)
     target = str(record.get("target") or "")
+    briefs_directory = _briefs_directory_for_record_path(path)
     for sibling in _all_records(sender_key):
+        if _record_state(sibling) in ("cancelled", "expired", "failed"):
+            continue
         explicit = sibling.get("supersedes") == record_id and sibling.get("target") == target
-        if ((explicit or _replaces_followup(record, sibling))
-                and _record_state(sibling) not in ("cancelled", "expired", "failed")):
+        if explicit:
+            return "cancelled", f"superseded by {sibling.get('id')}"
+        if _replaces_followup(record, sibling):
+            if _equivalent_delivered_intent(record, sibling):
+                problem = _brief_identity_problem(record, briefs_directory, require_proof=True)
+                if problem is not None:
+                    return "uncertain", problem
             return "cancelled", f"superseded by {sibling.get('id')}"
     if unknown is not None:
         return "uncertain", unknown
+    competes = _newer_delivered_textual_match(record, sender_key) is not None
+    problem = _brief_identity_problem(record, briefs_directory, require_proof=competes)
+    if problem is not None:
+        return "uncertain", problem
     return None
 
 
@@ -1916,6 +2140,13 @@ def _deliver(
             _write_state(path, "failed", note=note)
             return "failed", note, (target, "failed")
         where = str(destination["address"]) or name
+        sender_key = _sender_key(sender_member)
+        if work:
+            transition = _obsolete_state(path, sender_key, current, destination, policy)
+            if transition is not None:
+                state, note = transition
+                _write_state(path, state, note=note)
+                return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
         route_refusal = _v1_route_refusal(sender_member, destination, body, policy, roster or {})
         if route_refusal:
             note = f"refused: {route_refusal}"
@@ -1964,7 +2195,6 @@ def _deliver(
             except briefs.BriefError as exc:
                 _write_state(path, "failed", note=f"refused: {exc}")
                 return "failed", f"refused: {exc}", (where, "failed")
-        sender_key = _sender_key(sender_member)
         transition = _obsolete_state(path, sender_key, current, destination, policy) if work else None
         if lead_seat and not work and _ordinary_followup(body):
             replacement = next((record for record in _all_records(sender_key)
@@ -2198,6 +2428,12 @@ def _deliver(
                     note = f"refused: {exc}"
                     _write_state(path, "failed", note=note)
                     return "failed", note, (where, "failed")
+        if work:
+            transition = _obsolete_state(path, sender_key, current, destination, policy)
+            if transition is not None:
+                state, note = transition
+                _write_state(path, state, note=note)
+                return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
         sent_ms = int(time.time() * 1000)
         transport_started = True
         try:
@@ -2569,6 +2805,13 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
         if action == "expire" and dry_run:
             print(f"Would expire {message_id} -> {target}: {detail}")
             counts["expire"] += 1
+            continue
+        if action == "keep" and state in RETRYABLE_STATES and dry_run:
+            print(f"Would keep {message_id} -> {target}: {detail}")
+            counts["keep"] += 1
+            continue
+        if action == "keep" and state in RETRYABLE_STATES and list_only:
+            print(f"Held {message_id} -> {target}: {detail}")
             continue
         if state == "uncertain":
             if dry_run:
