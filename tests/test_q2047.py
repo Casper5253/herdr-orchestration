@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import briefs, host, say, say_receipts, seat_memory, team_structure
+from hx import briefs, host, say, say_intent, say_receipts, seat_memory, team_structure
 
 CODEX_EMPTY = "› \n\n  gpt-6.2-sol medium · 91% context left\n"
 DEVIN_EMPTY = "❭ Guide Devin while it works\n" + "─" * 20 + "\nSWE-2 High · accept edits"
@@ -77,9 +77,9 @@ def v1_host(monkeypatch, tmp_path):
     monkeypatch.setattr(say.paths, "hx_dir", lambda: tmp_path / ".hx")
     monkeypatch.setattr(say_receipts, "SUBMIT_POLL_SECONDS", 0.01)
     monkeypatch.setattr(say_receipts, "KEY_SETTLE_SECONDS", 0.001)
-    monkeypatch.setattr(say, "RESUBMIT_WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(say_intent, "RESUBMIT_WAIT_SECONDS", 0.01)
     monkeypatch.setattr(say_receipts, "POLL_INTERVAL_SECONDS", 0.001)
-    monkeypatch.setattr(say, "_resubmit_wait_seconds", lambda policy: 0.01)
+    monkeypatch.setattr(say_intent, "_resubmit_wait_seconds", lambda policy: 0.01)
     monkeypatch.setattr(say, "_under_pressure", lambda name: False)
     monkeypatch.setattr(say, "_over_pace", lambda name, body: False)
     monkeypatch.setattr(seat_memory, "record", lambda *args: {"free_gb": 4.0})

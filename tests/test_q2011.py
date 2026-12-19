@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import host, say
+from hx import host, say, say_intent, say_outbox, say_routing
 from hx.__main__ import main
 
 
@@ -98,12 +98,12 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     monkeypatch.setattr(host, "detect", lambda: hc)
     monkeypatch.setattr(say, "_under_pressure", lambda name: False)
     monkeypatch.setattr(say, "_over_pace", lambda *args, **kwargs: False)
-    monkeypatch.setattr(say, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
-    monkeypatch.setattr(say, "_validate_report_owner", lambda *args, **kwargs: None)
+    monkeypatch.setattr(say_routing, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
+    monkeypatch.setattr(say_routing, "_validate_report_owner", lambda *args, **kwargs: None)
     policy = {"lead_role": "lead", "say": {"work_ttl_seconds": 86400, "pending_max_age_s": 1800,
                                             "resubmit_wait_seconds": 0.01}}
-    monkeypatch.setattr(say, "_policy", lambda: policy)
-    monkeypatch.setattr(say, "_jotarium_status", lambda ref: None)
+    monkeypatch.setattr(say_routing, "_policy", lambda: policy)
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda ref: None)
     return types.SimpleNamespace(hc=hc, tmp=tmp_path, clock=clock, policy=policy, monkeypatch=monkeypatch)
 
 
@@ -170,7 +170,7 @@ def _real_record(env, body: str, *, created_at: str, message_id: str, state: str
                  target: str = "dev-opencode", session_id: str = "ses-opencode",
                  task_id: str = "Q-2004", expires_at: str | None = None, **fields) -> Path:
     with env.monkeypatch.context() as context_patch:
-        context_patch.setattr(say, "_now", lambda: created_at)
+        context_patch.setattr(say_outbox, "_now", lambda: created_at)
         path = say._write_outbox(
             "dev__codex", "dev-codex", target, body, f"[team from dev-codex] {body}",
             task_id=task_id, session_id=session_id,
