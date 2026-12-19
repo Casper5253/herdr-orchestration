@@ -153,6 +153,39 @@ def _composer_working(screen: str, kind: str) -> bool:
     return False
 
 
+_OPENCODE_MAXLISTENERS_WARNING = re.compile(
+    r"MaxListenersExceededWarning\b[\s\S]{0,300}?\bdrain listeners added to \[WriteStream\]",
+    re.IGNORECASE,
+)
+_OPENCODE_BOX = "\u2503"
+_OPENCODE_BOTTOM_BORDER = re.compile(r"\s*╹▀+")
+
+
+def opencode_max_listeners_warning(screen: str) -> bool:
+    """Whether the pane shows the captured Node MaxListenersExceededWarning."""
+    normalized = re.sub(r"\s+", " ", screen or "")
+    return bool(_OPENCODE_MAXLISTENERS_WARNING.search(normalized))
+
+
+def opencode_warning_hides_composer(screen: str) -> bool:
+    """Whether that warning sits in the gap immediately above the OpenCode composer border."""
+    if not opencode_max_listeners_warning(screen):
+        return False
+    lines = (screen or "").splitlines()
+    border = next((index for index in range(len(lines) - 1, -1, -1)
+                   if _OPENCODE_BOTTOM_BORDER.match(lines[index])), None)
+    if border is None:
+        return False
+    gap = []
+    index = border - 1
+    while index >= 0 and lines[index].strip() and lines[index].strip() != _OPENCODE_BOX:
+        gap.append(lines[index])
+        index -= 1
+    if not gap or index < 0 or lines[index].strip() != _OPENCODE_BOX:
+        return False
+    return opencode_max_listeners_warning(" ".join(reversed(gap)))
+
+
 def pane_state(screen: str, kind: str) -> str:
     if kind not in {"opencode", "devin"}:
         return "unknown"

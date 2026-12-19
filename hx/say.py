@@ -1691,6 +1691,7 @@ def _admit_delivery(
         led = ledger.default_ledger()
         if not control:
             context.clear_verified_reset_hold(destination, led, _policy())
+            context.release_verified_compact_replacement(destination, led)
         return led.admit_delivery(
             name,
             holder,
@@ -1760,13 +1761,6 @@ def _observed_receiver_model(detected: host.Host, destination: host.Member, poli
     return None
 
 
-_REPORT_OWNER_LINE = re.compile(r"(?im)^\s*Report\s*:\s*[`\"']?(?:hx\s+say\s+)?([A-Za-z0-9_-]+)[`\"']?\s*$")
-_REPORT_OWNER_HEADING = re.compile(
-    r"(?im)^[ \t]{0,3}#{1,6}[ \t]+Report[ \t]*\r?\n"
-    r"(?:[ \t]*\r?\n)?[ \t]*(?:>[ \t]*)?(?:[-*][ \t]+)?"
-    r"[`\"']?(?:hx[ \t]+say[ \t]+)?([A-Za-z0-9_-]+)"
-    r"(?:[ \t]+(?:'[^'\r\n]*'|\"[^\"\r\n]*\"))?[`\"']?[ \t]*$"
-)
 
 
 def _expected_report_owner(destination: host.Member, policy: dict,
@@ -1795,8 +1789,8 @@ def _expected_report_owner(destination: host.Member, policy: dict,
 def _report_owner_text_error(text: str, label: str | Path, destination: host.Member,
                              expected: str) -> str | None:
     accepted = {expected, f"{destination.get('team')}-{expected}"}
-    owners = [match.group(1) for match in _REPORT_OWNER_LINE.finditer(text)]
-    owners.extend(match.group(1) for match in _REPORT_OWNER_HEADING.finditer(text))
+    owners = [line.owner for line in briefs.scan_report_lines(text)]
+    owners.extend(briefs.scan_report_heading_owners(text))
     distinct = sorted(set(owners))
     if len(distinct) > 1:
         return (f"Brief {label} has conflicting Report owners {', '.join(distinct)}; "
@@ -2123,6 +2117,26 @@ def _drop_codex_followup(detected: host.Host, sender: host.Member, destination: 
     return None
 
 
+OPENCODE_WARNING_REFUSAL_KIND = "opencode-warning-hides-composer"
+
+
+def _refuse_opencode_warning(path: Path, screen: str, kind: str, staged: str | None,
+                             where: str) -> tuple[str, str, tuple[str, str]] | None:
+    if kind != "opencode" or not host.opencode_max_listeners_warning(screen):
+        return None
+    if staged is not None and not host.opencode_warning_hides_composer(screen):
+        return None
+    reason = (
+        f"{OPENCODE_WARNING_REFUSAL_KIND}: OpenCode MaxListenersExceededWarning hides the composer; "
+        "no message was sent and no Enter/Tab or recovery key was pressed; "
+        "owner safe recovery: inspect and restart the leaking OpenCode pane, confirm an empty composer, "
+        "then retry or send a new message; do not force."
+    )
+    _write_state(path, "failed", note=f"refused: {reason}", refusal_kind=OPENCODE_WARNING_REFUSAL_KIND,
+                 refusal_reason=reason, no_send=True)
+    return "failed", reason, (where, "refused")
+
+
 def _deliver(
     detected: host.Host,
     sender_member: host.Member,
@@ -2409,6 +2423,9 @@ def _deliver(
         before_screen = screen
         if composer_kind is not None:
             kind = composer_kind
+            refused = _refuse_opencode_warning(path, screen, kind, staged, where)
+            if refused is not None:
+                return refused
             if staged is None:
                 _write_state(path, "uncertain", note="no composer identified")
                 return "uncertain", "no composer identified", (where, "uncertain")
@@ -2438,6 +2455,9 @@ def _deliver(
             _write_state(path, "accepted", note=KEPT_FOR_LEAD)
         if composer_kind in ("opencode", "devin"):
             before_screen, before_staged = _read_composer(detected, name, composer_kind)
+            refused = _refuse_opencode_warning(path, before_screen, composer_kind, before_staged, where)
+            if refused is not None:
+                return refused
             if before_staged is None:
                 _write_state(path, "uncertain", note="no composer identified")
                 return "uncertain", "no composer identified", (where, "uncertain")
