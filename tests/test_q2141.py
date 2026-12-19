@@ -1,9 +1,9 @@
-"""Q-2141 regression tests: shared seat-name parser splits at the first hyphen.
+"""Q-2141 regression tests: shared seat identity uses verified context.
 
 Observed defect: dev-astra-deep parsed with team dev-astra and role deep due
 to rpartition('-') in host._split_name and context._reset_member_matches.
-Seats compound team names never have hyphens in the team segment; the role
-may, so the split must be at the first hyphen.
+Verified labels/prefix and registered compound roles resolve ambiguous names;
+name-only legacy teams keep the single-token role fallback.
 """
 import ast
 from pathlib import Path
@@ -29,9 +29,7 @@ def test_multi_segment_role_splits_at_first_hyphen():
 
 
 def test_ordinary_compound_role_splits_at_first_hyphen():
-    parsed = _raw_member("research-deep-reviewer")
-    assert parsed["team"] == "research"
-    assert parsed["role"] == "deep-reviewer"
+    assert host._split_name("research-deep-reviewer", known_team="research") == ("research", "deep-reviewer")
 
 
 def test_single_segment_role_unchanged():
@@ -107,9 +105,9 @@ def test_reset_member_rejects_empty_team_segment():
 
 
 def test_reset_member_no_false_identity_match():
-    # a pane whose exact name is queried but with rpartition-shaped identity
-    # must not match when the canonical first-hyphen identity differs
-    agent = _agent("dev-astra-deep", "dev-astra", "deep")
+    # A reported label pair which does not recompose to the exact name is
+    # conflicting even if one of its components resembles a valid role.
+    agent = _agent("dev-astra-deep", "dev-astra", "astra-deep")
     assert context._reset_member_matches(agent, "dev-astra-deep") is False
 
 

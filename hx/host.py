@@ -439,23 +439,64 @@ class Host(Protocol):
     def press(self, member: Member | str, *keys: str) -> bool: ...
 
 
-def _split_name(name: str) -> tuple[str, str]:
-    """Canonical seat-name split at the first hyphen.
+def _seat_policy() -> dict[str, Any]:
+    from hx.usage import load_policy
 
-    Team segments never contain hyphens while roles may (dev-astra-deep is
-    team dev, role astra-deep), so the split is at the first separator.
-    Names with no separator or an empty team/role segment are invalid and
-    fall back to an empty team with the raw name as role.
+    try:
+        return load_policy()
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _split_name(name: str, *, team: str | None = None, role: str | None = None,
+                known_team: str | None = None, policy: dict[str, Any] | None = None) -> tuple[str, str]:
+    """Resolve seat identity using verified labels, prefix, then registered roles.
+
+    Legacy name-only identities have single-token roles and may have hyphens
+    in the team. An ambiguous registered compound-role match is invalid.
     """
-    head, sep, role = name.partition("-")
-    if not sep or not head or not role:
+    if team is not None or role is not None:
+        valid_team, valid_role = _label(team), _label(role)
+        if valid_team and valid_role and name == f"{valid_team}-{valid_role}":
+            return valid_team, valid_role
         return "", name
-    return head, role
+    if not _label(name) or name.endswith("-"):
+        return "", name
+    if known_team is not None:
+        prefix = known_team + "-"
+        suffix = name[len(prefix):] if name.startswith(prefix) else ""
+        return (known_team, suffix) if _label(known_team) and _label(suffix) else ("", name)
+
+    policy = _seat_policy() if policy is None else policy
+    roles = policy.get("seat_name_compound_roles")
+    seats = policy.get("team_v1")
+    registered = {role for role in (roles if isinstance(roles, list) else []) if isinstance(role, str)}
+    if isinstance(seats, dict):
+        registered.update(seats)
+    matches = []
+    for compound in registered:
+        if isinstance(compound, str) and "-" in compound and name.endswith("-" + compound):
+            head = name[: -len(compound) - 1]
+            if _label(head) and _label(compound):
+                matches.append((head, compound))
+    prefix = str(policy.get("team_prefix") or "").removesuffix("-")
+    if prefix:
+        preferred = [match for match in matches if match[0] == prefix]
+        if len(preferred) == 1:
+            return preferred[0]
+    if matches:
+        return matches[0] if len(matches) == 1 else ("", name)
+    # Name-only legacy teams may themselves contain hyphens. Their role is
+    # a single token unless a registered compound role gives better evidence.
+    if "-" not in name:
+        return "", name
+    head, role = name.rsplit("-", 1)
+    return (head, role) if _label(head) and _label(role) and not head.endswith("-") else ("", name)
 
 
-def member(raw: dict[str, Any]) -> Member:
+def member(raw: dict[str, Any], *, policy: dict[str, Any] | None = None) -> Member:
     name = str(raw.get("name") or "")
-    team, role = _split_name(name)
+    team, role = _split_name(name, policy=_seat_policy() if policy is None else policy)
     kind = str(raw.get("agent") or "unknown")
     status = str(raw.get("agent_status") or "unknown")
     session = (raw.get("agent_session") or {}).get("value")
@@ -539,7 +580,8 @@ class HerdrHost:
         agents = data.get("result", {}).get("agents")
         if not isinstance(agents, list) or any(not isinstance(agent, dict) for agent in agents):
             raise ValueError("Herdr returned no valid agent list")
-        return [member(agent) for agent in agents]
+        policy = _seat_policy()
+        return [member(agent, policy=policy) for agent in agents]
 
     def own(self) -> Member | None:
         if not self.pane_id:
@@ -550,14 +592,17 @@ class HerdrHost:
             return None
         for agent in agents:
             if agent["address"] == self.pane_id and TEAM_AGENT.fullmatch(agent["name"]):
+                if not agent["team"] or not agent["role"]:
+                    raise IdentityError("Herdr seat identity is ambiguous")
                 return agent
         return None
 
     def team(self, prefix: str) -> dict[str, Member]:
+        team = prefix.removesuffix("-")
         return {
             agent["name"]: agent
             for agent in self.all_members()
-            if agent["name"].startswith(prefix) and TEAM_AGENT.fullmatch(agent["name"])
+            if agent["team"] == team and agent["role"] and TEAM_AGENT.fullmatch(agent["name"])
         }
 
     def info(self, name: str) -> Member:
@@ -1023,6 +1068,7 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
     team = _label(labels.get("team"))
     role = _label(labels.get("role"))
     name = f"{team}-{role}" if team and role else str(raw.get("name") or "")
+    team, role = _split_name(name, team=team, role=role) if team and role else ("", "")
     status_raw = raw.get("status")
     status_raw = status_raw if isinstance(status_raw, dict) else {}
     app = str(status_raw.get("app") or "")
