@@ -783,6 +783,7 @@ def make_handler(
                     fields["revision"],
                     fields["pick"],
                     fields.get("other_text", ""),
+                    spar_root=registered_spar_root,
                 )
             except (UnicodeDecodeError, ValueError):
                 self._render_post_error(review_id, opinions.InvalidSubmissionError("Malformed form body."))

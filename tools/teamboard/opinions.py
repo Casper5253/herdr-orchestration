@@ -472,6 +472,8 @@ class OpinionStore:
         revision: str,
         pick: str,
         other_text: str = "",
+        *,
+        spar_root: str | Path | None = None,
     ) -> dict[str, Any]:
         validate_review_id(review_id)
         _validate_id(page_id, "page_id")
@@ -502,6 +504,12 @@ class OpinionStore:
                 "other_text": text,
                 "saved_at": datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
             }
+            if "file" in page or "content_sha256" in page:
+                from tools.teamboard import spars
+
+                if spar_root is None:
+                    raise spars.SparError("Spar root is unavailable.")
+                spars.read_registered_page(spar_root, page)
             picks[page_id] = record
             self._ensure_review_dir(review_id)
             _atomic_write_json(self.picks_path(review_id), picks, self.root, MAX_PICKS_BYTES)
