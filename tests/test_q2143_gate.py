@@ -181,3 +181,83 @@ def test_exit_metadata_inconsistent_with_failures_is_rejected(tmp_path: Path) ->
     assert report["ok"] is False
     assert any("exit code" in problem for problem in report["problems"])
 
+
+
+def test_junit_suite_totals_must_match_case_rows(tmp_path):
+    junit, meta, baseline = (tmp_path / name for name in ("junit.xml", "meta.json", "baseline.json"))
+    junit.write_text('<testsuite name="pytest" tests="2" failures="1" errors="0" skipped="0"><testcase classname="tests.test_a" name="test_passes"/></testsuite>', encoding="utf-8")
+    write_meta(meta, exit_code=0, collected=1)
+    write_baseline(baseline)
+    assert gate.evaluate(junit, meta, baseline)["ok"] is False
+
+
+def test_full_gate_rejects_subset_arguments_before_running_pytest(tmp_path, monkeypatch):
+    baseline = tmp_path / "baseline.json"
+    write_baseline(baseline)
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        xml = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
+        write_junit(xml, [("test_passes", None)])
+        return gate.subprocess.CompletedProcess(command, 0, "collected 1 item\n", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate.run_pytest(tmp_path / "run", baseline, REV, ["tests/test_a.py"]) == 1
+    assert calls == []
+
+
+def test_full_gate_rejects_wrong_checkout_revision_before_pytest(tmp_path, monkeypatch):
+    baseline = tmp_path / "baseline.json"
+    write_baseline(baseline)
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command[0] == "git":
+            return gate.subprocess.CompletedProcess(command, 0, "b" * 40 + "\n", "")
+        xml = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
+        write_junit(xml, [("test_passes", None)])
+        return gate.subprocess.CompletedProcess(command, 0, "collected 1 item\n", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate.run_pytest(tmp_path / "run", baseline, REV, []) == 1
+    assert len(calls) == 1 and calls[0][0] == "git"
+
+
+def test_reviewed_testcase_floor_rejects_incomplete_external_report(tmp_path):
+    junit, meta, baseline = (tmp_path / name for name in ("junit.xml", "meta.json", "baseline.json"))
+    write_junit(junit, [("test_passes", None)])
+    write_meta(meta, exit_code=0, collected=1)
+    write_baseline(baseline)
+    raw = json.loads(baseline.read_text(encoding="utf-8"))
+    raw["minimum_testcases"] = 2
+    baseline.write_text(json.dumps(raw), encoding="utf-8")
+    assert gate.evaluate(junit, meta, baseline)["ok"] is False
+
+
+def test_full_gate_runs_exact_clean_checkout_and_refuses_stale_output(tmp_path, monkeypatch):
+    baseline = tmp_path / "baseline.json"
+    write_baseline(baseline)
+    calls = []
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k filtered")
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command[:3] == ["git", "rev-parse", "HEAD"]:
+            return gate.subprocess.CompletedProcess(command, 0, REV + "\n", "")
+        if command[0] == "git":
+            return gate.subprocess.CompletedProcess(command, 0, "", "")
+        assert "PYTEST_ADDOPTS" not in kwargs["env"]
+        assert len(command) == 4
+        xml = Path(command[-1].split("=", 1)[1])
+        write_junit(xml, [("test_passes", None)])
+        return gate.subprocess.CompletedProcess(command, 0, "collected 1 item\n", "")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    output = tmp_path / "run"
+    assert gate.run_pytest(output, baseline, REV, []) == 0
+    assert json.loads((output / "gate-report.json").read_text(encoding="utf-8"))["ok"] is True
+    assert len(calls) == 3
+    assert gate.run_pytest(output, baseline, REV, []) == 1
+    assert len(calls) == 5

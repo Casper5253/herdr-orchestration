@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "minimum_testcases": 3165,
   "reviewed_revision": "f15a2fb714ccac5440b9481e05166fa308e58c81",
   "purpose": "Linux full-suite failure-identity baseline reviewed for Q-2143; entries are exact identities, not count allowances",
   "expected_failures": [
