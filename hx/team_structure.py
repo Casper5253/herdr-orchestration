@@ -10,7 +10,7 @@ from typing import Any
 
 from hx import cloud_worker, host
 
-CLOUD_PANE_KEYS = ("enter", "esc", "ctrl+u")
+CLOUD_PANE_KEYS = ("enter", "esc", "ctrl+u", "ctrl+o", "q")
 
 
 def v1_seats(policy: dict[str, Any], roles: Iterable[str]) -> dict[str, dict]:
@@ -149,6 +149,31 @@ def cloud_keys_command(role: str, key: str) -> int:
     problem = cloud_pane_problem(detected, member, spec, roster)
     if problem:
         raise ValueError(problem)
+    if key in {"ctrl+o", "q"}:
+        try:
+            screen = detected.read_address(member["address"], 200)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise ValueError(f"could not verify {role} view mode") from exc
+        lines = screen.rstrip().splitlines()
+        latest_footer = next((line.strip() for line in reversed(lines[-3:])
+                              if re.match(r"^Cloud\s+\N{MIDDLE DOT}\s+", line.strip())), "")
+        if not re.match(r"^Cloud\s+\N{MIDDLE DOT}\s+Free\b", latest_footer):
+            raise ValueError("live view does not show the Cloud Free footer")
+        pager = bool(lines and re.fullmatch(
+            r"\s*\d+/\d+\s+\N{MIDDLE DOT}\s+\d+%\s+j/k scroll\s+"
+            r"\N{MIDDLE DOT}\s+g/G top/bot\s+\N{MIDDLE DOT}\s+q exit\s*",
+            lines[-1],
+        ))
+        if key == "q" and not pager:
+            raise ValueError("q requires an open pager")
+        if key == "ctrl+o":
+            draft = re.split(r"(?m)^\s*\N{MEDIUM RIGHT-POINTING ANGLE BRACKET ORNAMENT} ", screen)[-1]
+            truncated = re.search(
+                r"(?m)^\s*\[\.\.\. \d+ lines truncated \(ctrl\+o to expand\) \.\.\.\]\s*$",
+                draft,
+            )
+            if pager or not truncated or draft == screen:
+                raise ValueError("ctrl+o requires a truncated draft")
     if not detected.press(member, key):
         raise ValueError(f"{role} did not accept {key}")
     print(f"{role} received {key}")
