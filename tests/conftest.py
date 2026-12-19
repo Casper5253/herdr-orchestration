@@ -84,6 +84,8 @@ def _hermetic_env(monkeypatch: pytest.MonkeyPatch, tmp_path, request):
     monkeypatch.setenv("HX_CLAUDE_STATUS", str(tmp_path / "missing-claude-status.json"))
     # Pace reads live usage; tests that cover the pace hold patch it back in.
     from hx import say as _say
+    # Synthetic brief references must not depend on the creator's live tasks.
+    monkeypatch.setattr(_say, "_jotarium_status", lambda ref: None)
     if not request.node.get_closest_marker("pace_hold"):
         monkeypatch.setattr(_say, "_over_pace", lambda name, body: False)
     # A one-off ocrun worker running the suite must not make hx say refuse.
