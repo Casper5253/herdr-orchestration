@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import ocrun, usage
+from hx import host, ocrun, usage
 
 MODEL = "deepseek-v4.1-flash"
 SUCCESS = json.dumps({
@@ -21,7 +21,7 @@ SUCCESS = json.dumps({
 
 
 def _member(name: str, status: str) -> dict:
-    team, _, role = name.rpartition("-")
+    team, role = host._split_name(name)
     return {
         "name": name, "team": team, "role": role, "kind": "opencode",
         "status": status, "cwd": "", "address": "t1", "session_id": None,

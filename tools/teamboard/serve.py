@@ -9,15 +9,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import collect
+import opinions
 from jotarium_adapter import JotariumAdapter, JotariumAdapterError
 
 HOST = "127.0.0.1"
@@ -464,10 +467,20 @@ def default_adapter() -> JotariumAdapter:
 
 def make_handler(
     collect_fn: Callable[[], dict[str, Any]] | None = None,
+    opinion_store: Any = None,
+    *,
+    opinions_root: str | os.PathLike[str] | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     if collect_fn is None:
         adapter = default_adapter()
         collect_fn = lambda: collect.collect(adapter=adapter)  # noqa: E731
+    if opinions_root is not None:
+        if opinion_store is not None:
+            raise ValueError("pass opinion_store or opinions_root, not both")
+        opinion_store = opinions.OpinionStore(opinions_root)
+    elif isinstance(opinion_store, (str, os.PathLike)):
+        opinion_store = opinions.OpinionStore(opinion_store)
+    store = opinion_store
     collect_board = collect_fn
     lock = threading.Lock()
     cache: dict[str, Any] = {"board": None}
@@ -476,13 +489,194 @@ def make_handler(
         def log_message(self, format: str, *args: Any) -> None:
             return
 
-        def _send(self, status: int, body: bytes, content_type: str) -> None:
+        def _send(
+            self,
+            status: int,
+            body: bytes,
+            content_type: str,
+            headers: dict[str, str] | None = None,
+        ) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            for key, value in (headers or {}).items():
+                self.send_header(key, value)
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_html(self, status: int, body: str) -> None:
+            headers = {
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+            }
+            self._send(status, body.encode("utf-8"), "text/html; charset=utf-8", headers=headers)
+
+        def _send_redirect(self, status: int, location: str) -> None:
+            self.send_response(status)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+
+        def _send_error_page(self, status: int, title: str, message: str) -> None:
+            body = opinions.render_error_page(title, message, status=status)
+            self._send_html(status, body)
+
+        def _send_opinion_error(self, exc: opinions.OpinionError, *, not_saved: bool = False) -> None:
+            title = {403: "Forbidden", 404: "Opinion review not found"}.get(exc.status, "Opinion sheet unavailable")
+            message = exc.message
+            if not_saved and not message.lower().startswith("not saved"):
+                message = f"Not saved: {message}"
+            self._send_error_page(exc.status, title, message)
+
+        def _port(self) -> int:
+            return int(self.server.server_address[1])
+
+        def _expected_host(self) -> str:
+            return f"127.0.0.1:{self._port()}"
+
+        def _host_ok(self) -> bool:
+            hosts = self.headers.get_all("Host") or []
+            return len(hosts) == 1 and hosts[0].strip().lower() == self._expected_host()
+
+        def _origin_ok(self) -> bool:
+            origins = self.headers.get_all("Origin") or []
+            expected = f"http://{self._expected_host()}"
+            return len(origins) == 1 and origins[0].strip().lower() == expected
+
+        def _opinion_route(self) -> tuple[str, dict[str, list[str]]]:
+            parsed = urlsplit(self.path)
+            raw_path = parsed.path
+            if raw_path in ("/opinions", "/opinions/"):
+                raise opinions.InvalidIdError("Invalid review path.")
+            prefix = "/opinions/"
+            if not raw_path.startswith(prefix):
+                raise opinions.ManifestNotFoundError("Opinion review not found.")
+            tail = raw_path[len(prefix):]
+            if tail.endswith("/"):
+                tail = tail[:-1]
+            if not tail or "/" in tail:
+                raise opinions.InvalidIdError("Invalid review path.")
+            review_id = unquote(tail)
+            opinions.validate_review_id(review_id)
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            return review_id, query
+
+        def _render_post_error(self, review_id: str, exc: opinions.OpinionError) -> None:
+            if isinstance(exc, (opinions.InvalidSubmissionError, opinions.StaleRevisionError)):
+                try:
+                    manifest = store.load_manifest(review_id)
+                except opinions.OpinionError as load_exc:
+                    self._send_opinion_error(load_exc, not_saved=True)
+                    return
+                body = opinions.render_sheet(manifest, {}, error=exc.message)
+                self._send_html(exc.status, body)
+                return
+            self._send_opinion_error(exc, not_saved=True)
+
+        def _handle_get_opinion(self) -> None:
+            if store is None:
+                self._send_error_page(404, "Opinion review not found", "Opinion sheet is not configured.")
+                return
+            if not self._host_ok():
+                self._send_error_page(403, "Forbidden", "This opinion sheet only serves its configured loopback address.")
+                return
+            if self.headers.get_all("Origin") and not self._origin_ok():
+                self._send_error_page(403, "Forbidden", "This opinion sheet only accepts its configured loopback origin.")
+                return
+            try:
+                review_id, query = self._opinion_route()
+                manifest = store.load_manifest(review_id)
+                picks = store.load_picks(review_id)
+            except opinions.OpinionError as exc:
+                self._send_opinion_error(exc)
+                return
+            saved_values = query.get("saved") or []
+            saved_page = saved_values[0] if saved_values else None
+            body = opinions.render_sheet(manifest, picks, saved_page=saved_page)
+            self._send_html(200, body)
+
+        def _handle_post_opinion(self) -> None:
+            if store is None:
+                self._send_error_page(404, "Opinion review not found", "Opinion sheet is not configured.")
+                return
+            if not self._host_ok():
+                self._send_error_page(403, "Forbidden", "This opinion sheet only accepts its configured loopback host.")
+                return
+            if not self._origin_ok():
+                self._send_error_page(403, "Forbidden", "This opinion sheet only accepts its configured loopback origin.")
+                return
+            try:
+                review_id, _ = self._opinion_route()
+            except opinions.OpinionError as exc:
+                self._send_opinion_error(exc)
+                return
+            content_type = self.headers.get("Content-Type", "")
+            content_parts = [part.strip().lower() for part in content_type.split(";")]
+            if (
+                not content_parts
+                or content_parts[0] != "application/x-www-form-urlencoded"
+                or any(part != "charset=utf-8" for part in content_parts[1:])
+            ):
+                self._send_error_page(415, "Unsupported Media Type", "Opinion saves require a form POST.")
+                return
+            if self.headers.get("Transfer-Encoding"):
+                self._send_error_page(400, "Bad Request", "Opinion saves require a bounded Content-Length body.")
+                return
+            raw_length = self.headers.get("Content-Length")
+            if raw_length is None:
+                self._send_error_page(411, "Length Required", "Opinion saves require a Content-Length.")
+                return
+            try:
+                length = int(raw_length)
+            except ValueError:
+                self._send_error_page(400, "Bad Request", "Content-Length is invalid.")
+                return
+            if length < 0:
+                self._send_error_page(400, "Bad Request", "Content-Length is invalid.")
+                return
+            if length > opinions.MAX_BODY_BYTES:
+                self.close_connection = True
+                self._send_error_page(413, "Request too large", "Opinion save body exceeds the limit.")
+                return
+            body = self.rfile.read(length)
+            if len(body) != length:
+                self._send_error_page(400, "Bad Request", "Opinion save body is incomplete.")
+                return
+            try:
+                text_body = body.decode("utf-8")
+                pairs = parse_qsl(text_body, keep_blank_values=True, max_num_fields=20)
+                allowed = {"review_id", "page_id", "revision", "pick", "other_text"}
+                fields: dict[str, str] = {}
+                for key, value in pairs:
+                    if key not in allowed:
+                        raise opinions.InvalidSubmissionError("Unknown form field.")
+                    if key in fields:
+                        raise opinions.InvalidSubmissionError("Duplicate form field.")
+                    fields[key] = value
+                if "review_id" in fields and fields["review_id"] != review_id:
+                    raise opinions.InvalidSubmissionError("Submission does not match this review.")
+                for required in ("page_id", "revision", "pick"):
+                    if required not in fields or fields[required] == "":
+                        raise opinions.InvalidSubmissionError(f"Missing {required}.")
+                record = store.save_pick(
+                    review_id,
+                    fields["page_id"],
+                    fields["revision"],
+                    fields["pick"],
+                    fields.get("other_text", ""),
+                )
+            except (UnicodeDecodeError, ValueError):
+                self._render_post_error(review_id, opinions.InvalidSubmissionError("Malformed form body."))
+                return
+            except opinions.OpinionError as exc:
+                self._render_post_error(review_id, exc)
+                return
+            location = f"/opinions/{quote(review_id, safe='')}?saved={quote(record['page_id'], safe='')}"
+            self._send_redirect(303, location)
 
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
@@ -523,7 +717,18 @@ def make_handler(
                         ).encode("utf-8")
                         self._send(503, payload, "application/json; charset=utf-8")
                 return
+            if path == "/opinions" or path.startswith("/opinions/"):
+                self._handle_get_opinion()
+                return
             self._send(404, b"not found", "text/plain; charset=utf-8")
+
+        def do_POST(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path == "/opinions" or path.startswith("/opinions/"):
+                self._handle_post_opinion()
+                return
+            self.send_error(501, "Unsupported method")
+            return
 
     return Handler
 
@@ -531,8 +736,14 @@ def make_handler(
 def serve(
     port: int = PORT,
     collect_fn: Callable[[], dict[str, Any]] | None = None,
+    opinion_store: Any = None,
+    *,
+    opinions_root: str | os.PathLike[str] | None = None,
 ) -> None:
-    server = ThreadingHTTPServer((HOST, port), make_handler(collect_fn))
+    server = ThreadingHTTPServer(
+        (HOST, port),
+        make_handler(collect_fn, opinion_store=opinion_store, opinions_root=opinions_root),
+    )
     try:
         server.serve_forever()
     finally:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import os
@@ -7,6 +8,194 @@ import re
 from pathlib import Path
 
 from hx import paths
+
+# --- shared delivery-aware Report contract (Q-2014) --------------------------
+#
+# One strict shape for the brief `Report:` metadata line, shared by the hx say
+# owner validation (interactive delivery) and the admission preflight (one-off
+# delivery). The owner token is the whole payload: anything after the owner
+# means the line is not metadata and is treated as a command instead.
+REPORT_LINE_RE = re.compile(
+    r"^\s*Report\s*:\s*([`\"']?)(hx\s+say\s+)?([A-Za-z0-9_-]+)\1\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+DELIVERY_INTERACTIVE = "interactive"
+DELIVERY_ONE_OFF = "one-off"
+
+
+@dataclasses.dataclass(frozen=True)
+class ReportLine:
+    """A strict brief `Report:` metadata line naming the expected report owner.
+
+    Interpretation depends on the delivery mode: an interactive worker runs
+    `hx say <owner>` itself, while a one-off worker cannot run hx say at all —
+    for one-off delivery the line is accepted as metadata only and the worker
+    reports through its final message/stdout.
+    """
+
+    owner: str
+    uses_command: bool  # the line carries the `hx say` transport prefix
+
+
+def parse_report_line(line: str) -> ReportLine | None:
+    """Parse one line as a strict Report metadata line, or return None.
+
+    Quotes around the command/owner portion must be matched delimiters;
+    mismatched or one-sided quoting fails closed and is not metadata.
+    """
+    match = REPORT_LINE_RE.match(line)
+    if match is None:
+        return None
+    return ReportLine(owner=match.group(3), uses_command=bool(match.group(2)))
+
+
+_FENCE_MARKER_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+
+
+def _indent_columns(line: str) -> int:
+    """Leading indentation width in columns, Markdown tab stops of four.
+
+    A tab advances to the next multiple of four columns, so mixed space/tab
+    indentation is measured the way Markdown sees it; any line reaching four
+    or more columns is indented code.
+    """
+    columns = 0
+    for char in line:
+        if char == " ":
+            columns += 1
+        elif char == "\t":
+            columns = (columns // 4 + 1) * 4
+        else:
+            break
+    return columns
+
+
+@dataclasses.dataclass(frozen=True)
+class LineClass:
+    """Shared physical-line classification for validation and normalization.
+
+    Fence rules: a marker line is up-to-three-space indented backticks or
+    tildes, three or more. A closer must use the opener's character, be at
+    least the opener's length, and carry no trailing non-whitespace content.
+    Anything indented as code is never a marker. Ambiguity never turns
+    fenced content into active metadata.
+    """
+
+    text: str
+    in_fence: bool      # fence content line (not a marker line)
+    fence_marker: bool  # valid opener or closer line
+    indented: bool      # indented-code shape
+
+
+def classify_lines(lines: list[str]) -> list[LineClass]:
+    """Classify physical lines once so validation and normalization agree."""
+    classes: list[LineClass] = []
+    fence_char = ""
+    fence_len = 0
+    in_fence = False
+    for line in lines:
+        indented = _indent_columns(line) >= 4
+        content = in_fence
+        marker = False
+        match = _FENCE_MARKER_RE.match(line)
+        if match and not indented:
+            chars = match.group(1)
+            if not in_fence:
+                marker = True
+                in_fence = True
+                fence_char = chars[0]
+                fence_len = len(chars)
+            elif (
+                chars[0] == fence_char
+                and len(chars) >= fence_len
+                and not line[match.end():].strip()
+            ):
+                marker = True
+                in_fence = False
+        classes.append(LineClass(line, content and not marker, marker, indented))
+    return classes
+
+
+def normalize_report_metadata(text: str) -> str:
+    """Rewrite active canonical Report metadata lines to owner-only form.
+
+    One-off workers cannot run hx say, so an accepted `Report: hx say <owner>`
+    metadata line is delivered as `Report: <owner>` — stdout/final-message
+    metadata naming the same owner. Only physical lines classified as active
+    (outside fences, not markers, not indented code) are metadata; everything
+    else is preserved byte-for-byte, so arbitrary work commands are never
+    sanitized away.
+    """
+    lines = text.split("\n")
+    classes = classify_lines(lines)
+    out: list[str] = []
+    for cls in classes:
+        line = cls.text
+        if not cls.in_fence and not cls.fence_marker and not cls.indented:
+            parsed = parse_report_line(line)
+            if parsed is not None and parsed.uses_command:
+                lead = line[: len(line) - len(line.lstrip())]
+                out.append(f"{lead}Report: {parsed.owner}")
+                continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def scan_report_lines(text: str) -> list[ReportLine]:
+    """All active Report metadata lines in a text, in order of appearance.
+
+    Only physical lines outside fences and indented code count — a fenced or
+    code example is never an owner declaration.
+    """
+    lines = text.splitlines()
+    classes = classify_lines(lines)
+    owners: list[ReportLine] = []
+    for cls in classes:
+        if cls.in_fence or cls.fence_marker or cls.indented:
+            continue
+        parsed = parse_report_line(cls.text)
+        if parsed is not None:
+            owners.append(parsed)
+    return owners
+
+
+_REPORT_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+Report[ \t]*$", re.IGNORECASE)
+_REPORT_HEADING_OWNER_RE = re.compile(
+    r"^[ \t]*(?:>[ \t]*)?(?:[-*][ \t]+)?"
+    r"[`\"']?(?:hx[ \t]+say[ \t]+)?([A-Za-z0-9_-]+)"
+    r"(?:[ \t]+(?:'[^'\r\n]*'|\"[^\"\r\n]*\"))?[`\"']?[ \t]*$"
+)
+
+
+def scan_report_heading_owners(text: str) -> list[str]:
+    """Owners declared in `# Report` heading form, active physical lines only.
+
+    The heading line, the optional single blank line and the owner line must
+    all be active: a fenced or code-indented heading or owner line is an
+    example, never a declaration.
+    """
+    lines = text.splitlines()
+    classes = classify_lines(lines)
+    owners: list[str] = []
+    for index, cls in enumerate(classes):
+        if cls.in_fence or cls.fence_marker or cls.indented:
+            continue
+        if not _REPORT_HEADING_RE.match(cls.text):
+            continue
+        target_index = index + 1
+        if target_index < len(classes) and not classes[target_index].text.strip():
+            target_index += 1
+        if target_index >= len(classes):
+            continue
+        target = classes[target_index]
+        if target.in_fence or target.fence_marker or target.indented:
+            continue
+        match = _REPORT_HEADING_OWNER_RE.match(target.text)
+        if match is not None:
+            owners.append(match.group(1))
+    return owners
+
 
 _BRIEFS_SEGMENT = re.compile(r"(?i)\.hx[\\/]briefs")
 _BRIEF_MARKER = re.compile(
@@ -352,10 +541,13 @@ def _other_refs(directory: Path, current: Path) -> dict[str, list[str]]:
 def _child_step(name: str, ref: str | None) -> str:
     subject = ref if ref else "the intended parent item"
     return (
-        f"Create a child item for this round: if {subject} is a top-level item, create the child under {subject}. "
+        f"Create a child item for this round with explicit `kind: subtask`: "
+        f"if {subject} is a top-level item, create the child under {subject} — a task can hold "
+        f"a child only when the child kind is explicitly subtask. "
         f"A subtask cannot hold children (Jotarium "
-        f"returns invalidParent), so when {subject} is a subtask the child must go "
-        f"under that subtask's parent. Then add Jotarium: Q-<new> to {name}."
+        f"returns invalidParent), so when {subject} is itself a subtask the new item is a "
+        f"sibling: it must go under that subtask's parent, the owning task. "
+        f"Then add Jotarium: Q-<new> to {name}."
     )
 
 
@@ -428,7 +620,7 @@ def _absolute_tokens(line: str) -> list[str]:
     for raw in line.split():
         token = raw.strip("`'\"<>()[]{}").rstrip(".,;:")
         drive_path = len(token) > 2 and token[1] == ":" and token[2] in "/\\"
-        if drive_path or token.startswith(("~/", "~\\")):
+        if drive_path or os.path.isabs(token) or token.startswith(("~/", "~\\")):
             tokens.append(token)
     return tokens
 

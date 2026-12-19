@@ -154,6 +154,26 @@ def test_checkpoint_includes_committed_changes_for_owned_files(
     assert result["errors"] == []
 
 
+def test_checkpoint_validation_preserves_sub_microsecond_write_order(
+    cli_repo: Path, capsys: pytest.CaptureFixture
+) -> None:
+    assert cli.main(["task", "add", "t1", "--title", "Task 1", "--owner", "w", "--files", "owned.py"]) == 0
+    capsys.readouterr()
+    assert cli.main(["checkpoint", "write", "t1", "--objective", "o", "--decisions", "d", "--errors", "e", "--tests", "t", "--next", "n"]) == 0
+    capsys.readouterr()
+
+    checkpoint = cli_repo / ".hx" / "checkpoints" / "t1.md"
+    task = json.loads((cli_repo / ".hx" / "ledger.json").read_text(encoding="utf-8"))["tasks"]["t1"]
+    import datetime
+    updated = datetime.datetime.fromisoformat(task["updated"])
+    updated_ns = int(updated.timestamp()) * 1_000_000_000 + updated.microsecond * 1000
+    os.utime(checkpoint, ns=(updated_ns + 500, updated_ns + 500))
+
+    assert cli.main(["checkpoint", "validate", "t1"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] is True
+
+
 def test_task_assign_persistent_blocked_by_compacting_session(
     cli_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:

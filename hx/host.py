@@ -153,6 +153,39 @@ def _composer_working(screen: str, kind: str) -> bool:
     return False
 
 
+_OPENCODE_MAXLISTENERS_WARNING = re.compile(
+    r"MaxListenersExceededWarning\b[\s\S]{0,300}?\bdrain listeners added to \[WriteStream\]",
+    re.IGNORECASE,
+)
+_OPENCODE_BOX = "\u2503"
+_OPENCODE_BOTTOM_BORDER = re.compile(r"\s*╹▀+")
+
+
+def opencode_max_listeners_warning(screen: str) -> bool:
+    """Whether the pane shows the captured Node MaxListenersExceededWarning."""
+    normalized = re.sub(r"\s+", " ", screen or "")
+    return bool(_OPENCODE_MAXLISTENERS_WARNING.search(normalized))
+
+
+def opencode_warning_hides_composer(screen: str) -> bool:
+    """Whether that warning sits in the gap immediately above the OpenCode composer border."""
+    if not opencode_max_listeners_warning(screen):
+        return False
+    lines = (screen or "").splitlines()
+    border = next((index for index in range(len(lines) - 1, -1, -1)
+                   if _OPENCODE_BOTTOM_BORDER.match(lines[index])), None)
+    if border is None:
+        return False
+    gap = []
+    index = border - 1
+    while index >= 0 and lines[index].strip() and lines[index].strip() != _OPENCODE_BOX:
+        gap.append(lines[index])
+        index -= 1
+    if not gap or index < 0 or lines[index].strip() != _OPENCODE_BOX:
+        return False
+    return opencode_max_listeners_warning(" ".join(reversed(gap)))
+
+
 def pane_state(screen: str, kind: str) -> str:
     if kind not in {"opencode", "devin"}:
         return "unknown"
@@ -369,6 +402,19 @@ class Member(TypedDict):
     flying_task: NotRequired[str | None]
 
 
+def _same_bound_member(before: Member, after: Member | None) -> bool:
+    """Require positive terminal generation and PID for a bound transport."""
+    if after is None:
+        return False
+    fields = ("name", "team", "role", "kind", "address", "created_ms", "session_id", "pid")
+    return bool(
+        before.get("address") and before.get("session_id")
+        and all(type(row.get(field)) is int and row[field] > 0
+                for row in (before, after) for field in ("created_ms", "pid"))
+        and all(before.get(field) == after.get(field) for field in fields)
+    )
+
+
 class SendResult(TypedDict):
 
     started: bool | None
@@ -406,16 +452,64 @@ class Host(Protocol):
     def press(self, member: Member | str, *keys: str) -> bool: ...
 
 
-def _split_name(name: str) -> tuple[str, str]:
-    head, sep, role = name.rpartition("-")
-    if not sep or not head or not role:
+def _seat_policy() -> dict[str, Any]:
+    from hx.usage import load_policy
+
+    try:
+        return load_policy()
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _split_name(name: str, *, team: str | None = None, role: str | None = None,
+                known_team: str | None = None, policy: dict[str, Any] | None = None) -> tuple[str, str]:
+    """Resolve seat identity using verified labels, prefix, then registered roles.
+
+    Legacy name-only identities have single-token roles and may have hyphens
+    in the team. An ambiguous registered compound-role match is invalid.
+    """
+    if team is not None or role is not None:
+        valid_team, valid_role = _label(team), _label(role)
+        if valid_team and valid_role and name == f"{valid_team}-{valid_role}":
+            return valid_team, valid_role
         return "", name
-    return head, role
+    if not _label(name) or name.endswith("-"):
+        return "", name
+    if known_team is not None:
+        prefix = known_team + "-"
+        suffix = name[len(prefix):] if name.startswith(prefix) else ""
+        return (known_team, suffix) if _label(known_team) and _label(suffix) else ("", name)
+
+    policy = _seat_policy() if policy is None else policy
+    roles = policy.get("seat_name_compound_roles")
+    seats = policy.get("team_v1")
+    registered = {role for role in (roles if isinstance(roles, list) else []) if isinstance(role, str)}
+    if isinstance(seats, dict):
+        registered.update(seats)
+    matches = []
+    for compound in registered:
+        if isinstance(compound, str) and "-" in compound and name.endswith("-" + compound):
+            head = name[: -len(compound) - 1]
+            if _label(head) and _label(compound):
+                matches.append((head, compound))
+    prefix = str(policy.get("team_prefix") or "").removesuffix("-")
+    if prefix:
+        preferred = [match for match in matches if match[0] == prefix]
+        if len(preferred) == 1:
+            return preferred[0]
+    if matches:
+        return matches[0] if len(matches) == 1 else ("", name)
+    # Name-only legacy teams may themselves contain hyphens. Their role is
+    # a single token unless a registered compound role gives better evidence.
+    if "-" not in name:
+        return "", name
+    head, role = name.rsplit("-", 1)
+    return (head, role) if _label(head) and _label(role) and not head.endswith("-") else ("", name)
 
 
-def member(raw: dict[str, Any]) -> Member:
+def member(raw: dict[str, Any], *, policy: dict[str, Any] | None = None) -> Member:
     name = str(raw.get("name") or "")
-    team, role = _split_name(name)
+    team, role = _split_name(name, policy=_seat_policy() if policy is None else policy)
     kind = str(raw.get("agent") or "unknown")
     status = str(raw.get("agent_status") or "unknown")
     session = (raw.get("agent_session") or {}).get("value")
@@ -499,7 +593,8 @@ class HerdrHost:
         agents = data.get("result", {}).get("agents")
         if not isinstance(agents, list) or any(not isinstance(agent, dict) for agent in agents):
             raise ValueError("Herdr returned no valid agent list")
-        return [member(agent) for agent in agents]
+        policy = _seat_policy()
+        return [member(agent, policy=policy) for agent in agents]
 
     def own(self) -> Member | None:
         if not self.pane_id:
@@ -510,14 +605,17 @@ class HerdrHost:
             return None
         for agent in agents:
             if agent["address"] == self.pane_id and TEAM_AGENT.fullmatch(agent["name"]):
+                if not agent["team"] or not agent["role"]:
+                    raise IdentityError("Herdr seat identity is ambiguous")
                 return agent
         return None
 
     def team(self, prefix: str) -> dict[str, Member]:
+        team = prefix.removesuffix("-")
         return {
             agent["name"]: agent
             for agent in self.all_members()
-            if agent["name"].startswith(prefix) and TEAM_AGENT.fullmatch(agent["name"])
+            if agent["team"] == team and agent["role"] and TEAM_AGENT.fullmatch(agent["name"])
         }
 
     def info(self, name: str) -> Member:
@@ -797,7 +895,7 @@ def _is_descendant_with_msys(pid: int, ancestor: int, parents: dict[int, int],
     """
     if _is_descendant(pid, ancestor, parents):
         return True
-    if os.name != "nt" or not parents:
+    if not parents:
         return False
     logical_source = msys.get() if msys is not None else _msys_process_parents()
     logical = {
@@ -963,7 +1061,7 @@ def _devin_process(raw: dict[str, Any]) -> tuple[str, str | None]:
         return "local", None
     resume = argv_option(options, "-r", "--resume")
     if resume is None:
-        return "unknown", None
+        return "cloud", None
     return "cloud", hashlib.sha256(resume.encode("utf-8")).hexdigest()
 
 
@@ -983,6 +1081,7 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
     team = _label(labels.get("team"))
     role = _label(labels.get("role"))
     name = f"{team}-{role}" if team and role else str(raw.get("name") or "")
+    team, role = _split_name(name, team=team, role=role) if team and role else ("", "")
     status_raw = raw.get("status")
     status_raw = status_raw if isinstance(status_raw, dict) else {}
     app = str(status_raw.get("app") or "")
@@ -1352,8 +1451,22 @@ class HcHost:
         until: tuple[str, ...] = (),
         timeout_ms: int | None = None,
         if_status: str | None = None,
+        expected_member: Member | None = None,
     ) -> SendResult:
-        terminal = self._send_address(name)
+        if expected_member is None:
+            terminal = self._send_address(name)
+        else:
+            try:
+                current = self._member_named(name)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                raise SendNotAttempted(str(exc)) from exc
+            if (not _same_bound_member(expected_member, current)
+                    or current.get("turn") != expected_member.get("turn")
+                    or current.get("status") != expected_member.get("status")):
+                raise SendNotAttempted("receiver changed before conditional send")
+            terminal = str(current.get("address") or "")
+            if not terminal:
+                raise SendNotAttempted("receiver terminal is unknown")
         args = ["send", terminal, text, "--json"]
         if if_status is not None:
             args.extend(("--if", if_status))
@@ -1394,7 +1507,7 @@ class HcHost:
         data = self._json(completed)
         if (completed.returncode != 0 or not isinstance(data, dict)
                 or not isinstance(data.get("text"), str)):
-            raise RuntimeError(f"hc could not read terminal {name}")
+            raise RuntimeError(f"hc could not read terminal {terminal}")
         complete = data.get("complete")
         why = data.get("why")
         how = data.get("how")
