@@ -830,7 +830,7 @@ def _is_descendant_with_msys(pid: int, ancestor: int, parents: dict[int, int],
     """
     if _is_descendant(pid, ancestor, parents):
         return True
-    if os.name != "nt" or not parents:
+    if not parents:
         return False
     logical_source = msys.get() if msys is not None else _msys_process_parents()
     logical = {
@@ -1427,7 +1427,7 @@ class HcHost:
         data = self._json(completed)
         if (completed.returncode != 0 or not isinstance(data, dict)
                 or not isinstance(data.get("text"), str)):
-            raise RuntimeError(f"hc could not read terminal {name}")
+            raise RuntimeError(f"hc could not read terminal {terminal}")
         complete = data.get("complete")
         why = data.get("why")
         how = data.get("how")

@@ -232,6 +232,15 @@ def _dashboard_reading(
     return {"at": at.isoformat(), "at_ms": int(at.timestamp() * 1000), "used_percent": used}
 
 
+def _json_extracted_value(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except ValueError:
+        return value
+
+
 def _is_error_message(finish: str | None, error: Any) -> str | None:
     if finish == "error" or error:
         if isinstance(error, dict):
@@ -332,9 +341,9 @@ def _local_opencode_usage(
                           "CROSS JOIN message AS m ON m.session_id IS s.session_id")
             rows = conn.execute(
                 f"""
-                SELECT m.time_created, json_extract(m.data, '$.modelID'), m.data -> '$.cost',
+                SELECT m.time_created, json_extract(m.data, '$.modelID'), json_extract(m.data, '$.cost'),
                        CASE WHEN m.time_created >= :error_cutoff THEN json_extract(m.data, '$.finish') END,
-                       CASE WHEN m.time_created >= :error_cutoff THEN m.data -> '$.error' END
+                       CASE WHEN m.time_created >= :error_cutoff THEN json_extract(m.data, '$.error') END
                 FROM {source}
                 WHERE m.time_created BETWEEN :cutoff AND :now
                   AND json_extract(m.data, '$.role') = 'assistant'
@@ -344,7 +353,7 @@ def _local_opencode_usage(
             )
             for ts_ms, model_id, raw_cost, finish, raw_error in rows:
                 # Preserve Python's float rounding and ordered accumulation.
-                cost = float((json.loads(raw_cost) if raw_cost is not None else None) or 0.0)
+                cost = float((_json_extracted_value(raw_cost) if raw_cost is not None else None) or 0.0)
                 if not math.isfinite(cost) or cost < 0:
                     raise ValueError("invalid assistant message cost")
                 model_id = model_id or "unknown-model"
@@ -353,7 +362,7 @@ def _local_opencode_usage(
                     "last_error": None, "newest_ms": 0})
                 state["newest_ms"] = max(state["newest_ms"], ts_ms)
                 newest_overall_ms = max(newest_overall_ms, ts_ms)
-                error_text = _is_error_message(finish, json.loads(raw_error) if raw_error is not None else None)
+                error_text = _is_error_message(finish, _json_extracted_value(raw_error))
                 if error_text:
                     state["last_error"] = {"text": error_text,
                         "age_seconds": int((now_ms - ts_ms) / 1000)}

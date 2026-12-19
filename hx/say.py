@@ -2155,6 +2155,12 @@ def _deliver(
             return "failed", note, (target, "failed")
         where = str(destination["address"]) or name
         sender_key = _sender_key(sender_member)
+        try:
+            _validate_report_owner(body, destination, policy, roster)
+        except briefs.BriefError as exc:
+            note = f"refused: {exc}"
+            _write_state(path, "failed", note=note)
+            return "failed", note, (where, "failed")
         if work:
             transition = _obsolete_state(path, sender_key, current, destination, policy)
             if transition is not None:
@@ -2180,12 +2186,6 @@ def _deliver(
                         f"not {record_task or 'an unbound message'}; claim the exact task before replay")
                 _write_state(path, "failed", note=note)
                 return "failed", note, (where, "failed")
-        try:
-            _validate_report_owner(body, destination, policy, roster)
-        except briefs.BriefError as exc:
-            note = f"refused: {exc}"
-            _write_state(path, "failed", note=note)
-            return "failed", note, (where, "failed")
         lead_seat = _v1_codex_lead(detected, destination, policy, roster)
         brief = _is_brief_pointer_message(body)
         steering = explicit_now or (lead_seat and not brief and not marker)

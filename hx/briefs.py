@@ -620,7 +620,7 @@ def _absolute_tokens(line: str) -> list[str]:
     for raw in line.split():
         token = raw.strip("`'\"<>()[]{}").rstrip(".,;:")
         drive_path = len(token) > 2 and token[1] == ":" and token[2] in "/\\"
-        if drive_path or token.startswith(("~/", "~\\")):
+        if drive_path or os.path.isabs(token) or token.startswith(("~/", "~\\")):
             tokens.append(token)
     return tokens
 
