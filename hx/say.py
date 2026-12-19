@@ -392,18 +392,6 @@ def _screen_history_shows_message(screen: str, kind: str, sent: str, before: str
     return after > prior
 
 
-def _post_send_confirmed(
-    screen: str,
-    before_screen: str,
-    kind: str,
-    text: str,
-    observed: host.Member | None,
-    status_before: str,
-    result: host.SendResult | None,
-) -> bool:
-    return _screen_history_shows_message(screen, kind, text, before_screen)
-
-
 def _flush_queued_send(
     detected: host.Host,
     member: host.Member,
@@ -650,7 +638,7 @@ def _submission_evidence(
                     provider = {"devin": "Devin", "opencode": "OpenCode"}[kind]
                     return "uncertain", f"staged {provider} text differs from send"
             if not paste_summary:
-                if _post_send_confirmed(screen, before_screen, kind, text, observed, status_before, result):
+                if _screen_history_shows_message(screen, kind, text, before_screen):
                     return "submitted", None
                 break
         if observed is None or observed["address"] != member["address"]:
@@ -681,7 +669,7 @@ def _submission_evidence(
     key, word = host._submit_key(screen, kind)
     observed = _host_member(detected, name)
     if member["status"] not in ("idle", "done", "working"):
-        if _post_send_confirmed(screen, before_screen, kind, text, observed, status_before, result):
+        if _screen_history_shows_message(screen, kind, text, before_screen):
             return "submitted", None
         return "pending", f"paste staged; receiver {member['status']}"
     try:
@@ -689,7 +677,7 @@ def _submission_evidence(
     except Exception:
         pressed = False
     if not pressed:
-        if _post_send_confirmed(screen, before_screen, kind, text, observed, status_before, result):
+        if _screen_history_shows_message(screen, kind, text, before_screen):
             return "submitted", None
         return "pending", f"paste staged; {key} press failed"
     time.sleep(KEY_SETTLE_SECONDS)
@@ -698,7 +686,7 @@ def _submission_evidence(
     if staged is None:
         return "uncertain", f"no composer identified after {key}"
     if not host._composer_empty(staged, kind):
-        if _post_send_confirmed(screen, before_screen, kind, text, observed, status_before, result):
+        if _screen_history_shows_message(screen, kind, text, before_screen):
             return "submitted", None
         return "pending", f"paste still staged after {key}"
     if same_turn and (queued_before or host._queue_holds(screen, kind, text)):
@@ -1099,17 +1087,13 @@ def _scan_sender_entries(
     return entries
 
 
-def _sender_scan_key(sender_key: str, outbox_root: Path | None) -> tuple:
-    directories = sorted(str(path) for path in _sender_directories(sender_key, outbox_root))
-    return sender_key, tuple(directories)
-
-
 def _cached_sender_entries(
     sender_key: str,
     scan_cache: dict,
     outbox_root: Path | None,
 ) -> list[tuple[Path, dict | None]]:
-    key = _sender_scan_key(sender_key, outbox_root)
+    directories = sorted(str(path) for path in _sender_directories(sender_key, outbox_root))
+    key = sender_key, tuple(directories)
     if key not in scan_cache:
         scan_cache[key] = _scan_sender_entries(sender_key, outbox_root)
     return scan_cache[key]
@@ -3042,20 +3026,12 @@ def dry_run_outbox(
         if not isinstance(body, str) or not body or not target or not sender:
             counts["keep"] += 1
             continue
-        sender_key = str(record.get("sender_key") or "")
-        team = sender_key.partition("__")[0] if "__" in sender_key else (
-            sender.rsplit("-", 1)[0] if "-" in sender else "")
-        lead_target = _record_targets_lead(record, team=team, policy=policy)
+        lead_target = _record_targets_lead(record, policy=policy)
         action, detail = _classify_sweep(
             path, record, state, lead_target=lead_target, policy=policy,
             now=current, status_lookup=status_lookup,
             scan_cache=scan_cache, scan_root=base)
-        if action == "expire":
-            counts["expire"] += 1
-        elif action == "resend":
-            counts["resend"] += 1
-        else:
-            counts["keep"] += 1
+        counts[action] += 1
         print(f"{action} {path.stem} -> {target}: {detail}", file=stream)
     print(f"Summary: expire {counts['expire']} keep {counts['keep']} resend {counts['resend']}", file=stream)
     return counts
