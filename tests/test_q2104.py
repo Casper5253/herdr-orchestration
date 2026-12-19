@@ -161,3 +161,46 @@ def test_finished_turn_ownership_requires_the_exact_parent_seat(tmp_path: Path, 
         assert receipt["outcome"] == "flagged"
         assert len(alerts) == 1
         assert receipt["notification"] == "uncertain"
+
+
+_AGENTS = {"result": {"agents": [
+    {"name": "dev-claude", "pane_id": "w8:p1", "agent_status": "idle"},
+    {"name": "dev-codex", "pane_id": "w8:p2", "agent_status": "idle"},
+]}}
+
+
+@pytest.fixture
+def durable_host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[list[str]]:
+    calls: list[list[str]] = []
+    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(host.HerdrHost, "all_members", lambda self: [host.member(a) for a in _AGENTS["result"]["agents"]])
+    class Done:
+        returncode = 0
+        stdout = '{"result":{"type":"agent_prompted","agent":{"agent_status":"working","turn":1}}}'
+        stderr = ""
+
+    monkeypatch.setattr(host.subprocess, "run", lambda argv, **_: calls.append(argv) or Done())
+    return calls
+
+
+@pytest.mark.parametrize("receipt_state", ["accepted", "uncertain"])
+def test_repeated_completion_delivery_id_never_replays_terminal_receipt(
+    durable_host: list[list[str]], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, receipt_state: str,
+):
+    from hx import say, usage
+
+    monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "claude"})
+    delivery_id = "d" * 32
+    message = "[muse] repeated completion fixture"
+
+    assert say.say("claude", message, delivery_id=delivery_id) == 0
+    assert sum(1 for call in durable_host if call[:3] == ["herdr", "agent", "prompt"]) == 1
+    record_path = tmp_path / ".hx" / "outbox" / "dev__codex" / f"{delivery_id}.json"
+    say._write_state(record_path, receipt_state, note="synthetic terminal receipt boundary")
+
+    assert say.say("claude", message, delivery_id=delivery_id) == 1
+
+    assert sum(1 for call in durable_host if call[:3] == ["herdr", "agent", "prompt"]) == 1
+    assert json.loads(record_path.read_text(encoding="utf-8"))["state"] == receipt_state
