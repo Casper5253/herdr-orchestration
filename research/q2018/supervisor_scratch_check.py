@@ -80,15 +80,17 @@ def one_run(index: int) -> dict:
         exclusion.release()
 
         # Loss: a missed notification suspends action; fresh idle snapshot is only baseline.
-        restarted.process_events("epoch-a", [{"type": "missed"}], now_ms=3_300, roster=rows)
+        assert restarted.snapshot()["stream"]["degraded_reason"] == "authority-change"
+        restarted.connect_snapshot("epoch-b", 190, roster("idle", 7), now_ms=3_250)
+        restarted.process_events("epoch-b", [{"type": "missed"}], now_ms=3_300, roster=rows)
         assert restarted.snapshot()["stream"]["degraded_reason"] == "missed"
-        restarted.connect_snapshot("epoch-b", 200, roster("idle", 7), now_ms=3_400)
+        restarted.connect_snapshot("epoch-c", 200, roster("idle", 7), now_ms=3_400)
         before = len(restarted.snapshot()["notices"])
         assert before == 1
 
         # Cross-epoch repetition resolves to the same deterministic logical notice,
         # but terminal uncertainty still cannot replay.
-        assert restarted.process_events("epoch-b", [
+        assert restarted.process_events("epoch-c", [
             event(201, rows[0], "working", 6), event(209, rows[0], "idle", 7),
         ], now_ms=3_500, roster=rows) == []
         assert restarted.recheck_result("cloud2", wrong, 3_550, rows) == "pending"

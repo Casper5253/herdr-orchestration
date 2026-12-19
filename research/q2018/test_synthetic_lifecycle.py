@@ -526,3 +526,19 @@ def test_snapshot_dispatch_change_resets_work_without_refreshing_same_dispatch_d
     assert sup.process_notices(rows, transport, 2300) == []
     assert transport.calls == []
     assert sup.snapshot()["notices"][ids[0]]["state"] == "stale-source"
+
+def test_takeover_requires_fresh_snapshot_before_ready_notice(case):
+    old, root = case
+    ids = finish_work(old)
+    new = Supervisor(root)
+    assert new.claim_authority(now_ms=2100)
+    rows = roster("idle", 7)
+    transport = FakeTransport()
+    assert new.process_notices(rows, transport, 2200) == []
+    assert transport.calls == []
+    assert new.snapshot()["notices"][ids[0]]["state"] == "ready"
+    new.connect_snapshot("epoch-1", 200, rows, 2250)
+    assert new.process_notices(rows, transport, 2260) == []
+    new.connect_snapshot("epoch-2", 200, rows, 2300)
+    assert new.process_notices(rows, transport, 2400) == ids
+    assert len(transport.calls) == 1

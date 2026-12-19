@@ -227,6 +227,9 @@ class Supervisor:
                             "reason": "orphaned claim reconciled after holder loss",
                         })
                         orphaned = True
+                if state["stream"].get("epoch") is not None:
+                    state["stream"].update(state="degraded", degraded_reason="authority-change",
+                                           degraded_at_ms=now_ms)
                 state["fencing_token"] = int(state.get("fencing_token") or 0) + 1
                 state["authority"] = {
                     "state": "active", "pid": pid, "fencing_token": state["fencing_token"],
@@ -258,6 +261,8 @@ class Supervisor:
     def connect_snapshot(self, epoch: str, snapshot_seq: int, roster: list[dict[str, Any]], now_ms: int) -> None:
         """Install a fresh stream epoch/snapshot. Idle is a baseline, never completion."""
         def install(state):
+            if not epoch or epoch == state["stream"].get("epoch"):
+                return
             seats = state["seats"]
             present = {row.get("role") for row in roster if row.get("team") == self.team}
             for role in list(seats):
