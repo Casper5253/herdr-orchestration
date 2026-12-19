@@ -2,7 +2,7 @@
 
 from test_say_replay import EMPTY, _ago, _record, _state, fake
 
-from hx import host, say, say_routing
+from hx import host, say, say_intent, say_routing
 from hx.__main__ import main
 
 
@@ -15,7 +15,7 @@ def isolate(monkeypatch, fake, tmp_path):
     monkeypatch.setattr(say, "_over_pace", lambda name, body: False)
     monkeypatch.setattr(say, "_admit_delivery", lambda *a, **kw: (True, None))
     monkeypatch.setattr(say, "_release_delivery", lambda *a, **kw: None)
-    monkeypatch.setattr(say, "_jotarium_status", lambda ref: None)
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda ref: None)
     monkeypatch.setattr(say.devin, "devin_usable", lambda _: {"usable": True})
     monkeypatch.setattr(host, "chat_ack_received", lambda *a, **kw: False)
 
