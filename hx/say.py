@@ -2830,19 +2830,6 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
     is_lead = _is_lead(sender_member, policy)
     counts = {"expire": 0, "keep": 0, "resend": 0}
     status_lookup = _cached_status_lookup()
-    if not records:
-        inbound = 0
-        if is_lead:
-            if list_only or dry_run:
-                inbound = _list_inbound_reports_for_lead(
-                    sender_member, dry_run=dry_run, counts=counts if dry_run else None)
-            else:
-                inbound = _drain_reports_for_lead(detected, sender_member)
-        if inbound == 0 and not dry_run:
-            print(f"No pending messages for {sender}.")
-        if dry_run:
-            print(f"Dry run: expire {counts['expire']} keep {counts['keep']} resend {counts['resend']}")
-        return 0
     unresolved = 0
     kept_uncertain: list[tuple[str, str, dict]] = []
     for path, record, state in records:
@@ -2883,34 +2870,25 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
         if action == "keep" and state in RETRYABLE_STATES and list_only:
             print(f"Held {message_id} -> {target}: {detail}")
             continue
-        if state == "uncertain":
+        if state in ("uncertain", "accepted"):
             if dry_run:
-                print(f"Would keep {message_id} -> {target}: uncertain delivery, reconcile before resend")
+                reason = ("uncertain delivery, reconcile before resend" if state == "uncertain"
+                          else "accepted; the lead sweep reads it")
+                print(f"Would keep {message_id} -> {target}: {reason}")
                 counts["keep"] += 1
                 continue
-            if not list_only and action == "expire":
+            if not list_only and (state == "accepted" or action == "expire"):
                 expired, expiry_reason = _expire_record_under_claim(
                     path, team=str(sender_member.get("team") or ""), policy=policy,
                     status_lookup=status_lookup)
                 if expired == "expired":
                     print(f"Expired {message_id} -> {target}: {expiry_reason}")
                     continue
-            kept_uncertain.append((message_id, target, record))
-            unresolved += 1
-            continue
-        if state == "accepted":
-            if dry_run:
-                print(f"Would keep {message_id} -> {target}: accepted; the lead sweep reads it")
-                counts["keep"] += 1
-                continue
-            if not list_only:
-                expired, expiry_reason = _expire_record_under_claim(
-                    path, team=str(sender_member.get("team") or ""), policy=policy,
-                    status_lookup=status_lookup)
-                if expired == "expired":
-                    print(f"Expired {message_id} -> {target}: {expiry_reason}")
-                    continue
-            print(f"Kept {message_id} -> {target}: the lead sweep reads it; not resending")
+            if state == "uncertain":
+                kept_uncertain.append((message_id, target, record))
+                unresolved += 1
+            else:
+                print(f"Kept {message_id} -> {target}: the lead sweep reads it; not resending")
             continue
         pending_line = f"Pending {message_id} -> {target}: {_state_line(record)}"
         if dry_run:
@@ -2939,15 +2917,17 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
                       f"uncertain delivery, reconcile before resend")
         print(f"{len(kept_uncertain)} older uncertain records kept; "
               f"hx say --pending --list to show them")
+    inbound = 0
     if is_lead:
         if list_only or dry_run:
-            _list_inbound_reports_for_lead(
+            inbound = _list_inbound_reports_for_lead(
                 sender_member, dry_run=dry_run, counts=counts if dry_run else None)
         else:
-            _drain_reports_for_lead(detected, sender_member)
+            inbound = _drain_reports_for_lead(detected, sender_member)
+    if not records and inbound == 0 and not dry_run:
+        print(f"No pending messages for {sender}.")
     if dry_run:
         print(f"Dry run: expire {counts['expire']} keep {counts['keep']} resend {counts['resend']}")
-        return 0 if unresolved == 0 else 1
     return 0 if unresolved == 0 else 1
 
 
