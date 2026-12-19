@@ -232,6 +232,197 @@ def clear_verified_reset_hold(agent: host.Member, led: ledger.Ledger,
     return bool(led.mutate_leases(clear))
 
 
+def _seat_identity(agent: host.Member) -> dict[str, Any]:
+    return {
+        "team": agent.get("team"),
+        "role": agent.get("role"),
+        "provider_kind": agent.get("kind"),
+        "address": agent.get("address"),
+        "terminal_created_ms": agent.get("created_ms"),
+    }
+
+
+def _valid_seat_identity(identity: dict[str, Any]) -> bool:
+    created = identity.get("terminal_created_ms")
+    return bool(
+        identity.get("team") and identity.get("role") and identity.get("provider_kind")
+        and identity.get("address")
+        and isinstance(created, (int, float)) and not isinstance(created, bool)
+    )
+
+
+def _positive_provider_session(agent: host.Member) -> str:
+    sid = _session(agent)
+    reason = str(agent.get("session_reason") or "")
+    positive_reason = (
+        reason == "v2 binding"
+        or reason.startswith("v1 binding accepted")
+        or reason == "agent_session"
+    )
+    return sid if sid and positive_reason else ""
+
+
+def _replacement_member_fingerprint(agent: host.Member) -> tuple[Any, ...]:
+    identity = _seat_identity(agent)
+    return (
+        agent.get("name"), identity["team"], identity["role"], identity["provider_kind"],
+        identity["address"], identity["terminal_created_ms"], _positive_provider_session(agent),
+    )
+
+
+def _roster_verified_replacement(agent: host.Member) -> bool:
+    """One current roster row must exactly be the positively bound replacement."""
+    name = str(agent.get("name") or "")
+    if not _reset_member_matches(agent, name) or not _positive_provider_session(agent):
+        return False
+    identity = _seat_identity(agent)
+    if not _valid_seat_identity(identity):
+        return False
+    try:
+        members = _detect().all_members()
+    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
+    if not isinstance(members, list):
+        return False
+    named = [row for row in members if isinstance(row, dict) and row.get("name") == name]
+    if len(named) != 1:
+        return False
+    if _replacement_member_fingerprint(named[0]) != _replacement_member_fingerprint(agent):
+        return False
+    address = identity["address"]
+    same_terminal = [row for row in members if isinstance(row, dict) and row.get("address") == address]
+    return len(same_terminal) == 1 and same_terminal[0].get("name") == name
+
+
+def _lease_identity_matches(lease: dict[str, Any], agent: host.Member) -> bool:
+    identity = _seat_identity(agent)
+    recorded = ("team", "role", "provider_kind", "address", "terminal_created_ms")
+    requested = _timestamp(lease.get("requested_at") or lease.get("reserved_at"))
+    if requested is None:
+        return False
+    request_ms = requested.timestamp() * 1000
+    if any(key in lease for key in recorded):
+        return bool(
+            _valid_seat_identity(identity)
+            and all(lease.get(key) == value for key, value in identity.items())
+            and lease.get("terminal_created_ms") <= request_ms
+        )
+    # Legacy compact leases have no seat columns. They are still positive evidence
+    # for one narrow case: an OpenCode terminal generation that already existed
+    # when the operation was reserved. A newer same-name terminal is not proof.
+    if agent.get("kind") != "opencode":
+        return False
+    created = agent.get("created_ms")
+    return bool(
+        isinstance(created, (int, float)) and not isinstance(created, bool)
+        and created <= request_ms
+    )
+
+
+def _replacement_proof_kind(lease: dict[str, Any]) -> str:
+    recorded = ("team", "role", "provider_kind", "address", "terminal_created_ms")
+    return "recorded-seat" if any(key in lease for key in recorded) else "terminal-generation"
+
+
+def _obsolete_compact_candidates(
+    agent: host.Member,
+    sessions: dict[str, Any],
+    *,
+    session_id: str | None = None,
+    token: str | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Well-formed exact compact-unknown leases provably belonging to this terminal generation."""
+    name = str(agent.get("name") or "")
+    live_sid = _positive_provider_session(agent)
+    if not live_sid:
+        return {}
+    found: dict[str, dict[str, Any]] = {}
+    for key, lease in sessions.items():
+        if not isinstance(lease, dict) or lease.get("agent") != name:
+            continue
+        if lease.get("state") != "compact-unknown" or lease.get("phase") != "unknown":
+            continue
+        if not isinstance(lease.get("token"), str) or not lease.get("token"):
+            continue
+        held_sid = str(lease.get("session_id") or "")
+        if not held_sid or held_sid == live_sid:
+            continue
+        if session_id and held_sid != session_id:
+            continue
+        if token and str(lease.get("token") or "") != token:
+            continue
+        if _timestamp(lease.get("requested_at") or lease.get("reserved_at")) is None:
+            continue
+        if not _lease_identity_matches(lease, agent):
+            continue
+        found[key] = copy.deepcopy(lease)
+    return found
+
+
+def release_verified_compact_replacement(
+    agent: host.Member,
+    led: ledger.Ledger,
+    *,
+    session_id: str | None = None,
+    token: str | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """Release only exact dead compact-unknown leases for a proven same-seat replacement.
+
+    The proof is positive at both ends: a recorded seat identity, or the
+    narrower legacy terminal-generation proof, ties the prior operation to the
+    same seat whose current roster row has a positively bound replacement
+    session. Age and names are never sufficient. Host proof is repeated immediately
+    before the atomic lease mutation; the mutation compares every complete
+    lease record, so a changed token or lease is left untouched.
+    """
+    with led._leases_lock():
+        peek = copy.deepcopy(led._load_leases().get("sessions", {}))
+    candidates = _obsolete_compact_candidates(
+        agent, peek, session_id=session_id, token=token)
+    if not candidates or not _roster_verified_replacement(agent):
+        return []
+    initial = _replacement_member_fingerprint(agent)
+    name = str(agent.get("name") or "")
+    try:
+        rechecked = agent_info(name)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return []
+    if (_replacement_member_fingerprint(rechecked) != initial
+            or not _roster_verified_replacement(rechecked)):
+        return []
+
+    def clear(leases: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+        sessions = leases.setdefault("sessions", {})
+        if any(sessions.get(key) != expected for key, expected in candidates.items()):
+            return []
+        audit = leases.setdefault("compact_recovery_audit", [])
+        if not isinstance(audit, list):
+            return []
+        removed = []
+        replacement = {
+            "session_id": _positive_provider_session(agent),
+            "team": agent.get("team"),
+            "role": agent.get("role"),
+            "kind": agent.get("kind"),
+            "address": agent.get("address"),
+            "terminal_created_ms": agent.get("created_ms"),
+        }
+        for key, expected in candidates.items():
+            removed.append((key, copy.deepcopy(expected)))
+            audit.append({
+                "released_at": _now().isoformat(),
+                "release": "verified-session-replacement",
+                "proof": _replacement_proof_kind(expected),
+                "operation_session": expected.get("session_id"),
+                "replacement": copy.deepcopy(replacement),
+                "operation": copy.deepcopy(expected),
+            })
+            del sessions[key]
+        return removed
+
+    return list(led.mutate_leases(clear))
+
+
 def _reset_command(policy: dict[str, Any], kind: Any) -> str | None:
     commands = (policy.get("context") or {}).get("reset_commands") or RESET_COMMANDS
     command = commands.get(kind) if isinstance(commands, dict) else None
@@ -1212,6 +1403,7 @@ class Controller:
                 return self._decide_lead(result, agent, session_id, task_id, work_item)
             sid, sample = session_telemetry(agent, self.policy)
             result.update(session_id=sid, telemetry=sample, agent_kind=agent.get("kind"))
+            result["_seat_identity"] = _seat_identity(agent)
             if agent.get("kind") == "codex":
                 result["model"] = _codex_model_status(
                     sid, self.policy, getattr(sample, "rollout", None))
@@ -1233,6 +1425,7 @@ class Controller:
                     guard = {}
                 if self._stale_after_compaction(sample, guard):
                     raise _DeferredContext("post-compaction telemetry not fresh yet")
+                release_verified_compact_replacement(agent, self.ledger)
                 with self.ledger._leases_lock():
                     leases = self.ledger._load_leases()
                     if ledger.delivery_hold(leases, name):
@@ -1324,6 +1517,9 @@ class Controller:
         if decision["action"] != "compact":
             return decision
         sid, task_id = decision["session_id"], decision["task_id"]
+        lease_identity = decision.get("_seat_identity")
+        if not isinstance(lease_identity, dict):
+            lease_identity = _seat_identity(self._agent(name))
         token = str(uuid.uuid4())
         started = _now()
 
@@ -1362,7 +1558,8 @@ class Controller:
             sessions[sid] = {"agent": name, "task_id": task_id, "token": token,
                              "state": "compacting", "phase": "reserved",
                              "source": "guarded", "reserved_at": started.isoformat(),
-                             "requested_at": started.isoformat()}
+                             "requested_at": started.isoformat(),
+                             **lease_identity}
             guard["last_at"] = started.isoformat()
             task_guard["count"] += 1
             ledger._atomic_write_json(self.guard_path, guards)
@@ -1593,6 +1790,7 @@ class Controller:
                 "requested_at": reserved_at.isoformat(),
                 "before_utilisation": sample["utilisation"],
                 "before_sampled_at": sample["sampled_at"],
+                **_seat_identity(agent),
             }
             return {"action": "reserved"}
 
@@ -1821,6 +2019,13 @@ class Controller:
         if clear_verified_reset_hold(agent, self.ledger, self.policy):
             return {"action": "recovered", "session_id": live_sid,
                     "reason": "reset reservation released"}
+        replacement_releases = release_verified_compact_replacement(
+            agent, self.ledger, session_id=session_id, token=token)
+        if replacement_releases:
+            key, lease = replacement_releases[0]
+            return {"action": "recovered", "session_id": live_sid,
+                    "operation_session": str(lease.get("session_id") or key),
+                    "reason": "obsolete session operation released for a verified replacement"}
         # Stale telemetry can belong to a live idle session. With no live
         held_samples: dict[str, dict[str, Any]] = {}
         if not live_sid:
@@ -1857,19 +2062,9 @@ class Controller:
             for key, lease in candidates:
                 held_sid = str(lease.get("session_id") or key)
                 if live_sid and held_sid and held_sid != live_sid:
-                    del sessions[key]
-                    return {"action": "recovered", "session_id": live_sid,
-                            "operation_session": held_sid,
-                            "reason": "obsolete session operation released"}
+                    return {"action": "keep",
+                            "reason": "obsolete session replacement is not positively verified"}
                 if not live_sid:
-                    held_sample = held_samples.get(held_sid)
-                    if (agent.get("status") in READY and held_sample is not None
-                            and held_sample.get("utilisation") is None
-                            and held_sample.get("sampled_at") is None):
-                        del sessions[key]
-                        return {"action": "recovered", "session_id": live_sid,
-                                "operation_session": held_sid,
-                                "reason": "obsolete session operation released"}
                     return {"action": "keep",
                             "reason": "live session unknown and the held session may still be active"}
                 if lease.get("state") == "compact-unknown" or lease.get("phase") in (None, "requested"):

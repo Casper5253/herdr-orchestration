@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
-import json
 from pathlib import Path
 
 import pytest
 
-from hx import context, host, ledger, say
+from hx import context, host, ledger
 
 
 FIXED_NOW = dt.datetime(2026, 12, 18, 12, 0, tzinfo=dt.timezone.utc)
 LEASE_STAMP = "2026-12-17T05:01:00+00:00"
+SEAT_CREATED_MS = 1_797_480_000_000
 POLICY = {
     "team_prefix": "dev-",
     "lead_role": "lead",
@@ -28,7 +28,7 @@ def member(
     role: str = "opencode",
     kind: str = "opencode",
     address: str = "t13",
-    created_ms: int = 1_000,
+    created_ms: int = SEAT_CREATED_MS,
     session_id: str | None = "ses-B",
     session_reason: str | None = "v2 binding",
     status: str = "idle",
@@ -133,7 +133,7 @@ def seed_compact_unknown(
     if identity:
         record.update({
             "team": "dev", "role": "opencode", "provider_kind": "opencode",
-            "address": "t13", "terminal_created_ms": 1_000,
+            "address": "t13", "terminal_created_ms": SEAT_CREATED_MS,
         })
 
     def write(leases):
@@ -145,6 +145,10 @@ def seed_compact_unknown(
 
 def sessions(led: ledger.Ledger) -> dict:
     return copy.deepcopy(led._load_leases().get("sessions", {}))
+
+
+def recovery_audit(led: ledger.Ledger) -> list[dict]:
+    return copy.deepcopy(led._load_leases().get("compact_recovery_audit", []))
 
 
 def test_verified_same_seat_session_replacement_recovers_old_lease_then_admits(
@@ -159,20 +163,16 @@ def test_verified_same_seat_session_replacement_recovers_old_lease_then_admits(
     assert result["operation_session"] == "ses-A"
     assert "verified replacement" in result["reason"]
     assert "ses-A" not in sessions(led)
+    audit = recovery_audit(led)
+    assert len(audit) == 1
+    assert audit[0]["proof"] == "recorded-seat"
+    assert audit[0]["operation"]["session_id"] == "ses-A"
+    assert audit[0]["operation"]["token"] == "op-old"
+    assert audit[0]["replacement"]["session_id"] == "ses-B"
+    assert audit[0]["replacement"]["address"] == "t13"
+    assert audit[0]["released_at"] == FIXED_NOW.isoformat()
     admitted, reason = led.admit_delivery("dev-opencode", "q2012-test", session_id="ses-B")
     assert admitted, reason
-    assert fake.sent == []
-    assert fake.keys == []
-
-
-def test_delivery_admission_automatically_clears_only_the_proven_obsolete_lease(case) -> None:
-    led, _controller, fake = case
-    seed_compact_unknown(led)
-
-    admitted, reason = say._admit_delivery("dev-opencode", "q2012-test", member())
-
-    assert admitted, reason
-    assert "ses-A" not in sessions(led)
     assert fake.sent == []
     assert fake.keys == []
 
@@ -184,19 +184,19 @@ def test_delivery_admission_automatically_clears_only_the_proven_obsolete_lease(
         pytest.param(lambda row: row.update(session_id=None, session_reason="no readable binding file"), id="absent-current-session"),
         pytest.param(lambda row: row.update(team="ops"), id="wrong-team"),
         pytest.param(lambda row: row.update(address="t99"), id="conflicting-address"),
-        pytest.param(lambda row: row.update(created_ms=2_000), id="conflicting-generation"),
+        pytest.param(lambda row: row.update(created_ms=SEAT_CREATED_MS + 3_700_000), id="conflicting-generation"),
         pytest.param(lambda row: row.update(kind="codex"), id="conflicting-provider"),
         pytest.param(lambda row: row.update(session_reason="binding is for another terminal generation"), id="unverified-current-binding"),
     ],
 )
-def test_replacement_requires_positive_current_identity(case, mutation) -> None:
+def test_replacement_requires_positive_current_identity(case, mutation, monkeypatch) -> None:
     led, controller, _fake = case
     original = seed_compact_unknown(led)
     current = member()
     mutation(current)
     fake = FakeHost(current)
     # Replace the host seen by context after the fixture has been wired.
-    host.detect = lambda: fake  # type: ignore[assignment]
+    monkeypatch.setattr(host, "detect", lambda: fake)
     result = controller.recover("dev-opencode")
 
     assert result["action"] == "keep"
@@ -206,7 +206,7 @@ def test_replacement_requires_positive_current_identity(case, mutation) -> None:
 def test_ambiguous_or_transient_roster_keeps_the_old_lease(case) -> None:
     led, controller, fake = case
     original = seed_compact_unknown(led)
-    duplicate = member(address="t99", created_ms=2_000, session_id="ses-C")
+    duplicate = member(address="t99", created_ms=SEAT_CREATED_MS + 3_700_000, session_id="ses-C")
     fake.members.append(duplicate)
     assert controller.recover("dev-opencode")["action"] == "keep"
     assert sessions(led)["ses-A"] == original
@@ -219,8 +219,27 @@ def test_ambiguous_or_transient_roster_keeps_the_old_lease(case) -> None:
 
 def test_unknown_held_identity_never_releases(case) -> None:
     led, controller, _fake = case
+    seed_compact_unknown(led, identity=False)
+
+    def corrupt(leases):
+        del leases["sessions"]["ses-A"]["session_id"]
+
+    led.mutate_leases(corrupt)
+    original = sessions(led)["ses-A"]
+    assert controller.recover("dev-opencode")["action"] == "keep"
+    assert sessions(led)["ses-A"] == original
+
+
+def test_legacy_same_terminal_generation_recovers_but_newer_same_name_seat_does_not(case) -> None:
+    led, controller, fake = case
     original = seed_compact_unknown(led, identity=False)
 
+    assert controller.recover("dev-opencode")["action"] == "recovered"
+    assert "ses-A" not in sessions(led)
+    assert recovery_audit(led)[-1]["proof"] == "terminal-generation"
+
+    seed_compact_unknown(led, identity=False)
+    fake.members = [member(created_ms=SEAT_CREATED_MS + 3_700_000, session_id="ses-C")]
     assert controller.recover("dev-opencode")["action"] == "keep"
     assert sessions(led)["ses-A"] == original
 
@@ -258,6 +277,7 @@ def test_wrong_token_or_newer_lease_does_not_mutate(case) -> None:
 
     assert controller.recover("dev-opencode", token="wrong")["action"] == "keep"
     assert sessions(led)["ses-A"] == original
+    assert recovery_audit(led) == []
 
     newer = dict(original, token="op-newer")
     led.mutate_leases(lambda leases: leases["sessions"].__setitem__("ses-A", copy.deepcopy(newer)))
@@ -269,7 +289,7 @@ def test_repeated_recovery_restart_and_reset_hold_are_stable(case) -> None:
     led, controller, _fake = case
     seed_compact_unknown(led)
     reset_hold = {
-        "agent": "dev-opencode", "state": "reset-unknown", "session_id": "ses-reset",
+        "agent": "dev-opencode", "state": "reset-unknown", "session_id": "ses-B",
         "requested_at": LEASE_STAMP, "token": "reset-token",
     }
     led.mutate_leases(lambda leases: leases["sessions"].__setitem__("reset:dev-opencode", copy.deepcopy(reset_hold)))
@@ -280,6 +300,77 @@ def test_repeated_recovery_restart_and_reset_hold_are_stable(case) -> None:
     assert persisted["reset:dev-opencode"] == reset_hold
 
     restarted = context.Controller(led, POLICY)
+    audit = recovery_audit(led)
     assert restarted.recover("dev-opencode")["action"] == "keep"
     assert sessions(led) == persisted
     assert sessions(led)["reset:dev-opencode"] == reset_hold
+    assert recovery_audit(led) == audit
+
+
+def test_replacement_roster_race_before_mutation_keeps_lease(case, monkeypatch) -> None:
+    led, controller, fake = case
+    original = seed_compact_unknown(led)
+    reads = {"count": 0}
+    stable = copy.deepcopy(fake.members)
+
+    def racing_members():
+        reads["count"] += 1
+        if reads["count"] == 1:
+            return copy.deepcopy(stable)
+        return [member(address="t99", created_ms=SEAT_CREATED_MS, session_id="ses-C")]
+
+    fake.all_members = racing_members
+    assert controller.recover("dev-opencode")["action"] == "keep"
+    assert sessions(led)["ses-A"] == original
+    assert reads["count"] >= 2
+
+
+def test_real_decision_admission_clears_proven_dead_lease_without_input(case, monkeypatch) -> None:
+    led, controller, fake = case
+    seed_compact_unknown(led, identity=False)
+    monkeypatch.setattr(context, "telemetry", lambda *args: {
+        "session_id": "ses-B", "utilisation": 0.2, "sampled_at": FIXED_NOW.isoformat(),
+    })
+
+    result = controller.decide("dev-opencode")
+
+    assert result["action"] == "keep"
+    assert "session is leased" not in result.get("reason", "")
+    assert "ses-A" not in sessions(led)
+    assert recovery_audit(led)[-1]["proof"] == "terminal-generation"
+    assert fake.sent == []
+    assert fake.keys == []
+
+
+def test_internally_stale_recorded_proof_cannot_release_lease(case) -> None:
+    led, controller, fake = case
+    seed_compact_unknown(led)
+    newer_generation = SEAT_CREATED_MS + 3_700_000
+    fake.members = [member(created_ms=newer_generation)]
+
+    def make_stale(leases):
+        leases["sessions"]["ses-A"]["terminal_created_ms"] = newer_generation
+
+    # A copied or stale seat proof cannot predate the terminal generation it claims.
+    led.mutate_leases(make_stale)
+    original = sessions(led)["ses-A"]
+    assert controller.recover("dev-opencode")["action"] == "keep"
+    assert sessions(led)["ses-A"] == original
+    assert recovery_audit(led) == []
+
+
+def test_real_decision_admission_still_refuses_unproven_dead_lease(case, monkeypatch) -> None:
+    led, controller, fake = case
+    original = seed_compact_unknown(led, identity=False)
+    fake.members = [member(created_ms=SEAT_CREATED_MS + 3_700_000, session_id="ses-C")]
+    monkeypatch.setattr(context, "telemetry", lambda *args: {
+        "session_id": "ses-C", "utilisation": 0.2, "sampled_at": FIXED_NOW.isoformat(),
+    })
+
+    result = controller.decide("dev-opencode")
+
+    assert "session is leased" in result.get("reason", "")
+    assert sessions(led)["ses-A"] == original
+    assert recovery_audit(led) == []
+    assert fake.sent == []
+    assert fake.keys == []
