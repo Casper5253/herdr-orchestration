@@ -49,6 +49,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from hx import briefs
 from hx import devin as devin_mod
 from hx import paths
 
@@ -515,7 +516,7 @@ def _exec_position(before: str) -> bool:
     return word in _EXEC_TRIGGERS
 
 
-def _command_candidates(lines: list[str]) -> list[tuple[int, str]]:
+def _command_candidates(lines: list[str], one_off: bool = False) -> list[tuple[int, str]]:
     candidates: list[tuple[int, str]] = []
     in_fence = False
     for lineno, line in enumerate(lines, 1):
@@ -531,7 +532,14 @@ def _command_candidates(lines: list[str]) -> list[tuple[int, str]]:
             continue
         report_command = re.match(r"(?i)^\s*(?:report\s*:\s*)?(hx\s+say\b.*)", line)
         if report_command:
-            candidates.append((lineno, report_command.group(1)))
+            # Delivery-aware Report contract (Q-2014): for one-off delivery a
+            # strict `Report: [hx say] <owner>` line is metadata naming the
+            # expected owner — the one-off reports through its final message —
+            # not a command. Anything after the owner token, or any other
+            # spelling, stays a denied command.
+            metadata = one_off and briefs.parse_report_line(line) is not None
+            if not metadata:
+                candidates.append((lineno, report_command.group(1)))
         for match in _CODE_SPAN_RE.finditer(line):
             if _exec_position(line[: match.start()]):
                 candidates.append((lineno, match.group(1)))
@@ -667,7 +675,7 @@ def prompt_findings(
             rules, tools = suppressed.setdefault(lineno, (set(), set()))
             _harvest_suppressed(profile, _prohibition_scope(line, match), rules, tools)
     findings: list[dict[str, Any]] = []
-    for lineno, candidate in _command_candidates(lines):
+    for lineno, candidate in _command_candidates(lines, one_off=one_off):
         _eval_candidate(profile, candidate, lineno, findings)
     for lineno, line in enumerate(lines, 1):
         if lineno not in skipped:
