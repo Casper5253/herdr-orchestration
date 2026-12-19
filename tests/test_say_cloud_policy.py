@@ -47,7 +47,7 @@ def _member(name: str, role: str | None = None, kind: str = "codex", status: str
 def _cloud_member(name="dev-cloud2", role="cloud2", address="t84", **extra) -> host.Member:
     return _member(
         name, role=role, kind=devin.PROVIDER, address=address,
-        process_mode="cloud", devin_resume_fingerprint=FINGERPRINT, **extra)
+        process_mode="cloud", devin_resume_fingerprint=FINGERPRINT, created_ms=1234, **extra)
 
 
 class CloudHc(host.HcHost):
@@ -199,12 +199,15 @@ def test_verified_attached_free_cloud_pane_gets_cloud_prompt_policy(cloud_host):
 
 
 @pytest.mark.parametrize("flags", [{"control": True}, {"force": True}])
-def test_cloud_short_control_escalation_retains_boundary_without_long_paste(cloud_host, flags):
+def test_cloud_short_control_escalation_retains_boundary_without_long_paste(cloud_host, monkeypatch, flags):
     detected = cloud_host.host
-    assert say.say("cloud2", "Control: continue the scoped cloud check", **flags) == 0
-    assert len(detected.sent) == 1
-    text = detected.sent[0][1]
-    assert "Control: continue the scoped cloud check" in text
+    _published_brief_git(monkeypatch)
+    assert say.say("cloud2", _Q2089_POINTER) == 0
+    detected.members["dev-cloud2"]["status"] = "working"
+    assert say.say("cloud2", "Control: continue Q-2090", **flags) == 0
+    assert len(detected.sent) == 2
+    text = detected.sent[-1][1]
+    assert "Control: continue Q-2090" in text
     assert boundary.cloud_summary() in text
     assert "current task" in text and "full cloud boundary policy" in text
     assert CLOUD_LINE not in text and len(text) <= 1000
@@ -454,3 +457,37 @@ def test_q2089_published_pointer_wrong_report_owner_refuses(cloud_host, monkeypa
     _published_brief_git(monkeypatch, owner="sol1")
     assert say.say("cloud2", _Q2089_POINTER) == 1
     assert cloud_host.host.sent == []
+
+
+@pytest.mark.parametrize("flags", [{"control": True}, {"force": True}])
+@pytest.mark.parametrize("body", ["New task Q-999991: start an unrelated synthetic assignment. Report: sol1", "Control: continue Q-2090"])
+def test_q2089_compact_control_without_current_task_refuses(cloud_host, body, flags):
+    assert say.say("cloud2", body, **flags) == 1
+    assert cloud_host.host.sent == []
+
+
+@pytest.mark.parametrize("change", [{"turn": 9}, {"created_ms": 9999}])
+def test_q2089_compact_control_rejects_replaced_turn_or_binding(cloud_host, monkeypatch, change):
+    _published_brief_git(monkeypatch)
+    detected = cloud_host.host
+    assert say.say("cloud2", _Q2089_POINTER) == 0
+    detected.members["dev-cloud2"].update(status="working", **change)
+    assert say.say("cloud2", "Control: continue Q-2090", control=True) == 1
+    assert len(detected.sent) == 1
+
+
+def test_q2089_compact_control_rechecks_after_pending_and_force(cloud_host, monkeypatch):
+    from hx.__main__ import main
+
+    _published_brief_git(monkeypatch)
+    detected = cloud_host.host
+    assert say.say("cloud2", _Q2089_POINTER) == 0
+    detected.members["dev-cloud2"]["status"] = "working"
+    detected.read_screen = DEVIN_IDLE.replace("Guide Devin while it works", "Creator draft")
+    assert say.say("cloud2", "Control: continue Q-2090", control=True) == 1
+    record = next(record for _, record, state in say.records_for("dev__sol2")
+                  if record["body"] == "Control: continue Q-2090" and state == "pending")
+    detected.read_screen = DEVIN_IDLE
+    detected.members["dev-cloud2"]["turn"] += 1
+    assert main(["say", "--pending", record["id"], "--force"]) == 1
+    assert len(detected.sent) == 1
