@@ -489,3 +489,95 @@ def test_requirement_missing_binding_refuses_before_typing(fake: ScriptedHc, tmp
     with pytest.raises(host.SendNotAttempted):
         host.HcHost().send_slash("dev-opencode", "/compact")
     assert not fake.keys_sent()
+
+
+
+# ---------------------------------------------------------------------------
+# Correction-1 cases: genuine fresh-identity comparison at every boundary,
+# positive original session proof, post-read revalidation, transport safety.
+# ---------------------------------------------------------------------------
+
+def test_requirement_label_change_after_typing_blocks_enter(fake: ScriptedHc) -> None:
+    """Labels retargeted to another team after typing: the pane is no longer
+    the original member — no Enter, no success."""
+    def hook(address, keys, hc):
+        if keys != ["enter"]:
+            hc.terminals["t8"]["labels"] = {"team": "other", "role": "opencode"}
+            hc.key_hook = None
+    fake.key_hook = hook
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is not True
+    assert fake.enters() == 0
+
+
+def test_requirement_label_change_after_first_enter_is_uncertain(fake: ScriptedHc) -> None:
+    """Menu open, labels retargeted after the first Enter: exactly one Enter,
+    uncertain False, never the retry."""
+    fake.menu_on_enter = True
+
+    def hook(address, keys, hc):
+        if keys == ["enter"] and hc.enters() == 1:
+            hc.terminals["t8"]["labels"] = {"team": "other", "role": "opencode"}
+            hc.key_hook = None
+    fake.key_hook = hook
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is False
+    assert fake.enters() == 1
+
+
+def test_requirement_role_change_on_first_enter_is_not_success(fake: ScriptedHc) -> None:
+    """Only labels.role changes as the first Enter lands. The composer reads
+    empty — the shape of success — but the identity is wrong: never True."""
+    def hook(address, keys, hc):
+        if keys == ["enter"]:
+            hc.terminals["t8"]["labels"]["role"] = "someone-else"
+            hc.key_hook = None
+    fake.key_hook = hook
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is False
+    assert fake.composer == ""
+
+
+def test_requirement_member_without_session_refuses_before_typing(fake: ScriptedHc) -> None:
+    """A supplied member with session_id None must never adopt the fresh
+    binding's session: positive original session proof is required."""
+    member = _member_snapshot(fake)
+    member["session_id"] = None
+    with pytest.raises(host.SendNotAttempted):
+        host.HcHost().send_slash(member, "/compact")
+    assert not fake.keys_sent()
+
+
+def test_requirement_label_change_during_read_blocks_typing(fake: ScriptedHc, monkeypatch) -> None:
+    """The labels flip after the read returns but before its result is used.
+    Evidence gathered across a mutation is contradictory: zero keys."""
+    original_run = fake.run
+
+    def run(argv, **kwargs):
+        result = original_run(argv, **kwargs)
+        if argv[1] == "read" and not fake.keys_sent():
+            fake.terminals["t8"]["labels"]["team"] = "other"
+        return result
+
+    monkeypatch.setattr(host.subprocess, "run", run)
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is not True
+    assert not fake.keys_sent()
+
+
+def test_requirement_enter_timeout_returns_false_without_propagation(fake: ScriptedHc, monkeypatch) -> None:
+    """The first Enter records its keys then raises TimeoutExpired: the attempt
+    may have landed — uncertain False, exactly one Enter, nothing propagates."""
+    original_run = fake.run
+    import subprocess as sp
+
+    def run(argv, **kwargs):
+        if argv[1] == "keys" and list(argv[3:]) == ["enter"]:
+            original_run(argv, **kwargs)
+            raise sp.TimeoutExpired(argv, 30)
+        return original_run(argv, **kwargs)
+
+    monkeypatch.setattr(host.subprocess, "run", run)
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is False
+    assert fake.enters() == 1
