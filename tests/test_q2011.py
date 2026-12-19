@@ -607,4 +607,3 @@ def test_changed_path_or_inline_directive_is_not_equivalent(env):
     assert say.retry_pending() == 0
     assert len(env2.hc.sent) == 1
     assert _data(old_inline)["state"] == "delivered"
-
