@@ -2904,7 +2904,7 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
                 print(f"Would keep {message_id} -> {target}: uncertain delivery, reconcile before resend")
                 counts["keep"] += 1
                 continue
-            if not list_only:
+            if not list_only and action == "expire":
                 expired, expiry_reason = _expire_record_under_claim(
                     path, team=str(sender_member.get("team") or ""), policy=policy,
                     status_lookup=status_lookup)
