@@ -18,7 +18,8 @@ _CLOUD_FOOTER_LINE = re.compile(r"^Cloud\s+\N{MIDDLE DOT}\s*(.*)$")
 _CLOUD_FOOTER_MODE = re.compile(r"^([A-Za-z][\w-]*)\b")
 _CLOUD_FREE_FOOTER = re.compile(
     r"Free(?:\s+\(powered by [A-Za-z0-9._-]+\))?"
-    r"(?:\s+(?:Alt\+Enter for multiline prompts|ctrl\+o details(?:\s+\N{MIDDLE DOT}\s+alt\+t thinking)?|alt\+t thinking))?",
+    r"(?:\s+(?:Alt\+Enter for multiline prompts|ctrl\+v to paste image in clipboard|"
+    r"ctrl\+o details(?:\s+\N{MIDDLE DOT}\s+alt\+t thinking)?|alt\+t thinking))?",
     re.IGNORECASE,
 )
 
