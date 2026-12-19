@@ -34,13 +34,27 @@ _COMPOSER_KINDS = frozenset({"codex", "devin", "opencode"})
 
 _OPENCODE_BORDER_GLYPHS = frozenset("╹▀─━_█▔ ")
 
+# The provider footer below the composer box border: a variable repository
+# path, usage with context percent, optional cost, the ctrl+p commands hint
+# and the OpenCode version — the full supported shape, never a substring.
+_OPENCODE_FOOTER = re.compile(
+    r"^\s*\S(?:.*?\S)?\s{2,}"
+    r"\d+(?:\.\d+)?[KM]? \(\d+%\)"
+    r"(?: · \$\d+(?:\.\d+)?)?"
+    r"\s+ctrl\+p commands\s+"
+    r"\S*\s*OpenCode \d+\.\d+(?:\.\d+)?\s*$"
+)
+
 
 def _opencode_surface_obstruction(text: str) -> str | None:
-    """The line that owns the input surface below the OpenCode composer, or None.
+    """The content that owns the input surface below the OpenCode composer, or None.
 
     Below the `Build` status line the only legitimate content is the box
-    border and bare single-token provider footer (the project path). Anything
-    else — a confirmation prompt, a model-switch offer, any multi-word text —
+    border and one positively recognized provider footer line — variable
+    repository path, usage with context percent, cost, the ctrl+p commands
+    hint and the OpenCode version, matched as a full-line shape. The entire
+    suffix is inspected: an arbitrary one-word line, modal text, a truncated
+    or ambiguous footer, or any extra content before or after the footer
     means the input focus is not the composer's, so no key may be pressed.
     """
     lines = (text or "").rstrip().splitlines()
@@ -49,15 +63,19 @@ def _opencode_surface_obstruction(text: str) -> str | None:
                   None)
     if status is None:
         return None
+    footers = 0
     for line in lines[status + 1:]:
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped and all(char in _OPENCODE_BORDER_GLYPHS for char in stripped):
+        if all(char in _OPENCODE_BORDER_GLYPHS for char in stripped):
             continue
-        if len(stripped.split()) == 1:
+        if _OPENCODE_FOOTER.match(line):
+            footers += 1
             continue
         return stripped
+    if footers > 1:
+        return "ambiguous repeated provider footer"
     return None
 
 

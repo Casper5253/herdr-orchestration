@@ -10,7 +10,9 @@ import pytest
 from hx import checkpoint, context, context_watch, host, ledger, usage
 
 
-IDLE = "  ┃\n  ┃\n  ┃  Build · DeepSeek V4.1 Flash 1214 OpenCode Go\n  ╹" + "▀" * 72 + "\n  project"
+IDLE = ("  ┃\n  ┃\n  ┃  Build · DeepSeek V4.1 Flash 1214 OpenCode Go\n  ╹" + "▀" * 72
+        + "\n   project                                                            "
+        + "120.0K (12%) · $0.05  ctrl+p commands    • OpenCode 1.19.5")
 NAME = "dev-opencode"
 
 
