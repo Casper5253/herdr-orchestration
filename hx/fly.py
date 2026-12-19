@@ -467,10 +467,18 @@ def change(action: str, sender: dict, seat: dict, task: str | None, lead_role: s
 
 
 def _unresolved_release_for(events: list[dict], sender: dict) -> tuple[dict | None, str | None]:
-    for event in reversed(events):
+    latest_claim = _latest_index(events, "claim")
+    for index in range(len(events) - 1, -1, -1):
+        event = events[index]
         if event["action"] != "release" or event.get("holder") != sender.get("name"):
             continue
+        if event.get("notice_required") is False:
+            continue
         lifecycle = str(event.get("id") or "")
+        if not lifecycle and latest_claim is not None and latest_claim > index:
+            # The legacy format permitted a later claim after this release. It
+            # is historical ownership evidence, never authority to replay a notice.
+            continue
         state = _notice_state(events, "release", lifecycle)
         if state != "done":
             return event, state
@@ -579,6 +587,12 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
             if not is_holder(sender, held) and sender["role"] != lead_role:
                 raise ValueError(f"only {held['holder']} or the team lead can release it")
             release = _release_event(sender, held)
+            if (sender["role"] == lead_role and sender["name"] == held["holder"]
+                    and sender["address"] == held.get("terminal")
+                    and not held.get("claim_id") and not held.get("session")):
+                # A pre-v1 lead released its own seat directly; no pod-holder
+                # notice exists to reconcile, and no delivery is claimed.
+                release["notice_required"] = False
             _append(path, release)
             events.append(release)
             if is_holder(sender, held):
