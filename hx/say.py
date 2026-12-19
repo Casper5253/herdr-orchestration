@@ -2169,6 +2169,11 @@ def _deliver(
             return _record_outcome(path, target, "failed", note)
         where = str(destination["address"]) or name
         sender_key = _sender_key(sender_member)
+        try:
+            _validate_report_owner(body, destination, policy, roster)
+        except briefs.BriefError as exc:
+            note = f"refused: {exc}"
+            return _record_outcome(path, where, "failed", note)
         if work:
             transition = _obsolete_state(path, sender_key, current, destination, policy)
             if transition is not None:
@@ -2191,11 +2196,6 @@ def _deliver(
                 note = (f"refused: flying seat claim is for {claim_task or 'no task'}, "
                         f"not {record_task or 'an unbound message'}; claim the exact task before replay")
                 return _record_outcome(path, where, "failed", note)
-        try:
-            _validate_report_owner(body, destination, policy, roster)
-        except briefs.BriefError as exc:
-            note = f"refused: {exc}"
-            return _record_outcome(path, where, "failed", note)
         lead_seat = _v1_codex_lead(detected, destination, policy, roster)
         brief = _is_brief_pointer_message(body)
         steering = explicit_now or (lead_seat and not brief and not marker)

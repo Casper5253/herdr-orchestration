@@ -10,7 +10,7 @@ import json
 import os
 import subprocess
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -108,7 +108,8 @@ class FakeHc:
     def run(self, argv, **kwargs):
         assert kwargs["shell"] is False
         self.runs.append(list(argv))
-        assert Path(argv[0]).stem == "hc"
+        argv0 = str(argv[0])
+        assert (PureWindowsPath(argv0).stem if "\\" in argv0 else Path(argv0).stem) == "hc"
         command = argv[1]
         if command == "ls":
             rows = [{"address": address} for address in self.order]

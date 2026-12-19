@@ -332,9 +332,9 @@ def _local_opencode_usage(
                           "CROSS JOIN message AS m ON m.session_id IS s.session_id")
             rows = conn.execute(
                 f"""
-                SELECT m.time_created, json_extract(m.data, '$.modelID'), m.data -> '$.cost',
+                SELECT m.time_created, json_extract(m.data, '$.modelID'), json_quote(json_extract(m.data, '$.cost')),
                        CASE WHEN m.time_created >= :error_cutoff THEN json_extract(m.data, '$.finish') END,
-                       CASE WHEN m.time_created >= :error_cutoff THEN m.data -> '$.error' END
+                       CASE WHEN m.time_created >= :error_cutoff THEN json_quote(json_extract(m.data, '$.error')) END
                 FROM {source}
                 WHERE m.time_created BETWEEN :cutoff AND :now
                   AND json_extract(m.data, '$.role') = 'assistant'
