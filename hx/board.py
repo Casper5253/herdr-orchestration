@@ -65,6 +65,12 @@ def server_running(url: str, timeout: float = 1.5) -> bool:
         return False
 
 
+def verified_launch_team() -> str | None:
+    """The team of the verified seat launching the board, or None."""
+    from hx import busy_minutes
+    return busy_minutes.verified_own_team()
+
+
 def ensure_server(
     port: int = PORT,
     *,
@@ -80,6 +86,9 @@ def ensure_server(
         return url, False
     launcher = start or bg.command
     command = ["python", "-I", "-B", str(serve_script().resolve()), "--port", str(port)]
+    trusted_team = verified_launch_team()
+    if trusted_team:
+        command.extend(["--trusted-team", trusted_team])
     configured_spar = spar_root or os.environ.get("HX_SPAR_ROOT") or os.environ.get("HX_SPARS_ROOT")
     configured_opinions = opinions_root or os.environ.get("HX_OPINIONS_ROOT") or os.environ.get("HX_OPINION_STORE_ROOT")
     if configured_spar is None and configured_opinions is None:

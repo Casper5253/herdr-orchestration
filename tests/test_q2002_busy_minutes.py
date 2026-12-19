@@ -254,8 +254,9 @@ def test_board_payload_and_cli_share_the_same_aggregation_result(monkeypatch):
     all_roles = ("lead", "astra", "astra-deep", "sol1", "sol2", "cloud1", "cloud2", "opencode")
     for role in all_roles:
         session = "synthetic-" + role
+        provider = {"lead": "claude", "cloud1": "devin", "cloud2": "devin", "opencode": "opencode"}.get(role, "codex")
         workers.append({
-            "name": "dev-" + role, "agent": "synthetic", "terminal": "t-" + role,
+            "name": "dev-" + role, "agent": provider, "terminal": "t-" + role,
             "cwd": "/nonexistent", "status": "idle", "turn": 1, "title": "",
             "team": "dev", "role": role, "status_ms": 0, "session_id": session,
         })
@@ -269,7 +270,7 @@ def test_board_payload_and_cli_share_the_same_aggregation_result(monkeypatch):
 
     monkeypatch.setattr(collect_mod.fly, "status", lambda *args, **kwargs: {"holder": "sol2", "task": "Q-1", "unknown": False})
     board = collect_mod.collect(
-        now=at(30), roots=[], hc_workers=workers, adapter=JotariumAdapter.off(), busy_reader=evidence)
+        now=at(30), roots=[], hc_workers=workers, adapter=JotariumAdapter.off(), busy_reader=evidence, trusted_team="dev")
     payload = board["busy_split"]
     assert payload["coverage"]["status"] == "complete"
     assert payload["observed_minutes"] == 50
@@ -386,6 +387,7 @@ def test_load_evidence_reads_mirrored_ocrun_once_and_dedupes_decision(tmp_path):
     outcome = {
         "kind": "outcome", "decision_id": "decision-shared", "ts": iso(end),
         "latency_s": 600, "session_id": "run-session", "worker": "opencode",
+        "cwd": str(tmp_path / "repo-a"),
     }
     roots = []
     for name in ("repo-a", "repo-b"):
@@ -393,12 +395,19 @@ def test_load_evidence_reads_mirrored_ocrun_once_and_dedupes_decision(tmp_path):
         hxdir.mkdir(parents=True)
         (hxdir / "routing.jsonl").write_text(json.dumps(outcome) + "\n", encoding="utf-8")
         roots.append(tmp_path / name)
-    rows, coverage = busy_minutes.load_evidence(roster={}, as_of=at(30), roots=roots, timezone_name="UTC")
+    seat_roster = {
+        "sol1": {"tier": "pod_leads", "kind": "codex", "session_id": None, "cwd": str(tmp_path / "repo-a")},
+        "sol2": {"tier": "pod_leads", "kind": "codex", "session_id": None, "cwd": str(tmp_path / "repo-b")},
+        "ocrun": {"tier": "workers", "kind": "ocrun"},
+    }
+    rows, coverage = busy_minutes.load_evidence(roster=seat_roster, as_of=at(30), roots=roots, timezone_name="UTC")
     matching = [row for row in rows if row["seat"] == "ocrun"]
     assert len(matching) == 1
     assert matching[0]["start"] == iso(at(0))
     assert matching[0]["end"] == iso(at(10))
-    assert not [row for row in coverage if row["seat"] == "ocrun" and row["state"] != "complete"]
+    ocrun_coverage = [row for row in coverage if row["seat"] == "ocrun"]
+    assert ocrun_coverage
+    assert all(row["state"] == "partial" for row in ocrun_coverage)
 
 
 def test_load_evidence_malformed_ocrun_duration_is_incomplete(tmp_path):
@@ -406,19 +415,24 @@ def test_load_evidence_malformed_ocrun_duration_is_incomplete(tmp_path):
     hxdir.mkdir(parents=True)
     outcome = {"kind": "outcome", "decision_id": "bad", "ts": iso(at(10)), "session_id": "run-session"}
     (hxdir / "routing.jsonl").write_text(json.dumps(outcome) + "\n", encoding="utf-8")
-    rows, coverage = busy_minutes.load_evidence(roster={}, as_of=at(30), roots=[tmp_path / "repo"], timezone_name="UTC")
+    seat_roster = {
+        "sol2": {"tier": "pod_leads", "kind": "codex", "session_id": None, "cwd": str(tmp_path / "repo")},
+        "ocrun": {"tier": "workers", "kind": "ocrun"},
+    }
+    rows, coverage = busy_minutes.load_evidence(roster=seat_roster, as_of=at(30), roots=[tmp_path / "repo"], timezone_name="UTC")
     assert rows == []
     assert any(row["seat"] == "ocrun" and row["state"] != "complete" for row in coverage)
 
 
 def test_aggregation_output_never_contains_message_session_or_path_text(tmp_path, monkeypatch):
     sessions = tmp_path / "codex-sessions"
-    path = sessions / "rollout-test.jsonl"
+    path = sessions / "rollout-2026-12-19T00-00-00-codex-session.jsonl"
     write_codex_rollout(path)
     monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(sessions))
     seat_roster = {"sol2": {"tier": "pod_leads", "kind": "codex", "session_id": "codex-session"}}
     rows, coverage = busy_minutes.load_evidence(
         roster=seat_roster, as_of=at(30), roots=[], timezone_name="UTC")
+    assert len(rows) == 1
     result = busy_minutes.aggregate(rows, seat_roster, as_of=at(30), timezone_name="UTC", coverage=coverage)
     rendered = json.dumps(result) + "\n" + busy_minutes.render_line(result)
     assert "brief" not in rendered
@@ -501,12 +515,18 @@ def test_claude_malformed_bound_transcript_is_incomplete(tmp_path):
     assert any("malformed" in row["reason"] for row in issues)
 
 
-def test_normal_cli_reads_existing_teamboard_evidence_roots(tmp_path, monkeypatch):
-    projects = tmp_path / "Projects"
-    (projects / "alpha" / ".hx").mkdir(parents=True)
-    monkeypatch.setenv("TEAMBOARD_PROJECTS_ROOT", str(projects))
+def test_normal_cli_uses_verified_team_roots_without_sweeping_projects(tmp_path, monkeypatch):
+    foreign_projects = tmp_path / "Projects"
+    (foreign_projects / "alpha" / ".hx").mkdir(parents=True)
+    own_repo = tmp_path / "own-repo"
+    (own_repo / ".hx").mkdir(parents=True)
+    monkeypatch.setenv("TEAMBOARD_PROJECTS_ROOT", str(foreign_projects))
     monkeypatch.setenv("TEAMBOARD_WORKTREES_ROOT", str(tmp_path / "missing-worktrees"))
-    monkeypatch.setattr(busy_minutes, "load_roster", dict)
+
+    def trusted_roster():
+        return {"sol2": {"tier": "pod_leads", "kind": "codex", "session_id": None, "cwd": str(own_repo)}}
+
+    monkeypatch.setattr(busy_minutes, "load_roster", trusted_roster)
     seen = {}
 
     def evidence(**kwargs):
@@ -517,7 +537,10 @@ def test_normal_cli_reads_existing_teamboard_evidence_roots(tmp_path, monkeypatc
     out = io.StringIO()
     with mock.patch("sys.stdout", out):
         assert cli.main(["split", "--as-of", iso(at(30)), "--timezone", "UTC"]) == 0
-    assert projects / "alpha" / ".hx" in [Path(row) for row in seen["roots"]]
+    roots = [Path(row) for row in seen["roots"]]
+    assert own_repo in roots
+    assert foreign_projects / "alpha" / ".hx" not in roots
+    assert foreign_projects / "alpha" not in roots
 
 
 def test_v1_roster_marks_static_offline_seats_as_unknown_coverage_not_zero():

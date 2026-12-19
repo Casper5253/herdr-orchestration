@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from hx import ledger, paths, reconcile
+from hx import ledger, reconcile
 
 TIER_ORDER = ("leads", "pod_leads", "workers")
 TIER_TARGETS = {"leads": 20, "pod_leads": 20, "workers": 60}
@@ -76,9 +76,9 @@ def _percent(minutes: float, denominator: float) -> int | float | None:
     return int(value) if value == int(value) else value
 
 
-def _window(as_of: dt.datetime, timezone_name: str) -> tuple[dt.datetime, dt.datetime, dt.datetime, ZoneInfo]:
+def _window(as_of: dt.datetime, timezone_name: str) -> tuple[dt.datetime, dt.datetime, dt.datetime, dt.tzinfo]:
     try:
-        zone = ZoneInfo(timezone_name)
+        zone = dt.timezone.utc if timezone_name == "UTC" else ZoneInfo(timezone_name)
     except ZoneInfoNotFoundError as exc:
         raise ValueError(f"unknown reporting timezone: {timezone_name}") from exc
     local = as_of.astimezone(zone)
@@ -119,9 +119,14 @@ def _safe_reason(value: Any) -> str:
     return re.sub(r"\b[0-9a-fA-F]{32,}\b", "[id]", text)
 
 
+def _public_seat_name(value: Any) -> str:
+    seat = str(value or "")
+    return seat if seat in ROLE_TIERS or seat.startswith("<") else "<unclassified>"
+
+
 def _coverage_entry(row: dict[str, Any]) -> dict[str, str]:
     return {
-        "seat": str(row.get("seat") or ""),
+        "seat": _public_seat_name(row.get("seat")),
         "state": str(row.get("state") or "unknown"),
         "reason": _safe_reason(row.get("reason") or row.get("state") or "coverage unknown"),
     }
@@ -251,7 +256,7 @@ def aggregate(
     for seat, reasons in sorted(issues.items()):
         if seat in roster:
             continue
-        public_seat = seat if seat in ROLE_TIERS or seat.startswith("<") else "<unclassified>"
+        public_seat = _public_seat_name(seat)
         incomplete.append({"seat": public_seat, "reason": "; ".join(reasons)})
     if not roster and not seats:
         status = "empty"
@@ -292,6 +297,62 @@ def aggregate(
     }
 
 
+_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
+
+
+def _valid_session_id(value: Any) -> bool:
+    return isinstance(value, str) and _SESSION_ID.fullmatch(value) is not None
+
+
+def _safe_evidence_file(root: Path, path: Path) -> bool:
+    """A regular file inside root, with no symlink component below root."""
+    try:
+        root = Path(root)
+        path = Path(path)
+        if root.is_symlink() or path.is_symlink() or not path.is_file():
+            return False
+        root_absolute = Path(os.path.abspath(root))
+        path_absolute = Path(os.path.abspath(path))
+        probe = root_absolute
+        while True:
+            if probe.is_symlink():
+                return False
+            if probe.parent == probe:
+                break
+            probe = probe.parent
+        root_resolved = root.resolve()
+        resolved = path.resolve()
+        resolved.relative_to(root_resolved)
+        relative = path_absolute.relative_to(root_absolute)
+        current = root_absolute
+        for part in relative.parts[:-1]:
+            current = current / part
+            if current.is_symlink():
+                return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+_CODEX_ROLLOUT_NAME = re.compile(
+    r"^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$")
+
+
+def _codex_rollout_session(path: Path) -> str | None:
+    match = _CODEX_ROLLOUT_NAME.fullmatch(Path(path).name)
+    return match.group(1) if match else None
+
+
+def _matching_evidence_files(root: Path, pattern: str) -> list[Path]:
+    root = Path(root)
+    if not root.is_dir():
+        return []
+    try:
+        return sorted(path for path in root.glob(pattern) if _safe_evidence_file(root, path))
+    except (OSError, ValueError):
+        return []
+
+
 def _epoch_ms(value: Any) -> dt.datetime | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -305,25 +366,26 @@ def opencode_intervals(db_path: Path, session_id: str) -> tuple[list[dict[str, A
     """Durable OpenCode turns: user created -> assistant time.completed."""
     rows: list[dict[str, Any]] = []
     issues: list[dict[str, str]] = []
+    if not _valid_session_id(session_id):
+        return [], [{"seat": "opencode", "reason": "malformed or unproven opencode session identity"}]
+    if Path(db_path).is_symlink():
+        return [], [{"seat": "opencode", "reason": "opencode source is an untrusted link"}]
     try:
         conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
     except (OSError, sqlite3.Error) as exc:
         return [], [{"seat": "opencode", "reason": f"opencode source unreadable: {type(exc).__name__}"}]
     try:
         try:
+            bound_rows = conn.execute("SELECT id FROM session WHERE id=?", (session_id,)).fetchall()
             records = conn.execute(
                 "SELECT id, time_created, data FROM message WHERE session_id=? ORDER BY time_created, id",
                 (session_id,),
             ).fetchall()
         except sqlite3.Error as exc:
             return [], [{"seat": "opencode", "reason": f"opencode source unreadable: {type(exc).__name__}"}]
-        if not records:
-            try:
-                bound = conn.execute("SELECT id FROM session WHERE id=?", (session_id,)).fetchone() is not None
-            except sqlite3.Error:
-                bound = False
-            if not bound:
-                return [], [{"seat": "opencode", "reason": "missing bound opencode session evidence"}]
+        if len(bound_rows) != 1:
+            reason = "ambiguous duplicate opencode session evidence" if bound_rows else "missing bound opencode session evidence"
+            return [], [{"seat": "opencode", "reason": reason}]
         current_start = None
         for _id, created_raw, raw in records:
             try:
@@ -393,13 +455,18 @@ def _text(value: Any) -> str:
 
 
 def codex_file_session(path: Path) -> str | None:
+    found: str | None = None
     for _sequence, event in _jsonl(path):
         if event.get("type") != "session_meta":
             continue
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
         session = payload.get("id")
-        return str(session) if session else None
-    return None
+        session = str(session) if session else None
+        if found is None:
+            found = session
+        elif session != found:
+            return None
+    return found
 
 
 class TurnPairer:
@@ -467,6 +534,7 @@ def codex_intervals(path: Path, session_id: str) -> tuple[list[dict[str, Any]], 
     if not _file_readable(path):
         return [], [{"seat": "codex", "reason": "codex transcript unreadable"}]
     bound = False
+    contradictory = False
     events: list[tuple[int, dt.datetime, str, str]] = []
     for sequence, event in _jsonl(path):
         if event.get("_malformed"):
@@ -475,8 +543,9 @@ def codex_intervals(path: Path, session_id: str) -> tuple[list[dict[str, Any]], 
         stamp = parse_instant(event.get("timestamp"))
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
         if event.get("type") == "session_meta":
-            if str(payload.get("id") or "") != session_id:
-                return [], []
+            meta_session = str(payload.get("id") or "")
+            if meta_session != session_id:
+                contradictory = True
             bound = True
             continue
         if stamp is None:
@@ -494,8 +563,10 @@ def codex_intervals(path: Path, session_id: str) -> tuple[list[dict[str, Any]], 
             kind = "activity"
         if kind:
             events.append((sequence, stamp, kind, " ".join(text.split())))
+    if contradictory:
+        return [], [{"seat": "codex", "reason": "contradictory codex session metadata"}]
     if not bound:
-        return [], []
+        return [], [{"seat": "codex", "reason": "codex transcript lacks session metadata"}]
     deduped: list[tuple[int, dt.datetime, str, str]] = []
     for event in events:
         sequence, stamp, kind, text = event
@@ -560,13 +631,22 @@ def claude_intervals(path: Path, session_id: str) -> tuple[list[dict[str, Any]],
     return rows, issues
 
 
+def _json_object_without_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate object key")
+        result[key] = value
+    return result
+
+
 def devin_intervals(path: Path, session_id: str) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=_json_object_without_duplicates)
     except (OSError, ValueError):
         return [], [{"seat": "devin", "reason": "devin transcript unreadable"}]
     if not isinstance(data, dict) or str(data.get("session_id") or "") != session_id:
-        return [], []
+        return [], [{"seat": "devin", "reason": "devin transcript session binding missing or contradictory"}]
     rows: list[dict[str, Any]] = []
     issues: list[dict[str, str]] = []
     pairer = TurnPairer(
@@ -590,7 +670,39 @@ def devin_intervals(path: Path, session_id: str) -> tuple[list[dict[str, Any]], 
     return rows, issues
 
 
-def roster_from_workers(workers: Iterable[dict[str, Any]], flying: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+_TEAM_LABEL = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
+_PROVIDER_ALIASES = {
+    "claude-code": "claude",
+    "claude": "claude",
+    "codex": "codex",
+    "opencode": "opencode",
+    "devin": "devin",
+}
+
+
+def valid_team_label(value: Any) -> bool:
+    return isinstance(value, str) and _TEAM_LABEL.fullmatch(value) is not None
+
+
+def _actual_provider(worker: dict[str, Any]) -> str:
+    raw = str(worker.get("kind") or worker.get("agent") or "")
+    return _PROVIDER_ALIASES.get(raw, "")
+
+
+def _provider_matches(role: str, worker: dict[str, Any]) -> bool:
+    expected = ROLE_KINDS.get(role, "")
+    actual = _actual_provider(worker)
+    if expected == "devin-cloud":
+        return actual == "devin"
+    return bool(expected and actual == expected)
+
+
+def roster_from_workers(
+    workers: Iterable[dict[str, Any]],
+    flying: dict[str, Any] | None = None,
+    *,
+    team: str | None = None,
+) -> dict[str, dict[str, Any]]:
     # The v1 seats exist even when currently offline. A missing live row cannot
     # prove that the seat did no work earlier in the reporting day.
     static_roles = ("lead", "astra", "astra-deep", "sol1", "sol2", "cloud1", "cloud2")
@@ -601,8 +713,14 @@ def roster_from_workers(workers: Iterable[dict[str, Any]], flying: dict[str, Any
     opencode_known_unclaimed = flying is not None and not flying.get("holder") and not flying.get("unknown")
     if not opencode_known_unclaimed:
         roster["opencode"] = {"tier": "workers", "kind": "opencode", "session_id": None}
+    trusted_team = str(team or "")
+    if not valid_team_label(trusted_team):
+        return roster
+
+    eligible: dict[str, list[dict[str, Any]]] = {}
+    session_users: dict[str, list[str]] = {}
     for worker in workers or []:
-        if not isinstance(worker, dict):
+        if not isinstance(worker, dict) or str(worker.get("team") or "") != trusted_team:
             continue
         role = str(worker.get("role") or "")
         name = str(worker.get("name") or "")
@@ -610,13 +728,35 @@ def roster_from_workers(workers: Iterable[dict[str, Any]], flying: dict[str, Any
             role = "astra-deep"
         if role not in ROLE_TIERS or role == "ocrun":
             continue
-        if role == "opencode" and flying is not None and not flying.get("holder") and not flying.get("unknown"):
+        if role == "opencode" and opencode_known_unclaimed:
             continue
-        roster[role] = {
+        if name != f"{trusted_team}-{role}":
+            continue
+        if not _provider_matches(role, worker):
+            continue
+        session = worker.get("session_id")
+        if session is not None and not _valid_session_id(session):
+            continue
+        row = {
             "tier": ROLE_TIERS[role],
             "kind": ROLE_KINDS[role],
-            "session_id": worker.get("session_id"),
+            "session_id": session if isinstance(session, str) else None,
+            "name": name,
+            "cwd": str(worker.get("cwd") or ""),
         }
+        eligible.setdefault(role, []).append(row)
+        if row["session_id"]:
+            session_users.setdefault(row["session_id"], []).append(role)
+
+    duplicate_sessions = {session for session, roles in session_users.items() if len(set(roles)) > 1 or len(roles) > 1}
+    for role, rows in eligible.items():
+        if len(rows) != 1:
+            continue
+        row = rows[0]
+        if row["session_id"] in duplicate_sessions:
+            row["session_id"] = None
+        if role in roster:
+            roster[role] = row
     return roster
 
 
@@ -624,12 +764,13 @@ def _routing_logs(roots: Iterable[Path]) -> list[Path]:
     found = []
     for root in roots or []:
         root = Path(root)
+        base = root if root.name != ".hx" else root.parent
         candidates = [root / ".hx" / "routing.jsonl"] if root.name != ".hx" else [root / "routing.jsonl"]
-        found.extend(path for path in candidates if path.is_file())
+        found.extend(path for path in candidates if _safe_evidence_file(base, path))
     return found
 
 
-def ocrun_intervals(roots: Iterable[Path]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+def ocrun_intervals(roots: Iterable[Path], allowed_cwds: Iterable[Path] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     rows: list[dict[str, Any]] = []
     issues: list[dict[str, str]] = []
     logs = _routing_logs(roots)
@@ -637,6 +778,13 @@ def ocrun_intervals(roots: Iterable[Path]) -> tuple[list[dict[str, Any]], list[d
         return [], [{"seat": "ocrun", "reason": "no readable routing log for ocrun evidence"}]
     readable = False
     seen: set[str] = set()
+    allowed = []
+    if allowed_cwds is not None:
+        for value in allowed_cwds:
+            try:
+                allowed.append(Path(value).resolve())
+            except (OSError, ValueError):
+                continue
     for path in logs:
         try:
             lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -657,6 +805,16 @@ def ocrun_intervals(roots: Iterable[Path]) -> tuple[list[dict[str, Any]], list[d
             if end is None or isinstance(latency, bool) or not isinstance(latency, (int, float)) or latency < 0:
                 issues.append({"seat": "ocrun", "reason": "ocrun outcome lacks a durable end or measured duration"})
                 continue
+            if allowed_cwds is not None:
+                try:
+                    row_cwd = Path(str(row.get("cwd") or "")).resolve()
+                except (OSError, ValueError):
+                    row_cwd = Path("__untrusted__")
+                if not any(row_cwd == root or row_cwd.is_relative_to(root) for root in allowed):
+                    reason = "ocrun outcome has no verified same-team project attribution"
+                    if not any(row["reason"] == reason for row in issues):
+                        issues.append({"seat": "ocrun", "reason": reason})
+                    continue
             identity = str(row.get("decision_id") or row.get("session_id") or
                            f"{row.get('worker')}:{row.get('ts')}:{latency}")
             if identity in seen:
@@ -673,46 +831,101 @@ def ocrun_intervals(roots: Iterable[Path]) -> tuple[list[dict[str, Any]], list[d
     return rows, issues
 
 
-def default_evidence_roots() -> list[Path]:
-    """Existing teamboard evidence roots, plus the current repo as a fallback."""
-    projects = Path(os.environ.get("TEAMBOARD_PROJECTS_ROOT", "C:/Users/caspe/Documents/Projects"))
-    worktrees = Path(os.environ.get("TEAMBOARD_WORKTREES_ROOT", "C:/Users/caspe/.worktrees"))
+def _resolved_existing_path(value: Any) -> Path | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return Path(value).resolve()
+    except (OSError, ValueError):
+        return None
+
+
+def _trusted_cwds(roster: dict[str, dict[str, Any]]) -> list[Path]:
     found: list[Path] = []
     seen: set[str] = set()
-    candidates: list[Path] = []
-    if projects.is_dir():
-        candidates.extend(sorted(projects.glob("*/.hx")))
-    if worktrees.is_dir():
-        candidates.extend(sorted(worktrees.glob("*/*/.hx")))
-    for path in candidates:
-        if not path.is_dir():
+    for spec in (roster or {}).values():
+        if not isinstance(spec, dict):
             continue
-        key = os.path.normcase(str(path.resolve()))
+        path = _resolved_existing_path(spec.get("cwd"))
+        if path is None:
+            continue
+        key = os.path.normcase(str(path))
         if key not in seen:
             seen.add(key)
             found.append(path)
-    current = paths.project_root() / ".hx"
-    key = os.path.normcase(str(current.resolve())) if current.exists() else os.path.normcase(str(current))
-    if current.is_dir() and key not in seen:
-        found.append(current)
-    return found or [paths.project_root()]
+    return found
+
+
+def _routing_base(root: Path) -> Path:
+    root = Path(root)
+    return root.parent if root.name == ".hx" else root
+
+
+def _trusted_routing_roots(roots: Iterable[Path], roster: dict[str, dict[str, Any]]) -> list[Path]:
+    trusted_cwds = _trusted_cwds(roster)
+    if not trusted_cwds:
+        return []
+    trusted: list[Path] = []
+    seen: set[str] = set()
+    for root in roots or []:
+        base = _resolved_existing_path(str(_routing_base(Path(root))))
+        if base is None:
+            continue
+        if not any(cwd == base or cwd.is_relative_to(base) for cwd in trusted_cwds):
+            continue
+        key = os.path.normcase(str(base))
+        if key not in seen:
+            seen.add(key)
+            trusted.append(Path(root))
+    return trusted
+
+
+def default_evidence_roots(roster: dict[str, dict[str, Any]] | None = None) -> list[Path]:
+    """Trusted project roots derived from verified same-team seats, never a sweep."""
+    return _trusted_cwds(roster or {})
+
+
+def verified_own_team() -> str | None:
+    """The positively verified team of this process's own seat, if any."""
+    try:
+        from hx import host
+        adapter = host.detect()
+        own = adapter.own() if adapter is not None else None
+    except Exception:
+        return None
+    if not isinstance(own, dict):
+        return None
+    team = str(own.get("team") or "")
+    return team if valid_team_label(team) else None
 
 
 def load_roster() -> dict[str, dict[str, Any]]:
-    """Read the current live roster through the existing host adapter."""
+    """Read the current roster only after positively verifying our own team."""
     try:
         from hx import fly, host
         adapter = host.detect()
+        if adapter is None:
+            return roster_from_workers([])
+        own = adapter.own()
         members = adapter.all_members() or []
     except (OSError, RuntimeError, ValueError, AttributeError):
         return roster_from_workers([])
-    team = next((str(member.get("team")) for member in members if member.get("team")), "")
-    opencode = next((member for member in members if member.get("role") == "opencode"), {})
+    if not isinstance(own, dict):
+        return roster_from_workers([])
+    team = str(own.get("team") or "")
+    role = str(own.get("role") or "")
+    if not valid_team_label(team) or role not in ROLE_TIERS:
+        return roster_from_workers([])
+    local_opencode = [
+        member for member in members
+        if isinstance(member, dict) and member.get("team") == team and member.get("role") == "opencode"
+    ]
+    opencode = local_opencode[0] if len(local_opencode) == 1 else {}
     try:
-        flying = fly.status(team, opencode) if team else {"unknown": True}
+        flying = fly.status(team, opencode)
     except (OSError, ValueError, ledger.LockTimeout):
         flying = {"unknown": True}
-    return roster_from_workers(members, flying)
+    return roster_from_workers(members, flying, team=team)
 
 
 def load_evidence(
@@ -722,7 +935,7 @@ def load_evidence(
     roots: Iterable[Path] | None = None,
     timezone_name: str = "UTC",
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """Read the real evidence paths. Missing evidence is unknown, never zero."""
+    """Read trusted real evidence paths. Missing evidence is unknown, never zero."""
     window_start, window_end, _full_end, _zone = _window(as_of.astimezone(dt.timezone.utc), timezone_name)
     intervals: list[dict[str, Any]] = []
     coverage: list[dict[str, str]] = []
@@ -738,47 +951,43 @@ def load_evidence(
         if kind == "devin-cloud":
             coverage.append({"seat": seat, "state": "unknown", "reason": SOURCE_SEMANTICS["devin-cloud"]})
             continue
+        if not _valid_session_id(session):
+            coverage.append({"seat": seat, "state": "incomplete", "reason": "malformed or unproven session identity"})
+            continue
         try:
             if kind == "opencode":
                 found, issues = opencode_intervals(evidence_roots["opencode"], session)
             elif kind == "codex":
+                matches = [
+                    path for path in _matching_evidence_files(evidence_roots["codex"], f"**/rollout-*{session}.jsonl")
+                    if _codex_rollout_session(path) == session
+                ]
                 found, issues = [], []
-                matches = sorted(evidence_roots["codex"].glob("**/rollout-*.jsonl"))
-                bound_matches = [path for path in matches if codex_file_session(path) == session]
-                if not bound_matches:
+                if not matches:
                     issues = [{"seat": seat, "reason": "missing bound codex session evidence"}]
-                for path in bound_matches:
-                    part, part_issues = codex_intervals(path, session)
-                    found.extend(part)
-                    issues.extend(part_issues)
+                elif len(matches) > 1:
+                    issues = [{"seat": seat, "reason": "ambiguous duplicate codex session evidence"}]
+                else:
+                    found, issues = codex_intervals(matches[0], session)
             elif kind == "claude":
+                matches = _matching_evidence_files(evidence_roots["claude"], f"*/{session}.jsonl")
                 found, issues = [], []
-                matches = sorted(evidence_roots["claude"].glob(f"*/{session}.jsonl"))
                 if not matches:
                     issues = [{"seat": seat, "reason": "claude session source missing"}]
-                for path in matches:
-                    part, part_issues = claude_intervals(path, session)
-                    found.extend(part)
-                    issues.extend(part_issues)
+                elif len(matches) > 1:
+                    issues = [{"seat": seat, "reason": "ambiguous duplicate claude session evidence"}]
+                else:
+                    found, issues = claude_intervals(matches[0], session)
             elif kind == "devin":
+                matches = _matching_evidence_files(
+                    evidence_roots["devin"] / "transcripts", f"{session}.json")
                 found, issues = [], []
-                matches = sorted((evidence_roots["devin"] / "transcripts").glob("*.json"))
                 if not matches:
-                    issues = [{"seat": seat, "reason": "devin session source missing"}]
-                bound_matches = []
-                for path in matches:
-                    try:
-                        data = json.loads(path.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        continue
-                    if isinstance(data, dict) and str(data.get("session_id") or "") == session:
-                        bound_matches.append(path)
-                if not bound_matches:
                     issues = [{"seat": seat, "reason": "missing bound devin session evidence"}]
-                for path in bound_matches:
-                    part, part_issues = devin_intervals(path, session)
-                    found.extend(part)
-                    issues.extend(part_issues)
+                elif len(matches) > 1:
+                    issues = [{"seat": seat, "reason": "ambiguous duplicate devin session evidence"}]
+                else:
+                    found, issues = devin_intervals(matches[0], session)
             else:
                 found, issues = [], [{"seat": seat, "reason": f"no reader for provider kind {kind or 'unknown'}"}]
         except (OSError, ValueError, sqlite3.Error) as exc:
@@ -789,13 +998,19 @@ def load_evidence(
         if issues:
             coverage.extend({"seat": seat, "state": "incomplete", "reason": row["reason"]} for row in issues)
         else:
-            coverage.append({"seat": seat, "state": "complete", "reason": f"{kind} timestamped turn evidence readable"})
-    run_rows, run_issues = ocrun_intervals(roots or [paths.project_root()])
-    intervals.extend(run_rows)
-    if run_issues:
-        coverage.extend({"seat": "ocrun", "state": "incomplete", "reason": row["reason"]} for row in run_issues)
-    elif (roster or {}).get("ocrun") or run_rows:
-        coverage.append({"seat": "ocrun", "state": "complete", "reason": "ocrun outcome evidence readable"})
+            coverage.append({"seat": seat, "state": "partial", "reason": f"{kind} active-session evidence readable; earlier replacement coverage unknown"})
+
+    root_list = list(roots) if roots is not None else _trusted_cwds(roster or {})
+    trusted_roots = _trusted_routing_roots(root_list, roster or {})
+    if trusted_roots:
+        run_rows, run_issues = ocrun_intervals(trusted_roots, _trusted_cwds(roster or {}))
+        intervals.extend(run_rows)
+        if run_issues:
+            coverage.extend({"seat": "ocrun", "state": "incomplete", "reason": row["reason"]} for row in run_issues)
+        elif (roster or {}).get("ocrun") or run_rows:
+            coverage.append({"seat": "ocrun", "state": "partial", "reason": "ocrun outcome evidence readable; unattributable project coverage unknown"})
+    elif (roster or {}).get("ocrun"):
+        coverage.append({"seat": "ocrun", "state": "unknown", "reason": "no verified same-team routing root"})
     bounded = []
     for row in intervals:
         first = parse_instant(row.get("start"))
@@ -833,7 +1048,7 @@ def command(
     current = (as_of or dt.datetime.now(dt.timezone.utc)).astimezone(dt.timezone.utc)
     seat_roster = roster if roster is not None else load_roster()
     intervals, coverage = load_evidence(
-        roster=seat_roster, as_of=current, roots=roots or default_evidence_roots(), timezone_name=timezone_name)
+        roster=seat_roster, as_of=current, roots=roots or default_evidence_roots(seat_roster), timezone_name=timezone_name)
     result = aggregate(intervals, seat_roster, as_of=current, timezone_name=timezone_name, coverage=coverage)
     print(json.dumps(result, indent=2) if as_json else render_line(result))
     return 0

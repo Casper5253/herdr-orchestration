@@ -501,10 +501,11 @@ def make_handler(
     opinions_root: str | os.PathLike[str] | None = None,
     spar_root: str | os.PathLike[str] | None = None,
     spars_root: str | os.PathLike[str] | None = None,
+    trusted_team: str | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     if collect_fn is None:
         adapter = default_adapter()
-        collect_fn = lambda: collect.collect(adapter=adapter)  # noqa: E731
+        collect_fn = lambda: collect.collect(adapter=adapter, trusted_team=trusted_team)  # noqa: E731
     if opinions_root is not None:
         if opinion_store is not None:
             raise ValueError("pass opinion_store or opinions_root, not both")
@@ -891,6 +892,7 @@ def serve(
     opinions_root: str | os.PathLike[str] | None = None,
     spar_root: str | os.PathLike[str] | None = None,
     spars_root: str | os.PathLike[str] | None = None,
+    trusted_team: str | None = None,
 ) -> None:
     server = ThreadingHTTPServer(
         (HOST, port),
@@ -900,6 +902,7 @@ def serve(
             opinions_root=opinions_root,
             spar_root=spar_root,
             spars_root=spars_root,
+            trusted_team=trusted_team,
         ),
     )
     try:
@@ -924,6 +927,7 @@ def main(argv: list[str] | None = None) -> int:
         default=os.environ.get("HX_OPINIONS_ROOT") or os.environ.get("HX_OPINION_STORE_ROOT") or None,
     )
     parser.add_argument("--register-spars", action="store_true", help="Build the registered manifest from the three spar card files before serving.")
+    parser.add_argument("--trusted-team", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.register_spars:
         if args.spar_root is None or args.opinions_root is None:
@@ -933,7 +937,7 @@ def main(argv: list[str] | None = None) -> int:
         except opinions.OpinionError as exc:
             parser.error(exc.message)
     try:
-        serve(port=args.port, opinions_root=args.opinions_root, spar_root=args.spar_root)
+        serve(port=args.port, opinions_root=args.opinions_root, spar_root=args.spar_root, trusted_team=args.trusted_team or collect.busy_minutes.verified_own_team())
     except KeyboardInterrupt:
         return 0
     return 0
