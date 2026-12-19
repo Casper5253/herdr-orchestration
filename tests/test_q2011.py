@@ -409,3 +409,103 @@ def test_concurrent_active_and_stale_claims_never_duplicate_transport(env):
     assert say.retry_pending() == 0
     assert env.hc.sent == []
     assert _data(old)["state"] in {"expired", "cancelled"}
+
+def test_different_directive_on_same_local_brief_path_is_not_equivalent(env):
+    old_body = "New brief: read C:/repo/.hx/briefs/q2004.md and implement revision A only."
+    new_body = "New brief: read C:/repo/.hx/briefs/q2004.md and implement revision B only."
+    old = _write_record(
+        env.tmp, body=old_body, state="pending", created_at=iso(-600), expires_at=iso(3600),
+        task_id="Q-2004", session_id="ses-opencode", message_id="old-directive-a")
+    new = _delivered_record(
+        env.tmp, body=new_body, created_at=iso(-100), task_id="Q-2004",
+        session_id="ses-opencode", message_id="new-directive-b")
+    assert say._equivalent_delivered_intent(_data(old), _data(new)) is False
+    action, detail = say._classify_sweep(
+        old, _data(old), "pending", lead_target=False, policy=env.policy, now=NOW)
+    assert action != "expire", (action, detail)
+    assert say.retry_pending() == 0
+    assert len(env.hc.sent) == 1
+    assert old_body in env.hc.sent[0][1]
+    assert _data(old)["state"] == "delivered"
+    assert _data(new)["state"] == "delivered"
+
+
+def test_same_normalized_brief_matches_only_when_directive_and_path_canonical_match(env):
+    old_body = "New brief: read C:\\Repo\\.HX\\Briefs\\Q2004.MD and implement revision A only."
+    new_body = "New brief: read c:/repo/.hx/briefs/q2004.md and implement revision A only."
+    old = _write_record(
+        env.tmp, body=old_body, state="pending", created_at=iso(-600), expires_at=iso(3600),
+        task_id="Q-2004", session_id="ses-opencode", message_id="same-brief-old")
+    new = _delivered_record(
+        env.tmp, body=new_body, created_at=iso(-100), task_id="Q-2004",
+        session_id="ses-opencode", message_id="same-brief-new")
+    assert say._equivalent_delivered_intent(_data(old), _data(new)) is True
+    action, detail = say._classify_sweep(
+        old, _data(old), "queued-busy", lead_target=False, policy=env.policy, now=NOW)
+    assert action == "expire", (action, detail)
+    assert "equivalent" in detail.lower()
+    assert say.retry_pending() == 0
+    assert env.hc.sent == []
+    assert _data(old)["state"] in {"expired", "cancelled"}
+
+
+@pytest.mark.parametrize("revision_case", ["different", "missing"])
+def test_unproven_or_different_revision_metadata_does_not_treat_new_bytes_as_old(env, revision_case):
+    body = "New brief: read C:/repo/.hx/briefs/q2004.md and implement revision A only."
+    old = _write_record(
+        env.tmp, body=body, state="pending", created_at=iso(-600), expires_at=iso(3600),
+        task_id="Q-2004", session_id="ses-opencode", message_id="old-revision-meta",
+        reference="ref-1", **({"revision": "r1"} if revision_case == "missing" else {}))
+    new_kwargs = {"reference": "ref-1"}
+    if revision_case == "different":
+        new_kwargs["revision"] = "r2"
+    new = _delivered_record(
+        env.tmp, body=body, created_at=iso(-100), task_id="Q-2004",
+        session_id="ses-opencode", message_id="new-revision-meta", **new_kwargs)
+    assert say._equivalent_delivered_intent(_data(old), _data(new)) is False
+    assert say.retry_pending() == 0
+    assert len(env.hc.sent) == 1
+    assert _data(old)["state"] == "delivered"
+    assert _data(new)["state"] == "delivered"
+
+
+@pytest.mark.parametrize("variant", ["delivered-flag-false", "accepted-receipt", "other-role"])
+def test_receipt_and_role_proof_cases_do_not_equate(env, variant):
+    body = "New brief: read C:/repo/.hx/briefs/q2004.md and implement revision A only."
+    old = _write_record(
+        env.tmp, body=body, state="pending", created_at=iso(-600), expires_at=iso(3600),
+        task_id="Q-2004", session_id="ses-opencode", message_id="old-proof")
+    if variant == "delivered-flag-false":
+        new = _write_record(
+            env.tmp, body=body, state="delivered", delivered=False, created_at=iso(-100),
+            task_id="Q-2004", session_id="ses-opencode", message_id="new-proof")
+    elif variant == "accepted-receipt":
+        new = _write_record(
+            env.tmp, body=body, state="accepted", delivered=False, receipt="kept",
+            created_at=iso(-100), task_id="Q-2004", session_id="ses-opencode", message_id="new-proof")
+    else:
+        new = _delivered_record(
+            env.tmp, body=body, created_at=iso(-100), task_id="Q-2004",
+            session_id="ses-opencode", target="dev-sol2", message_id="new-proof")
+    assert say._equivalent_delivered_intent(_data(old), _data(new)) is False
+    assert say.retry_pending() == 0
+    assert len(env.hc.sent) == 1
+    assert _data(old)["state"] == "delivered"
+
+
+def test_lead_report_sweep_with_unresolved_role_is_not_expired_as_worker_record(env, capsys):
+    _ledger(env.tmp, **{"Q-2004": "done"})
+    path = _write_record(
+        env.tmp, body="[team report from dev-codex] STATUS: done. WHY: fixture.", sender="dev-codex",
+        target="dev-lead", state="uncertain", created_at=iso(-300), expires_at=iso(-60),
+        task_id="Q-2004", session_id="ses-dev-lead", message_id="lead-report-unresolved",
+        receipt_evidence={"sent_turn": None, "samples": []})
+    before = path.read_bytes()
+    assert say.retry_pending() == 1
+    assert env.hc.sent == []
+    assert _data(path)["state"] == "uncertain"
+    assert path.read_bytes() == before
+    output = capsys.readouterr().out
+    assert "1 older uncertain records kept" in output
+    assert "Expired " not in output
+
