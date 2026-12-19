@@ -85,9 +85,13 @@ def reserve_command(slot: str, role: str, as_json: bool = False) -> int:
         raise ValueError(f"{spec['parent']} must be live before reserving {slot}")
     finished = None
     if entry["status"] == "attached":
-        previous = detected._detail(entry["holder_terminal"])
-        if previous.get("state") == "finished" and previous.get("address") == entry["holder_terminal"]:
+        try:
+            previous = detected._detail(entry["holder_terminal"])
+        except host.TerminalNotFound:
             finished = (entry["holder_terminal"], entry.get("attach_reservation"))
+        else:
+            if previous.get("state") == "finished" and previous.get("address") == entry["holder_terminal"]:
+                finished = (entry["holder_terminal"], entry.get("attach_reservation"))
     reserved = cloud_worker.reserve_attachment(entry["slot"], own["team"] + "-" + role,
                                                finished_attachment=finished)
     payload = {"slot": reserved["slot"], "reservation": reserved["reservation"]}

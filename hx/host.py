@@ -306,6 +306,10 @@ HC_LABEL = re.compile(r"[a-z0-9][a-z0-9-]*\Z")
 HC_ADDRESS = re.compile(r"[A-Za-z0-9_-]+\Z")
 
 
+class TerminalNotFound(ValueError):
+    """hc explicitly proved the queried terminal does not exist."""
+
+
 class IdentityError(ValueError):
     """HC_TERMINAL_ID could not be verified as this process's own terminal.
 
@@ -1103,6 +1107,10 @@ class HcHost:
     def _detail(self, terminal: str) -> dict[str, Any]:
         completed = self._run("get", terminal, "--json")
         data = self._json(completed)
+        error = data.get("error") if isinstance(data, dict) else None
+        if (completed.returncode == 3 and isinstance(error, dict)
+                and error.get("kind") == "not_found"):
+            raise TerminalNotFound(f"hc terminal {terminal} does not exist")
         if completed.returncode != 0 or not isinstance(data, dict):
             raise ValueError(f"hc could not read terminal {terminal}")
         return data
