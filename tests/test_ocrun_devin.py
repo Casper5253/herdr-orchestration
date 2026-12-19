@@ -138,7 +138,7 @@ def local_start(devin_run, tmp_path, monkeypatch):
     monkeypatch.setattr(devin_mod, "run_env", lambda: {})
 
     def run(mode, *, evidence=None, finish=98, timeout=None, empty_repo=False, confirmed=True,
-            session_id="ses_devin_1", write_final=True, windows_job=False):
+            session_id="ses_devin_1", write_final=True, windows_job=False, preseed=None):
         def stop(child):
             stopped.append(clock.now)
             return confirmed
@@ -182,6 +182,15 @@ def local_start(devin_run, tmp_path, monkeypatch):
             (directory / ocrun.VISIBLE_DONE_FILE).write_text('{"exit_code": 0}', encoding="utf-8")
             return False
 
+        if preseed is not None:
+            original_prepare = devin_mod.prepare_run
+
+            def prepare_with_stale_export(*args, **kwargs):
+                files = original_prepare(*args, **kwargs)
+                files["export"].write_text(preseed, encoding="utf-8")
+                return files
+
+            monkeypatch.setattr(devin_mod, "prepare_run", prepare_with_stale_export)
         monkeypatch.setattr(ocrun, "execute", execute)
         monkeypatch.setattr(ocrun, "launch_visible", launch)
         monkeypatch.setattr(devin_mod, "pid_alive", alive)
@@ -261,6 +270,55 @@ def test_devin_startup_respects_shorter_max_runtime(local_start, mode):
     result, stopped = local_start(mode, timeout=13)
     assert stopped == [13.0]
     assert result["failure"] == {"kind": "tool", "reason": "max-runtime"}
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+def test_devin_preexisting_valid_export_is_stale_not_startup_proof(local_start, mode):
+    result, stopped = local_start(mode, preseed='{"session_id": "stale-or-foreign"}')
+    assert stopped == [60.0]
+    assert not result["ok"] and result["session_id"] is None
+    assert "session" in result["failure"]["reason"]
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+def test_devin_fresh_export_after_preseed_still_proves_startup(local_start, mode):
+    result, stopped = local_start(
+        mode,
+        preseed='{"session_id": "stale-or-foreign"}',
+        evidence=lambda t: '{"session_id": "ses_devin_1"}' if t == 56 else '{',
+        finish=77,
+    )
+    assert result["ok"] and result["session_id"] == "ses_devin_1"
+    assert stopped == []
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+def test_devin_valid_session_at_59s_has_no_premature_stop(local_start, monkeypatch, mode):
+    monkeypatch.setattr(ocrun, "POLL_INTERVAL_S", 1.0)
+    result, stopped = local_start(
+        mode,
+        evidence=lambda t: '{"session_id": "ses_devin_1"}' if t >= 59 else '{',
+        finish=77,
+    )
+    assert result["ok"] and result["session_id"] == "ses_devin_1"
+    assert stopped == []
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+def test_devin_confirmed_no_session_stop_releases_reservation_exactly_once(local_start, monkeypatch, mode):
+    original_release = devin_mod.release_slot
+    releases = []
+
+    def counted_release(slot, slot_id):
+        releases.append((slot, slot_id))
+        return original_release(slot, slot_id)
+
+    monkeypatch.setattr(devin_mod, "release_slot", counted_release)
+    result, stopped = local_start(mode)
+    assert stopped == [60.0]
+    assert not result["ok"]
+    assert len(releases) == 1
+    assert devin_mod.active_slots() == []
 
 
 def test_non_devin_activity_watch_has_no_session_deadline(monkeypatch, tmp_path):
