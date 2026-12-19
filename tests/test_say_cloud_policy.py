@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hx import boundary, devin, host, say
+from hx import boundary, devin, host, say, say_intent, say_routing
 
 
 SESSION = "cloud-session-01"
@@ -152,7 +152,7 @@ def cloud_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
     monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
     monkeypatch.setattr(host, "detect", lambda: state["host"])
-    monkeypatch.setattr(say, "_policy", lambda: policy)
+    monkeypatch.setattr(say_routing, "_policy", lambda: policy)
     monkeypatch.setattr(say.seat_memory, "record", lambda *args: {"free_gb": 3.0})
     monkeypatch.setattr(say, "_under_pressure", lambda name: False)
     state["host"] = CloudHc(_members(), _details())
@@ -315,7 +315,7 @@ def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None,
         raise AssertionError(f"unexpected git command {argv}")
 
     monkeypatch.setattr(spawn, "run", run)
-    monkeypatch.setattr(say, "_jotarium_status", lambda *_: "in_progress")
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda *_: "in_progress")
     return calls
 
 
@@ -453,7 +453,7 @@ def test_q2089_queued_pointer_for_closed_task_is_expired(cloud_host, monkeypatch
     detected.members["dev-cloud2"]["status"] = "working"
     assert say.say("cloud2", _Q2089_POINTER) == 0
     assert detected.sent == []
-    monkeypatch.setattr(say, "_jotarium_status", lambda *_: "done")
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda *_: "done")
     detected.read_screen = DEVIN_IDLE
     detected.members["dev-cloud2"]["status"] = "idle"
     say.retry_pending_for(detected, "dev-cloud2")

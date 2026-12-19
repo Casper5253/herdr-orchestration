@@ -13,7 +13,27 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from hx import briefs, cloud_brief, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, say_receipts, seat_memory, team_structure, usage
+from hx import briefs, cloud_brief, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, say_intent, say_outbox, say_receipts, say_replay, say_routing, seat_memory, team_structure, usage
+from hx.say_intent import (
+    BRIEF_POINTER_MAX_AGE_S,
+    DEFAULT_PENDING_MAX_AGE_S,
+    DEFAULT_WORK_TTL_SECONDS,
+    JOTARIUM_DONE_STATUSES,
+    LEAD_REPORT_MAX_AGE_S,
+    RESUBMIT_WAIT_SECONDS,
+    _BRIEF_POINTER_FILE,
+)
+from hx.say_routing import (
+    _ROUTE_PURPOSES,
+    _TEAM_HEADER,
+)
+from hx.say_outbox import (
+    CLAIM_STALE_SECONDS,
+    RETRYABLE_STATES,
+    _BRIEF_POINTER,
+    _HISTORY_WORDS,
+    _OUTCOME_WORDS,
+)
 from hx.say_receipts import (
     KEY_SETTLE_SECONDS,
     POLL_INTERVAL_SECONDS,
@@ -21,45 +41,21 @@ from hx.say_receipts import (
     _SAME_TURN_COMPOSERS,
 )
 
-CLAIM_STALE_SECONDS = 120
 DELIVERY_WAIT_SECONDS = 2.0
 # Live probe on 9 Nov: a 103-char message arrived automatically; 1120-1312 char
 UNCONFIRMED_LONG_CHARS = 1000
 # The pointer must stay inside the transport bound that the probe showed works.
 POINTER_MAX_CHARS = 280
-# An uncertain send gets one bounded chance to start late, then at most one
-RESUBMIT_WAIT_SECONDS = 15.0
 UNSENT_REASONS = frozenset({
     "blocked", "finished", "unavailable", "status_mismatch", "not_found",
     "machine_unknown", "invalid_params", "config", "stalled",
     "agent_blocked", "agent_prompt_stalled",
 })
 
-RETRYABLE_STATES = frozenset({"pending", "queued-busy"})
 KEPT_FOR_LEAD = "kept for the lead, do not retry"
-BRIEF_POINTER_MAX_AGE_S = 24 * 3600.0
-LEAD_REPORT_MAX_AGE_S = 2 * 3600.0
-JOTARIUM_DONE_STATUSES = frozenset({"done", "cancelled", "canceled"})
 
 def resolve(sender: host.Member, target: str, members: dict[str, host.Member] | None = None) -> tuple[str, host.Member]:
-    """Teammate name and Member for a role or full name, unless it is not on the sender's team.
-
-    Authorization comes from the sender's authoritative team label, never from
-    reparsing the joined display name: role `foo-bar` in team `dev` must not
-    resolve to team `dev-foo`.
-    """
-    team = str(sender["team"])
-    if not host.HC_LABEL.fullmatch(team):
-        raise ValueError("sender has no valid team label")
-    prefix = team + "-"
-    name = target if target.startswith(prefix) else prefix + target
-    if members is None:
-        members = usage.team_agents(prefix)
-    member = members.get(name)
-    if member is None:
-        live = ", ".join(sorted(members)) or "none"
-        raise ValueError(f"{target} is not a live agent on team {team}; live teammates: {live}")
-    return name, member
+    return say_routing.resolve(sender, target, members)
 
 
 def with_header(sender: str, message: str) -> str:
@@ -98,13 +94,6 @@ def _under_pressure(name: str) -> bool:
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, OverflowError, subprocess.SubprocessError):
         # Unknown or unavailable telemetry must not block team communication.
         return False
-
-
-_BRIEF_POINTER = re.compile(r"\.hx[\\/]briefs[\\/]", re.IGNORECASE)
-_BRIEF_POINTER_FILE = re.compile(
-    r"[\\/]?\.hx[\\/]briefs[\\/][A-Za-z0-9._-]+\.md(?![A-Za-z0-9._-])",
-    re.IGNORECASE,
-)
 
 
 def _over_pace(name: str, body: str) -> bool:
@@ -363,161 +352,48 @@ def _resume_uncertain(
         detected, address, name, sent_turn, seconds, evidence)
 
 
-_OUTCOME_WORDS = {
-    "delivered": "submitted",
-    "swept": "delivered",
-    "queued-busy": "queued-busy",
-    "pending": "pending",
-    "accepted": "kept",
-    "uncertain": "uncertain",
-    "failed": "failed",
-    "cancelled": "cancelled",
-}
-
-_HISTORY_WORDS = {
-    "pending": "held",
-    "queued-busy": "queued-busy",
-    "accepted": "accepted",
-    "swept": "submitted",
-    "delivered": "submitted",
-    "uncertain": "uncertain",
-    "failed": "cancelled",
-    "cancelled": "cancelled",
-    "expired": "cancelled",
-}
-
-
 def _now() -> str:
-    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+    return say_outbox._now()
 
 
 def _sender_key(member: host.Member) -> str:
-    """A path-safe outbox key built only from validated team and role labels.
-
-    The separator is not allowed in a label, so tuples that join to the same
-    display name (`dev-foo`+`bar` and `dev`+`foo-bar`) get distinct keys.
-    """
-    team = str(member["team"])
-    role = str(member["role"])
-    if not host.HC_LABEL.fullmatch(team) or not host.HC_LABEL.fullmatch(role):
-        raise ValueError("sender has no valid team and role labels for an outbox key")
-    return f"{team}__{role}"
+    return say_outbox._sender_key(member)
 
 
 def _outbox_dir(sender_key: str, *, legacy: bool = False) -> Path:
-    team, sep, role = sender_key.partition("__")
-    if not sep or not host.HC_LABEL.fullmatch(team) or not host.HC_LABEL.fullmatch(role):
-        raise ValueError("invalid outbox sender key")
-    base = (paths.hx_dir() / "outbox").resolve()
-    directory = (base / (f"{team}-{role}" if legacy else sender_key)).resolve()
-    if directory.parent != base:
-        raise ValueError("outbox path escapes its sender directory")
-    return directory
+    return say_outbox._outbox_dir(sender_key, legacy=legacy)
 
 
 def _atomic_write(path: Path, text: str) -> None:
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    try:
-        with open(tmp, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-    finally:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
+    return say_outbox._atomic_write(path, text)
 
 
 def _task_from_brief_pointer(body: str, project_root: Path | None = None) -> str | None:
-    if cloud_brief.is_pointer(body or ""):
-        try:
-            published = cloud_brief.parse(body)
-            return published.task if published else None
-        except ValueError:
-            return None
-    if not _BRIEF_POINTER.search(body or ""):
-        return None
-    directory = (project_root / ".hx" / "briefs") if project_root is not None else None
-    try:
-        pointers = briefs.dispatch_paths(body, directory)
-    except (OSError, ValueError):
-        return None
-    for path in reversed(pointers):
-        try:
-            refs = briefs.refs_for(path)
-        except (OSError, ValueError):
-            refs = []
-        if refs:
-            return refs[-1]
-        match = re.fullmatch(r"([PFQ])[-_](\d+)", path.stem, re.IGNORECASE)
-        if match:
-            return f"{match.group(1).upper()}-{int(match.group(2))}"
-    return None
+    return say_outbox._task_from_brief_pointer(body, project_root)
 
 
 def _record_project_root(path: Path) -> Path | None:
-    try:
-        parents = path.resolve().parents
-    except OSError:
-        return None
-    for index in range(len(parents) - 2):
-        if parents[index].name.lower() == "outbox" and parents[index + 1].name.lower() == ".hx":
-            return parents[index + 2]
-    return None
+    return say_outbox._record_project_root(path)
 
 
 def _record_targets_lead(record: dict, *, team: str = "", policy: dict | None = None) -> bool:
-    target = str(record.get("target") or "")
-    if not target:
-        return False
-    lead_role = str((policy or _policy()).get("lead_role", "lead"))
-    if not team:
-        sender_key = str(record.get("sender_key") or "")
-        if "__" in sender_key:
-            team = sender_key.partition("__")[0]
-        else:
-            sender = str(record.get("sender") or "")
-            team = sender.rsplit("-", 1)[0] if "-" in sender else ""
-    return target in (lead_role, f"{team}-{lead_role}") if team else target == lead_role
+    return say_routing._record_targets_lead(record, team=team, policy=policy)
 
 
 def _is_brief_pointer_message(body: str) -> bool:
-    if not isinstance(body, str):
-        return False
-    return cloud_brief.is_pointer(body) or (briefs.has_dispatch_pointer(body)
-                                         and not body.lstrip().lower().startswith("[team report"))
+    return say_routing._is_brief_pointer_message(body)
 
 
 def _jotarium_status(ref: str) -> str | None:
-    try:
-        data = jotarium.JotariumClient().query("getItem", {"ref": ref})
-        item = data.get("item") if isinstance(data, dict) else None
-        status = item.get("status") if isinstance(item, dict) else None
-    except Exception:
-        return None
-    if isinstance(status, str) and status.strip():
-        return status.strip().lower()
-    return None
+    return say_intent._jotarium_status(ref)
 
 
 def _cached_status_lookup():
-    cache: dict[str, str | None] = {}
-
-    def lookup(ref: str) -> str | None:
-        if ref not in cache:
-            cache[ref] = _jotarium_status(ref)
-        return cache[ref]
-
-    return lookup
+    return say_intent._cached_status_lookup()
 
 
 def _jotarium_ref(record: dict, body: str, project_root: Path | None) -> str | None:
-    raw = record.get("task_id")
-    if isinstance(raw, str) and re.fullmatch(r"[PFQ]-\d+", raw.strip(), re.IGNORECASE):
-        return raw.strip().upper()
-    return _task_from_brief_pointer(body, project_root)
+    return say_intent._jotarium_ref(record, body, project_root)
 
 
 def _retry_expiry_reason(
@@ -530,25 +406,9 @@ def _retry_expiry_reason(
     now: datetime.datetime | None = None,
     status_lookup=None,
 ) -> str | None:
-    current = now or datetime.datetime.now(datetime.timezone.utc)
-    body = record.get("body", record.get("text"))
-    if not isinstance(body, str) or not body:
-        return None
-    if lead_target is None:
-        lead_target = _record_targets_lead(record, team=team, policy=policy)
-    created = context._timestamp(record.get("created_at"))
-    if lead_target and body.lstrip().lower().startswith("[team report"):
-        if created is not None and (current - created).total_seconds() > LEAD_REPORT_MAX_AGE_S:
-            return "lead report older than 2h"
-    if _is_brief_pointer_message(body):
-        if created is not None and (current - created).total_seconds() > BRIEF_POINTER_MAX_AGE_S:
-            return "brief pointer older than 24h"
-        ref = _jotarium_ref(record, body, _record_project_root(path))
-        if ref:
-            status = (status_lookup or _jotarium_status)(ref)
-            if status in JOTARIUM_DONE_STATUSES:
-                return f"Jotarium {ref} is {status}"
-    return None
+    return say_intent._retry_expiry_reason(
+        path, record, lead_target=lead_target, team=team, policy=policy,
+        now=now, status_lookup=status_lookup)
 
 
 def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: str,
@@ -557,152 +417,55 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
                   control: bool = False, unverified_sender: str | None = None,
                   now: bool = False, auto_supersede: bool = False,
                   message_id: str | None = None, cloud_repo: str | None = None) -> Path:
-    directory = _outbox_dir(sender_key)
-    directory.mkdir(parents=True, exist_ok=True)
-    message_id = message_id or uuid.uuid4().hex
-    created_at = _now()
-    brief_fingerprints = _local_brief_fingerprints(body, _briefs_directory_for_outbox(directory))
-    if task_id is None:
-        task_id = _task_from_brief_pointer(body) or (cloud_brief.control_task(body) if control else None)
-    record = {
-        "id": message_id,
-        "sender": sender,
-        "sender_key": sender_key,
-        "target": target,
-        "body": body,
-        "text": text,
-        "created_at": created_at,
-        "updated_at": created_at,
-        "state": "pending",
-        "history": [{"state": "held", "at": created_at}],
-        "delivered": False,
-        "delivered_at": None,
-        "task_id": task_id,
-        "session_id": session_id,
-        "expires_at": expires_at,
-        **({"brief_fingerprints": brief_fingerprints} if brief_fingerprints else {}),
-        "supersedes": supersedes,
-        **({"now": True} if now else {}),
-        **({"auto_supersede": True} if auto_supersede else {}),
-        **({"cloud_repo": cloud_repo} if cloud_repo else {}),
-        "control": bool(control),
-        "unverified_sender": unverified_sender,
-    }
-    path = directory / f"{message_id}.json"
-    _atomic_write(path, json.dumps(record, indent=2) + "\n")
-    return path
+    return say_outbox._write_outbox(
+        sender_key, sender, target, body, text, task_id=task_id, session_id=session_id,
+        expires_at=expires_at, supersedes=supersedes, control=control,
+        unverified_sender=unverified_sender, now=now, auto_supersede=auto_supersede,
+        message_id=message_id, cloud_repo=cloud_repo)
 
 
 def _read_record(path: Path) -> dict | None:
-    try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return record if isinstance(record, dict) else None
+    return say_outbox._read_record(path)
 
 
 def _record_state(record: dict) -> str:
-    state = record.get("state")
-    if state in ("pending", "queued-busy", "accepted", "swept", "delivered",
-                 "uncertain", "failed", "cancelled", "expired"):
-        return state
-    return "delivered" if record.get("delivered") else "pending"
+    return say_outbox._record_state(record)
 
 
 def _history_entries(record: dict) -> list:
-    history = record.get("history")
-    return history if isinstance(history, list) else []
+    return say_outbox._history_entries(record)
 
 
 def _history_last(record: dict) -> tuple[str, str | None]:
-    for entry in reversed(_history_entries(record)):
-        if isinstance(entry, dict) and entry.get("state"):
-            return str(entry["state"]), entry.get("at")
-    return _HISTORY_WORDS.get(_record_state(record), "held"), (
-        record.get("updated_at") or record.get("created_at"))
+    return say_outbox._history_last(record)
 
 
 def _history_first_held(record: dict) -> str | None:
-    for entry in _history_entries(record):
-        if (isinstance(entry, dict) and entry.get("state") in ("held", "queued-busy")
-                and entry.get("at")):
-            return str(entry["at"])
-    return record.get("created_at") or record.get("updated_at")
+    return say_outbox._history_first_held(record)
 
 
 def _history_line(record: dict) -> str:
-    parts: list[str] = []
-    for entry in _history_entries(record):
-        if not isinstance(entry, dict) or not entry.get("state"):
-            continue
-        part = f"{entry['state']} {entry.get('at') or 'unknown time'}"
-        if entry.get("note"):
-            part += f" ({entry['note']})"
-        parts.append(part)
-    return ", ".join(parts)
+    return say_outbox._history_line(record)
 
 
 def _state_line(record: dict) -> str:
-    last, at = _history_last(record)
-    line = f"{last} since {at}; first held {_history_first_held(record)}"
-    history = _history_line(record)
-    return f"{line}; history: {history}" if history else line
+    return say_outbox._state_line(record)
 
 
 def _write_state(path: Path, state: str, *, history_extra: str | None = None,
                  **fields: object) -> None:
-    record = _read_record(path)
-    if record is None:
-        return
-    history = _history_entries(record)
-    if not history:
-        prior = _HISTORY_WORDS.get(_record_state(record))
-        if prior is not None:
-            history.append({
-                "state": prior,
-                "at": record.get("created_at") or record.get("updated_at") or _now(),
-            })
-    record.update(fields)
-    record["state"] = state
-    record["delivered"] = state == "delivered"
-    record["updated_at"] = _now()
-    if state == "delivered":
-        record["delivered_at"] = record["updated_at"]
-    mapped = _HISTORY_WORDS.get(state)
-    if mapped is not None and (not history or history[-1].get("state") != mapped):
-        entry = {"state": mapped, "at": record["updated_at"]}
-        if fields.get("note") is not None:
-            entry["note"] = fields["note"]
-        history.append(entry)
-    if history_extra and (not history or history[-1].get("state") != history_extra):
-        history.append({"state": history_extra, "at": record["updated_at"]})
-    record["history"] = history
-    _atomic_write(path, json.dumps(record, indent=2) + "\n")
+    return say_outbox._write_state(path, state, history_extra=history_extra, **fields)
 
 
 def _sender_directories(sender_key: str, outbox_root: Path | None = None) -> tuple[Path, Path]:
-    if outbox_root is None:
-        return _outbox_dir(sender_key), _outbox_dir(sender_key, legacy=True)
-    team, sep, role = sender_key.partition("__")
-    if not sep or not host.HC_LABEL.fullmatch(team) or not host.HC_LABEL.fullmatch(role):
-        raise ValueError("invalid outbox sender key")
-    base = outbox_root.resolve()
-    current = (base / sender_key).resolve()
-    legacy = (base / f"{team}-{role}").resolve()
-    if current.parent != base or legacy.parent != base:
-        raise ValueError("outbox path escapes its sender directory")
-    return current, legacy
+    return say_outbox._sender_directories(sender_key, outbox_root)
 
 
 def _scan_sender_entries(
     sender_key: str,
     outbox_root: Path | None = None,
 ) -> list[tuple[Path, dict | None]]:
-    entries = []
-    for directory in set(_sender_directories(sender_key, outbox_root)):
-        for path in directory.glob("*.json"):
-            entries.append((path, _read_record(path)))
-    return entries
+    return say_outbox._scan_sender_entries(sender_key, outbox_root)
 
 
 def _cached_sender_entries(
@@ -710,11 +473,7 @@ def _cached_sender_entries(
     scan_cache: dict,
     outbox_root: Path | None,
 ) -> list[tuple[Path, dict | None]]:
-    directories = sorted(str(path) for path in _sender_directories(sender_key, outbox_root))
-    key = sender_key, tuple(directories)
-    if key not in scan_cache:
-        scan_cache[key] = _scan_sender_entries(sender_key, outbox_root)
-    return scan_cache[key]
+    return say_outbox._cached_sender_entries(sender_key, scan_cache, outbox_root)
 
 
 def records_for(
@@ -722,25 +481,11 @@ def records_for(
     *,
     _entries: list[tuple[Path, dict | None]] | None = None,
 ) -> list[tuple[str, Path, dict | None]]:
-    entries = []
-    scanned = _entries if _entries is not None else _scan_sender_entries(sender)
-    for path, record in scanned:
-        if record is not None and _record_state(record) in (
-                "delivered", "swept", "failed", "cancelled", "expired"):
-            continue
-        stamp = str(record.get("created_at") or "") if record else ""
-        try:
-            stamp = stamp or f"{path.stat().st_mtime:020.6f}"
-        except OSError:
-            stamp = f"{stamp}~"
-        entries.append((stamp, path.name, path, record))
-    entries.sort()
-    return [(path, record, record and _record_state(record) or "corrupt")
-            for _, _, path, record in entries]
+    return say_outbox.records_for(sender, _entries=_entries)
 
 
 def _all_records(sender_key: str) -> list[dict]:
-    return [record for _path, record in _scan_sender_entries(sender_key) if record is not None]
+    return say_outbox._all_records(sender_key)
 
 
 def _report_advisory(sender: host.Member, lead: host.Member, body: str) -> str:
@@ -775,52 +520,31 @@ def _report_advisory(sender: host.Member, lead: host.Member, body: str) -> str:
 
 
 def _task_closed(task_id: object) -> bool:
-    if not isinstance(task_id, str) or not task_id:
-        return False
-    try:
-        task = ledger.default_ledger().get_task(task_id)
-    except Exception:
-        return False
-    return task.get("status") in ledger.Ledger.CLOSED_STATUSES
+    return say_intent._task_closed(task_id)
 
 
 def _policy() -> dict:
-    try:
-        return usage.load_policy()
-    except (OSError, ValueError, TypeError):
-        return {}
+    return say_routing._policy()
 
 
 def _is_lead(destination: host.Member, policy: dict) -> bool:
-    return str(destination.get("role") or "") == str(policy.get("lead_role", "lead"))
-
-
-# Used when policy.json is missing or unreadable, so worker briefs never become
-DEFAULT_WORK_TTL_SECONDS = 86400.0
-DEFAULT_PENDING_MAX_AGE_S = 1800.0
+    return say_routing._is_lead(destination, policy)
 
 
 def _say_duration(policy: dict, key: str, default: float) -> float:
-    say_policy = policy.get("say")
-    raw = say_policy.get(key) if isinstance(say_policy, dict) else None
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return default
-    # Pending age rejects negative integers before isfinite can overflow on conversion.
-    valid = (raw > 0 and math.isfinite(raw) if key == "pending_max_age_s"
-             else math.isfinite(raw) and raw > 0)
-    return float(raw) if valid else default
+    return say_intent._say_duration(policy, key, default)
 
 
 def _work_ttl_seconds(policy: dict) -> float:
-    return _say_duration(policy, "work_ttl_seconds", DEFAULT_WORK_TTL_SECONDS)
+    return say_intent._work_ttl_seconds(policy)
 
 
 def _resubmit_wait_seconds(policy: dict) -> float:
-    return _say_duration(policy, "resubmit_wait_seconds", RESUBMIT_WAIT_SECONDS)
+    return say_intent._resubmit_wait_seconds(policy)
 
 
 def _pending_max_age_s(policy: dict) -> float:
-    return _say_duration(policy, "pending_max_age_s", DEFAULT_PENDING_MAX_AGE_S)
+    return say_intent._pending_max_age_s(policy)
 
 
 def _pending_age_expiry_reason(
@@ -829,27 +553,11 @@ def _pending_age_expiry_reason(
     *,
     now: datetime.datetime | None = None,
 ) -> str | None:
-    created = context._timestamp(record.get("created_at"))
-    if created is None:
-        return None
-    current = now or datetime.datetime.now(datetime.timezone.utc)
-    age_s = (current - created).total_seconds()
-    if age_s < _pending_max_age_s(policy):
-        return None
-    return f"age {int(age_s)}s"
+    return say_intent._pending_age_expiry_reason(record, policy, now=now)
 
 
 def _record_expiry_reason(record: dict, *, now: datetime.datetime | None = None) -> str | None:
-    expires_at = record.get("expires_at")
-    if expires_at is None:
-        return None
-    expires = context._timestamp(expires_at)
-    if expires is None:
-        return None
-    current = now or datetime.datetime.now(datetime.timezone.utc)
-    if expires <= current:
-        return f"expired {expires.isoformat()}"
-    return None
+    return say_intent._record_expiry_reason(record, now=now)
 
 
 def _classify_sweep(
@@ -865,200 +573,59 @@ def _classify_sweep(
     scan_cache: dict | None = None,
     scan_root: Path | None = None,
 ) -> tuple[str, str]:
-    """The read-only sweep decision for one unresolved outbox record."""
-    if lead_target is None:
-        lead_target = _record_targets_lead(record, team=team, policy=policy)
-    reason = _retry_expiry_reason(
-        path, record, lead_target=lead_target, team=team, policy=policy,
-        now=now, status_lookup=status_lookup)
-    if reason is None and state in RETRYABLE_STATES and state != "queued-busy":
-        reason = _pending_age_expiry_reason(record, policy or {}, now=now)
-    if reason is None and not lead_target and state == "uncertain":
-        reason = _record_expiry_reason(record, now=now)
-        if reason is None and _task_closed(record.get("task_id")):
-            reason = f"task {record.get('task_id')} is closed"
-    if reason is not None:
-        return "expire", reason
-    if not lead_target and state in {"pending", "queued-busy", "uncertain"}:
-        directory = _briefs_directory_for_record_path(path)
-        replacement = _newer_delivered_equivalent(
-            record, scan_cache=scan_cache, scan_root=scan_root)
-        if replacement is not None:
-            problem = _brief_identity_problem(record, directory, require_proof=True)
-            if problem is None:
-                return "expire", f"equivalent delivered by {replacement.get('id')}; no send"
-            return "keep", problem
-        competes = _newer_delivered_textual_match(
-            record, scan_cache=scan_cache, scan_root=scan_root) is not None
-        problem = _brief_identity_problem(record, directory, require_proof=competes)
-        if problem is not None:
-            return "keep", problem
-    if state in RETRYABLE_STATES:
-        return "resend", state
-    return "keep", state
+    return say_intent._classify_sweep(
+        path, record, state, lead_target=lead_target, team=team, policy=policy,
+        now=now, status_lookup=status_lookup, scan_cache=scan_cache, scan_root=scan_root)
 
 
 def _expiry_output(reason: str, lead_report: str | None) -> str:
-    if lead_report is not None and reason.startswith("age "):
-        return f"{reason}\n{lead_report}"
-    return reason
+    return say_intent._expiry_output(reason, lead_report)
 
 
 def _ordinary_followup(body: object) -> bool:
-    return (isinstance(body, str) and bool(body.strip()) and not _is_brief_pointer_message(body)
-            and not body.lstrip().lower().startswith("[team report"))
+    return say_intent._ordinary_followup(body)
 
 
 
 def _briefs_directory_for_outbox(outbox: Path) -> Path | None:
-    if outbox.name == "outbox":
-        return outbox.parent / ".hx" / "briefs"
-    if outbox.parent.name == "outbox" and outbox.parent.parent.name == ".hx":
-        return outbox.parent.parent.parent / ".hx" / "briefs"
-    return None
+    return say_outbox._briefs_directory_for_outbox(outbox)
 
 
 def _briefs_directory_for_record_path(path: Path) -> Path | None:
-    root = _record_project_root(path)
-    return (root / ".hx" / "briefs") if root is not None else None
+    return say_outbox._briefs_directory_for_record_path(path)
 
 
 def _is_local_brief_pointer(body: object) -> bool:
-    if not isinstance(body, str) or cloud_brief.is_pointer(body):
-        return False
-    try:
-        return briefs.has_dispatch_pointer(body)
-    except (TypeError, ValueError, OSError):
-        return False
+    return say_outbox._is_local_brief_pointer(body)
 
 
 def _local_brief_fingerprints(body: object, directory: Path | None = None) -> list[str] | None:
-    if not _is_local_brief_pointer(body):
-        return None
-    try:
-        pointers = briefs.dispatch_paths(body, directory)
-    except (briefs.BriefError, OSError, ValueError):
-        return None
-    if not pointers:
-        return None
-    try:
-        return [hashlib.sha256(pointer.read_bytes()).hexdigest() for pointer in pointers]
-    except OSError:
-        return None
+    return say_outbox._local_brief_fingerprints(body, directory)
 
 
 def _valid_brief_fingerprints(value: object) -> bool:
-    return (isinstance(value, list) and bool(value)
-            and all(isinstance(item, str) and re.fullmatch(r"[0-9a-f]{64}", item) for item in value))
+    return say_intent._valid_brief_fingerprints(value)
 
 
 def _intent_revision(record: dict) -> tuple:
-    result = [
-        (field, str(record.get(field)).strip())
-        for field in ("revision", "brief_revision", "reference")
-        if record.get(field) is not None
-    ]
-    fingerprints = record.get("brief_fingerprints")
-    if _valid_brief_fingerprints(fingerprints):
-        result.append(("brief_fingerprints", tuple(fingerprints)))
-    return tuple(result)
+    return say_intent._intent_revision(record)
 
 
 def _normalised_intent_reference(record: dict) -> tuple[str, str] | None:
-    body = record.get("body", record.get("text"))
-    if not isinstance(body, str) or not body.strip() or body.lstrip().lower().startswith("[team report"):
-        return None
-    text = body.replace("\r\n", "\n").replace("\r", "\n")
-    pieces = []
-    last = 0
-    for match in _BRIEF_POINTER_FILE.finditer(text):
-        left = match.start()
-        while left > 0 and text[left - 1] not in " \t\n`'\"<>()[]{}":
-            left -= 1
-        if left < last:
-            left = last
-        pieces.append(text[last:left])
-        pieces.append(text[left:match.end()].replace("\\", "/").casefold())
-        last = match.end()
-    pieces.append(text[last:])
-    return ("text", "".join(pieces))
+    return say_intent._normalised_intent_reference(record)
 
 
 def _base_intent_match(older: dict, newer: dict) -> bool:
-    if older.get("id") is not None and older.get("id") == newer.get("id"):
-        return False
-    if older.get("control") or newer.get("control") or older.get("unverified_sender") or newer.get("unverified_sender"):
-        return False
-    if not older.get("sender") or older.get("sender") != newer.get("sender"):
-        return False
-    old_key, new_key = older.get("sender_key"), newer.get("sender_key")
-    if old_key and new_key and old_key != new_key:
-        return False
-    old_target = str(older.get("target") or "").strip().casefold()
-    new_target = str(newer.get("target") or "").strip().casefold()
-    old_session = str(older.get("session_id") or "").strip()
-    new_session = str(newer.get("session_id") or "").strip()
-    old_task = str(older.get("task_id") or "").strip().upper()
-    new_task = str(newer.get("task_id") or "").strip().upper()
-    if (not old_target or old_target != new_target or not old_session or old_session != new_session
-            or not old_task or old_task != new_task):
-        return False
-    before = _normalised_intent_reference(older)
-    after = _normalised_intent_reference(newer)
-    if not before or before != after:
-        return False
-    old_created = context._timestamp(older.get("created_at"))
-    new_created = context._timestamp(newer.get("created_at"))
-    return old_created is not None and new_created is not None and old_created < new_created
+    return say_intent._base_intent_match(older, newer)
 
 
 def _equivalent_delivered_intent(older: dict, newer: dict) -> bool:
-    if _record_state(newer) != "delivered" or newer.get("delivered") is not True:
-        return False
-    if not _base_intent_match(older, newer):
-        return False
-    if _intent_revision(older) != _intent_revision(newer):
-        return False
-    old_body = older.get("body", older.get("text"))
-    new_body = newer.get("body", newer.get("text"))
-    old_local = _is_local_brief_pointer(old_body)
-    new_local = _is_local_brief_pointer(new_body)
-    if old_local or new_local:
-        if not (old_local and new_local):
-            return False
-        old_fingerprints = older.get("brief_fingerprints")
-        new_fingerprints = newer.get("brief_fingerprints")
-        if not (_valid_brief_fingerprints(old_fingerprints)
-                and _valid_brief_fingerprints(new_fingerprints)):
-            return False
-        if old_fingerprints != new_fingerprints:
-            return False
-    return True
+    return say_intent._equivalent_delivered_intent(older, newer)
 
 
 def _brief_identity_problem(record: dict, directory: Path | None, *,
                             require_proof: bool = False) -> str | None:
-    body = record.get("body", record.get("text"))
-    if not _is_local_brief_pointer(body):
-        return None
-    expected = record.get("brief_fingerprints")
-    if not _valid_brief_fingerprints(expected):
-        return "brief fingerprint missing; reconcile before resend" if require_proof else None
-    try:
-        pointers = briefs.dispatch_paths(body, directory)
-    except (briefs.BriefError, OSError, ValueError):
-        return "brief pointer unreadable; reconcile before resend"
-    if len(pointers) != len(expected):
-        return "brief identity changed; reconcile before resend"
-    current = []
-    try:
-        for pointer in pointers:
-            current.append(hashlib.sha256(pointer.read_bytes()).hexdigest())
-    except OSError:
-        return "brief content unreadable; reconcile before resend"
-    if tuple(current) != tuple(expected):
-        return "brief content changed; reconcile before resend"
-    return None
+    return say_intent._brief_identity_problem(record, directory, require_proof=require_proof)
 
 
 def _sibling_records(
@@ -1066,49 +633,28 @@ def _sibling_records(
     scan_cache: dict | None,
     scan_root: Path | None,
 ) -> list[dict]:
-    if scan_cache is None:
-        return _all_records(key)
-    entries = _cached_sender_entries(key, scan_cache, scan_root)
-    return [record for _path, record in entries if record is not None]
+    return say_intent._sibling_records(key, scan_cache, scan_root)
 
 
 def _intent_candidates(record: dict, sender_key: str | None,
                        scan_cache: dict | None, scan_root: Path | None) -> list[dict]:
-    key = sender_key or record.get("sender_key")
-    if not isinstance(key, str) or not key:
-        return []
-    try:
-        return _sibling_records(key, scan_cache, scan_root)
-    except (OSError, ValueError):
-        return []
+    return say_intent._intent_candidates(record, sender_key, scan_cache, scan_root)
 
 
 def _newer_delivered_textual_match(record: dict, sender_key: str | None = None, *,
                                    scan_cache: dict | None = None, scan_root: Path | None = None) -> dict | None:
-    siblings = _intent_candidates(record, sender_key, scan_cache, scan_root)
-    return next((sibling for sibling in siblings
-                 if _record_state(sibling) == "delivered" and sibling.get("delivered") is True
-                 and _base_intent_match(record, sibling)), None)
+    return say_intent._newer_delivered_textual_match(
+        record, sender_key, scan_cache=scan_cache, scan_root=scan_root)
 
 
 def _newer_delivered_equivalent(record: dict, sender_key: str | None = None, *,
                                scan_cache: dict | None = None, scan_root: Path | None = None) -> dict | None:
-    siblings = _intent_candidates(record, sender_key, scan_cache, scan_root)
-    return next((sibling for sibling in siblings if _equivalent_delivered_intent(record, sibling)), None)
+    return say_intent._newer_delivered_equivalent(
+        record, sender_key, scan_cache=scan_cache, scan_root=scan_root)
 
 
 def _replaces_followup(older: dict, newer: dict) -> bool:
-    if _equivalent_delivered_intent(older, newer):
-        return True
-    if (not newer.get("auto_supersede") or newer.get("unverified_sender")
-            or not _ordinary_followup(older.get("body", older.get("text")))
-            or not _ordinary_followup(newer.get("body", newer.get("text")))):
-        return False
-    if any(older.get(key) != newer.get(key) for key in ("sender", "target", "session_id", "task_id")):
-        return False
-    before = context._timestamp(older.get("created_at"))
-    after = context._timestamp(newer.get("created_at"))
-    return before is not None and after is not None and before < after
+    return say_intent._replaces_followup(older, newer)
 
 
 def _obsolete_state(
@@ -1118,101 +664,19 @@ def _obsolete_state(
     destination: host.Member,
     policy: dict,
 ) -> tuple[str, str] | None:
-    """The worker-record transition this delivery must take, or None to send.
-
-    Lead reports are classified by the resolved destination role before this
-    runs. For worker records an explicit expiry wins; a missing expiry falls
-    back to `created_at` plus the policy work TTL. An expiry that cannot be
-    proven becomes `uncertain`, because reconciliation is safer than either
-    terminal cancellation or a blind send.
-    """
-    expires_at = record.get("expires_at")
-    expires = context._timestamp(expires_at) if expires_at is not None else None
-    unknown = None
-    if expires_at is not None and expires is None:
-        unknown = "invalid expires_at; reconcile before resend"
-    elif expires is None:
-        created = context._timestamp(record.get("created_at"))
-        ttl = _work_ttl_seconds(policy)
-        if created is None:
-            if ttl is not None:
-                unknown = "missing or invalid created_at; reconcile before resend"
-        elif ttl is not None:
-            expires = created + datetime.timedelta(seconds=ttl)
-    if expires is not None and expires <= datetime.datetime.now(datetime.timezone.utc):
-        return "cancelled", f"expired {expires.isoformat()}"
-    task_id = record.get("task_id")
-    if _task_closed(task_id):
-        return "cancelled", f"task {task_id} is closed"
-    old_session = str(record.get("session_id") or "")
-    new_session = str(destination.get("session_id") or "")
-    if old_session and new_session and old_session != new_session:
-        return "cancelled", f"destination session changed from {old_session} to {new_session}"
-    record_id = str(record.get("id") or path.stem)
-    target = str(record.get("target") or "")
-    briefs_directory = _briefs_directory_for_record_path(path)
-    for sibling in _all_records(sender_key):
-        if _record_state(sibling) in ("cancelled", "expired", "failed"):
-            continue
-        explicit = sibling.get("supersedes") == record_id and sibling.get("target") == target
-        if explicit:
-            return "cancelled", f"superseded by {sibling.get('id')}"
-        if _replaces_followup(record, sibling):
-            if _equivalent_delivered_intent(record, sibling):
-                problem = _brief_identity_problem(record, briefs_directory, require_proof=True)
-                if problem is not None:
-                    return "uncertain", problem
-            return "cancelled", f"superseded by {sibling.get('id')}"
-    if unknown is not None:
-        return "uncertain", unknown
-    competes = _newer_delivered_textual_match(record, sender_key) is not None
-    problem = _brief_identity_problem(record, briefs_directory, require_proof=competes)
-    if problem is not None:
-        return "uncertain", problem
-    return None
+    return say_intent._obsolete_state(path, sender_key, record, destination, policy)
 
 
 def _claim_path(path: Path) -> Path:
-    return path.with_name(f"{path.name}.claim")
+    return say_outbox._claim_path(path)
 
 
 def _release_claim(path: Path) -> None:
-    try:
-        _claim_path(path).unlink()
-    except OSError:
-        pass
+    return say_outbox._release_claim(path)
 
 
 def _claim(path: Path) -> str:
-    claim = _claim_path(path)
-    try:
-        fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        try:
-            age = time.time() - claim.stat().st_mtime
-        except OSError:
-            age = CLAIM_STALE_SECONDS + 1
-        if age <= CLAIM_STALE_SECONDS:
-            return "busy"
-        # An accepted lead report already saw its one transport attempt; a dead
-        # sweep claim must leave it acceptable to the next print sweep.
-        record = _read_record(path)
-        if record is not None and _record_state(record) == "accepted":
-            _release_claim(path)
-            return "stale"
-        # The claimant may have delivered before dying; never replay it.
-        _write_state(path, "uncertain", note="stale delivery claim")
-        _release_claim(path)
-        return "stale"
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({"pid": os.getpid(), "at": _now()}))
-            handle.flush()
-            os.fsync(handle.fileno())
-    except Exception:
-        _release_claim(path)
-        raise
-    return "claimed"
+    return say_outbox._claim(path)
 
 
 def _expire_record_under_claim(
@@ -1222,25 +686,8 @@ def _expire_record_under_claim(
     policy: dict,
     status_lookup=None,
 ) -> tuple[str, str | None]:
-    """Expire one record only after re-reading it under the delivery claim."""
-    claimed = _claim(path)
-    if claimed != "claimed":
-        return claimed, None
-    try:
-        record = _read_record(path)
-        if record is None:
-            return "unreadable", None
-        state = _record_state(record)
-        if state in ("delivered", "swept", "failed", "cancelled", "expired"):
-            return "terminal", None
-        action, reason = _classify_sweep(
-            path, record, state, team=team, policy=policy, status_lookup=status_lookup)
-        if action != "expire":
-            return "kept", None
-        _write_state(path, "expired", note=reason)
-        return "expired", reason
-    finally:
-        _release_claim(path)
+    return say_replay._expire_record_under_claim(
+        path, team=team, policy=policy, status_lookup=status_lookup)
 
 
 def _delivery_state(result: host.SendResult) -> tuple[str, str | None]:
@@ -1298,125 +745,35 @@ def _release_delivery(agent: str, holder: str) -> None:
 
 
 def _configured_receiver_model(destination: host.Member, policy: dict) -> str | None:
-    direct = destination.get("model") or destination.get("launch_model")
-    if isinstance(direct, str) and direct.strip():
-        return direct.strip()
-    role = str(destination.get("role") or "")
-    if str(destination.get("kind") or "") == "opencode" and role == "opencode":
-        value = policy.get("persistent_opencode_model")
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
+    return say_routing._configured_receiver_model(destination, policy)
 
 
 def _codex_footer_model(screen: str) -> str | None:
-    for line in reversed(screen.splitlines()):
-        if not host._CODEX_STATUS_LINE.search(line):
-            continue
-        match = re.search(r"\b(gpt-[a-z0-9][a-z0-9.-]*)\b", line, re.IGNORECASE)
-        if match:
-            return match.group(1)
-    return None
+    return say_routing._codex_footer_model(screen)
 
 
 def _observed_receiver_model(detected: host.Host, destination: host.Member, policy: dict) -> str | None:
-    configured = _configured_receiver_model(destination, policy)
-    if configured:
-        return configured
-    kind = str(destination.get("kind") or "")
-    name = str(destination.get("name") or "")
-    if kind == "codex":
-        sid = destination.get("session_id")
-        if sid:
-            try:
-                applied = context._codex_applied_model(str(sid))
-            except Exception:
-                applied = None
-            model = applied.get("model") if isinstance(applied, dict) else None
-            if isinstance(model, str) and model.strip():
-                return model.strip()
-        try:
-            screen = detected.read(name, lines=30)
-        except Exception:
-            return None
-        return _codex_footer_model(str(screen))
-    if kind == devin.PROVIDER:
-        try:
-            return devin.pane_model(name, reader=detected.read)
-        except Exception:
-            return None
-    return None
-
-
+    return say_routing._observed_receiver_model(detected, destination, policy)
 
 
 def _expected_report_owner(destination: host.Member, policy: dict,
                            roster: dict[str, host.Member] | None = None) -> str | None:
-    if not roster or not team_structure.v1_seats(policy, (member.get("role") for member in roster.values())):
-        return None
-    role = str(destination.get("role") or "")
-    team = str(destination.get("team") or "")
-    specs = policy.get("team_v1") or {}
-    parent = str((specs.get(role) or {}).get("parent") or "")
-    if parent:
-        return parent
-    if role == "astra-deep":
-        return "astra"
-    if role == "opencode" and team:
-        try:
-            ownership = fly.status(team, destination)
-        except (OSError, ValueError, ledger.LockTimeout):
-            return None
-        holder = str(ownership.get("holder") or "")
-        prefix = team + "-"
-        return holder[len(prefix):] if holder.startswith(prefix) else holder or None
-    return None
+    return say_routing._expected_report_owner(destination, policy, roster)
 
 
 def _report_owner_text_error(text: str, label: str | Path, destination: host.Member,
                              expected: str) -> str | None:
-    accepted = {expected, f"{destination.get('team')}-{expected}"}
-    owners = [line.owner for line in briefs.scan_report_lines(text)]
-    owners.extend(briefs.scan_report_heading_owners(text))
-    distinct = sorted(set(owners))
-    if len(distinct) > 1:
-        return (f"Brief {label} has conflicting Report owners {', '.join(distinct)}; "
-                f"expected only Report: hx say {expected}.")
-    if not owners:
-        return (f"Brief {label} names no Report owner for receiver {destination.get('role')}. "
-                f"To fix it, add `Report: hx say {expected}`.")
-    actual = owners[0]
-    if actual not in accepted:
-        return (f"Brief {label} Report owner mismatch: expected Report: hx say {expected}, "
-                f"actual Report: hx say {actual}. To fix it, change the Report line to "
-                f"`Report: hx say {expected}` or send the brief to the worker owned by {actual}.")
-    return None
+    return say_routing._report_owner_text_error(text, label, destination, expected)
 
 
 def _report_owner_error(message: str, destination: host.Member, policy: dict,
                         roster: dict[str, host.Member] | None = None) -> str | None:
-    expected = _expected_report_owner(destination, policy, roster)
-    if not expected:
-        return None
-    try:
-        pointers = briefs.dispatch_paths(message)
-    except briefs.BriefError:
-        return None
-    for path in pointers:
-        try:
-            text = briefs._brief_text(path)
-        except briefs.BriefError:
-            continue
-        error = _report_owner_text_error(text, path, destination, expected)
-        if error:
-            return error
-    return None
+    return say_routing._report_owner_error(message, destination, policy, roster)
+
 
 def _validate_report_owner(message: str, destination: host.Member, policy: dict,
                            roster: dict[str, host.Member] | None = None) -> None:
-    error = _report_owner_error(message, destination, policy, roster)
-    if error:
-        raise briefs.BriefError(error)
+    return say_routing._validate_report_owner(message, destination, policy, roster)
 
 
 def _validate_brief_for_receiver(
@@ -1428,203 +785,43 @@ def _validate_brief_for_receiver(
     emit_notes: bool = True,
     roster: dict[str, host.Member] | None = None,
 ) -> None:
-    receiver = {
-        "name": str(destination.get("name") or ""),
-        "role": str(destination.get("role") or ""),
-        "kind": str(destination.get("kind") or ""),
-        "model": destination.get("model"),
-        "cwd": destination.get("cwd"),
-    }
-    notes: list[str] = []
-    _validate_report_owner(message, destination, policy, roster)
-    briefs.validate_message(
-        message,
-        receiver=receiver,
-        model_lookup=lambda: _observed_receiver_model(detected, destination, policy),
-        notes_out=notes,
-    )
-    if emit_notes:
-        for note in notes:
-            print(f"Warning: {note}", file=sys.stderr)
-
-
-_TEAM_HEADER = re.compile(r"^\[team( report)? from ([A-Za-z0-9_-]+)\]\s*(.*)$", re.DOTALL)
-_ROUTE_PURPOSES = {
-    "MERGE": "merge", "PUSH": "merge", "GOLIVE": "merge", "ACTIVATE": "merge",
-    "RELEASED": "release", "RAM": "ram", "DEFECT": "defect",
-}
+    return say_routing._validate_brief_for_receiver(
+        message, destination, policy, detected, emit_notes=emit_notes, roster=roster)
 
 
 def _purpose(message: str, sender: host.Member | None = None) -> str:
-    stripped = str(message or "").strip()
-    header = _TEAM_HEADER.match(stripped)
-    if header:
-        if sender is not None and header.group(2) != sender.get("name"):
-            return "spoofed"
-        if header.group(1):
-            return "report"
-        stripped = header.group(3).strip()
-    elif stripped.lower().startswith("[team report"):
-        return "report"
-    first = stripped.split(None, 1)[0].upper().rstrip(":") if stripped else ""
-    return _ROUTE_PURPOSES.get(first, "ordinary")
+    return say_routing._purpose(message, sender)
 
 
 def _route_error(sender: host.Member, destination: host.Member, correct: str) -> str:
-    return (f"v1 ownership route refused: {sender['role']} cannot message {destination['role']} directly; "
-            f"use {correct}")
+    return say_routing._route_error(sender, destination, correct)
 
 
 def _opencode_ownership(sender: host.Member, roster: dict[str, host.Member],
                         destination: host.Member) -> tuple[dict | None, str | None]:
-    seat = roster.get(f"{sender['team']}-opencode")
-    if seat is None and destination.get("role") == "opencode":
-        seat = destination
-    if seat is None:
-        return None, "flying seat ownership unavailable"
-    try:
-        return fly.status(sender["team"], seat), None
-    except (OSError, ValueError, ledger.LockTimeout):
-        return None, "flying seat ownership unavailable"
+    return say_routing._opencode_ownership(sender, roster, destination)
 
 
 def _v1_route_refusal(sender: host.Member, destination: host.Member, message: str,
                       policy: dict, roster: dict[str, host.Member]) -> str | None:
-    """Creator-owned v1 communication matrix, keyed by verified Member identity.
-
-    Message text can narrow an otherwise reserved purpose, but never widens a
-    route. Unknown legacy flat-roster roles keep their pre-v1 behavior.
-    """
-    specs = team_structure.v1_seats(policy, (member.get("role") for member in roster.values()))
-    if not specs:
-        return None
-    lead_role = str(policy.get("lead_role", "lead"))
-    source = str(sender.get("role") or "")
-    target = str(destination.get("role") or "")
-    known = {lead_role, "astra", "sol1", "sol2", "cloud1", "cloud2", "opencode", "astra-deep"}
-    if source not in known or target not in known:
-        return None
-    if source == target:
-        return _route_error(sender, destination, "another seat")
-    purpose = _purpose(message, sender)
-    if purpose == "spoofed":
-        return _route_error(sender, destination, "a message header naming the verified sender")
-
-    if target == "opencode":
-        ownership, problem = _opencode_ownership(sender, roster, destination)
-        if problem or ownership is None:
-            return "v1 ownership route refused: flying seat ownership unavailable"
-        if fly.is_holder(sender, ownership):
-            return None
-        holder = ownership.get("holder")
-        if holder:
-            holder_role = holder.rsplit("-", 1)[-1]
-            return _route_error(sender, destination, f"the claiming Sol `{holder_role}`")
-        return _route_error(sender, destination,
-                            "the flying seat lifecycle: `hx fly allocate <pod>` then the allocated Sol's `hx fly claim <Q>`")
-    if source == "opencode":
-        ownership, problem = _opencode_ownership(sender, roster, destination)
-        if problem or ownership is None:
-            return "v1 ownership route refused: flying seat ownership unavailable"
-        holder = str(ownership.get("holder") or "")
-        if not holder:
-            return _route_error(sender, destination, "no one; unclaimed DeepSeek waits")
-        if target == holder.rsplit("-", 1)[-1]:
-            claim_task = str(ownership.get("task") or "").upper()
-            refs = {ref.upper() for ref in re.findall(r"\b[PFQ]-\d+\b", str(message or ""), re.IGNORECASE)}
-            if refs and claim_task not in refs:
-                return _route_error(sender, destination,
-                                    f"the current claim {claim_task or 'without a task'}; start a new claim for this report")
-            return None
-        return _route_error(sender, destination, f"the claiming Sol `{holder.rsplit('-', 1)[-1]}`")
-
-    if source in {"cloud1", "cloud2"}:
-        parent = str((specs.get(source) or {}).get("parent") or ("sol1" if source == "cloud1" else "sol2"))
-        if target == parent:
-            return None
-        return _route_error(sender, destination, f"`hx say {parent}`")
-
-    if source == "astra-deep" or target == "astra-deep":
-        # Creator, 19 Dec (Q-2119): the lead routes deep Astra; Astra keeps the pods.
-        if {source, target} in ({"astra", "astra-deep"}, {lead_role, "astra-deep"}):
-            return None
-        return _route_error(sender, destination, "`hx say astra`")
-
-    if source in {lead_role, "astra"}:
-        if target in {lead_role, "astra", "sol1", "sol2"}:
-            return None
-        return _route_error(sender, destination, "the owning Sol instead of a worker")
-
-    if source == "sol1":
-        if target == "cloud1" or (target == "sol2" and purpose == "defect"):
-            return None
-        correct = "`hx say astra` for reports/merge or `DEFECT ...` to sol2"
-    elif source == "sol2":
-        if target == "cloud2" or (target == lead_role and purpose == "merge"):
-            return None
-        if target == lead_role and purpose == "release":
-            seat = roster.get(f"{sender['team']}-opencode")
-            if seat is not None:
-                try:
-                    if fly.release_route(sender, seat) == lead_role:
-                        return None
-                except (OSError, ValueError, ledger.LockTimeout):
-                    pass
-        correct = "`hx say astra` for reports/merge requests, RELEASED/RAM; `hx say lead` for reserved merge or recorded Pod2 RELEASED"
-    else:
-        return None
-    if target == "astra" and purpose in {"report", "merge", "release", "ram"}:
-        return None
-    return _route_error(sender, destination, correct)
+    return say_routing._v1_route_refusal(sender, destination, message, policy, roster)
 
 
 def _v1_admission(sender: host.Member, destination: host.Member, message: str,
                   policy: dict, roster: dict[str, host.Member], free_gb: float | None,
                   *, control: bool = False) -> tuple[str, str] | None:
-    specs = team_structure.v1_seats(policy, (member.get("role") for member in roster.values()))
-    if not specs or _is_lead(destination, policy):
-        return None
-    pointer = _is_brief_pointer_message(message)
-    role = destination.get("role")
-    if role == "opencode":
-        try:
-            ownership = fly.status(sender["team"], destination)
-        except (OSError, ValueError, ledger.LockTimeout):
-            return "failed", "flying seat ownership unavailable"
-        if not fly.is_holder(sender, ownership):
-            if ownership.get("holder"):
-                return "failed", f"flying seat held by {ownership['holder']}; only the claiming Sol may use it"
-            return "failed", "flying seat unclaimed; use hx fly allocate <pod> then the allocated Sol's hx fly claim <Q>"
-    if free_gb is None or free_gb >= 2.0 or specs.get(role, {}).get("slot"):
-        return None
-    texts = [message]
-    if pointer:
-        for path in briefs.dispatch_paths(message):
-            try:
-                texts.append(briefs._brief_text(path))
-            except briefs.BriefError:
-                continue
-    if not any(re.search(r"(?im)^\s*Heavy\s*:\s*yes\s*$", text) for text in texts):
-        return None
-    cloud = (specs.get(role, {}).get("cloud")
-             or specs.get(sender.get("role"), {}).get("cloud") or "cloud2")
-    return "pending", f"{free_gb:.2f} GB free; heavy brief held. Send it to {cloud} (Free cloud worker)"
+    return say_routing._v1_admission(
+        sender, destination, message, policy, roster, free_gb, control=control)
 
 
 def _v1_codex_lead(detected: host.Host, destination: host.Member, policy: dict,
                    roster: dict[str, host.Member] | None) -> bool:
-    return (isinstance(detected, host.HcHost) and destination.get("kind") == "codex"
-            and destination.get("role") in {str(policy.get("lead_role", "lead")), "astra", "astra-deep", "sol1", "sol2"}
-            and bool(team_structure.v1_seats(policy, (m.get("role") for m in (roster or {}).values()))))
+    return say_routing._v1_codex_lead(detected, destination, policy, roster)
 
 
 def _steering_refusal(detected: host.Host, sender: host.Member, destination: host.Member,
                       policy: dict, unverified: bool) -> str | None:
-    if unverified or not _is_lead(sender, policy):
-        return "--now requires the verified team lead"
-    if not isinstance(detected, host.HcHost) or destination["kind"] != "codex":
-        return "--now requires a Codex seat in the Herdr app"
-    return None
+    return say_routing._steering_refusal(detected, sender, destination, policy, unverified)
 
 
 def _superseded_record(sender_key: str, sender: str, target: str, record_id: str
@@ -2380,200 +1577,14 @@ def notify_advisory(target: str, text: str, *, detected: host.Host | None = None
 
 
 def cancel(message_id: str) -> int:
-    """Withdraw one held worker record from this sender's outbox.
-
-    The record is claimed before the state transition so a concurrent delivery
-    either finishes first (and is refused as no longer held) or observes the
-    terminal cancelled state before transport.
-    """
-    if not re.fullmatch(r"[0-9a-f]{32}", message_id):
-        print(f"Invalid outbox id {message_id}", file=sys.stderr)
-        return 1
-    detected = host.detect()
-    if detected is None:
-        raise ValueError("hx say runs only in a team host (an agent named <team>-<role>)")
-    sender_member = detected.own()
-    if not sender_member:
-        raise ValueError("hx say has no live sender identity; records were kept")
-    key = _sender_key(sender_member)
-    paths_to_check = [_outbox_dir(key) / f"{message_id}.json",
-                      _outbox_dir(key, legacy=True) / f"{message_id}.json"]
-    path = next((candidate for candidate in paths_to_check if candidate.exists()), None)
-    if path is None:
-        print(f"No outbox record {message_id} for {sender_member['name']}", file=sys.stderr)
-        return 1
-    record = _read_record(path)
-    if record is None:
-        print(f"{message_id}: record is unreadable", file=sys.stderr)
-        return 1
-    target = str(record.get("target") or "")
-    if record.get("sender") != sender_member["name"]:
-        print(f"{message_id} -> {target}: record sender does not match {sender_member['name']}", file=sys.stderr)
-        return 1
-    record_key = record.get("sender_key")
-    if ((record_key is not None and record_key != key)
-            or (record_key is None and "-" in sender_member["role"])):
-        print(f"{message_id} -> {target}: ambiguous legacy sender identity", file=sys.stderr)
-        return 1
-    policy = _policy()
-    try:
-        _, destination = resolve(sender_member, target)
-        lead_report = _is_lead(destination, policy)
-    except ValueError:
-        lead_role = str(policy.get("lead_role", "lead"))
-        lead_report = target in (lead_role, f"{sender_member['team']}-{lead_role}")
-    if lead_report:
-        print(f"{message_id} -> {target}: lead reports cannot be cancelled", file=sys.stderr)
-        return 1
-    claimed = _claim(path)
-    if claimed == "busy":
-        print(f"{message_id} -> {target}: delivery in flight", file=sys.stderr)
-        return 1
-    if claimed == "stale":
-        print(f"{message_id} -> {target}: stale delivery claim", file=sys.stderr)
-        return 1
-    try:
-        current = _read_record(path)
-        if current is None:
-            print(f"{message_id}: record is unreadable", file=sys.stderr)
-            return 1
-        state = _record_state(current)
-        if state not in RETRYABLE_STATES:
-            print(f"{message_id} -> {target}: {state} records cannot be cancelled", file=sys.stderr)
-            return 1
-        _write_state(path, "cancelled", note="cancelled by sender")
-    finally:
-        _release_claim(path)
-    print(f"{message_id} -> {target}: cancelled")
-    return 0
+    return say_replay.cancel(message_id)
 
 
 def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_run: bool = False,
                   force: bool = False) -> int:
-    if force and (not record_id or list_only or dry_run):
-        raise ValueError("--pending --force requires one exact pending ID and a send operation")
-    if os.environ.get("HX_OCRUN_SENDER"):
-        raise ValueError("one-off workers report through their final message; hx say cannot use the caller identity")
-    detected = host.detect()
-    if detected is None:
-        raise ValueError("hx say runs only in a team host (an agent named <team>-<role>)")
-    sender_member = detected.own()
-    if not sender_member:
-        raise ValueError("hx say has no live sender identity; pending records were kept")
-    sender = sender_member["name"]
-    key = _sender_key(sender_member)
-    scan_cache: dict = {}
-    scan_root = (paths.hx_dir() / "outbox").resolve()
-    records = records_for(key, _entries=_cached_sender_entries(key, scan_cache, scan_root))
-    if record_id is not None:
-        records = [(path, record, state) for path, record, state in records
-                   if str((record or {}).get("id") or path.stem) == record_id]
-        if len(records) != 1:
-            print(f"Expected one pending record {record_id} for {sender}, found {len(records)}.")
-            return 1
-    policy = _policy()
-    is_lead = _is_lead(sender_member, policy)
-    counts = {"expire": 0, "keep": 0, "resend": 0}
-    status_lookup = _cached_status_lookup()
-    unresolved = 0
-    kept_uncertain: list[tuple[str, str, dict]] = []
-    for path, record, state in records:
-        if record is None or state == "corrupt":
-            print(f"Unresolved {path.name}: corrupt record, kept for reconciliation")
-            unresolved += 1
-            continue
-        message_id = str(record.get("id") or path.stem)
-        target = str(record.get("target") or "")
-        body = record.get("body", record.get("text"))
-        if record.get("sender") != sender:
-            print(f"Unresolved {message_id}: record sender does not match {sender}")
-            unresolved += 1
-            continue
-        record_key = record.get("sender_key")
-        if ((record_key is not None and record_key != key)
-                or (record_key is None and "-" in sender_member["role"])):
-            print(f"Unresolved {message_id}: ambiguous legacy sender identity")
-            unresolved += 1
-            continue
-        if not isinstance(body, str) or not body or not target:
-            print(f"Unresolved {message_id}: record has no sender-validated target and body")
-            unresolved += 1
-            continue
-        lead_target = _record_targets_lead(
-            record, team=str(sender_member.get("team") or ""), policy=policy)
-        action, detail = _classify_sweep(
-            path, record, state, lead_target=lead_target, policy=policy,
-            status_lookup=status_lookup, scan_cache=scan_cache, scan_root=scan_root)
-        if action == "expire" and dry_run:
-            print(f"Would expire {message_id} -> {target}: {detail}")
-            counts["expire"] += 1
-            continue
-        if action == "keep" and state in RETRYABLE_STATES and dry_run:
-            print(f"Would keep {message_id} -> {target}: {detail}")
-            counts["keep"] += 1
-            continue
-        if action == "keep" and state in RETRYABLE_STATES and list_only:
-            print(f"Held {message_id} -> {target}: {detail}")
-            continue
-        if state in ("uncertain", "accepted"):
-            if dry_run:
-                reason = ("uncertain delivery, reconcile before resend" if state == "uncertain"
-                          else "accepted; the lead sweep reads it")
-                print(f"Would keep {message_id} -> {target}: {reason}")
-                counts["keep"] += 1
-                continue
-            if not list_only and (state == "accepted" or action == "expire"):
-                expired, expiry_reason = _expire_record_under_claim(
-                    path, team=str(sender_member.get("team") or ""), policy=policy,
-                    status_lookup=status_lookup)
-                if expired == "expired":
-                    print(f"Expired {message_id} -> {target}: {expiry_reason}")
-                    continue
-            if state == "uncertain":
-                kept_uncertain.append((message_id, target, record))
-                unresolved += 1
-            else:
-                print(f"Kept {message_id} -> {target}: the lead sweep reads it; not resending")
-            continue
-        pending_line = f"Pending {message_id} -> {target}: {_state_line(record)}"
-        if dry_run:
-            print(f"Would resend {message_id} -> {target}: {_state_line(record)}")
-            counts["resend"] += 1
-            continue
-        if list_only:
-            print(pending_line)
-            continue
-        outcome, reason, (where, word) = _deliver(
-            detected, sender_member, target, body, path, retry=True, force=force)
-        if outcome == "expired":
-            if reason is not None:
-                print(f"Expired {message_id} -> {where}: {reason}")
-            continue
-        if state != "queued-busy":
-            print(pending_line)
-        suffix = f" ({reason})" if reason and outcome != "delivered" else ""
-        print(f"{message_id} -> {where}: {word}{suffix}")
-        if outcome not in ("delivered", "cancelled"):
-            unresolved += 1
-    if kept_uncertain:
-        if list_only:
-            for message_id, target, record in kept_uncertain:
-                print(f"Unresolved {message_id} -> {target}: {_state_line(record)}; "
-                      f"uncertain delivery, reconcile before resend")
-        print(f"{len(kept_uncertain)} older uncertain records kept; "
-              f"hx say --pending --list to show them")
-    inbound = 0
-    if is_lead:
-        if list_only or dry_run:
-            inbound = _list_inbound_reports_for_lead(
-                sender_member, dry_run=dry_run, counts=counts if dry_run else None)
-        else:
-            inbound = _drain_reports_for_lead(detected, sender_member)
-    if not records and inbound == 0 and not dry_run:
-        print(f"No pending messages for {sender}.")
-    if dry_run:
-        print(f"Dry run: expire {counts['expire']} keep {counts['keep']} resend {counts['resend']}")
-    return 0 if unresolved == 0 else 1
+    return say_replay.retry_pending(
+        record_id=record_id, list_only=list_only, dry_run=dry_run, force=force,
+        _deliver=_deliver)
 
 
 
@@ -2583,54 +1594,11 @@ def dry_run_outbox(
     now: datetime.datetime | None = None,
     output=None,
 ) -> dict[str, int]:
-    """Classify every unresolved record in an outbox without changing anything."""
-    base = Path(outbox_root) if outbox_root is not None else (paths.hx_dir() / "outbox")
-    base = base.resolve()
-    counts = {"expire": 0, "keep": 0, "resend": 0}
-    policy = _policy()
-    status_lookup = _cached_status_lookup()
-    scan_cache: dict = {}
-    stream = output if output is not None else sys.stdout
-    current = now or datetime.datetime.now(datetime.timezone.utc)
-    try:
-        paths_list = sorted(base.glob("*/*.json"))
-    except OSError:
-        paths_list = []
-    for path in paths_list:
-        record = _read_record(path)
-        if record is None:
-            counts["keep"] += 1
-            continue
-        state = _record_state(record)
-        if state in ("delivered", "swept", "failed", "cancelled", "expired"):
-            continue
-        body = record.get("body", record.get("text"))
-        target = str(record.get("target") or "")
-        sender = str(record.get("sender") or "")
-        if not isinstance(body, str) or not body or not target or not sender:
-            counts["keep"] += 1
-            continue
-        lead_target = _record_targets_lead(record, policy=policy)
-        action, detail = _classify_sweep(
-            path, record, state, lead_target=lead_target, policy=policy,
-            now=current, status_lookup=status_lookup,
-            scan_cache=scan_cache, scan_root=base)
-        counts[action] += 1
-        print(f"{action} {path.stem} -> {target}: {detail}", file=stream)
-    print(f"Summary: expire {counts['expire']} keep {counts['keep']} resend {counts['resend']}", file=stream)
-    return counts
+    return say_replay.dry_run_outbox(outbox_root, now=now, output=output)
+
 
 def _lead_report_expiry_reason(record: dict, *, now: datetime.datetime | None = None) -> str | None:
-    body = record.get("body", record.get("text"))
-    if not isinstance(body, str) or not body.lstrip().lower().startswith("[team report"):
-        return None
-    created = context._timestamp(record.get("created_at"))
-    if created is None:
-        return None
-    current = now or datetime.datetime.now(datetime.timezone.utc)
-    if (current - created).total_seconds() > LEAD_REPORT_MAX_AGE_S:
-        return "lead report older than 2h"
-    return None
+    return say_replay._lead_report_expiry_reason(record, now=now)
 
 
 def _list_inbound_reports_for_lead(
@@ -2639,182 +1607,34 @@ def _list_inbound_reports_for_lead(
     dry_run: bool = False,
     counts: dict[str, int] | None = None,
 ) -> int:
-    """Show accepted inbound reports without sweeping or printing their bodies."""
-    reports = _lead_inbound_reports(lead_member)
-    for path, record in reports:
-        message_id = str(record.get("id") or path.stem)
-        sender = str(record.get("sender") or "")
-        reason = _lead_report_expiry_reason(record)
-        if reason is not None:
-            print(f"Inbound {message_id} from {sender}: accepted {_format_age(record)} ago; would expire: {reason}")
-            if counts is not None:
-                counts["expire"] += 1
-        else:
-            print(f"Inbound {message_id} from {sender}: accepted {_format_age(record)} ago")
-            if counts is not None:
-                counts["keep"] += 1
-    return len(reports)
+    return say_replay._list_inbound_reports_for_lead(
+        lead_member, dry_run=dry_run, counts=counts)
 
 
 def _drain_reports_for_lead(detected: host.Host, lead_member: host.Member) -> int:
-    """Print each accepted inbound report once, then resolve it.
+    return say_replay._drain_reports_for_lead(detected, lead_member)
 
-    A report whose transport may have accepted the text is held as ``accepted``
-    under the sender's key. Only the lead's own --pending sweep reads it: the
-    record is claimed, printed with a flush, and then marked ``swept``. An
-    accepted report older than two hours is expired instead of being printed
-    again. A stale sweep claim leaves an accepted fresh record printable.
-    """
-    delivered = 0
-    for path, _ in _lead_inbound_reports(lead_member):
-        claimed = "busy"
-        for _ in range(2):
-            claimed = _claim(path)
-            if claimed != "stale":
-                break
-        if claimed != "claimed":
-            continue
-        try:
-            record = _read_record(path)
-            if record is None or _record_state(record) != "accepted":
-                continue
-            message_id = str(record.get("id") or path.stem)
-            sender = str(record.get("sender") or "")
-            expiry_reason = _lead_report_expiry_reason(record)
-            if expiry_reason is not None:
-                _write_state(path, "expired", note=expiry_reason)
-                print(f"Expired {message_id} -> {lead_member['name']}: {expiry_reason}", flush=True)
-                continue
-            try:
-                print(f"Pending report {message_id} from {sender}:", flush=True)
-                print(str(record.get("body") or record.get("text")), flush=True)
-                sys.stdout.flush()
-            except (BrokenPipeError, OSError):
-                continue
-            _write_state(path, "swept", note="printed to the lead",
-                         receipt="delivered", history_extra="acknowledged")
-            delivered += 1
-        finally:
-            _release_claim(path)
-    return delivered
 
 def _lead_inbound_reports(lead_member: host.Member) -> list[tuple[Path, dict]]:
-    """List accepted reports addressed to this lead from its own team."""
-    lead_name = str(lead_member["name"])
-    lead_role = str(lead_member["role"])
-    lead_team = str(lead_member["team"])
-    base = (paths.hx_dir() / "outbox").resolve()
-    try:
-        directories = sorted(path for path in base.iterdir() if path.is_dir())
-    except OSError:
-        return []
-    reports: list[tuple[Path, dict]] = []
-    for directory in directories:
-        name = directory.name
-        if not (name.startswith(f"{lead_team}__") or name.startswith(f"{lead_team}-")):
-            continue
-        for path in sorted(directory.glob("*.json")):
-            record = _read_record(path)
-            if record is None or _record_state(record) != "accepted":
-                continue
-            sender = str(record.get("sender") or "")
-            target = str(record.get("target") or "")
-            if not sender or sender == lead_name or target not in (lead_name, lead_role):
-                continue
-            sender_key = record.get("sender_key")
-            if (isinstance(sender_key, str) and sender_key
-                    and sender_key.partition("__")[0] != lead_team):
-                continue
-            body = record.get("body", record.get("text"))
-            if not isinstance(body, str) or not body.startswith("[team report"):
-                continue
-            reports.append((path, record))
-    return reports
+    return say_replay._lead_inbound_reports(lead_member)
 
 
 def _format_age(record: dict) -> str:
-    at = context._timestamp(record.get("updated_at") or record.get("created_at"))
-    if at is None:
-        return "unknown age"
-    seconds = max(0, int(
-        (datetime.datetime.now(datetime.timezone.utc) - at).total_seconds()))
-    days, seconds = divmod(seconds, 86400)
-    hours, seconds = divmod(seconds, 3600)
-    minutes = seconds // 60
-    if days:
-        return f"{days}d {hours}h"
-    if hours:
-        return f"{hours}h {minutes}m"
-    if minutes:
-        return f"{minutes}m"
-    return f"{seconds}s"
+    return say_replay._format_age(record)
 
 
 def _worker_targets(sender_member: host.Member, record_target: str, worker: str) -> bool:
-    try:
-        resolved, _ = resolve(sender_member, record_target)
-    except ValueError:
-        resolved = record_target
-    return resolved == worker or record_target == worker
+    return say_replay._worker_targets(sender_member, record_target, worker)
 
 
 def retry_pending_for(detected: host.Host, worker: str) -> dict[str, int]:
-    sender_member = detected.own()
-    if not sender_member:
-        raise ValueError("hx say has no live sender identity; pending records were kept")
-    sender = sender_member["name"]
-    key = _sender_key(sender_member)
-    counts = {"considered": 0, "delivered": 0, "cancelled": 0,
-              "expired": 0, "pending": 0, "queued-busy": 0, "uncertain": 0,
-              "failed": 0, "unresolved": 0}
-    for path, record, state in records_for(key):
-        if record is None or state == "corrupt":
-            counts["unresolved"] += 1
-            continue
-        target = str(record.get("target") or "")
-        if not _worker_targets(sender_member, target, worker):
-            continue
-        counts["considered"] += 1
-        body = record.get("body", record.get("text"))
-        if record.get("sender") != sender:
-            counts["unresolved"] += 1
-            continue
-        record_key = record.get("sender_key")
-        if ((record_key is not None and record_key != key)
-                or (record_key is None and "-" in sender_member["role"])):
-            counts["unresolved"] += 1
-            continue
-        if not isinstance(body, str) or not body or not target:
-            counts["unresolved"] += 1
-            continue
-        if state == "uncertain":
-            counts["unresolved"] += 1
-            continue
-        outcome, _, _ = _deliver(detected, sender_member, target, body, path, retry=True)
-        if outcome in counts:
-            counts[outcome] += 1
-        else:
-            counts["unresolved"] += 1
-    return counts
+    return say_replay.retry_pending_for(detected, worker, _deliver=_deliver)
 
 
 def _flush_queued_busy_for(detected: host.Host, sender_member: host.Member,
                            worker: str) -> None:
-    try:
-        sender = sender_member["name"]
-        for path, record, state in records_for(_sender_key(sender_member)):
-            if state != "queued-busy" or record is None:
-                continue
-            if record.get("sender") != sender:
-                continue
-            if not _worker_targets(sender_member, str(record.get("target") or ""), worker):
-                continue
-            body = record.get("body", record.get("text"))
-            if not isinstance(body, str) or not body:
-                continue
-            _deliver(detected, sender_member, worker, body, path, retry=True)
-    except Exception:
-        return
+    return say_replay._flush_queued_busy_for(
+        detected, sender_member, worker, _deliver=_deliver)
 
 
 def say(target: str | None, message: str, *, force: bool = False,

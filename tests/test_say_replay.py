@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import devin, host, say, say_receipts
+from hx import devin, host, say, say_intent, say_receipts
 from hx.__main__ import main
 
 
@@ -85,9 +85,9 @@ class FakeHc:
 def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHc:
     monkeypatch.setattr(say_receipts, "SUBMIT_POLL_SECONDS", 0.03)
     monkeypatch.setattr(say_receipts, "KEY_SETTLE_SECONDS", 0.005)
-    monkeypatch.setattr(say, "RESUBMIT_WAIT_SECONDS", 0.03)
+    monkeypatch.setattr(say_intent, "RESUBMIT_WAIT_SECONDS", 0.03)
     monkeypatch.setattr(say_receipts, "POLL_INTERVAL_SECONDS", 0.002)
-    monkeypatch.setattr(say, "_resubmit_wait_seconds", lambda policy: 0.03)
+    monkeypatch.setattr(say_intent, "_resubmit_wait_seconds", lambda policy: 0.03)
     hc = FakeHc()
     monkeypatch.setenv("HC_TERMINAL_ID", "t9")
     monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
@@ -137,7 +137,7 @@ def _state(path: Path) -> str:
 
 def test_case1_finished_brief_pointer_expires_never_resent(fake, tmp_path, monkeypatch, capsys):
     fake.own_member = fake.members["dev-lead"]
-    monkeypatch.setattr(say, "_jotarium_status", lambda ref: "done" if ref == "Q-1854" else None)
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda ref: "done" if ref == "Q-1854" else None)
     body = ("New brief: read C:/repo/.hx/briefs/Q-1846-fix1.md and do exactly that.")
     path = _record(
         tmp_path, body=body, sender="dev-lead", sender_key="dev__lead",
@@ -211,7 +211,7 @@ def test_pending_retry_resends_when_target_history_copy_predates_send(
 
 
 def test_dry_run_cli_classifies_without_changing_records(fake, tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(say, "_jotarium_status", lambda ref: "done" if ref == "Q-99" else None)
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda ref: "done" if ref == "Q-99" else None)
     outbox = tmp_path / ".hx" / "outbox"
     cases = {
         "old-pointer": _record(

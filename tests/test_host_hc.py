@@ -14,7 +14,7 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from hx import host, say, say_receipts, usage
+from hx import host, say, say_intent, say_outbox, say_receipts, usage
 from hx.__main__ import main
 
 
@@ -172,8 +172,8 @@ def fake(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeHc:
     monkeypatch.setattr(host, "_process_parents", lambda: _parents_chain(fake))
     monkeypatch.setattr(say, "_under_pressure", lambda name: False)
     monkeypatch.setattr(say_receipts, "SUBMIT_POLL_SECONDS", 0.03)
-    monkeypatch.setattr(say, "RESUBMIT_WAIT_SECONDS", 0.03)
-    monkeypatch.setattr(say, "_resubmit_wait_seconds", lambda policy: 0.03)
+    monkeypatch.setattr(say_intent, "RESUBMIT_WAIT_SECONDS", 0.03)
+    monkeypatch.setattr(say_intent, "_resubmit_wait_seconds", lambda policy: 0.03)
     monkeypatch.setattr(say_receipts, "KEY_SETTLE_SECONDS", 0.005)
     monkeypatch.setattr(say_receipts, "POLL_INTERVAL_SECONDS", 0.002)
     return fake
@@ -836,14 +836,14 @@ def test_the_claim_is_held_through_the_outcome_write(
     path = _pending_record(fake, tmp_path)
     fake.terminals["t1"]["status"] = {"app": "claude-code", "state": "idle"}
     seen: list[str] = []
-    real_write = say._write_state
+    real_write = say_outbox._write_state
 
     def write_state(record_path: Path, state: str, **fields: object) -> None:
         if state == "delivered" and not seen:
             seen.append(say._claim(record_path))
         real_write(record_path, state, **fields)
 
-    monkeypatch.setattr(say, "_write_state", write_state)
+    monkeypatch.setattr(say_outbox, "_write_state", write_state)
     assert main(["say", "--pending"]) == 0
     assert seen == ["busy"]
 
@@ -914,14 +914,14 @@ def test_an_outcome_write_failure_is_never_replayed(
 ) -> None:
     path = _pending_record(fake, tmp_path)
     fake.terminals["t1"]["status"] = {"app": "claude-code", "state": "idle"}
-    real_write = say._write_state
+    real_write = say_outbox._write_state
 
     def write_state(record_path: Path, state: str, **fields: object) -> None:
         if state == "delivered":
             raise OSError("disk full")
         real_write(record_path, state, **fields)
 
-    monkeypatch.setattr(say, "_write_state", write_state)
+    monkeypatch.setattr(say_outbox, "_write_state", write_state)
     assert main(["say", "--pending"]) == 1
     record = json.loads(path.read_text(encoding="utf-8"))
     assert record["state"] == "uncertain"
@@ -936,14 +936,14 @@ def test_a_claim_is_retained_when_no_outcome_can_be_persisted(
 ) -> None:
     path = _pending_record(fake, tmp_path)
     fake.terminals["t1"]["status"] = {"app": "claude-code", "state": "idle"}
-    real_write = say._write_state
+    real_write = say_outbox._write_state
 
     def write_state(record_path: Path, state: str, **fields: object) -> None:
         if state in ("delivered", "uncertain"):
             raise OSError("disk full")
         real_write(record_path, state, **fields)
 
-    monkeypatch.setattr(say, "_write_state", write_state)
+    monkeypatch.setattr(say_outbox, "_write_state", write_state)
     assert main(["say", "--pending"]) == 1
     assert say._claim_path(path).exists()
     assert main(["say", "--pending"]) == 1

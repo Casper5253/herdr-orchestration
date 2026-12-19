@@ -20,7 +20,7 @@ import pytest
 
 from hx import __main__ as cli
 from hx import muse
-from hx import say
+from hx import say, say_routing
 
 CREDS = ("agents@example.com", "app-pass-secret")
 MUSE_ADDR = "muse@muse.ai"
@@ -1195,8 +1195,8 @@ def test_watch_restart_reuses_confirmed_outbox_after_journal_interruption(journa
     lead = {"name": "dev-lead", "team": "dev", "role": "lead"}
     fake_host = type("FakeHost", (), {"own": lambda self: member})()
     monkeypatch.setattr(say.host, "detect", lambda: fake_host)
-    monkeypatch.setattr(say, "resolve", lambda _member, _target, _roster=None: ("dev-lead", lead))
-    monkeypatch.setattr(say, "_policy", lambda: {"lead_role": "lead"})
+    monkeypatch.setattr(say_routing, "resolve", lambda _member, _target, _roster=None: ("dev-lead", lead))
+    monkeypatch.setattr(say_routing, "_policy", lambda: {"lead_role": "lead"})
     monkeypatch.setattr(say.paths, "hx_dir", lambda: journal.parent / "hx")
     posts = []
 
