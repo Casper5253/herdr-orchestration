@@ -515,3 +515,25 @@ def test_q2089_compact_control_wrong_task_refuses_after_published_brief(cloud_ho
     detected.members["dev-cloud2"]["status"] = "working"
     assert say.say("cloud2", "Control: continue Q-999991", control=True) == 1
     assert len(detected.sent) == 1
+
+
+@pytest.mark.parametrize("flags", [[], ["--force"]])
+def test_q2089_held_control_cannot_rebind_to_replacement_same_task(cloud_host, monkeypatch, flags):
+    from hx.__main__ import main
+
+    _published_brief_git(monkeypatch)
+    detected = cloud_host.host
+    member = detected.members["dev-cloud2"]
+    assert say.say("cloud2", _Q2089_POINTER) == 0
+    member["status"] = "working"
+    detected.read_screen = DEVIN_IDLE.replace("Guide Devin while it works", "Creator draft")
+    assert say.say("cloud2", "Control: stop Q-2090", control=True) == 1
+    old = next(record for _, record, state in say.records_for("dev__sol2") if state == "pending")
+    held_turn = member["turn"]
+    detected.read_screen = DEVIN_IDLE
+    member["status"] = "idle"
+    assert say.say("cloud2", _Q2089_POINTER) == 0
+    member["status"] = "working"
+    assert member["turn"] != held_turn
+    assert main(["say", "--pending", old["id"], *flags]) == 1
+    assert len(detected.sent) == 2
