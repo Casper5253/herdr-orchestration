@@ -398,10 +398,13 @@ def _other_refs(directory: Path, current: Path) -> dict[str, list[str]]:
 def _child_step(name: str, ref: str | None) -> str:
     subject = ref if ref else "the intended parent item"
     return (
-        f"Create a child item for this round: if {subject} is a top-level item, create the child under {subject}. "
+        f"Create a child item for this round with explicit `kind: subtask`: "
+        f"if {subject} is a top-level item, create the child under {subject} — a task can hold "
+        f"a child only when the child kind is explicitly subtask. "
         f"A subtask cannot hold children (Jotarium "
-        f"returns invalidParent), so when {subject} is a subtask the child must go "
-        f"under that subtask's parent. Then add Jotarium: Q-<new> to {name}."
+        f"returns invalidParent), so when {subject} is itself a subtask the new item is a "
+        f"sibling: it must go under that subtask's parent, the owning task. "
+        f"Then add Jotarium: Q-<new> to {name}."
     )
 
 
