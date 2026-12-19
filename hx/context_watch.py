@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
 from collections.abc import Callable
 
 from hx import context, host, ledger, usage
@@ -33,10 +34,11 @@ def _identity(member: host.Member) -> tuple:
 class _Boundary(context.Controller):
     """Bind the whole transaction to one observed terminal generation and turn."""
 
-    def __init__(self, detected, owner, member, led, policy):
+    def __init__(self, detected, owner, member, led, policy, get_owner):
         super().__init__(led, policy)
         self.hc = detected
         self.owner = dict(owner)
+        self.get_owner = get_owner
         self.lead = usage.lead_name(policy, owner["team"] + "-")
         self.target = _identity(member)
         self.address = member["address"]
@@ -71,11 +73,13 @@ class _Boundary(context.Controller):
         return name == self.lead
 
     def _check(self, member):
-        if _identity(self.hc.own() or {}) != _identity(self.owner):
-            raise ValueError("watch owner changed")
         screen = self.hc.read_address(member["address"], lines=24)
         if not _empty(screen, member["kind"]):
             raise ValueError("cannot prove an empty composer")
+        # Both reads can take time. Resolve the target last, in case the peer
+        # check overlapped a new turn on the target.
+        if _identity(self.get_owner() or {}) != _identity(self.owner):
+            raise ValueError("watch owner changed")
         current = self._agent(member["name"])
         if self.handoff:
             if self._fingerprint() != self.handoff or self._pending_recovery() != self.pending:
@@ -133,20 +137,37 @@ class _Boundary(context.Controller):
                      before=result.get("before_utilisation", decision["telemetry"]["utilisation"]))
         if action == "compacted":
             event["after"] = result["telemetry"]["utilisation"]
+            if result.get("proof"):
+                event["proof"] = result["proof"]
+        elif "observed_after" in result:
+            event.update(type="compacted", proof="provider", after=result["observed_after"],
+                         hold="compact-unknown")
         log(event)
         if peer and action == "compacted":
             self.self_compacted(name, self.sid, decision["work_item"])
 
 
 def watch_pass(ready: dict[str, int], log: Callable[[dict], None], *, peer_lead=False,
-               detected=None, led=None, policy=None) -> None:
+               detected=None, led=None, policy=None, verify=None) -> None:
     """Consider only idle addresses and turns seen by this pass of the stall watch."""
     if not ready:
         return
     hc = detected or host.detect()
     if not hc or not hasattr(hc, "read_address"):
         return
-    owner = hc.own()
+
+    def get_owner():
+        try:
+            member = hc.own()
+        except host.IdentityError:
+            if verify:
+                verify(None)
+            raise
+        if verify:
+            verify(member)
+        return member
+
+    owner = get_owner()
     if not owner or not owner.get("team") or not owner.get("address"):
         return
     policy = policy if policy is not None else usage.load_policy()
@@ -168,7 +189,66 @@ def watch_pass(ready: dict[str, int], log: Callable[[dict], None], *, peer_lead=
                 or type(ready[address]) is not int or member["turn"] != ready[address]):
             continue
         try:
-            _Boundary(hc, owner, member, led, policy).run(member, log)
+            _Boundary(hc, owner, member, led, policy, get_owner).run(member, log)
         except Exception as exc:
             # One unreadable seat cannot disable the heartbeat or the rest of the team.
             log(dict(type="context-error", seat=name, error=type(exc).__name__))
+
+
+def run_peer(ready, log, *, lock_path, runtime_current, interval, heartbeat_min) -> int:
+    """Run synchronously under the peer's live terminal for the entire watch.
+
+    A detached child can pass own() until its launching shell exits. Never
+    inherit trust from that first sample, even on passes with no idle seats.
+    """
+    def inactive(reason):
+        log(dict(type="context-inactive", mode="peer", reason=reason))
+        return 1
+
+    with ledger._recovery_guard(lock_path) as acquired:
+        if not acquired:
+            return inactive("peer-already-running")
+        hc = host.detect()
+        if not hc or not hasattr(hc, "read_address"):
+            return inactive("owner-unverified")
+        policy = usage.load_policy()
+        role = policy.get("context", {}).get("lead_peer")
+        led = ledger.default_ledger()
+        if not (led.repo_root / ".hx").is_dir():
+            return inactive("missing-project")
+        pinned = None
+        failure = None
+
+        def verify(owner):
+            nonlocal pinned, failure
+            if not runtime_current():
+                failure = "runtime-changed"
+            elif not owner:
+                failure = "owner-unverified"
+            elif (not role or owner.get("role") != role or not owner.get("team")
+                  or not owner.get("address") or owner.get("created_ms") is None
+                  or owner.get("name") != owner["team"] + "-" + role
+                  or (pinned and pinned != _identity(owner))):
+                failure = "owner-changed" if pinned else "owner-unverified"
+            if failure:
+                raise host.IdentityError(failure)
+            pinned = _identity(owner)
+
+        try:
+            verify(hc.own())
+            time.sleep(5)  # let a short-lived launcher exit before any dispatch
+            verify(hc.own())
+            log(dict(type="context-active", mode="peer", role=role))
+            deadline = time.monotonic() + heartbeat_min * 60
+            while True:
+                watch_pass(ready(), log, peer_lead=True, detected=hc, led=led,
+                           policy=policy, verify=verify)
+                # Run even if the pass was empty or a preflight refusal was
+                # consumed by the controller while releasing its reservation.
+                verify(hc.own())
+                if time.monotonic() >= deadline:
+                    log(dict(type="heartbeat", mode="peer"))
+                    return 0
+                time.sleep(interval)
+        except host.IdentityError:
+            return inactive(failure or "owner-unverified")

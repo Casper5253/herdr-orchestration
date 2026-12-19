@@ -523,6 +523,7 @@ def _codex_rollout_paths(sessions_dir: Path, session_id: str) -> list[Path]:
 
 class _ObservedSample(dict):
     rollout: dict[str, Any] | None = None
+    compacted_at: dt.datetime | None = None
 
 
 def _codex_rollout_observation(session_id: str,
@@ -559,6 +560,7 @@ def _scan_codex_rollout(path: Path, session_id: str,
         lines = (line for raw in stream for line in raw.splitlines())
         meta: dict[str, Any] | None = None
         sample: dict[str, Any] | None = None
+        compacted_at = None
         awaiting_compaction_count = False
         applied: dict[str, Any] | None = None
         fallback: dict[str, Any] | None = None
@@ -580,6 +582,7 @@ def _scan_codex_rollout(path: Path, session_id: str,
                 # The nested usage is for the summarization call. The old
                 # window is gone, and the new one has not been measured yet.
                 awaiting_compaction_count = True
+                compacted_at = _timestamp(event.get("timestamp"))
                 sample = _sample(session_id, None, None, event.get("timestamp"))
                 continue
             if etype == "event_msg" and payload.get("type") == "token_count":
@@ -624,7 +627,7 @@ def _scan_codex_rollout(path: Path, session_id: str,
                     fallback = keyed
     if not isinstance(meta, dict) or meta.get("id") != session_id:
         return None, order
-    return {"path": path, "cwd": meta.get("cwd"), "sample": sample,
+    return {"path": path, "cwd": meta.get("cwd"), "sample": sample, "compacted_at": compacted_at,
             "applied": applied, "fallback": fallback}, order
 
 
@@ -641,6 +644,7 @@ def _codex_sample(agent: host.Member, session_id: str,
         sampled_at = _timestamp(candidate["sampled_at"])
         if newest_at is None or (sampled_at is not None and sampled_at > newest_at):
             sample.update(candidate)
+            sample.compacted_at = entry.get("compacted_at")
             newest_at = sampled_at
     sample.rollout = observation
     return sample
@@ -1647,32 +1651,56 @@ class Controller:
                 raise ValueError("session changed or agent became busy immediately before send")
             submitted = True
             sent_turn = current.get("turn")
-            if not self._send_compaction(current, saved):
-                current = self._agent(name)
-                turn = current.get("turn")
-                turn_started = _session(current) == sid and (
-                    current.get("status") not in READY
-                    or (isinstance(sent_turn, int) and not isinstance(sent_turn, bool)
-                        and isinstance(turn, int) and not isinstance(turn, bool)
-                        and turn > sent_turn))
-                if not turn_started:
-                    raise RuntimeError("host did not accept the compaction keys")
-            deadline = time.monotonic() + float(
-                self.policy.get("context", {}).get("compact_wait_seconds", 300))
+            started = self._send_compaction(current, saved)
+            settings = self.policy.get("context", {})
+            wait = float(settings.get("compact_wait_seconds", 300))
+            deadline = time.monotonic() + wait
+            # A native slash command can leave the host turn unchanged. Once
+            # the immediate receipt or ordinary wait fails, only re-read under
+            # this reservation. Never type again or reopen an old unknown lease.
+            grace = (float(settings.get("watch_recheck_seconds", min(wait, 60)))
+                     if source in ("watch", "peer-watch") else 0)
+            # The first live lower reading was available around a minute
+            # later. Sample at 5, 20 and 60 seconds, capped by the budget.
+            delays = (min(end, grace) - start for start, end in ((0, 5), (5, 20), (20, 60))
+                      if grace > start)
+            delayed = False
             while True:
                 current = self._agent(name)
+                if _session(current) != sid:
+                    raise ValueError("session changed during quick compaction")
+                turn = current.get("turn")
+                started = (started or current.get("status") not in READY
+                           or (type(sent_turn) is int and type(turn) is int and turn > sent_turn))
+                if not started and not grace:
+                    raise RuntimeError("host did not accept the compaction keys")
                 after = (_lead_telemetry(sid, self.policy)
                          if source == "peer-watch" and agent.get("kind") == "claude"
                          else telemetry(current, self.policy))
-                if (_session(current) == sid and current.get("status") in READY
-                        and _fresh(after, sid, _now(), after=requested)
+                observed_while_working = False
+                if (_fresh(after, sid, _now(), after=requested)
                         and after["utilisation"] < sample["utilisation"]):
-                    break
-                if _session(current) != sid:
-                    raise ValueError("session changed during quick compaction")
-                if time.monotonic() >= deadline:
+                    marker = getattr(after, "compacted_at", None)
+                    observed = (source == "watch" and agent.get("kind") == "codex" and marker is not None
+                                and requested < marker <= _timestamp(after["sampled_at"]))
+                    if current.get("status") in READY and (started or observed):
+                        if delayed:
+                            result["proof"] = "delayed"
+                        break
+                    observed_while_working = observed and current.get("status") == "working"
+                if started and not delayed and not observed_while_working and time.monotonic() < deadline:
+                    time.sleep(POLL_INTERVAL_SECONDS)
+                    continue
+                delay = next(delays, None)
+                if delay is None:
+                    if observed_while_working:
+                        # The provider proves the drop, but delivery must remain
+                        # held until idle is independently verified.
+                        result["observed_after"] = after["utilisation"]
+                        result["before_utilisation"] = sample["utilisation"]
                     raise RuntimeError("compaction completion not verified in same session with lower fresh telemetry")
-                time.sleep(POLL_INTERVAL_SECONDS)
+                time.sleep(delay)
+                delayed = True
             self._finish_quick(sid, token, None, watch_guard=watch_guard, compacted=True,
                                proof_sampled_at=after.get("sampled_at"))
             return {**result, "action": "compacted", "telemetry": after,
