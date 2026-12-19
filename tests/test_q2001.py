@@ -67,11 +67,27 @@ class FakeHc:
             if detail is not None:
                 return _completed(json.dumps(detail))
             if self.mode == "not_found":
-                return _completed(json.dumps({"error": {"kind": "not_found"}}), 1)
+                return _completed(json.dumps({"error": {
+                    "hint": "see `hc ls --all`",
+                    "kind": "not_found",
+                    "message": f'no terminal "{address}"',
+                }}), 3)
+            if self.mode == "wrong_exit":
+                return _completed(json.dumps({"error": {
+                    "hint": "see `hc ls --all`",
+                    "kind": "not_found",
+                    "message": f'no terminal "{address}"',
+                }}), 1)
+            if self.mode == "wrong_kind":
+                return _completed(json.dumps({"error": {
+                    "hint": "temporary failure",
+                    "kind": "unavailable",
+                    "message": "hc is temporarily unavailable",
+                }}), 3)
             if self.mode == "transient":
                 return _completed(json.dumps({"error": {"kind": "unavailable"}}), 1)
             if self.mode == "malformed":
-                return _completed("not json")
+                return _completed("not json", 3)
             raise AssertionError(f"unexpected missing terminal mode {self.mode}")
         raise AssertionError(f"unexpected hc command {args}")
 
@@ -126,7 +142,7 @@ def test_finished_holder_visible_in_a_complete_roster_can_be_reclaimed(tmp_path,
     assert result["reservation"] != "old-reservation"
 
 
-@pytest.mark.parametrize("mode", ["malformed", "transient"])
+@pytest.mark.parametrize("mode", ["malformed", "transient", "wrong_exit", "wrong_kind"])
 def test_unproven_holder_read_failure_fails_closed(tmp_path, monkeypatch, capsys, mode):
     fake = FakeHc(mode, hidden_finished=1)
     registry, args = _harness(tmp_path, monkeypatch, fake)
