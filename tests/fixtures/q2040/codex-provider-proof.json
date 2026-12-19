@@ -1,0 +1,33 @@
+{
+  "provenance": "Synthetic Q-2040 Codex provider-proof fixture; no live keys, terminals, session ids, or real message payloads.",
+  "owned_body": "Synthetic Q-2040 brief: deliver once and prove it from the recipient log.",
+  "body_10_lines": "Synthetic body line 01.\nSynthetic body line 02.\nSynthetic body line 03.\nSynthetic body line 04.\nSynthetic body line 05.\nSynthetic body line 06.\nSynthetic body line 07.\nSynthetic body line 08.\nSynthetic body line 09.\nSynthetic body line 10.",
+  "body_30_lines": "Synthetic body line 01.\nSynthetic body line 02.\nSynthetic body line 03.\nSynthetic body line 04.\nSynthetic body line 05.\nSynthetic body line 06.\nSynthetic body line 07.\nSynthetic body line 08.\nSynthetic body line 09.\nSynthetic body line 10.\nSynthetic body line 11.\nSynthetic body line 12.\nSynthetic body line 13.\nSynthetic body line 14.\nSynthetic body line 15.\nSynthetic body line 16.\nSynthetic body line 17.\nSynthetic body line 18.\nSynthetic body line 19.\nSynthetic body line 20.\nSynthetic body line 21.\nSynthetic body line 22.\nSynthetic body line 23.\nSynthetic body line 24.\nSynthetic body line 25.\nSynthetic body line 26.\nSynthetic body line 27.\nSynthetic body line 28.\nSynthetic body line 29.\nSynthetic body line 30.",
+  "older_history": [
+    "\u203a <hc from=\"t90\">[team from dev-lead] Earlier synthetic brief.</hc>",
+    "  acknowledged.",
+    "",
+    "\u25b8 Worked for 1m 12s \u2022 15:41",
+    ""
+  ],
+  "busy_header": "\u2022 Working (1m 45s \u2022 esc to interrupt)",
+  "footer_idle": [
+    "  GPT-6.2-Sol medium \u00b7 ~\\repo \u00b7 82% context left",
+    "  ? for shortcuts                                                                         f2 to view"
+  ],
+  "footer_busy": [
+    "  GPT-6.2-Sol medium \u00b7 ~\\repo \u00b7 82% context left",
+    "  tab to queue message"
+  ],
+  "footer_wrapped": [
+    "  GPT-6.2-Sol medium \u00b7 ~\\repo \u00b7 Follow q2040 \u00b7",
+    "  82% remaining",
+    "  ? for shortcuts                                                                         f2 to view"
+  ],
+  "footer_strings": {
+    "status": "GPT-6.2-Sol medium \u00b7 ~\\repo \u00b7 82% context left",
+    "hint": "? for shortcuts ... f2 to view",
+    "busy_hint": "tab to queue message"
+  },
+  "foreign_draft": "Sanitized unrelated operator draft that belongs to another intent."
+}
