@@ -59,6 +59,8 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
                 parser.error("--cancel accepts only the outbox ID")
             return say.cancel(args.cancel)
         if args.dry_run:
+            if args.force:
+                parser.error("--dry-run cannot be combined with --force")
             if args.outbox_root is not None:
                 if (args.target is not None or args.message or args.pending is not None
                         or args.list_only):
@@ -77,7 +79,7 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
             if args.target is not None:
                 parser.error("pending retries accept at most one ID after --pending")
             record_id = None if args.pending is True else args.pending
-            return say.retry_pending(record_id=record_id, list_only=args.list_only)
+            return say.retry_pending(record_id=record_id, list_only=args.list_only, force=args.force)
         return say.say(args.target, " ".join(args.message), force=args.force, control=args.control,
                        task=args.task, ttl=args.ttl, supersedes=args.supersedes, now=args.now)
 
