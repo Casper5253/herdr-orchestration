@@ -28,7 +28,8 @@ def _write_registry(registry, status="available"):
 
 def _reserved_pane(tmp_path, monkeypatch, capsys, screens, *, session="only-test-id",
                    parent="t-sol2", detail_fail_at=None, race_reservation=False,
-                   detail_updates=None, race_session=False, race_session_at=None):
+                   detail_updates=None, race_session=False, race_session_at=None,
+                   detail_omissions=None):
     policy = usage.load_policy()
     roster = _roster()
     worker = roster.pop("dev-cloud2")
@@ -53,6 +54,8 @@ def _reserved_pane(tmp_path, monkeypatch, capsys, screens, *, session="only-test
             "foreground": {"argv": ["devin", "--cloud", "-r", session]},
         }
         row.update((detail_updates or {}).get(state["details"], {}))
+        for key in (detail_omissions or {}).get(state["details"], ()):
+            row.pop(key, None)
         return row
 
     def read_address(self, address, lines):
@@ -210,6 +213,19 @@ def test_a_session_change_after_the_final_binding_check_preserves_cas(tmp_path, 
     assert entry["status"] == "attaching"
     assert entry["reservation"] == reservation
     assert entry["session_id"] == "changed-session"
+    assert "holder_terminal" not in entry
+
+
+def test_missing_identity_evidence_after_an_accepted_free_footer_cannot_attach(tmp_path, monkeypatch, capsys):
+    registry, reservation, state = _reserved_pane(
+        tmp_path, monkeypatch, capsys, ["Cloud · Free"],
+        detail_omissions={2: ("address", "created_ms", "labels", "session_id")})
+    assert main(_attach_args()) == 1
+    assert state["reads"] == 1
+    assert state["details"] == 2
+    entry = _slot(registry)
+    assert entry["status"] == "attaching"
+    assert entry["reservation"] == reservation
     assert "holder_terminal" not in entry
 
 
