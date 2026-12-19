@@ -363,7 +363,6 @@ class Member(TypedDict):
     created_ms: int | float | None
     pid: NotRequired[int | None]
     launch_model: NotRequired[str | None]
-    title: NotRequired[str | None]
     process_mode: NotRequired[str]
     devin_resume_fingerprint: NotRequired[str | None]
     flying_holder: NotRequired[str | None]
@@ -1001,7 +1000,6 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
     return Member(
         pid=_pid(raw.get("pid")),
         launch_model=model,
-        title=raw.get("title") if isinstance(raw.get("title"), str) else None,
         process_mode=process_mode,
         devin_resume_fingerprint=devin_resume_fingerprint,
         flying_holder=_label(labels.get("held_by")) or None,

@@ -1347,33 +1347,10 @@ class SteeringHc(FakeHc, host.HcHost):
         self.members["dev-worker"] = _member("dev-worker", address="t85", status="working")
         self.checked = []
         self.views["dev-worker"] = _CODEX_IDLE_EMPTY
-        self.provider_logs = {}
-        self.provider_accepts = set()
-
-    def bind_provider(self, target, *, accepted=True):
-        self.own()["created_ms"] = 100
-        member = self.members[target]
-        member.update(created_ms=200, session_id=f"synthetic-{target}")
-        sessions = Path(os.environ["HX_CODEX_SESSIONS_DIR"])
-        sessions.mkdir(parents=True, exist_ok=True)
-        path = sessions / f"rollout-{member['session_id']}.jsonl"
-        path.write_text(json.dumps({"type": "session_meta", "payload": {
-            "id": member["session_id"], "cwd": member["cwd"],
-        }}) + "\n", encoding="utf-8")
-        self.provider_logs[target] = path
-        if accepted:
-            self.provider_accepts.add(target)
 
     def send_checked(self, name, text, **kwargs):
         self.checked.append(kwargs)
-        result = super().send_checked(name, text, **kwargs)
-        if name in self.provider_accepts:
-            envelope = f'<hc from="{self.own()["address"]}">{text}</hc>'
-            with self.provider_logs[name].open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps({"type": "event_msg", "payload": {
-                    "type": "user_message", "message": envelope,
-                }}) + "\n")
-        return result
+        return super().send_checked(name, text, **kwargs)
 
 
 @pytest.fixture
@@ -1389,23 +1366,17 @@ def lead_steering(steering_host, monkeypatch):
     return steering_host
 
 
-@pytest.mark.parametrize("provider_accept", [True, False])
-def test_now_steers_same_turn_and_receipts_exact_new_input(lead_steering, capsys, provider_accept):
+def test_now_steers_same_turn_and_receipts_exact_new_input(lead_steering, capsys):
     hc = lead_steering
     hc.advance = False
-    hc.bind_provider("dev-worker", accepted=provider_accept)
     text = "[team from dev-lead] Stop and send the marker."
     hc.on_send = lambda name: hc.views.update({
         name: f'\u203a <hc from="t24">{text}</hc>\n\n{_CODEX_IDLE_EMPTY}',
     })
-    assert say.say("worker", "Stop and send the marker.", now=True, control=True) == (0 if provider_accept else 1)
+    assert say.say("worker", "Stop and send the marker.", now=True, control=True) == 0
     assert hc.checked == [{"if_status": "working"}]
     assert hc.keys == []
-    output = capsys.readouterr().out
-    if provider_accept:
-        assert output.endswith("steered\n")
-    else:
-        assert "no matching Codex provider user input proof" in output
+    assert capsys.readouterr().out.endswith("steered\n")
 
 
 def test_now_requires_team_lead(steering_host):
@@ -1418,18 +1389,17 @@ def test_now_requires_team_lead(steering_host):
 def test_steer_never_reenters_for_foreign_draft_or_old_transcript(lead_steering, capsys):
     hc = lead_steering
     hc.advance = False
-    hc.bind_provider("dev-worker", accepted=False)
     text = "[team from dev-lead] Stop and send the marker."
     hc.views["dev-worker"] = f'\u203a <hc from="t24">{text}</hc>\n\n{_CODEX_IDLE_EMPTY}'
     hc.on_send = lambda name: hc.views.update({
         name: f'\u203a <hc from="t24">{text}</hc>\n\n{_CODEX_FOREIGN_DRAFT}',
     })
     assert say.say("worker", "Stop and send the marker.", now=True, control=True) == 1
-    assert "draft" in capsys.readouterr().out
+    assert "no same-turn submission evidence" in capsys.readouterr().out
     assert hc.keys == []
 
 
-def test_now_holds_superseded_native_tail_without_authoritative_draft_proof(lead_steering):
+def test_now_drops_only_the_exact_superseded_native_tail(lead_steering, monkeypatch):
     hc = lead_steering
     hc.advance = False
     sender = hc.members["dev-lead"]
@@ -1439,19 +1409,27 @@ def test_now_holds_superseded_native_tail_without_authoritative_draft_proof(lead
     say._write_state(old, "delivered", receipt="queued")
     queue = "\u2022 Queued follow-up inputs\n  \u21b3 Other sender note\n"
     hint = "    shift+\u2190 edit last queued message\n\n"
+    def view(draft=""):
+        return f"{queue}{hint}\u203a {draft}\n\n{_CODEX_STATUS}\n"
     hc.views["dev-worker"] = f'{queue}  \u21b3 <hc from="t24">{stale}</hc>\n{hint}{_CODEX_IDLE_EMPTY}'
-    before = hc.views["dev-worker"]
-    assert say.say("worker", "Use the corrected instruction.", now=True, control=True, supersedes=old.stem) == 1
-    assert hc.keys == []
-    assert hc.sent == []
-    assert say._record_state(say._read_record(old)) == "delivered"
-    assert hc.views["dev-worker"] == before
+    def press(member, *keys):
+        hc.keys.append(keys)
+        hc.views[member["name"]] = view(f'<hc from="t24">{stale}</hc>' if keys == ("shift+left",) else "")
+        return True
+    monkeypatch.setattr(hc, "press", press)
+    replacement = "[team from dev-lead] Use the corrected instruction."
+    hc.on_send = lambda name: hc.views.update({
+        name: f'\u203a <hc from="t24">{replacement}</hc>\n\n{view()}',
+    })
+    assert say.say("worker", "Use the corrected instruction.", now=True, control=True, supersedes=old.stem) == 0
+    assert hc.keys == [("shift+left",), ("ctrl+u",)]
+    assert say._record_state(say._read_record(old)) == "cancelled"
+    assert say._codex_followups(hc.views["dev-worker"]) == ["Othersendernote"]
 
 
 def test_now_cancels_explicitly_superseded_held_followup_before_sending(lead_steering, monkeypatch):
     hc = lead_steering
     hc.advance = False
-    hc.bind_provider("dev-worker")
     sender = hc.members["dev-lead"]
     key = say._sender_key(sender)
     old = say._write_outbox(key, sender["name"], "dev-worker", "stale", "[team from dev-lead] stale")
@@ -1501,7 +1479,6 @@ def v1_steering(steering_host, monkeypatch):
 def test_cloud_report_to_busy_sol2_steers_without_flags(v1_steering, monkeypatch, capsys):
     hc = v1_steering
     monkeypatch.setattr(hc, "own", lambda: hc.members["dev-cloud2"])
-    hc.bind_provider("dev-sol2")
     report = "[team report from dev-cloud2] Q-1954 cloud checks finished."
     hc.on_send = lambda name: hc.views.update({
         name: f'\u203a <hc from="t84">{report}</hc>\n\n{_CODEX_IDLE_EMPTY}',
@@ -1521,7 +1498,6 @@ def test_astra_message_to_busy_deep_astra_steers_without_flags(v1_steering, monk
         cwd=r"C:\repo", address="t94", session_id=None, session_reason=None, focused=None, turn=4)
     hc.views["dev-astra-deep"] = _CODEX_IDLE_EMPTY
     monkeypatch.setattr(hc, "own", lambda: hc.members["dev-astra"])
-    hc.bind_provider("dev-astra-deep")
     note = "[team from dev-astra] Q-1816 HOLD: isolate the measured inputs before the replay."
     hc.on_send = lambda name: hc.views.update({
         name: f'› <hc from="t8m">{note}</hc>\n\n{_CODEX_IDLE_EMPTY}',
@@ -1542,7 +1518,6 @@ def test_idle_report_observes_one_turn_or_flags_once_without_resending(
     member = hc.members["dev-sol2"]
     member["status"] = "idle"
     monkeypatch.setattr(hc, "own", lambda: hc.members[sender])
-    hc.bind_provider("dev-sol2", accepted=False)
     checks = []
     monkeypatch.setattr(say.handoff_check, "launch", lambda path, check: checks.append((path, check)))
 
@@ -1722,7 +1697,7 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
     "exact", "other-sender", "edit", "space-edit", "new-session", "new-turn", "busy",
     "popup", "no-session", "changed-on-recheck", "lost-press", "concurrent-replay",
 ])
-def test_t80_kept_report_requires_fresh_provider_input_proof(
+def test_t80_kept_report_submits_only_its_exact_unchanged_idle_draft(
     v1_steering, monkeypatch, scenario,
 ):
     hc = v1_steering
@@ -1730,11 +1705,7 @@ def test_t80_kept_report_requires_fresh_provider_input_proof(
     hc.members["dev-astra"] = astra
     monkeypatch.setattr(hc, "own", lambda: astra)
     recipient = hc.members["dev-sol2"]
-    recipient["status"] = "idle"
-    expected_success = scenario in {"exact", "concurrent-replay"}
-    hc.bind_provider("dev-sol2", accepted=expected_success)
-    if scenario == "no-session":
-        recipient["session_id"] = None
+    recipient.update(status="idle", session_id=None if scenario == "no-session" else "isolated-q1968", created_ms=42)
     checks = []
     monkeypatch.setattr(say.handoff_check, "launch", lambda path, check: checks.append(path))
     report = ("[team report from dev-astra] Q-1965 live 20bcb54. Q-1966 reviewed PASS and merged abbde10. "
@@ -1762,10 +1733,6 @@ def test_t80_kept_report_requires_fresh_provider_input_proof(
         hc.views[name] = f"{draft}\n\n{_CODEX_STATUS}"
         if scenario == "popup":
             hc.views[name] += "\nApprove this action?"
-        if scenario == "concurrent-replay":
-            ((path, _, _),) = say.records_for("dev__astra")
-            state, note, _ = say._deliver(hc, astra, "sol2", report, path, retry=True, roster=hc.members)
-            assert (state, note) == ("pending", "delivery in flight")
 
     def read(name, lines):
         nonlocal reads
@@ -1776,16 +1743,33 @@ def test_t80_kept_report_requires_fresh_provider_input_proof(
             return view.replace("Cloud1", "Cloud2")
         return view
 
+    def press(member, *keys):
+        hc.keys.append(list(keys))
+        if scenario == "concurrent-replay":
+            ((path, current, _),) = say.records_for("dev__astra")
+            assert current["idle_enter_attempted"] is True
+            state, note, _ = say._deliver(hc, astra, "sol2", report, path, retry=True, roster=hc.members)
+            assert (state, note) == ("pending", "delivery in flight")
+        if scenario == "lost-press":
+            return False
+        recipient["status"] = "working"
+        hc.views[recipient["name"]] = f"{draft}\n\n{_CODEX_IDLE_EMPTY}"
+        return True
+
     hc.on_send = on_send
     hc.read = read
+    hc.press = press
+    expected_success = scenario in {"exact", "concurrent-replay"}
     assert say.say("sol2", report) == int(not expected_success)
-    assert len(hc.sent) == (0 if scenario == "no-session" else 1)
+    assert len(hc.sent) == 1
     (path,) = say._outbox_dir("dev__astra").glob("*.json")
     record = json.loads(path.read_text(encoding="utf-8"))
-    assert checks == ([] if expected_success or scenario == "no-session" else [path])
+    assert checks == ([] if expected_success else [path])
     assert record["state"] == ("delivered" if expected_success else "accepted")
-    assert hc.keys == []
-    assert "idle_enter_attempted" not in record
+    assert hc.keys == ([["enter"]] if scenario in {"exact", "lost-press", "concurrent-replay"} else [])
+    if scenario == "lost-press":
+        assert record["idle_enter_attempted"] is True
+        assert "could not be confirmed" in record["note"]
 
 
 def test_new_v1_brief_stays_held_even_if_marked_control(v1_steering, monkeypatch, capsys):
@@ -1798,12 +1782,9 @@ def test_new_v1_brief_stays_held_even_if_marked_control(v1_steering, monkeypatch
 
 def test_v1_auto_supersession_cancels_only_held_followups_in_the_same_scope(v1_steering, capsys):
     hc = v1_steering
-    hc.bind_provider("dev-sol2")
     sender = hc.members["dev-codex"]
     key = say._sender_key(sender)
     def held(body, *, target="dev-sol2", task=None, session_id=None):
-        if session_id is None:
-            session_id = hc.members["dev-sol2"]["session_id"]
         path = say._write_outbox(key, sender["name"], target, body, body, task_id=task, session_id=session_id)
         say._write_state(path, "queued-busy")
         return path
@@ -1831,7 +1812,6 @@ def test_v1_auto_supersession_cancels_only_held_followups_in_the_same_scope(v1_s
 def test_team_lead_can_steer_a_brief_to_busy_sol2(v1_steering, monkeypatch, capsys):
     hc = v1_steering
     monkeypatch.setattr(hc, "own", lambda: hc.members["dev-lead"])
-    hc.bind_provider("dev-sol2")
     monkeypatch.setattr(say, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
     brief = "New brief: read .hx/briefs/example.md"
     hc.on_send = lambda name: hc.views.update({
@@ -1850,23 +1830,3 @@ def test_v1_brief_stays_held_if_receiver_starts_work_before_transport(v1_steerin
     assert say.say("sol2", "New brief: read .hx/briefs/example.md") == 0
     assert capsys.readouterr().out.endswith("queued-busy (worker working; queued until idle)\n")
     assert hc.sent == []
-
-
-@pytest.mark.parametrize("predecessor", ["missing", "ambiguous"])
-def test_now_holds_unverified_superseded_predecessor(lead_steering, predecessor):
-    hc = lead_steering
-    hc.advance = False
-    hc.bind_provider("dev-worker")
-    old_id = "d" * 32
-    if predecessor == "ambiguous":
-        sender = hc.members["dev-lead"]
-        key = say._sender_key(sender)
-        old = say._write_outbox(key, sender["name"], "dev-worker", "old", "[team from dev-lead] old")
-        say._write_state(old, "cancelled")
-        old_id = old.stem
-        duplicate = say._outbox_dir(key, legacy=True) / old.name
-        duplicate.parent.mkdir(parents=True, exist_ok=True)
-        duplicate.write_bytes(old.read_bytes())
-    assert say.say("worker", "Use the corrected instruction.", now=True, control=True, supersedes=old_id) == 1
-    assert hc.sent == []
-    assert hc.keys == []

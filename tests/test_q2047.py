@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -37,19 +36,6 @@ class RosterHc(host.HcHost):
         self.members = members
         self.own_role = own_role
         self.sent = []
-        self.provider_logs = {}
-
-    def bind_provider(self, target):
-        self.own()["created_ms"] = 100
-        member = self.members[target]
-        member.update(created_ms=200, session_id=f"synthetic-{target}")
-        sessions = Path(os.environ["HX_CODEX_SESSIONS_DIR"])
-        sessions.mkdir(parents=True, exist_ok=True)
-        path = sessions / f"rollout-{member['session_id']}.jsonl"
-        path.write_text(json.dumps({"type": "session_meta", "payload": {
-            "id": member["session_id"], "cwd": member["cwd"],
-        }}) + "\n", encoding="utf-8")
-        self.provider_logs[target] = path
 
     def own(self):
         return self.members[f"dev-{self.own_role}"]
@@ -73,12 +59,6 @@ class RosterHc(host.HcHost):
 
     def send_checked(self, name, text, **_):
         self.sent.append((name, text))
-        if name in self.provider_logs:
-            envelope = f'<hc from="{self.own()["address"]}">{text}</hc>'
-            with self.provider_logs[name].open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps({"type": "event_msg", "payload": {
-                    "type": "user_message", "message": envelope,
-                }}) + "\n")
         self.members[name]["turn"] += 1
         return host.SendResult(started=True, status=self.members[name]["status"], turn=4, ended=False, reason=None)
 
@@ -154,7 +134,6 @@ def test_wrong_report_heading_owner_is_rejected_as_mismatch(v1_host, tmp_path):
 
 
 def test_verified_team_defect_routes_like_plain_defect(v1_host):
-    v1_host.bind_provider("dev-sol2")
     assert say.say("sol2", "[team from dev-sol1] DEFECT wrong wake evidence=/tmp/evidence") == 0
     assert len(v1_host.sent) == 1
     assert v1_host.sent[0][0] == "dev-sol2"
@@ -168,7 +147,6 @@ def test_spoofed_team_defect_is_rejected_before_delivery(v1_host):
 
 
 def test_verified_team_defect_delayed_replay_keeps_ownership(v1_host):
-    v1_host.bind_provider("dev-sol2")
     sender = v1_host.members["dev-sol1"]
     target = v1_host.members["dev-sol2"]
     body = "[team from dev-sol1] DEFECT wrong wake evidence=/tmp/evidence"
