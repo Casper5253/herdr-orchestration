@@ -127,7 +127,7 @@ def test_v1_owner_reports():
             return True
         if sender_role == "cloud2" and destination_role == "sol2":
             return True
-        if pair == {"astra", "astra-deep"}:
+        if pair in ({"astra", "astra-deep"}, {"lead", "astra-deep"}):
             return True
         return False
 
