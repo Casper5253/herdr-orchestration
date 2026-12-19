@@ -167,6 +167,12 @@ These override the sections above where they conflict.
 9. **Persistent sessions report their real model.** The router reads hx-opencode's actual model (latest message `modelID`). If the chosen model or effort differs, the route becomes `ocrun`. Effort-to-variant mapping is per model in `policy.json`, verified by the benchmark; unmapped -> no `--variant`.
 10. **Task base.** Ledger stores `base_commit`, `worktree`, and `rev` per task. Checkpoint validation only compares the task's owned files against `base_commit..HEAD` plus working-tree changes to those files.
 
+## Local ocrun RAM admission
+
+Local launches must leave 1.2 GiB free after the proposed stage and every active reservation. A short OS lock in the shared state directory covers the memory reading, reservation check and publication. Workers run after the lock is released. Devin reserves its budget in its existing slot. OpenCode and Codex use separate `ram-*.json` records in the same directory, so they consume no Devin slots. Unreadable records block new local launches. Cloud jobs and dry runs skip this check.
+
+OpenCode and Codex release their own records on exit or failed launch. When termination is unconfirmed or the wrapper crashes, the record expires at the configured runtime limit plus five minutes. The next local admission removes expired records.
+
 ## Devin SWE-2.1 worker (updated 2026-11-26)
 
 Evidence: `docs/audit/devin.md`. Creator correction 2026-11-26 supersedes the 2026-10-31 directive: Devin moved to SWE-2.1, free; on 7 Dec 2026 the creator reported Devin extended it for the foreseeable future (`policy.routing_balance`, placeholder end 2027-12-31), so `hx route` leverages Devin SWE-2.1 and OpenCode equally. Prefer whichever worker is idle right now; when both are idle, send the task to the worker with fewer decision lines in the recent `.hx/routing.jsonl` (24h window), so a day's split is about 50/50; when one is busy or unavailable, use the other. After the window, OpenCode on the ladder (`deepseek-v4.1-flash` first) is the default and Devin is not routed. Free tokens do not mean free concurrency: two runs at a time (measured), more only after measuring.

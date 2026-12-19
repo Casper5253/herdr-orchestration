@@ -376,8 +376,12 @@ def finalize_attachment(
             raise WorkerSlotRefusal(f"cloud worker slot {slot} no longer has an unused attachment reservation")
     _validated_holder(holder_terminal, expected, holder_validator)
 
+    expected_session = initial.get("session_id")
+
     def finish(data: dict[str, Any]) -> dict[str, Any]:
         entry = _require_slot(data, slot)
+        if not _is_free(entry) or entry.get("session_id") != expected_session:
+            raise WorkerSlotRefusal(f"cloud worker slot {slot} no longer has the provisioned Free session")
         if entry.get("status") == "attached" and entry.get("attach_reservation") == reservation:
             if entry.get("holder_terminal") != holder_terminal or entry.get("holder_name") != expected:
                 raise WorkerSlotRefusal(f"cloud worker slot {slot} is attached to a different holder")
