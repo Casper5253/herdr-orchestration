@@ -1403,6 +1403,7 @@ def _admit_delivery(
         led = ledger.default_ledger()
         if not control:
             context.clear_verified_reset_hold(destination, led, _policy())
+            context.release_verified_compact_replacement(destination, led)
         return led.admit_delivery(
             name,
             holder,

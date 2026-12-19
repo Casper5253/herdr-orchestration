@@ -374,3 +374,61 @@ def test_real_decision_admission_still_refuses_unproven_dead_lease(case, monkeyp
     assert recovery_audit(led) == []
     assert fake.sent == []
     assert fake.keys == []
+
+
+def test_actual_say_admission_clears_verified_replacement_without_keys(case, monkeypatch):
+    from hx import say
+    led, controller, fake = case
+    seed_compact_unknown(led)
+    monkeypatch.setattr(ledger, "default_ledger", lambda: led)
+    monkeypatch.setattr(say, "_policy", lambda: POLICY)
+    admitted, reason = say._admit_delivery("dev-opencode", "q2012-admission", fake.current)
+    assert admitted, reason
+    assert "ses-A" not in sessions(led)
+    assert fake.sent == [] and fake.keys == []
+
+
+def test_old_provider_session_visible_on_other_pane_is_not_dead(case):
+    led, controller, fake = case
+    original = seed_compact_unknown(led)
+    fake.members.append(member("dev-other", role="other", address="t99", session_id="ses-A"))
+    assert controller.recover("dev-opencode")["action"] == "keep"
+    assert sessions(led)["ses-A"] == original
+    assert recovery_audit(led) == []
+
+
+def test_lead_same_session_watch_unknown_recovery_preserves_no_retry_guard(case, monkeypatch):
+    led, controller, fake = case
+    current = member("dev-astra-deep", role="astra-deep", kind="codex", address="t94", session_id="ses-deep")
+    fake.current = current
+    fake.members = [current]
+    seed_compact_unknown(led, sid="ses-deep", identity=False)
+    at = dt.datetime(2026, 12, 19, 13, 26, tzinfo=dt.timezone.utc)
+    requested = "2026-12-19T13:12:00+00:00"
+    def amend(leases):
+        leases["sessions"]["ses-deep"].update(agent="dev-astra-deep", requested_at=requested,
+                                               reserved_at=requested, task_id="Q-2012")
+    led.mutate_leases(amend)
+    monkeypatch.setattr(context, "_now", lambda: at)
+    monkeypatch.setattr(context, "telemetry", lambda *a: {"session_id":"ses-deep", "utilisation":0.66,
+                                                            "sampled_at":at.isoformat()})
+    guard = {"ses-deep": {"tasks": {"Q-2012": {"count": 1}}, "last_at": requested}}
+    ledger._atomic_write_json(controller.guard_path, guard)
+    before = controller.guard_path.read_bytes()
+    result = controller.recover("dev-astra-deep")
+    assert result["action"] == "recovered"
+    assert "no-retry guard" in result["reason"]
+    assert "ses-deep" not in sessions(led)
+    assert controller.guard_path.read_bytes() == before
+    assert fake.sent == [] and fake.keys == []
+
+
+def test_malformed_lease_key_cannot_remove_replacement_session_entry(case):
+    led, controller, fake = case
+    original = seed_compact_unknown(led)
+    def move_to_live_key(leases):
+        leases["sessions"]["ses-B"] = leases["sessions"].pop("ses-A")
+    led.mutate_leases(move_to_live_key)
+    assert controller.recover("dev-opencode")["action"] == "keep"
+    assert sessions(led)["ses-B"] == original
+    assert recovery_audit(led) == []
