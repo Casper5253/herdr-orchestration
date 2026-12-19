@@ -453,3 +453,39 @@ def test_requirement_edited_command_after_first_enter_is_uncertain(fake: Scripte
     result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
     assert result is False
     assert fake.enters() == 1
+
+
+
+def test_requirement_host_exception_after_enter_is_uncertain(fake: ScriptedHc) -> None:
+    """A host read failure after the first Enter: the outcome is unknown — False,
+    never a retry, never success."""
+    def hook(address, keys, hc):
+        if keys == ["enter"]:
+            hc.read_fail = True
+            hc.key_hook = None
+    fake.key_hook = hook
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is False
+    assert fake.enters() == 1
+
+
+def test_requirement_session_change_after_final_keys_is_uncertain(fake: ScriptedHc, tmp_path: Path) -> None:
+    """The session flipping after the final keys means the compaction outcome
+    cannot be bound to the original session: uncertain, never success."""
+    def hook(address, keys, hc):
+        if keys == ["enter"]:
+            _write_binding(hc, tmp_path, session="sess-b")
+            hc.key_hook = None
+    fake.key_hook = hook
+    result = _slash_outcome(host.HcHost(), "dev-opencode", "/compact")
+    assert result is False
+
+
+def test_requirement_missing_binding_refuses_before_typing(fake: ScriptedHc, tmp_path: Path) -> None:
+    """No readable binding file: the session is unproven — refuse before any key."""
+    import os
+    binding = tmp_path / "state" / "hc-bindings" / "t8.json"
+    binding.unlink()
+    with pytest.raises(host.SendNotAttempted):
+        host.HcHost().send_slash("dev-opencode", "/compact")
+    assert not fake.keys_sent()

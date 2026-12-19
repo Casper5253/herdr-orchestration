@@ -309,24 +309,37 @@ def test_send_slash_retries_enter_for_the_codex_composer_position(
 
 
 def test_send_slash_retries_enter_for_the_opencode_input_box(
-    fake: FakeHc, monkeypatch
+    fake: FakeHc, monkeypatch, tmp_path
 ) -> None:
     """`┃  /compact` inside the input box directly above `Build` is the staged
     composer — the OpenCode menu needs the second Enter."""
     fake.terminals["t8"]["status"] = {"app": "opencode", "state": "idle"}
+    fake.terminals["t8"]["turn"] = 1
+    bindings = tmp_path / "state" / "hc-bindings"
+    bindings.mkdir(parents=True, exist_ok=True)
+    (bindings / "t8.json").write_text(json.dumps({
+        "v": 2, "terminal": "t8",
+        "terminal_created_ms": fake.terminals["t8"]["created_ms"],
+        "provider": "opencode", "provider_pid": fake.terminals["t8"]["pid"],
+        "session_id": "sess-oc"}), encoding="utf-8")
+    monkeypatch.setattr(host, "_process_parents", lambda: {fake.terminals["t8"]["pid"]: 1})
     enters = [0]
+    typed = [False]
     original = fake.run
 
     def run(argv, **kwargs):
         if argv[1] == "read":
-            staged = enters[0] < 2
+            if not typed[0] or enters[0] >= 2:
+                text = "┃  \nBuild · opencode"
+            else:
+                text = "┃  /compact\nBuild · opencode"
             return _completed(json.dumps({
-                "how": "screen", "complete": True,
-                "text": ("┃  /compact\nBuild · opencode" if staged
-                         else "┃  \nBuild · opencode")}))
+                "how": "screen", "complete": True, "text": text}))
         result = original(argv, **kwargs)
         if argv[1] == "keys" and argv[3] == "enter":
             enters[0] += 1
+        elif argv[1] == "keys":
+            typed[0] = True
         return result
 
     monkeypatch.setattr(host.subprocess, "run", run)

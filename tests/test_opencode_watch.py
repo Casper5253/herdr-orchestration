@@ -28,6 +28,7 @@ def seat(tmp_path, monkeypatch):
     db = tmp_path / "local.db"
     monkeypatch.setenv("HX_OPENCODE_DB", str(db))
     s = SimpleNamespace(ready={"t8w": 33}, screen=IDLE, complete=True, events=[], keys=[], reads=[], post=.12,
+                        composer="",
                         now=dt.datetime(2026, 12, 19, 13, tzinfo=dt.timezone.utc), state=state,
                         led=ledger.Ledger(repo_root=root, ledger_path=root / ".hx" / "ledger.json",
                                           leases_path=state / "leases.json", lock_path=root / ".hx" / "lock"),
@@ -66,15 +67,21 @@ def seat(tmp_path, monkeypatch):
                 response = s.raw
             elif action == "read":
                 s.reads.append(int(args[-1]))
-                response = {"complete": s.complete, "text": s.screen}
+                text = s.screen
+                if s.composer:
+                    text = text.replace("┃\n", "┃  " + s.composer + "\n", 1)
+                response = {"complete": s.complete, "text": text}
             else:
                 assert action == "keys"
                 s.keys.append("".join(args[1:]))
                 if s.keys[-1] == "enter":
+                    s.composer = ""
                     s.raw["turn"] += 1
                     s.now += dt.timedelta(seconds=3)
                     if s.post is not None:
                         publish(s.post)
+                else:
+                    s.composer += s.keys[-1]
                 response = {}
         return subprocess.CompletedProcess([], 0, stdout=json.dumps(response))
 
@@ -89,7 +96,7 @@ def test_flying_seat_with_no_registered_work_uses_a_watch_checkpoint(seat, fract
     seat.publish(fraction)
     seat.run()
     assert seat.keys == ["/compact", "enter"]
-    assert seat.reads == [24, 24, 12]
+    assert seat.reads == [24, 24, 12, 12, 12]  # + pre-typing/pre-Enter/post-Enter proof reads
     assert seat.events == [dict(type="compacted", seat=NAME, turn=33, before=fraction, after=.12)]
     path = seat.led.repo_root / ".hx" / "watch-checkpoints" / (NAME + ".md")
     assert "session_id: test-session" in path.read_text()
