@@ -2191,9 +2191,11 @@ def _deliver(
                 _write_state(path, "queued-busy", note=hold, queued_at=_now())
                 return "queued-busy", hold, (where, "queued-busy")
             if steering and current.get("supersedes"):
-                note = "superseded Codex draft proof unavailable; no key pressed"
-                _write_state(path, "pending", note=note)
-                return "pending", note, (where, "pending")
+                old = _superseded_record(_sender_key(sender_member), sender, name, current["supersedes"])
+                if old and _record_state(old[1]) != "cancelled":
+                    note = "superseded Codex draft proof unavailable; no key pressed"
+                    _write_state(path, "pending", note=note)
+                    return "pending", note, (where, "pending")
             report_to_lead = body.startswith("[team report") and (
                 not work or (lead_seat and destination.get("status") in {"idle", "done"})
             )
@@ -2202,6 +2204,7 @@ def _deliver(
                 _write_state(path, "accepted", note=KEPT_FOR_LEAD)
             outbox_id = str(current.get("id") or path.stem)
             transport_started = True
+            sent_at = time.time()
             result = codex_proof.deliver(
                 detected, sender_member, name, destination, text, outbox_id,
                 clock=time, poll_seconds=SUBMIT_POLL_SECONDS,
@@ -2217,6 +2220,26 @@ def _deliver(
             if report_to_lead:
                 _write_state(path, "accepted", note=reason,
                              receipt="failed", receipt_evidence=result.evidence)
+                attempts = result.record.get("attempts") or []
+                if result.record.get("send_may_have_occurred") and attempts:
+                    last = attempts[-1]
+                    binding = result.record.get("recipient_binding") or {}
+                    if (last.get("status") in {"idle", "done"}
+                            and binding.get("address") == where):
+                        source_role = sender_member.get("role")
+                        check = {
+                            "recipient": name, "address": where,
+                            "created_ms": binding.get("created_ms"),
+                            "turn": last.get("turn"), "sent_at": sent_at,
+                            "sender": sender,
+                            "source": "cloud finish" if source_role in {"cloud1", "cloud2"} else "local report",
+                            "flag_to": "astra" if roster and f"{sender_member['team']}-astra" in roster
+                                       else str(policy.get("lead_role", "lead")),
+                        }
+                        try:
+                            handoff_check.launch(path, check)
+                        except OSError as exc:
+                            print(f"handoff check could not start for {path.stem}: {exc}", file=sys.stderr)
                 return "accepted", reason, (where, "failed")
             if (not result.record.get("send_may_have_occurred")
                     and ("composer" in reason or "draft" in reason)):

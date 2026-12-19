@@ -1195,12 +1195,11 @@ def test_q2046_readonly_retry_list_and_dry_run_no_mutation(q2040, capsys):
     assert list_code != 0 or dry_code != 0
 
 
-def test_q2040_host_submit_key_enter_only():
+def test_q2040_legacy_host_keeps_its_queue_key():
     screen = ("GPT-6.2-Sol medium \u00b7 ~\\repo \u00b7 82% context left\n"
               "tab to queue message")
     key, word = host._submit_key(screen, "codex")
-    assert key == "enter"
-    assert "tab" not in (key, word)
+    assert (key, word) == ("tab", "queued")
 
 
 def test_q2040_report_preservation(q2040, capsys):
