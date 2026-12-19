@@ -107,8 +107,8 @@ def test_cli_refuses_verified_free_cloud_before_any_mutation(
 
 @pytest.mark.parametrize("process_mode,fingerprint,session_id", [
     ("unknown", None, None),
-    ("unknown", None, "ses-metered"),
-    ("cloud", None, "ses-unverified"),
+    ("cloud", None, "ses-metered"),
+    ("cloud", "fp-unverified", "ses-unverified"),
 ])
 def test_cli_refuses_unverified_or_metered_canonical_cloud_before_any_mutation(
     case: ResetCase, monkeypatch: pytest.MonkeyPatch, capsys,
@@ -123,10 +123,11 @@ def test_cli_refuses_unverified_or_metered_canonical_cloud_before_any_mutation(
     assert_cloud_refusal(rc, capsys.readouterr().err, case)
 
 
+@pytest.mark.parametrize("fingerprint", ["fp", None])
 def test_direct_caller_refuses_positive_cloud_metadata_on_a_noncanonical_devin(
-    case: ResetCase,
+    case: ResetCase, fingerprint: str | None,
 ):
-    case.members["dev-devin"] = member("dev-devin")
+    case.members["dev-devin"] = member("dev-devin", fingerprint=fingerprint)
     case.members["dev-devin"]["address"] = "t-local"
 
     with pytest.raises(RuntimeError) as failure:
