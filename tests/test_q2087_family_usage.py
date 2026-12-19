@@ -71,34 +71,56 @@ def assistant(model="deepseek-v4", output=None, finish="stop"):
     return data
 
 
+SCOPE = {"sess-a", "s1"}
+
+
 def measure(**kwargs):
     kwargs.setdefault("now", NOW)
     kwargs.setdefault("tz", dt.timezone.utc)
+    kwargs.setdefault("session_ids", set(SCOPE))
     return split_mod.measure(**kwargs)
+
+
+def rollout_name(sid: str) -> str:
+    return f"rollout-2026-12-19T08-00-00-{sid}.jsonl"
+
+
+def turn_events(started_ts, token_ts, complete_ts, output, *, cumulative=None, turn="t1"):
+    """One completed codex work turn enclosing one usage sample."""
+    events = [
+        {"timestamp": started_ts, "type": "event_msg",
+         "payload": {"type": "task_started", "turn_id": turn}},
+        token_event(token_ts, output, cumulative=cumulative),
+        {"timestamp": complete_ts, "type": "event_msg",
+         "payload": {"type": "task_complete", "turn_id": turn}},
+    ]
+    return events
+
+
+META = {"timestamp": "2026-12-19T08:00:00Z", "type": "session_meta",
+        "payload": {"id": "sess-a", "cwd": "/proj"}}
 
 
 # ---------- codex adapter ----------
 
 def test_codex_counts_completed_turns_and_output_tokens_within_the_day(tmp_path):
     sessions = tmp_path / "codex"
-    codex_rollout(sessions / "2026/12/19/rollout-a.jsonl", [
-        token_event("2026-12-19T09:00:00Z", 200),
-        token_event("2026-12-19T10:00:00Z", 300),
-    ])
+    codex_rollout(sessions / "2026/12/19" / rollout_name("sess-a"), [META]
+                  + turn_events("2026-12-19T08:55:00Z", "2026-12-19T09:00:00Z", "2026-12-19T09:05:00Z", 200, turn="t1")
+                  + turn_events("2026-12-19T09:55:00Z", "2026-12-19T10:00:00Z", "2026-12-19T10:05:00Z", 300, turn="t2"))
     result = measure(codex_sessions_dir=sessions)
     codex = result["families"]["codex"]
-    assert codex["turns"] == 2, "each token_count event is one completed turn"
+    assert codex["turns"] == 2, "each completed task turn is one completed turn"
     assert codex["output_tokens"] == 500
 
 
 def test_codex_window_excludes_previous_and_future_day_events(tmp_path):
     sessions = tmp_path / "codex"
-    codex_rollout(sessions / "r.jsonl", [
-        token_event("2026-12-18T23:59:59Z", 100),   # previous day: excluded
-        token_event("2026-12-19T00:00:00Z", 200),   # start inclusive
-        token_event("2026-12-19T23:59:59Z", 400),
-        token_event("2026-12-20T00:00:00Z", 800),   # end exclusive: excluded
-    ])
+    codex_rollout(sessions / rollout_name("sess-a"), [META]
+                  + turn_events("2026-12-18T23:59:50Z", "2026-12-18T23:59:59Z", "2026-12-18T23:59:59Z", 100, turn="t0")  # previous day: excluded
+                  + turn_events("2026-12-19T00:00:00Z", "2026-12-19T00:00:00Z", "2026-12-19T00:01:00Z", 200, turn="t1")  # start inclusive
+                  + turn_events("2026-12-19T13:59:50Z", "2026-12-19T13:59:59Z", "2026-12-19T13:59:59Z", 400, turn="t2")  # before the 15:00 as-of
+                  + turn_events("2026-12-20T00:00:00Z", "2026-12-20T00:00:00Z", "2026-12-20T00:01:00Z", 800, turn="t3"))  # end exclusive: excluded
     result = measure(codex_sessions_dir=sessions)
     assert result["families"]["codex"]["turns"] == 2
     assert result["families"]["codex"]["output_tokens"] == 600
@@ -108,21 +130,23 @@ def test_codex_cumulative_counters_become_deltas(tmp_path):
     """Cumulative total_token_usage is converted to per-event deltas with the
     prior event as baseline; the first event's delta is its own value."""
     sessions = tmp_path / "codex"
-    codex_rollout(sessions / "r.jsonl", [
+    codex_rollout(sessions / rollout_name("sess-a"), [META,
         token_event("2026-12-19T09:00:00Z", 0, cumulative=100),
         token_event("2026-12-19T10:00:00Z", 0, cumulative=250),
         token_event("2026-12-19T11:00:00Z", 0, cumulative=300),
+        {"timestamp": "2026-12-19T11:05:00Z", "type": "event_msg",
+         "payload": {"type": "task_complete", "turn_id": "t1"}},
     ])
     result = measure(codex_sessions_dir=sessions)
-    # deltas: 100, 150, 50 -> 300 total across 3 turns
+    # deltas: 100, 150, 50 -> 300 total across the completed turn's samples
     assert result["families"]["codex"]["output_tokens"] == 300
-    assert result["families"]["codex"]["turns"] == 3
+    assert result["families"]["codex"]["turns"] == 1
 
 
 def test_codex_cumulative_reset_is_not_negative(tmp_path):
     """A reset cumulative counter must never produce negative deltas."""
     sessions = tmp_path / "codex"
-    codex_rollout(sessions / "r.jsonl", [
+    codex_rollout(sessions / rollout_name("sess-a"), [META,
         token_event("2026-12-19T09:00:00Z", 0, cumulative=500),
         token_event("2026-12-19T10:00:00Z", 0, cumulative=50),  # reset: baseline lost
     ])
@@ -135,7 +159,7 @@ def test_codex_reasoning_tokens_never_counted_twice(tmp_path):
     sessions = tmp_path / "codex"
     event = token_event("2026-12-19T09:00:00Z", 200)
     event["payload"]["info"]["last_token_usage"]["reasoning_output_tokens"] = 150
-    codex_rollout(sessions / "r.jsonl", [event])
+    codex_rollout(sessions / rollout_name("sess-a"), [META, event])
     result = measure(codex_sessions_dir=sessions)
     assert result["families"]["codex"]["output_tokens"] == 200, (
         "reasoning tokens are part of output, never added again")
@@ -200,7 +224,8 @@ def test_window_block_is_explicit_and_bounded():
 def test_explicit_non_utc_timezone_shifts_the_window(tmp_path):
     sessions = tmp_path / "codex"
     # 2026-12-19T01:00 at +2h is 2026-12-18T23:00Z — inside the +2 day, outside the UTC day
-    codex_rollout(sessions / "r.jsonl", [token_event("2026-12-18T23:00:00Z", 100)])
+    codex_rollout(sessions / rollout_name("sess-a"), [META]
+                  + turn_events("2026-12-18T22:55:00Z", "2026-12-18T23:00:00Z", "2026-12-18T23:05:00Z", 100))
     tz2 = dt.timezone(dt.timedelta(hours=2))
     result = measure(codex_sessions_dir=sessions, tz=tz2)
     assert result["families"]["codex"]["turns"] == 1
@@ -222,7 +247,7 @@ def test_missing_source_is_distinct_from_empty_source(tmp_path):
 
 def test_malformed_source_is_partial_not_crash(tmp_path):
     sessions = tmp_path / "codex"
-    bad = sessions / "bad.jsonl"
+    bad = sessions / rollout_name("sess-a")
     bad.parent.mkdir(parents=True, exist_ok=True)
     bad.write_text("{not json\n", encoding="utf-8")
     result = measure(codex_sessions_dir=sessions)

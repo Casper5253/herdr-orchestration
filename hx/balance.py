@@ -430,7 +430,7 @@ def command(as_json: bool = False) -> int:
     try:
         from hx import family_usage as split_mod
 
-        split_block = split_mod.measure(policy=policy)
+        split_block = split_mod.measure(policy=policy, members=members)
     except Exception:
         split_block = None
     rows = snapshot(ledger=ledger_mod.default_ledger(), members=members, policy=policy,
