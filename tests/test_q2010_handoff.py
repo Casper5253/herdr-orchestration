@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,12 @@ STATUS = "  gpt-5.2-codex high · 91% context left"
 EMPTY = f"› \n\n{STATUS}\n"
 USER_DRAFT = f"› keep my exact draft\n\n{STATUS}\n"
 POPUP = f"› \n\n{STATUS}\nApprove this action?\n"
+FOREIGN_DRAFT = f'› <hc from="t81 dev-opencode">foreign note</hc>\n\n{STATUS}\n'
+
+
+class Incomplete(str):
+    complete = False
+    how = "ocr"
 
 
 def member(name: str, address: str, *, status: str = "idle", kind: str = "codex") -> host.Member:
@@ -38,6 +46,7 @@ class AdvisoryHc(host.HcHost):
         self.checked: list[dict] = []
         self.keys: list[tuple[str, ...]] = []
         self.mode = "success"
+        self.lock = threading.Lock()
         self.result = host.SendResult(started=True, status="working", turn=4, ended=False, reason=None)
 
     def own(self):
@@ -51,33 +60,38 @@ class AdvisoryHc(host.HcHost):
 
     def read(self, name: str, lines: int = 60):
         view = self.views[name]
-        if self.mode == "race-to-working":
-            self.members[name]["status"] = "working"
-            self.mode = "raced"
-        elif self.mode == "identity-turn-change":
+        if self.mode == "identity-turn-change":
             self.members[name]["turn"] += 1
             self.mode = "raced"
         elif self.mode == "identity-created-change":
             self.members[name]["created_ms"] += 1
             self.mode = "raced"
+        elif self.mode == "identity-address-change":
+            self.members[name]["address"] = "t99"
+            self.mode = "raced"
+        elif self.mode == "identity-session-change":
+            self.members[name]["session_id"] = "ses-replaced"
+            self.mode = "raced"
         return view
 
     def send_checked(self, name: str, text: str, **kwargs):
-        self.checked.append(dict(kwargs))
-        wanted = kwargs.get("if_status")
-        current = self.members[name]
-        if wanted is not None and current["status"] != wanted:
-            return host.SendResult(started=False, status=current["status"], turn=None,
-                                   ended=False, reason="status_mismatch")
-        self.transport.append((name, text))
-        if self.mode == "race-to-working":
+        with self.lock:
+            self.checked.append(dict(kwargs))
+            wanted = kwargs.get("if_status")
+            current = self.members[name]
+            if self.mode == "race-in-send":
+                current["status"] = "working"
+                self.mode = "raced"
+            if wanted is not None and current["status"] != wanted:
+                return host.SendResult(started=False, status=current["status"], turn=None,
+                                       ended=False, reason="status_mismatch")
+            self.transport.append((name, text))
+            if self.mode == "ambiguous-staged":
+                self.views[name] = f'› <hc from="t80 dev-sol2">{text}</hc>\n\n{STATUS}\n'
+                return host.SendResult(started=None, status="idle", turn=None, ended=False, reason=None)
+            current["turn"] += 1
             current["status"] = "working"
-            return host.SendResult(started=None, status="working", turn=None, ended=False, reason=None)
-        if self.mode == "ambiguous-staged":
-            self.views[name] = f'› <hc from="t80 dev-sol2">{text}</hc>\n\n{STATUS}\n'
-            return host.SendResult(started=None, status="idle", turn=None, ended=False, reason=None)
-        current["turn"] += 1
-        return self.result
+            return self.result
 
     def press(self, member, *keys: str) -> bool:
         self.keys.append(tuple(keys))
@@ -95,7 +109,7 @@ def hc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AdvisoryHc:
     return AdvisoryHc()
 
 
-def observe_once(hc: AdvisoryHc, tmp_path: Path) -> dict:
+def run_observer(hc: AdvisoryHc, tmp_path: Path) -> None:
     path = tmp_path / "report.json"
     path.write_text(json.dumps({"id": "report", "state": "accepted"}), encoding="utf-8")
     check = {
@@ -110,6 +124,10 @@ def observe_once(hc: AdvisoryHc, tmp_path: Path) -> dict:
 
     handoff_check.run(path, check, detected=hc, ready=lambda: None,
                       clock=lambda: now, sleep=sleep)
+
+
+def observe_once(hc: AdvisoryHc, tmp_path: Path) -> dict:
+    run_observer(hc, tmp_path)
     return json.loads((tmp_path / "handoff-checks" / "report.json").read_text(encoding="utf-8"))
 
 
@@ -144,7 +162,7 @@ def test_an_idle_user_draft_is_never_overwritten_or_submitted(hc, tmp_path):
 
 
 def test_idle_to_working_before_transport_is_a_proven_conditional_no_send(hc, tmp_path):
-    hc.mode = "race-to-working"
+    hc.mode = "race-in-send"
     receipt = observe_once(hc, tmp_path)
     assert receipt["notification"] == "pending"
     assert hc.transport == []
@@ -176,6 +194,31 @@ def test_positive_automatic_transport_is_delivered_without_enter(hc, tmp_path):
     assert receipt["observed_at"] == 160
 
 
+def test_a_foreign_sender_draft_is_never_overwritten_or_submitted(hc, tmp_path):
+    hc.views["dev-astra"] = FOREIGN_DRAFT
+    receipt = observe_once(hc, tmp_path)
+    assert receipt["notification"] == "pending"
+    assert hc.transport == []
+    assert hc.keys == []
+    assert hc.views["dev-astra"] == FOREIGN_DRAFT
+
+
+def test_an_incomplete_composer_read_defers_without_transport(hc, tmp_path):
+    hc.views["dev-astra"] = Incomplete(EMPTY)
+    receipt = observe_once(hc, tmp_path)
+    assert receipt["notification"] == "pending"
+    assert hc.transport == []
+    assert hc.keys == []
+
+
+def test_started_without_receiver_turn_evidence_is_uncertain_not_delivered(hc, tmp_path):
+    hc.result = host.SendResult(started=True, status="working", turn=None, ended=False, reason=None)
+    receipt = observe_once(hc, tmp_path)
+    assert receipt["notification"] == "uncertain"
+    assert len(hc.transport) == 1
+    assert hc.keys == []
+
+
 def test_popup_below_the_footer_defers_without_transport(hc, tmp_path):
     hc.views["dev-astra"] = POPUP
     receipt = observe_once(hc, tmp_path)
@@ -192,7 +235,9 @@ def test_unknown_receiver_session_defers_without_transport(hc, tmp_path):
     assert hc.keys == []
 
 
-@pytest.mark.parametrize("mode", ["identity-turn-change", "identity-created-change"])
+@pytest.mark.parametrize("mode", [
+    "identity-turn-change", "identity-created-change", "identity-address-change", "identity-session-change",
+])
 def test_receiver_identity_change_after_the_composer_read_defers_without_transport(hc, tmp_path, mode):
     hc.mode = mode
     receipt = observe_once(hc, tmp_path)
@@ -211,7 +256,18 @@ def test_busy_deferral_parks_deterministically_and_normal_later_say_is_unblocked
     astra["status"] = "idle"
     hc.views["dev-astra"] = EMPTY
     monkeypatch.setattr(host, "detect", lambda: hc)
-    assert say.say("astra", "ordinary later message") == 0
-    assert [text for _name, text in hc.transport] == ["[team from dev-sol2] ordinary later message"]
+    assert say.say("astra", "[team report from dev-sol2] ordinary later report") == 0
+    assert [text for _name, text in hc.transport] == ["[team report from dev-sol2] ordinary later report"]
     assert len(hc.transport) == 1
+    assert hc.keys == []
+
+
+def test_concurrent_observers_have_at_most_one_conditional_transport_attempt(hc, tmp_path):
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _index: run_observer(hc, tmp_path), range(2)))
+
+    receipt = json.loads((tmp_path / "handoff-checks" / "report.json").read_text(encoding="utf-8"))
+    assert receipt["notification"] == "delivered"
+    assert len(hc.transport) == 1
+    assert len(hc.checked) == 1
     assert hc.keys == []

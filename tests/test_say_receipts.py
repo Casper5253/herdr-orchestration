@@ -1633,18 +1633,23 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
             else:
                 calls.append(args)
                 if args[0] == "send":
+                    if scenario == "busy":
+                        terminals["t7y"]["status"]["state"] = "working"
+                    if "--if" in args:
+                        wanted = args[args.index("--if") + 1]
+                        if terminals["t7y"]["status"]["state"] != wanted:
+                            data = {"error": {"kind": "status_mismatch", "message": "status changed"}}
+                            return subprocess.CompletedProcess(args, 3, json.dumps(data), "")
                     sender = "t81 dev-opencode" if scenario == "foreign" else "t80 dev-sol2"
                     sent_draft = f'\u203a <hc from="{sender}">{args[2]}</hc>'
                     if scenario != "missing":
                         screen = f"{sent_draft}\n\n{_CODEX_STATUS}"
-                    if scenario == "busy":
-                        terminals["t7y"]["status"]["state"] = "working"
+                    if scenario == "exact":
+                        data = {"turn": 4, "started": True, "status": "working"}
+                    else:
+                        data = {"started": None, "status": "idle"}
                 else:
-                    assert args[:3] == ("keys", "t7y", "enter")
-                    receipt = json.loads((tmp_path / "handoff-checks" / "report.json").read_text(encoding="utf-8"))
-                    assert receipt["notification_enter_attempted"] is True
-                    screen = f"{sent_draft}\n\n{_CODEX_IDLE_EMPTY}"
-                data = {"turn": 4, "started": True, "status": "idle"}
+                    raise AssertionError(f"unexpected key transport: {args}")
             return subprocess.CompletedProcess(args, 0, json.dumps(data), "")
 
     detected = DetachedHost("t80")
@@ -1681,16 +1686,19 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
         assert calls == []
         assert receipt["notification"] == "pending"
     else:
+        assert len(calls) == 1
         assert calls[0][:2] == ("send", "t7y")
+        assert "--if" in calls[0]
         assert "Idle hand-off report" in calls[0][2]
+        assert "notification_enter_attempted" not in receipt
         if scenario == "exact":
-            assert len(calls) == 2
-            assert calls[1][:3] == ("keys", "t7y", "enter")
             assert receipt["notification"] == "delivered"
+        elif scenario == "busy":
+            assert receipt["notification"] == "pending"
+            assert "status_mismatch" in receipt["notification_reason"]
         else:
-            assert len(calls) == 1
-            assert "notification_enter_attempted" not in receipt
             assert receipt["notification"] == "uncertain"
+
 
 
 @pytest.mark.parametrize("scenario", [
