@@ -203,3 +203,17 @@ def test_canonical_full_report_command_passes_real_entry(v1_host, tmp_path, own_
     brief = valid_brief(tmp_path, report_text)
     assert say.say(target, f"New brief: read {brief} and do exactly that.") == 0
     assert [name for name, _ in v1_host.sent] == [f"dev-{target}"]
+
+
+def test_lead_routes_deep_astra_directly_and_pods_stay_closed(v1_host):
+    """Creator, 19 Dec on Q-2119: "can opus route deep astra while astra manages the pods"."""
+    rows = roster()
+
+    def refusal(source, target, body):
+        return say._v1_route_refusal(rows[f"dev-{source}"], rows[f"dev-{target}"], body, say._policy(), rows)
+
+    assert refusal("lead", "astra-deep", "[team from dev-lead] Next: queue item 5.") is None
+    assert refusal("astra-deep", "lead", "[team report from dev-astra-deep] ITEM: 5 done") is None
+    assert refusal("astra", "astra-deep", "[team from dev-astra] review note") is None
+    assert refusal("sol1", "astra-deep", "[team from dev-sol1] hello")
+    assert refusal("astra-deep", "sol2", "[team from dev-astra-deep] hello")
