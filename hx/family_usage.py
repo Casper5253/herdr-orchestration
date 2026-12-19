@@ -464,6 +464,7 @@ def measure(*, now: dt.datetime | None = None, tz=None,
             routing_paths: list[Path] | None = None,
             members: list[dict[str, Any]] | None = None,
             session_ids: set[str] | None = None,
+            scope: dict[str, set[str]] | None = None,
             policy: dict[str, Any] | None = None) -> dict[str, Any]:
     """The daily split measurement. Pure and read-only: every source is
     injectable, bounded, scoped to verified sessions, and fails closed per
@@ -486,6 +487,8 @@ def measure(*, now: dt.datetime | None = None, tz=None,
     if opencode_db_path is None:
         opencode_db_path = usage.default_opencode_db_path()
 
+    if scope is not None and session_ids is None:
+        session_ids = set().union(*scope.values()) if scope else set()
     scope_trusted = session_ids is not None
     if session_ids is None:
         session_ids = {str(m.get("session_id")) for m in (members or [])
