@@ -1,5 +1,6 @@
 """Q-2052: reset-unknown admission clears only on positive readiness proof."""
 
+import datetime as dt
 import json
 from pathlib import Path
 
@@ -236,7 +237,7 @@ def test_recover_uses_the_same_bounded_reset_readiness_proof(fake, controller):
 
 def test_older_reset_record_does_not_authorize_newer_failed_reset(fake, controller):
     context.write_reset(controller.resets_path, "dev-opencode", "ses-old",
-                        now=context._now() - __import__("datetime").timedelta(seconds=5))
+                        now=context._now() - dt.timedelta(seconds=5))
     fake.accept_slashes = False
     run_unverified_reset(controller, fake)
 
@@ -253,6 +254,28 @@ def test_incomplete_recent_unwrapped_idle_placeholder_does_not_clear(fake, contr
     fake.opencode_how = "recent-unwrapped"
 
     assert say.say("opencode", "must not trust an incomplete idle read") == 1
+
+    assert "reset:dev-opencode" in sessions(controller.ledger)
+    assert fake.sent == []
+
+
+
+@pytest.mark.parametrize("change", [
+    {"session_id": "ses-race"},
+    {"turn": 5},
+    {"status": "working"},
+])
+def test_rechecked_session_turn_or_status_change_stays_held(fake, controller, monkeypatch, change):
+    run_unverified_reset(controller, fake)
+
+    def raced(name):
+        current = dict(fake.members[name])
+        current.update(change)
+        return current
+
+    monkeypatch.setattr(context, "agent_info", raced)
+
+    assert say.say("opencode", "must not use stale readiness proof") == 1
 
     assert "reset:dev-opencode" in sessions(controller.ledger)
     assert fake.sent == []

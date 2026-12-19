@@ -118,12 +118,39 @@ def _empty_ready_pane(agent: host.Member) -> bool:
         screen = _herdr_read(str(agent.get("name") or ""), lines=80)
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
         return False
+    if getattr(screen, "complete", None) is not True:
+        return False
     kind = str(agent.get("kind") or "")
     staged = host._composer_text(screen, kind, allow_full_devin=True)
     return bool(
         staged is not None
         and host._composer_empty(staged, kind)
         and not host._composer_working(screen, kind)
+    )
+
+
+def _current_reset_record(name: str, session_id: str, policy: dict[str, Any],
+                          path: Path, not_before: dt.datetime | None) -> bool:
+    try:
+        record = _load_resets(path).get(name)
+        if not isinstance(record, dict) or record.get("session_id") != session_id:
+            return False
+        reset_at = _timestamp(record.get("reset_at"))
+        grace = (policy.get("context") or {}).get("reset_grace_min", 10)
+        if (reset_at is None or not isinstance(grace, (int, float))
+                or not math.isfinite(grace) or grace < 0):
+            return False
+        if not 0 <= (_now() - reset_at).total_seconds() <= grace * 60:
+            return False
+        return not_before is None or reset_at >= not_before
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _reset_identity_state(agent: host.Member) -> tuple[Any, ...]:
+    return (
+        _session(agent), agent.get("turn"), agent.get("status"),
+        agent.get("address"), agent.get("team"), agent.get("role"),
     )
 
 
@@ -145,6 +172,7 @@ def clear_verified_reset_hold(agent: host.Member, led: ledger.Ledger,
 
     current = led._load_leases().get("sessions", {}).get(hold)
     entry = copy.deepcopy(current) if isinstance(current, dict) else None
+    initial_state = _reset_identity_state(agent)
     if not isinstance(entry, dict) or entry.get("state") != "reset-unknown":
         return False
     if entry.get("agent") != name:
@@ -166,11 +194,20 @@ def clear_verified_reset_hold(agent: host.Member, led: ledger.Ledger,
             and isinstance(grace, (int, float)) and math.isfinite(grace) and grace >= 0
             and 0 <= (_now() - accepted_at).total_seconds() <= grace * 60
         )
-        recorded = accepted_recent or reset_pending(
-            name, held_sid, policy, path=resets_path)
+        requested = _timestamp(entry.get("requested_at"))
+        not_before = requested or accepted_at
+        recorded = accepted_recent or _current_reset_record(
+            name, held_sid, policy, resets_path, not_before)
         if recorded and _empty_ready_pane(agent):
             proof = "recorded reset and empty ready pane"
     if proof is None:
+        return False
+    try:
+        rechecked = agent_info(name)
+    except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
+    if (not _reset_member_matches(rechecked, name)
+            or _reset_identity_state(rechecked) != initial_state):
         return False
 
     def clear(leases: dict[str, Any]) -> bool:
