@@ -68,6 +68,11 @@ def same_generation(left: dict[str, Any], right: dict[str, Any]) -> bool:
     return generation_of(left) == generation_of(right)
 
 
+def dispatch_identity(dispatch: dict[str, Any] | None) -> tuple[Any, Any]:
+    dispatch = dispatch or {}
+    return dispatch.get("task_id"), dispatch.get("outbox_id")
+
+
 def notice_id(source: dict[str, Any]) -> str:
     logical = {key: source.get(key) for key in (
         "team", "role", "address", "created_ms", "provider_session", "task_id",
@@ -157,6 +162,10 @@ class Supervisor:
     def _pid_alive(pid: int) -> bool:
         if pid <= 0:
             return False
+        if os.name == "nt":
+            # Windows os.kill(pid, 0) terminates the process. Without a verified
+            # Windows liveness reader, absence of proof must block takeover.
+            return True
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
@@ -189,6 +198,8 @@ class Supervisor:
     def transact(self, fn: Callable[[dict[str, Any]], Any]) -> Any:
         with self.lock:
             state = self._load()
+            if not self._valid_authority(state):
+                return None
             result = fn(state)
             self._save(state)
             return result
@@ -248,6 +259,11 @@ class Supervisor:
         """Install a fresh stream epoch/snapshot. Idle is a baseline, never completion."""
         def install(state):
             seats = state["seats"]
+            present = {row.get("role") for row in roster if row.get("team") == self.team}
+            for role in list(seats):
+                if role not in present:
+                    seats[role]["observed_state"] = "missing"
+                    seats[role]["work_evidence"]["working_turn"] = None
             for row in roster:
                 role = row.get("role")
                 if row.get("team") != self.team or not role:
@@ -255,7 +271,8 @@ class Supervisor:
                 key = str(role)
                 gen = generation_of(row)
                 old = seats.get(key)
-                if old is None or old.get("generation") != gen:
+                if (old is None or old.get("generation") != gen
+                        or dispatch_identity(old.get("dispatch")) != dispatch_identity(row.get("dispatch"))):
                     seats[key] = {
                         "generation": gen, "provider_kind": row.get("provider_kind") or row.get("kind"),
                         "turn": row.get("turn"), "observed_state": row.get("state") or row.get("status"),
@@ -287,7 +304,9 @@ class Supervisor:
         self.transact(mark)
 
     def check_heartbeat(self, now_ms: int) -> bool:
-        state = self.transact(lambda s: s)
+        state = self.snapshot()
+        if not self._valid_authority(state):
+            return False
         stream = state.get("stream") or {}
         if stream.get("state") == "ready" and now_ms - int(stream.get("last_heartbeat_ms") or 0) > 45_000:
             self.degrade("heartbeat-loss", now_ms)
@@ -355,7 +374,8 @@ class Supervisor:
         if not all(gen.get(key) is not None for key in ("team", "role", "address", "created_ms", "provider_session")):
             return None
         seat = state["seats"].get(role)
-        if seat is None or seat.get("generation") != gen:
+        if (seat is None or seat.get("generation") != gen
+                or dispatch_identity(seat.get("dispatch")) != dispatch_identity(row.get("dispatch"))):
             seat = {
                 "generation": gen, "provider_kind": row.get("provider_kind") or row.get("kind"),
                 "turn": row.get("turn"), "observed_state": row.get("state"),
@@ -373,8 +393,6 @@ class Supervisor:
         new_turn = row.get("turn")
         seat["observed_state"] = new_status
         seat["turn"] = new_turn
-        if row.get("dispatch"):
-            seat["dispatch"] = row["dispatch"]
         evidence = seat.setdefault("work_evidence", {})
         if new_status == "working":
             evidence["working_turn"] = new_turn
@@ -415,10 +433,14 @@ class Supervisor:
             target_role = (source or {}).get("flying_holder") or (source or {}).get("holder_role")
         if target_role is None or target_role == role:
             return None
-        for row in roster:
-            if row.get("team") == self.team and row.get("role") == target_role:
-                return generation_of(row) | {"role": target_role, "name": row.get("name")}
-        return None
+        matches = [row for row in roster if row.get("team") == self.team
+                   and row.get("role") == target_role]
+        if len(matches) != 1:
+            return None
+        target = generation_of(matches[0])
+        if any(value is None for value in target.values()):
+            return None
+        return target | {"name": matches[0].get("name")}
 
     def _effective_expired(self, seat: dict[str, Any], now_ms: int) -> bool:
         _created, deadline = self._dispatch_times(seat, now_ms)
@@ -465,7 +487,6 @@ class Supervisor:
         with self.lock:
             state = self._load()
             if not self._valid_authority(state) or state.get("stream", {}).get("state") != "ready":
-                self._save(state)
                 return []
             if not ram_allows(free_ram_bytes, budgets_reservations):
                 if {"type": "ram-floor", "at_ms": now_ms} not in state["alerts"]:
@@ -480,7 +501,24 @@ class Supervisor:
                 park = state["parks"].get(role) or {}
                 if park.get("parked"):
                     continue
-                if seat is None or not same_generation(seat["generation"], notice["source"]):
+                source = notice["source"]
+                current_rows = [row for row in roster if row.get("team") == self.team
+                                and row.get("role") == role]
+                live = current_rows[0] if len(current_rows) == 1 else None
+                dispatch = (seat or {}).get("dispatch") or {}
+                live_dispatch = (live or {}).get("dispatch") or {}
+                if (seat is None or live is None
+                        or not same_generation(seat["generation"], source)
+                        or not same_generation(live, source)
+                        or not source.get("task_id") or not source.get("dispatch_outbox_id")
+                        or dispatch.get("task_id") != source["task_id"]
+                        or dispatch.get("outbox_id") != source["dispatch_outbox_id"]
+                        or live_dispatch.get("task_id") != source["task_id"]
+                        or live_dispatch.get("outbox_id") != source["dispatch_outbox_id"]
+                        or seat.get("turn") != source["turn"] or live.get("turn") != source["turn"]
+                        or seat.get("observed_state") != source["normalized_state"]
+                        or (live.get("state") or live.get("status")) != source["normalized_state"]
+                        or seat.get("result", {}).get("state") != "pending-result"):
                     notice["state"] = "stale-source"
                     notice["updated_ms"] = now_ms
                     continue
@@ -530,8 +568,10 @@ class Supervisor:
         """Reconcile only exact same-generation/task/dispatch/turn result proof."""
         def apply(state):
             seat = state["seats"].get(role)
-            if seat is None:
+            if seat is None or seat.get("observed_state") in {"missing", "exit"}:
                 return "missing"
+            if state.get("stream", {}).get("state") != "ready":
+                return "held"
             pending = seat.get("result") or {}
             if pending.get("state") != "pending-result":
                 return str(pending.get("state") or "none")
@@ -582,8 +622,9 @@ class Supervisor:
                     "baseline_seq": state["stream"].get("last_processed_seq"),
                     "working_turn": None,
                 }
-        self.transact(apply)
-        return True
+            return True
+        return self.transact(apply) is True
 
     def snapshot(self) -> dict[str, Any]:
-        return copy.deepcopy(self.transact(lambda state: state))
+        with self.lock:
+            return copy.deepcopy(self._load())

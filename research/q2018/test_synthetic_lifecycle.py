@@ -81,12 +81,12 @@ def test_exact_uncertain_restart_proof_is_durable_and_never_duplicated(case):
     assert len(ids) == 1
     transport = FakeTransport()
     transport.results.append(("uncertain", "synthetic receipt boundary", "fake-outbox-uncertain"))
-    assert sup.process_notices(roster(), transport, now_ms=2_100) == ids
+    assert sup.process_notices(roster("idle", 7), transport, now_ms=2_100) == ids
     assert len(transport.calls) == 1
 
     restarted = Supervisor(root)
     assert restarted.claim_authority(pid=os.getpid(), now_ms=3_000)
-    assert restarted.process_notices(roster(), transport, now_ms=3_100) == []
+    assert restarted.process_notices(roster("idle", 7), transport, now_ms=3_100) == []
     state = restarted.snapshot()
     assert state["notices"][ids[0]]["state"] == "uncertain"
     assert len(transport.calls) == 1
@@ -141,7 +141,7 @@ def test_missed_or_disconnect_suspends_actions(case, bad):
     ids = finish_work(sup)
     sup.process_events("epoch-1", [bad], 2_200, roster())
     transport = FakeTransport()
-    assert sup.process_notices(roster(), transport, 2_300) == []
+    assert sup.process_notices(roster("idle", 7), transport, 2_300) == []
     assert transport.calls == []
     assert sup.snapshot()["notices"][ids[0]]["state"] == "ready"
 
@@ -162,7 +162,7 @@ def test_stale_generation_and_owner_drift_never_reroute_or_send(case, tmp_path):
     sup, _root = case
     ids = finish_work(sup)
     transport = FakeTransport()
-    changed_owner = roster(owner_created_ms=71)
+    changed_owner = roster("idle", 7, owner_created_ms=71)
     assert sup.process_notices(changed_owner, transport, 2_100) == []
     assert transport.calls == []
     assert sup.snapshot()["notices"][ids[0]]["state"] == "stale-owner"
@@ -175,7 +175,7 @@ def test_stale_generation_and_owner_drift_never_reroute_or_send(case, tmp_path):
     state = json.loads((root2 / "supervisor-state.json").read_text())
     state["seats"]["cloud2"]["generation"]["created_ms"] = 999
     (root2 / "supervisor-state.json").write_text(json.dumps(state))
-    assert sup2.process_notices(roster(), transport, 2_100) == []
+    assert sup2.process_notices(roster("idle", 7), transport, 2_100) == []
     assert sup2.snapshot()["notices"][ids2[0]]["state"] == "stale-source"
 
 
@@ -183,7 +183,7 @@ def test_expired_proof_and_original_deadline_block_without_send(case):
     sup, root = case
     ids = finish_work(sup)
     transport = FakeTransport()
-    assert sup.process_notices(roster(), transport, now_ms=32_001) == []
+    assert sup.process_notices(roster("idle", 7), transport, now_ms=32_001) == []
     assert transport.calls == []
     assert sup.snapshot()["notices"][ids[0]]["state"] == "expired"
 
@@ -203,11 +203,11 @@ def test_positive_pre_send_refusal_retries_once_fresh_but_terminal_states_do_not
     ids = finish_work(sup)
     transport = FakeTransport()
     transport.results.extend([("pending", "blocked", None), ("delivered", None, "outbox-1")])
-    assert sup.process_notices(roster(), transport, 2_100) == ids
+    assert sup.process_notices(roster("idle", 7), transport, 2_100) == ids
     assert sup.snapshot()["notices"][ids[0]]["state"] == "pending-pre-send"
-    assert sup.process_notices(roster(), transport, 2_200) == ids
+    assert sup.process_notices(roster("idle", 7), transport, 2_200) == ids
     assert sup.snapshot()["notices"][ids[0]]["state"] == "delivered"
-    assert sup.process_notices(roster(), transport, 2_300) == []
+    assert sup.process_notices(roster("idle", 7), transport, 2_300) == []
     assert len(transport.calls) == 2
 
 
@@ -217,8 +217,8 @@ def test_terminal_receipts_are_retained_and_never_replayed(case, terminal):
     ids = finish_work(sup)
     transport = FakeTransport()
     transport.results.append((terminal, None if terminal != "uncertain" else "boundary", "outbox-1"))
-    sup.process_notices(roster(), transport, 2_100)
-    sup.process_notices(roster(), transport, 2_200)
+    sup.process_notices(roster("idle", 7), transport, 2_100)
+    sup.process_notices(roster("idle", 7), transport, 2_200)
     assert len(transport.calls) == 1
     assert sup.snapshot()["notices"][ids[0]]["outbox_id"] == "outbox-1"
 
@@ -270,7 +270,7 @@ def test_park_survives_restart_and_replacement_and_unpark_baselines(case):
     assert not sup.set_park("cloud2", True, {"role": "sol2"}, "unverified owner claim", roster()[0], 2_100)
     assert sup.set_park("cloud2", True, {"role": "sol2", "verified": True}, "owner", roster()[0], 2_100)
     transport = FakeTransport()
-    assert sup.process_notices(roster(), transport, 2_200) == []
+    assert sup.process_notices(roster("idle", 7), transport, 2_200) == []
     assert transport.calls == []
 
     restarted = Supervisor(root)
@@ -280,7 +280,7 @@ def test_park_survives_restart_and_replacement_and_unpark_baselines(case):
     restarted.connect_snapshot("epoch-2", 200, replacement, now_ms=2_400)
     assert restarted.snapshot()["parks"]["cloud2"]["parked"] is True
     assert restarted.process_notices(replacement, transport, 2_500) == []
-    assert sup.set_park("cloud2", False, {"role": "lead", "verified": True}, "manual recovery", replacement[0], 2_600)
+    assert restarted.set_park("cloud2", False, {"role": "lead", "verified": True}, "manual recovery", replacement[0], 2_600)
     assert restarted.snapshot()["seats"]["cloud2"]["work_evidence"]["working_turn"] is None
 
 
@@ -297,10 +297,10 @@ def test_ram_floor_blocks_fake_transport_at_exact_unrounded_boundary(case):
     sup, _root = case
     finish_work(sup)
     transport = FakeTransport()
-    assert sup.process_notices(roster(), transport, 2_100,
+    assert sup.process_notices(roster("idle", 7), transport, 2_100,
                                free_ram_bytes=RAM_FLOOR_BYTES + 99, budgets_reservations=100) == []
     assert transport.calls == []
-    assert sup.process_notices(roster(), transport, 2_100,
+    assert sup.process_notices(roster("idle", 7), transport, 2_100,
                                free_ram_bytes=RAM_FLOOR_BYTES + 100, budgets_reservations=100)
     assert len(transport.calls) == 1
 
@@ -348,6 +348,7 @@ def test_unclaimed_flying_seat_has_no_owner_fallback_and_claimed_owner_is_genera
     assert notice["destination"]["role"] == "sol1"
     changed = [dict(row_) for row_ in rows]
     changed[0]["flying_holder"] = "sol2"
+    changed[0].update(state="idle", turn=3)
     transport = FakeTransport()
     assert claimed.process_notices(changed, transport, 1_100) == []
     assert transport.calls == []
@@ -358,9 +359,9 @@ def test_terminal_record_survives_time_without_reenabling_transport(case):
     sup, _root = case
     ids = finish_work(sup)
     transport = FakeTransport()
-    sup.process_notices(roster(), transport, 2_100)
+    sup.process_notices(roster("idle", 7), transport, 2_100)
     assert sup.snapshot()["notices"][ids[0]]["state"] == "delivered"
-    assert sup.process_notices(roster(), transport, 999_999_999) == []
+    assert sup.process_notices(roster("idle", 7), transport, 999_999_999) == []
     assert len(transport.calls) == 1
     assert sup.snapshot()["notices"][ids[0]]["state"] == "delivered"
 
@@ -381,7 +382,7 @@ def test_takeover_contender_cannot_enter_during_serialized_send(case):
     transport = BlockingTransport()
     outcome = []
     worker = threading.Thread(
-        target=lambda: outcome.append(sup.process_notices(roster(), transport, 2_100)))
+        target=lambda: outcome.append(sup.process_notices(roster("idle", 7), transport, 2_100)))
     worker.start()
     assert started.wait(2)
     direct = TeamExclusion(_root / "dev-supervisor.lock")
@@ -447,7 +448,7 @@ def test_process_death_reconciles_orphaned_claim_uncertain(case, crash):
     assert notice["state"] == "uncertain"
     assert notice["recovery_suppressed"] is True
     transport = FakeTransport()
-    assert replacement.process_notices(roster(), transport, 3_100) == []
+    assert replacement.process_notices(roster("idle", 7), transport, 3_100) == []
     assert transport.calls == []
 
 
@@ -459,8 +460,69 @@ def test_stale_authority_token_and_unreadable_state_fail_closed(case):
     state["authority"]["fencing_token"] = 999
     state_path.write_text(json.dumps(state))
     transport = FakeTransport()
-    assert sup.process_notices(roster(), transport, 2_100) == []
+    assert sup.process_notices(roster("idle", 7), transport, 2_100) == []
     assert transport.calls == []
 
     state_path.write_text("{not json")
     assert not sup.claim_authority(pid=os.getpid(), now_ms=3_000)
+
+@pytest.mark.parametrize("drift", ["task", "turn", "state", "missing", "late-result"])
+def test_source_drift_refuses_notice(case, drift):
+    sup, _root = case
+    ids = finish_work(sup)
+    rows = roster("idle", 7)
+    if drift == "task":
+        rows[0]["dispatch"] = dict(dispatch(), task_id="Q-new", outbox_id="new-dispatch")
+        sup.process_events("epoch-1", [event(110, rows[0], "working", 8)], 2100, rows)
+    elif drift == "turn":
+        rows[0]["turn"] = 8
+    elif drift == "state":
+        rows[0]["state"] = "working"
+    elif drift == "missing":
+        rows = rows[1:]
+        sup.connect_snapshot("epoch-2", 200, rows, 2100)
+        assert sup.snapshot()["seats"]["cloud2"]["result"]["state"] == "pending-result"
+        assert sup.recheck_result("cloud2", {}, 2150, rows) == "missing"
+    else:
+        exact = {"generation": rows[0], "task_id": "Q-2018", "dispatch_outbox_id": "dispatch-1",
+                 "turn": 7, "receipt": "late-result"}
+        assert sup.recheck_result("cloud2", exact, 2100, rows) == "done"
+    transport = FakeTransport()
+    assert sup.process_notices(rows, transport, 2200) == []
+    assert transport.calls == []
+    assert sup.snapshot()["notices"][ids[0]]["state"] == "stale-source"
+
+
+def test_stale_authority_cannot_mutate_durable_state(case):
+    old, root = case
+    finish_work(old)
+    new = Supervisor(root)
+    assert new.claim_authority(now_ms=2100)
+    before = (root / "supervisor-state.json").read_bytes()
+    old.close(2200)
+    assert (root / "supervisor-state.json").read_bytes() == before
+    old.connect_snapshot("stale", 999, [], 2200)
+    assert (root / "supervisor-state.json").read_bytes() == before
+    old.process_events("epoch-1", [{"type": "missed"}], 2200)
+    assert (root / "supervisor-state.json").read_bytes() == before
+    old.degrade("stale", 2200)
+    old.recheck_result("cloud2", {}, 2200, roster())
+    assert not old.set_park("cloud2", True, {"role": "lead", "verified": True}, "stale", roster()[0], 2200)
+    assert (root / "supervisor-state.json").read_bytes() == before
+
+
+def test_snapshot_dispatch_change_resets_work_without_refreshing_same_dispatch_deadline(case):
+    sup, _root = case
+    ids = finish_work(sup)
+    rows = roster("idle", 7)
+    rows[0]["dispatch"]["work_deadline_ms"] += 100_000
+    original = sup.snapshot()["seats"]["cloud2"]["dispatch"]["work_deadline_ms"]
+    sup.connect_snapshot("epoch-2", 200, rows, 2100)
+    assert sup.snapshot()["seats"]["cloud2"]["dispatch"]["work_deadline_ms"] == original
+    rows[0]["dispatch"]["outbox_id"] = "new-dispatch"
+    sup.connect_snapshot("epoch-3", 300, rows, 2200)
+    assert sup.snapshot()["seats"]["cloud2"]["result"]["state"] == "none"
+    transport = FakeTransport()
+    assert sup.process_notices(rows, transport, 2300) == []
+    assert transport.calls == []
+    assert sup.snapshot()["notices"][ids[0]]["state"] == "stale-source"

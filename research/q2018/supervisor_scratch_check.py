@@ -45,7 +45,7 @@ def event(seq, terminal, state, turn):
 
 
 def one_run(index: int) -> dict:
-    with tempfile.TemporaryDirectory(prefix=f"q2018-scratch-{index}-") as tmp:
+    with tempfile.TemporaryDirectory(prefix=f"q2018-scratch-{index}-", dir=Path(__file__).parent) as tmp:
         root = Path(tmp)
         supervisor = Supervisor(root)
         assert supervisor.claim_authority(pid=os.getpid(), now_ms=1)
@@ -62,6 +62,7 @@ def one_run(index: int) -> dict:
         ids = list(supervisor.snapshot()["notices"])
         assert len(ids) == 1
 
+        rows = roster("idle", 7)
         transport = FakeTransport()
         transport.results.append(("uncertain", "synthetic receipt boundary", "fake-outbox-uncertain"))
         assert supervisor.process_notices(rows, transport, now_ms=2_100) == ids
