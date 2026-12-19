@@ -1750,8 +1750,8 @@ def _deliver(
                 state, note = transition
                 _write_state(path, state, note=note)
                 return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
-        message_control = steering or (not retry and bool(
-            force or (current.get("control") if control is None else control) or not work))
+        message_control = steering or force or (not retry and bool(
+            (current.get("control") if control is None else control) or not work))
         holder = str(current.get("id") or path.stem)
         admitted, reason = _admit_delivery(name, holder, destination, control=message_control)
         # A control message must still arrive when the ledger itself is unreadable.
@@ -2122,7 +2122,10 @@ def cancel(message_id: str) -> int:
     return 0
 
 
-def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_run: bool = False) -> int:
+def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_run: bool = False,
+                  force: bool = False) -> int:
+    if force and (not record_id or list_only or dry_run):
+        raise ValueError("--pending --force requires one exact pending ID and a send operation")
     if os.environ.get("HX_OCRUN_SENDER"):
         raise ValueError("one-off workers report through their final message; hx say cannot use the caller identity")
     detected = host.detect()
@@ -2228,7 +2231,7 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
             print(pending_line)
             continue
         outcome, reason, (where, word) = _deliver(
-            detected, sender_member, target, body, path, retry=True)
+            detected, sender_member, target, body, path, retry=True, force=force)
         if outcome == "expired":
             if reason is not None:
                 print(f"Expired {message_id} -> {where}: {reason}")

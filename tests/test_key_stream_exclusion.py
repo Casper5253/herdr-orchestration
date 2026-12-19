@@ -254,3 +254,12 @@ def test_pending_force_cannot_replay_uncertain_delivery(fake, led):
     say._write_state(path, "uncertain")
     assert main(["say", "--pending", record["id"], "--force"]) == 1
     assert fake.sent == []
+
+
+def test_pending_force_requires_one_exact_id(fake, led):
+    from hx.__main__ import main
+
+    _seed_reset_hold(led)
+    assert say.say("opencode", "held work") == 1
+    assert main(["say", "--pending", "--force"]) == 1
+    assert fake.sent == []
