@@ -196,10 +196,15 @@ def _resolved_pointer(raw: str, directory: Path) -> Path:
     )
 
 
-def _pointer_token(message: str, start: int, end: int) -> str:
+def _pointer_start(message: str, start: int) -> int:
     left = start
     while left > 0 and message[left - 1] not in _DELIMITERS:
         left -= 1
+    return left
+
+
+def _pointer_token(message: str, start: int, end: int) -> str:
+    left = _pointer_start(message, start)
     return message[left:end].strip().rstrip(".,;:!?)]}")
 
 
@@ -216,49 +221,38 @@ def pointer_paths(message: str, directory: Path | None = None) -> list[Path]:
     return found
 
 
-_NEW_BRIEF_PREFIX = re.compile(
-    r"(?i)^\s*(?:\[team\s+from\s+[A-Za-z0-9_-]+\]\s*)?new\s+brief\s*:"
+_COORDINATION_PREFIX = re.compile(
+    r"(?i)\s*(?:\[team\s+from\s+[\w-]+\]\s*)?(?:[\w-]+:\s*)?"
+    r"(?:the\s+)?(?:[\w-]+\s+)?brief\s+(?:is|lives)\s+at\s*[`'\"<]?\s*"
 )
-_DISPATCH_TAIL = re.compile(
-    r"(?i)(?:^|[^A-Za-z0-9_-])(?:re-?)?read"
-    r"(?:\s+(?:and\s+follow|the|brief|file|at|this|exactly|full))*\s*$"
+_COORDINATION_SUFFIX = re.compile(
+    r"(?i)[`'\">]?\s*(?:;\s*(?:its report line(?: and jotarium item)?\s+"
+    r"(?:names [\w-]+|is not yours yet|belong to the [\w-]+ handoff, not to you yet)"
+    r"|hold dispatch until the claim lands))?\.?\s*"
 )
-_POINTER_TRAIL = " \t\r\n`'\"<>()[]{},;:"
 
 
-def _pointer_entries(message: str) -> list[tuple[int, str]]:
-    entries: list[tuple[int, str]] = []
-    for match in _BRIEF_MARKER.finditer(message):
-        left = match.start()
-        while left > 0 and message[left - 1] not in _DELIMITERS:
-            left -= 1
-        raw = message[left:match.end()].strip().rstrip(".,;:!?)]}")
-        if not raw or raw.endswith(("/", "\\")):
-            continue
-        entries.append((left, raw))
-    return entries
-
-
-def _is_dispatch_pointer(message: str, token_start: int) -> bool:
-    preceding = message[:token_start]
-    tail = preceding.rstrip(_POINTER_TRAIL)
-    return bool(_DISPATCH_TAIL.search(tail) or _NEW_BRIEF_PREFIX.match(preceding))
+def _coordination_mention(message: str) -> bool:
+    # Only a single, declarative location with optional ownership or deferral
+    # information is exempt. Unknown wording retains normal brief validation.
+    matches = list(_BRIEF_MARKER.finditer(message))
+    if len(matches) != 1:
+        return False
+    match = matches[0]
+    token = _pointer_token(message, match.start(), match.end())
+    left = _pointer_start(message, match.start())
+    return bool(_COORDINATION_PREFIX.fullmatch(message[:left])
+                and _COORDINATION_SUFFIX.fullmatch(message[left + len(token):]))
 
 
 def has_dispatch_pointer(message: str) -> bool:
-    return any(_is_dispatch_pointer(message, left) for left, _ in _pointer_entries(message))
+    return bool(_BRIEF_MARKER.search(message)) and not _coordination_mention(message)
 
 
 def dispatch_paths(message: str, directory: Path | None = None) -> list[Path]:
-    base = (directory or briefs_dir()).resolve()
-    found: list[Path] = []
-    for left, raw in _pointer_entries(message):
-        if not _is_dispatch_pointer(message, left):
-            continue
-        path = _resolved_pointer(raw, base)
-        if path not in found:
-            found.append(path)
-    return found
+    if _coordination_mention(message):
+        return []
+    return pointer_paths(message, directory)
 
 
 def _brief_text(path: Path) -> str:
