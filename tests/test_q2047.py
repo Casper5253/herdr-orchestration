@@ -109,6 +109,8 @@ def valid_brief(tmp_path, report_text, *, name="Q-2047.md"):
 @pytest.mark.parametrize("report_text", [
     "# Report\nhx say sol1\n",
     "# Report\n`hx say sol1`\n",
+    "# Report\n> hx say sol1\n",
+    "Report: \"hx say sol1\"\n",
     "Report: hx say sol1\n# Report\nhx say sol1\n",
 ])
 def test_report_heading_and_quoted_owner_pass_real_entry(v1_host, tmp_path, report_text):
