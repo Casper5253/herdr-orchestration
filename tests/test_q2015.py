@@ -77,9 +77,17 @@ def test_unknown_or_invalid_memory_reading_fails_closed(
     assert "unavailable" in result["failure"]["reason"] or "invalid" in result["failure"]["reason"]
 
 
+EXACT_STAGE_BOUNDARY_GIB = (1_288_490_189 + (1024 ** 3 // 2)) / (1024 ** 3)
+
+
 @pytest.mark.parametrize(
     ("free_gib", "allowed"),
-    [(1.699999999, False), (1.7, True), (1.700000001, True)],
+    [
+        (EXACT_STAGE_BOUNDARY_GIB - 1e-12, False),
+        (1.7, False),
+        (EXACT_STAGE_BOUNDARY_GIB, True),
+        (EXACT_STAGE_BOUNDARY_GIB + 1e-12, True),
+    ],
 )
 def test_exact_unrounded_ram_boundary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free_gib: float, allowed: bool
@@ -179,3 +187,22 @@ def test_memory_refusal_cli_is_nonzero_and_writes_result_and_routing_log(
     assert "ocrun failed (memory):" in captured.err
     entries = [json.loads(line) for line in routing_log.read_text(encoding="utf-8").splitlines()]
     assert entries[-1]["failure"]["kind"] == "memory"
+
+
+def test_direct_visible_entry_also_refuses_before_files_or_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    memory_reader(monkeypatch, 1.0)
+    no_shared_reservations(monkeypatch)
+    monkeypatch.setattr(ocrun, "launch_visible", lambda script: pytest.fail("visible worker spawned"))
+
+    result = ocrun.run_visible({
+        "prompt": "fix it", "model": "qwen3.8-flash", "cwd": cwd,
+        "worker": "opencode", "policy": policy(), "routing_log": tmp_path / "routing.jsonl",
+    })
+
+    assert result["ok"] is False
+    assert result["failure"]["kind"] == "memory"
+    assert not (cwd / ".hx").exists()

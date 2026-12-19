@@ -33,7 +33,9 @@ import argparse
 from collections.abc import Callable
 from dataclasses import dataclass
 import datetime
+from decimal import Decimal
 import hashlib
+import math
 import inspect
 import json
 import os
@@ -74,6 +76,8 @@ FINISH_ERROR_REASONS = {"error"}
 TERMINAL_FINISH_REASONS = {"stop", "end_turn"}
 PROCESS_TREE_DRAIN_TIMEOUT = 10.0
 PROCESS_TREE_POLL_TIMEOUT = 2.0
+HEAVY_RAM_FLOOR_BYTES = 1_288_490_189
+GIB_BYTES = 1024 ** 3
 PROGRESS_DEADLINE_S = 600.0
 DEFAULT_IDLE_TIMEOUT_S = 900.0
 DEFAULT_MAX_RUNTIME_S = 14400.0
@@ -1374,6 +1378,55 @@ def append_outcome(routing_log: Path, entry: dict[str, Any]) -> None:
         pass
 
 
+def _gib_bytes(value: float) -> Decimal:
+    return Decimal(str(value)) * GIB_BYTES
+
+
+def _heavy_memory_failure(policy: dict[str, Any]) -> dict[str, Any] | None:
+    """Fail closed unless one more heavy local worker leaves the exact RAM floor.
+
+    The floor is compared in bytes because 1.2 GiB is not an integral byte
+    count. Active local Devin slots are the existing shared heavy reservations;
+    the proposed worker uses the existing measured stage budget.
+    """
+    from hx.usage import free_memory_gb
+
+    free = free_memory_gb()
+    if (not isinstance(free, (int, float)) or isinstance(free, bool)
+            or not math.isfinite(free) or free <= 0):
+        return {
+            "kind": "memory",
+            "reason": "free RAM is unavailable or invalid; close a heavy seat or restore the memory reading before launching ocrun",
+        }
+    try:
+        stage_peak = devin_mod.local_stage_peak_gib(policy)
+    except ValueError as exc:
+        return {"kind": "memory", "reason": f"heavy ocrun memory budget is invalid: {exc}"}
+    try:
+        active = devin_mod.active_slots()
+    except Exception as exc:
+        return {"kind": "memory", "reason": f"heavy-seat RAM reservations are unreadable: {exc}"}
+    reserved = Decimal(0)
+    for slot in active:
+        peak = slot.get("stage_peak_gb") if isinstance(slot, dict) else None
+        if not devin_mod._positive_finite_gib(peak):
+            peak = devin_mod.DEFAULT_LOCAL_STAGE_PEAK_GIB
+        reserved += _gib_bytes(float(peak))
+    required = Decimal(HEAVY_RAM_FLOOR_BYTES) + reserved + _gib_bytes(stage_peak)
+    free_bytes = Decimal(str(float(free) * GIB_BYTES))
+    if free_bytes < required:
+        return {
+            "kind": "memory",
+            "reason": (
+                f"{free:.3f} GiB free RAM cannot leave 1.2 GiB after "
+                f"{stage_peak:.3f} GiB for this heavy ocrun launch and "
+                f"{float(reserved / GIB_BYTES):.3f} GiB reserved by active heavy seats; "
+                "close a heavy seat or free memory before retrying"
+            ),
+        }
+    return None
+
+
 def _outcome_result(
     failure: dict[str, Any] | None,
     session_id: str | None,
@@ -1517,6 +1570,20 @@ def run_visible(args_kw: dict[str, Any]) -> dict[str, Any]:
     prompt = _report_prompt(prompt, sender)
     profile_name = args_kw.get("profile")
     policy = args_kw.get("policy")
+    if not args_kw.get("memory_checked"):
+        memory_failure = _heavy_memory_failure(policy or {})
+        if memory_failure is not None:
+            result = _outcome_result(
+                memory_failure, None, None, time.monotonic() - started,
+                None, False, True, "visible", None)
+            result["worker"] = worker
+            result["sender"] = sender
+            result["effort"] = effort
+            result.update(pane_meta or {})
+            _append_outcome_entry(
+                result, run_title, model, variant, cwd, task_id, decision_id,
+                args_kw.get("routing_log"))
+            return result
     timeout_override = args_kw.get("timeout")
     if timeout_override is None or isinstance(timeout_override, bool):
         timeout = 1800.0
@@ -2411,6 +2478,17 @@ def run(
             result, title, model, variant, Path(cwd), task_id, decision_id, routing_log
         )
         return result
+    if not cloud:
+        memory_failure = _heavy_memory_failure(policy)
+        if memory_failure is not None:
+            result = _outcome_result(
+                memory_failure, None, None, 0.0, None, False, True, mode or "headless", None)
+            result["worker"] = worker
+            result["effort"] = effort
+            result.update(pane_meta)
+            _append_outcome_entry(
+                result, title, model, variant, Path(cwd), task_id, decision_id, routing_log)
+            return result
     if cloud:
         return run_devin_cloud(
             prompt,
@@ -2458,6 +2536,7 @@ def run(
                 "profile": profile,
                 "policy": policy,
                 "pane_meta": pane_meta,
+                "memory_checked": True,
             }
         )
     if worker != "opencode":
