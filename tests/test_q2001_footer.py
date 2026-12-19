@@ -303,3 +303,41 @@ def test_a_malformed_footer_read_is_refused_without_retry(tmp_path, monkeypatch,
     entry = _slot(registry)
     assert entry["status"] == "attaching"
     assert entry["reservation"] == reservation
+
+
+def test_fresh_provider_conflict_after_free_footer_is_refused(tmp_path, monkeypatch, capsys):
+    registry, reservation, state = _reserved_pane(
+        tmp_path, monkeypatch, capsys, ["Cloud \N{MIDDLE DOT} Free"],
+        detail_updates={2: {"status": {"app": "codex", "state": "idle"}}},
+    )
+    before = registry.read_bytes()
+    assert main(_attach_args(reservation)) == 1
+    assert state["reads"] == 1 and state["details"] == 2
+    assert registry.read_bytes() == before
+    assert "holder_terminal" not in _slot(registry)
+
+
+@pytest.mark.parametrize("screen", [
+    "Cloud \N{MIDDLE DOT} Free / Metered",
+    "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1) / Pro",
+])
+def test_ambiguous_free_billing_footer_is_refused(tmp_path, monkeypatch, capsys, screen):
+    registry, reservation, state = _reserved_pane(tmp_path, monkeypatch, capsys, [screen])
+    before = registry.read_bytes()
+    assert main(_attach_args(reservation)) == 1
+    assert state["reads"] == 1
+    assert registry.read_bytes() == before
+    assert "holder_terminal" not in _slot(registry)
+
+
+@pytest.mark.parametrize("footer", [
+    "Cloud \N{MIDDLE DOT} Free",
+    "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)",
+    "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)                                     Alt+Enter for multiline prompts",
+    "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)                                     ctrl+o details \N{MIDDLE DOT} alt+t thinking",
+])
+def test_current_real_free_footer_variants_attach(tmp_path, monkeypatch, capsys, footer):
+    registry, reservation, state = _reserved_pane(tmp_path, monkeypatch, capsys, [footer])
+    assert main(_attach_args(reservation)) == 0
+    assert state["reads"] == 1 and state["details"] == 2
+    assert _slot(registry)["holder_terminal"] == "t-cloud2"
