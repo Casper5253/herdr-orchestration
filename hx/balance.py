@@ -242,7 +242,8 @@ def snapshot(*, ledger: Any, members: list[host.Member], policy: dict[str, Any],
              report_time: Callable[[str, str], dt.datetime | None] | None = None,
              state_path: Path | None = None,
              external_tasks: list[dict[str, Any]] | None = None,
-             pace_report: dict[str, Any] | None = None) -> dict[str, Any]:
+             pace_report: dict[str, Any] | None = None,
+             split: dict[str, Any] | None = None) -> dict[str, Any]:
     now = now or _utcnow()
     prefix = usage.team_prefix(policy)
     lead = usage.lead_name(policy, prefix)
@@ -380,11 +381,16 @@ def snapshot(*, ledger: Any, members: list[host.Member], policy: dict[str, Any],
             break
 
     _save_state(state_file, {"version": STATE_VERSION, "workers": current_state})
-    return {"heavy_cap": heavy_cap, "running_heavy": running_heavy,
+    rows = {"heavy_cap": heavy_cap, "running_heavy": running_heavy,
             "planned_heavy": planned_heavy, "oneoff_count": int(oneoff_count),
             "free_memory_gb": free_gb, "slots": slots, "assignments": assignments,
             "stuck": stuck, "warnings": warnings,
             "pace_line": (pace_report or {}).get("line")}
+    if split is not None:
+        # measurement only: the split block is additive reporting and never
+        # feeds back into slots, assignments, pace or any decision
+        rows["split"] = split
+    return rows
 
 
 def format_snapshot(rows: dict[str, Any]) -> str:
@@ -409,6 +415,10 @@ def format_snapshot(rows: dict[str, Any]) -> str:
     for item in rows["stuck"]:
         lines.append(f"stuck {item['worker']} for {item['minutes']}m: "
                      + " -> ".join(item["recovery"]["ladder"]))
+    if isinstance(rows.get("split"), dict):
+        from hx import split as split_mod
+
+        lines.append(split_mod.format_section(rows["split"]))
     return "\n".join(lines)
 
 
@@ -417,8 +427,14 @@ def command(as_json: bool = False) -> int:
     report = pace.build(usage.usage_snapshot(policy), policy)
     prefix = usage.team_prefix(policy)
     members = list(usage.team_agents(prefix).values())
+    try:
+        from hx import split as split_mod
+
+        split_block = split_mod.measure(policy=policy)
+    except Exception:
+        split_block = None
     rows = snapshot(ledger=ledger_mod.default_ledger(), members=members, policy=policy,
                     free_gb=usage.free_memory_gb(), oneoff_count=count_oneoff_processes(),
-                    pace_report=report)
+                    pace_report=report, split=split_block)
     print(json.dumps(rows, indent=2) if as_json else format_snapshot(rows))
     return 0

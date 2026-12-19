@@ -35,10 +35,13 @@ def codex_rollout(path: Path, events: list[dict]) -> Path:
 
 def token_event(ts: str, output: int, *, cumulative: int | None = None, inp: int = 100) -> dict:
     usage_fields = {"input_tokens": inp, "cached_input_tokens": 0, "output_tokens": output}
-    info: dict = {"last_token_usage": usage_fields, "model_context_window": 475000}
+    info: dict = {"model_context_window": 475000}
     if cumulative is not None:
+        # cumulative-only events: no per-turn last usage is reported
         info["total_token_usage"] = {"input_tokens": cumulative * 5, "output_tokens": cumulative,
                                      "cached_input_tokens": 0}
+    else:
+        info["last_token_usage"] = usage_fields
     return {"timestamp": ts, "type": "event_msg",
             "payload": {"type": "token_count", "info": info, "rate_limits": {}}}
 
@@ -148,8 +151,9 @@ def test_opencode_deepseek_turns_and_output_tokens(tmp_path):
     ])
     result = measure(opencode_db_path=db)
     ds = result["sources"]
-    family = result["families"]["devin_deepseek"]
-    assert family["turns"] >= 2 or result["families"]["devin_deepseek"]["turns"] is not None
+    # the combined devin+deepseek family turn count is honestly unknown while
+    # devin has no durable daily evidence, but the deepseek part is counted
+    assert result["families"]["devin_deepseek"]["detail"]["deepseek"]["turns"] == 2
     # only the mapped deepseek model counts toward the deepseek share
     deepseek_source = next(s for s in result["sources"] if s["name"] == "opencode-deepseek")
     assert deepseek_source["turns"] == 2
