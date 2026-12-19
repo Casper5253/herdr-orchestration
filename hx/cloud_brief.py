@@ -149,12 +149,10 @@ def read_committed(brief: PublishedBrief, cwd: str | Path) -> str:
     suffix = _POLICY_HEADING + _policy()
     if not text.rstrip().endswith(suffix):
         raise ValueError("published brief lacks the complete current cloud boundary policy; prepare and publish it again")
-    if cloud_env.HEADING in text:
-        no_install = cloud_env.section(None, brief.task) + suffix
-        if not text.rstrip().endswith(no_install):
-            lock = cloud_env.committed_lock(Path(cwd), brief.commit)
-            if lock is None or not text.rstrip().endswith(cloud_env.section(lock, brief.task) + suffix):
-                raise ValueError("published brief has a mismatched Python environment lock contract")
+    lock = cloud_env.committed_lock(Path(cwd), brief.commit)
+    environment = cloud_env.section(lock, brief.task, cloud_env.result_kind(text, lock))
+    if not text.rstrip().endswith(environment + suffix):
+        raise ValueError("published brief is missing or has a mismatched Python environment lock contract; prepare and publish it again")
     return text
 
 
@@ -180,7 +178,7 @@ def prepare(source: str | Path, task: str, cwd: Path | None = None) -> Path:
     if briefs._refs_from_text(text) != [task]:
         raise ValueError("brief must name its Jotarium task")
     lock = cloud_env.committed_lock(root, "HEAD")
-    suffix = cloud_env.section(lock, task) + _POLICY_HEADING + _policy()
+    suffix = cloud_env.section(lock, task, cloud_env.result_kind(text, lock)) + _POLICY_HEADING + _policy()
     if not text.endswith(suffix):
         if _POLICY_HEADING in text or cloud_env.HEADING in text:
             raise ValueError("source brief already contains a different cloud policy or lock; prepare from the original brief")

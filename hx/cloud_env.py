@@ -21,6 +21,7 @@ _PYTHON = re.compile(r"# Python: (\d+\.\d+\.\d+)")
 _PIN = re.compile(r'([A-Za-z0-9][A-Za-z0-9._-]*)==([0-9][A-Za-z0-9.!+_-]*)(?:\s*;\s*sys_platform == "win32")?')
 _OID = re.compile(r"[a-f0-9]{40}")
 _TASK = re.compile(r"Q-[0-9]+")
+RESULT_KINDS = ("python", "transport-only", "non-python")
 
 
 def canonical(name: str) -> str:
@@ -77,17 +78,35 @@ def committed_lock(cwd: Path, revision: str) -> TestLock | None:
     return parse_lock(text)
 
 
-def section(lock: TestLock | None, task: str) -> str:
+def result_kind(text: str, lock: TestLock | None) -> str:
+    source = text.split(HEADING, 1)[0]
+    declarations = re.findall(r"(?im)^\s*Result kind\s*:\s*([^\r\n]+)", source)
+    if not declarations:
+        return "python" if lock else "non-python"
+    if len(declarations) != 1 or declarations[0].strip() not in RESULT_KINDS:
+        raise ValueError("brief must declare exactly one supported result kind")
+    return declarations[0].strip()
+
+
+def section(lock: TestLock | None, task: str, kind: str | None = None) -> str:
     if not _TASK.fullmatch(task):
         raise ValueError("Python environment requires an exact Q-number")
+    kind = kind or result_kind("", lock)
+    if kind not in RESULT_KINDS:
+        raise ValueError("invalid cloud result kind")
+    heading = HEADING + f"Expected result kind: {kind}.\n"
     if lock is None:
-        return HEADING + NO_LOCK
+        return heading + NO_LOCK
+    if kind != "python":
+        return (heading + f"Authoritative tracked lock: {LOCK_PATH}, SHA256 {lock.digest}; Python {lock.python}.\n"
+                "This brief does not authorize Python dependency installation or a Python test result. "
+                "A transport-only receipt verifies the read of the published brief, with no implementation or test claim.")
     venv = f".artifacts/cloud-env/{task}"
     interpreter = "python" + ".".join(lock.python.split(".")[:2])
     version = ",".join(lock.python.split("."))
     python = f"{venv}/bin/python"
     return (
-        HEADING + f"Authoritative tracked lock: {LOCK_PATH}, SHA256 {lock.digest}; Python {lock.python}.\n"
+        heading + f"Authoritative tracked lock: {LOCK_PATH}, SHA256 {lock.digest}; Python {lock.python}.\n"
         "Only if Python tests are required, use this exact setup in a fresh Linux venv. "
         "If the interpreter, lock, pip or a wheel is unavailable, stop and report a setup blocker. "
         "No alternative installs, dependency resolution, bootstrap upgrades or interpreter downloads.\n"
@@ -102,7 +121,7 @@ def section(lock: TestLock | None, task: str) -> str:
         f"Run Python tests with `{python}`, including the final checks. "
         f"After the final candidate commit, run `{python} -m hx.cloud_env capture --task-id {task}` "
         "and return the exact JSON proof along with the test result. "
-        "The pod lead must pass `hx cloud worker verify-environment` against the published brief commit "
+        "The pod lead must pass `hx cloud worker verify-result --kind python` against the published brief commit "
         "and exact candidate commit before accepting any Python test result."
     )
 
@@ -146,7 +165,9 @@ def verify_environment(task: str, brief_commit: str, result_commit: str, proof_p
     if lock is None:
         raise ValueError("missing authoritative Python test lock in published brief commit")
     brief = cloud_brief.read_committed(cloud_brief.PublishedBrief(task, "", "", brief_commit), root)
-    suffix = section(lock, task) + cloud_brief._POLICY_HEADING + cloud_brief._policy()
+    if result_kind(brief, lock) != "python":
+        raise ValueError("published brief result kind does not authorize Python proof")
+    suffix = section(lock, task, "python") + cloud_brief._POLICY_HEADING + cloud_brief._policy()
     if not brief.rstrip().endswith(suffix):
         raise ValueError("published brief has no matching locked Python environment contract")
     if committed_lock(root, result_commit) != lock:
@@ -201,6 +222,31 @@ def capture(task: str) -> dict:
 def verify_command(task: str, brief_commit: str, result_commit: str, proof: str) -> int:
     verify_environment(task, brief_commit, result_commit, Path(proof))
     print(f"Python environment verified for {task} at {result_commit}")
+    return 0
+
+
+def verify_result_command(task: str, brief_commit: str, result_commit: str, kind: str, proof: str | None) -> int:
+    from hx import cloud_brief
+
+    if not _TASK.fullmatch(task) or not _OID.fullmatch(brief_commit) or not _OID.fullmatch(result_commit):
+        raise ValueError("cloud result requires an exact task and full commit SHAs")
+    root = cloud_brief.repository_root(Path.cwd())
+    brief = cloud_brief.read_committed(cloud_brief.PublishedBrief(task, "", "", brief_commit), root)
+    lock = committed_lock(root, brief_commit)
+    if kind != result_kind(brief, lock):
+        raise ValueError("cloud result kind does not match the published brief")
+    if kind == "python":
+        if not proof:
+            raise ValueError("Python result requires environment proof")
+        verify_environment(task, brief_commit, result_commit, Path(proof), root)
+    else:
+        if proof:
+            raise ValueError("non-Python result cannot claim Python environment proof")
+        if kind == "transport-only" and result_commit != brief_commit:
+            raise ValueError("transport-only receipt must name the exact published brief commit")
+        if cloud_brief._git(root, "rev-parse", "--verify", f"{result_commit}^{{commit}}").strip() != result_commit:
+            raise ValueError("cloud result commit could not be verified")
+    print(f"Cloud {kind} result evidence verified for {task} at {result_commit}")
     return 0
 
 

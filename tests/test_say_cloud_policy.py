@@ -227,7 +227,7 @@ def test_cloud_published_pointer_and_policy_are_rechecked_on_retry(cloud_host, m
     assert counts["delivered"] == 1
     assert len(detected.sent) == 1
     assert len(detected.sent[0][1]) <= 280 and CLOUD_LINE not in detected.sent[0][1]
-    assert len(calls) == 6
+    assert len(calls) == 8
 
 
 def test_local_devin_pane_keeps_the_laptop_deny_line(cloud_host):
@@ -280,7 +280,8 @@ _Q2089_POINTER = (f"Cloud brief Q-2090: `git fetch {_Q2089_REPO} {_Q2089_REF}` t
                   f"`git show {_Q2089_SHA}:{_Q2089_PATH}`. Read and follow full brief/policy.")
 
 
-def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None, repo=_Q2089_REPO, owner="sol2"):
+def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None, repo=_Q2089_REPO,
+                         owner="sol2", environment=True):
     from hx import cloud_env, spawn
 
     calls = []
@@ -291,7 +292,8 @@ def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None,
             return SimpleNamespace(returncode=0, stdout=str(root) + "\n", stderr="")
         if root is not None:
             assert Path(kwargs["cwd"]).resolve() == root.resolve()
-        if argv == ["git", "ls-tree", "HEAD", "--", cloud_env.LOCK_PATH] and root is not None:
+        if argv in (["git", "ls-tree", "HEAD", "--", cloud_env.LOCK_PATH],
+                    ["git", "ls-tree", _Q2089_SHA, "--", cloud_env.LOCK_PATH]):
             return SimpleNamespace(returncode=0, stdout="", stderr="")
         if argv == ["git", "remote", "get-url", "origin"]:
             return SimpleNamespace(returncode=0, stdout=repo + "\n", stderr="")
@@ -300,7 +302,7 @@ def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None,
         if argv == ["git", "show", f"{_Q2089_SHA}:{_Q2089_PATH}"]:
             text = f"Jotarium: Q-2090\nSynthetic scoped brief.\nReport: {owner}\n"
             if policy:
-                if root is not None:
+                if environment:
                     text = text.rstrip() + cloud_env.section(None, "Q-2090") + "\n"
                 text += "\n## Cloud policy\n" + CLOUD_LINE + "\n"
             return SimpleNamespace(returncode=0, stdout=text, stderr="")
@@ -332,7 +334,8 @@ def test_q2089_published_pointer_is_short_and_preserves_remote_brief(cloud_host,
     assert len(text) <= 280 and CLOUD_LINE not in text
     assert calls == [["git", "remote", "get-url", "origin"],
                      ["git", "ls-remote", "--exit-code", "origin", _Q2089_REF],
-                     ["git", "show", f"{_Q2089_SHA}:{_Q2089_PATH}"]]
+                     ["git", "show", f"{_Q2089_SHA}:{_Q2089_PATH}"],
+                     ["git", "ls-tree", _Q2089_SHA, "--", "requirements-test.txt"]]
 
 
 @pytest.mark.parametrize("tip,policy", [("b" * 40, True), (_Q2089_SHA, False)])
@@ -354,6 +357,33 @@ def test_q2089_queued_pointer_rechecks_published_tip(cloud_host, monkeypatch):
     detected.members["dev-cloud2"]["status"] = "idle"
     say.retry_pending_for(detected, "dev-cloud2")
     assert detected.sent == []
+
+
+def test_q2137_legacy_published_dispatch_and_queued_replay_refuse_environment_missing(cloud_host, monkeypatch):
+    detected = cloud_host.host
+    _published_brief_git(monkeypatch, environment=False)
+    assert say.say("cloud2", _Q2089_POINTER) == 1
+    assert detected.sent == []
+    _published_brief_git(monkeypatch)
+    detected.read_screen = (Path(__file__).parent / "fixtures" / "q1858-devin-busy.txt").read_text(encoding="utf-8")
+    detected.members["dev-cloud2"]["status"] = "working"
+    assert say.say("cloud2", _Q2089_POINTER) == 0
+    _published_brief_git(monkeypatch, environment=False)
+    detected.read_screen = DEVIN_IDLE
+    detected.members["dev-cloud2"]["status"] = "idle"
+    say.retry_pending_for(detected, "dev-cloud2")
+    assert detected.sent == []
+
+
+def test_q2137_bound_pause_remains_available_without_revalidating_legacy_brief(cloud_host, monkeypatch):
+    _published_brief_git(monkeypatch)
+    detected = cloud_host.host
+    assert say.say("cloud2", _Q2089_POINTER) == 0
+    detected.members["dev-cloud2"]["status"] = "working"
+    calls = _published_brief_git(monkeypatch, environment=False)
+    assert say.say("cloud2", "Control: pause Q-2090", control=True) == 0
+    assert len(detected.sent) == 2
+    assert calls == []
 
 
 def test_q2089_short_body_still_refused_when_boundary_overflows(cloud_host, capsys):

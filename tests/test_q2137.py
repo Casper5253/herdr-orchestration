@@ -65,7 +65,7 @@ def test_python_lock_generates_exact_install_command(tmp_path):
     assert "--no-deps --only-binary=:all:" in text
     assert "-r requirements-test.txt" in text
     assert hashlib.sha256(LOCK.encode()).hexdigest() in text
-    assert "verify-environment" in text
+    assert "verify-result --kind python" in text
 
 
 @pytest.mark.parametrize("bad_lock", ["pytest\n", "# Python: 3.11.9\npytest>=9\n",
