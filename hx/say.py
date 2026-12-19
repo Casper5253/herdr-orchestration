@@ -1507,7 +1507,7 @@ def _expected_report_owner(destination: host.Member, policy: dict,
 def _report_owner_text_error(text: str, label: str | Path, destination: host.Member,
                              expected: str) -> str | None:
     accepted = {expected, f"{destination.get('team')}-{expected}"}
-    owners = [match.group(1) for match in _REPORT_OWNER_LINE.finditer(text)]
+    owners = [line.owner for line in briefs.scan_report_lines(text)]
     owners.extend(match.group(1) for match in _REPORT_OWNER_HEADING.finditer(text))
     distinct = sorted(set(owners))
     if len(distinct) > 1:

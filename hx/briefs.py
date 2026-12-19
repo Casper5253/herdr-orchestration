@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import os
@@ -7,6 +8,51 @@ import re
 from pathlib import Path
 
 from hx import paths
+
+# --- shared delivery-aware Report contract (Q-2014) --------------------------
+#
+# One strict shape for the brief `Report:` metadata line, shared by the hx say
+# owner validation (interactive delivery) and the admission preflight (one-off
+# delivery). The owner token is the whole payload: anything after the owner
+# means the line is not metadata and is treated as a command instead.
+REPORT_LINE_RE = re.compile(
+    r"^\s*Report\s*:\s*[`\"']?(hx\s+say\s+)?([A-Za-z0-9_-]+)[`\"']?\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+DELIVERY_INTERACTIVE = "interactive"
+DELIVERY_ONE_OFF = "one-off"
+
+
+@dataclasses.dataclass(frozen=True)
+class ReportLine:
+    """A strict brief `Report:` metadata line naming the expected report owner.
+
+    Interpretation depends on the delivery mode: an interactive worker runs
+    `hx say <owner>` itself, while a one-off worker cannot run hx say at all —
+    for one-off delivery the line is accepted as metadata only and the worker
+    reports through its final message/stdout.
+    """
+
+    owner: str
+    uses_command: bool  # the line carries the `hx say` transport prefix
+
+
+def parse_report_line(line: str) -> ReportLine | None:
+    """Parse one line as a strict Report metadata line, or return None."""
+    match = REPORT_LINE_RE.match(line)
+    if match is None:
+        return None
+    return ReportLine(owner=match.group(2), uses_command=bool(match.group(1)))
+
+
+def scan_report_lines(text: str) -> list[ReportLine]:
+    """All Report metadata lines in a text, in order of appearance."""
+    return [
+        ReportLine(owner=match.group(2), uses_command=bool(match.group(1)))
+        for match in REPORT_LINE_RE.finditer(text)
+    ]
+
 
 _BRIEFS_SEGMENT = re.compile(r"(?i)\.hx[\\/]briefs")
 _BRIEF_MARKER = re.compile(
