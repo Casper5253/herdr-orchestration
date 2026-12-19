@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import collect
 import opinions
+import spars
 from jotarium_adapter import JotariumAdapter, JotariumAdapterError
 
 HOST = "127.0.0.1"
@@ -470,6 +471,8 @@ def make_handler(
     opinion_store: Any = None,
     *,
     opinions_root: str | os.PathLike[str] | None = None,
+    spar_root: str | os.PathLike[str] | None = None,
+    spars_root: str | os.PathLike[str] | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     if collect_fn is None:
         adapter = default_adapter()
@@ -480,6 +483,11 @@ def make_handler(
         opinion_store = opinions.OpinionStore(opinions_root)
     elif isinstance(opinion_store, (str, os.PathLike)):
         opinion_store = opinions.OpinionStore(opinion_store)
+    if spars_root is not None:
+        if spar_root is not None:
+            raise ValueError("pass spar_root or spars_root, not both")
+        spar_root = spars_root
+    registered_spar_root = Path(spar_root).expanduser().resolve() if spar_root is not None else None
     store = opinion_store
     collect_board = collect_fn
     lock = threading.Lock()
@@ -513,6 +521,18 @@ def make_handler(
             }
             self._send(status, body.encode("utf-8"), "text/html; charset=utf-8", headers=headers)
 
+        def _send_spar_html(self, status: int, body: str) -> None:
+            headers = {
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; form-action 'self'; base-uri 'none'",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer",
+            }
+            self._send(status, body.encode("utf-8"), "text/html; charset=utf-8", headers=headers)
+
+        def _send_js(self, status: int, body: bytes) -> None:
+            headers = {"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"}
+            self._send(status, body, "text/javascript; charset=utf-8", headers=headers)
+
         def _send_redirect(self, status: int, location: str) -> None:
             self.send_response(status)
             self.send_header("Location", location)
@@ -526,7 +546,10 @@ def make_handler(
             self._send_html(status, body)
 
         def _send_opinion_error(self, exc: opinions.OpinionError, *, not_saved: bool = False) -> None:
-            title = {403: "Forbidden", 404: "Opinion review not found"}.get(exc.status, "Opinion sheet unavailable")
+            if exc.code.startswith("spar"):
+                title = {403: "Forbidden", 404: "Spar page not found", 409: "Spar page changed"}.get(exc.status, "Spar page unavailable")
+            else:
+                title = {403: "Forbidden", 404: "Opinion review not found"}.get(exc.status, "Opinion sheet unavailable")
             message = exc.message
             if not_saved and not message.lower().startswith("not saved"):
                 message = f"Not saved: {message}"
@@ -564,6 +587,92 @@ def make_handler(
             opinions.validate_review_id(review_id)
             query = parse_qs(parsed.query, keep_blank_values=True)
             return review_id, query
+
+        def _spar_route(self) -> tuple[str, str, dict[str, list[str]]]:
+            parsed = urlsplit(self.path)
+            raw_path = parsed.path
+            prefix = "/spar/"
+            if raw_path in ("/spar", "/spar/") or not raw_path.startswith(prefix):
+                raise spars.SparNotFoundError("Spar page not found.")
+            tail = raw_path[len(prefix):]
+            if tail.endswith("/"):
+                tail = tail[:-1]
+            parts = tail.split("/")
+            if len(parts) != 2:
+                raise spars.SparNotFoundError("Spar page not found.")
+            review_id = unquote(parts[0])
+            token = unquote(parts[1])
+            if (
+                not review_id
+                or not token
+                or ".." in review_id
+                or ".." in token
+                or "/" in review_id
+                or "\\" in review_id
+                or "/" in token
+                or "\\" in token
+            ):
+                raise opinions.InvalidIdError("Invalid spar path.")
+            opinions.validate_review_id(review_id)
+            candidate = token[:-5] if token.endswith(".html") else token
+            opinions.validate_review_id(candidate)
+            return review_id, token, parse_qs(parsed.query, keep_blank_values=True)
+
+        def _resolve_spar_page(self, manifest: dict[str, Any], token: str) -> dict[str, Any]:
+            page_id = token[:-5] if token.endswith(".html") else token
+            page = next((item for item in manifest["pages"] if item["page_id"] == page_id), None)
+            if page is None:
+                raise spars.SparNotFoundError("Spar page not found.")
+            if token.endswith(".html") and page.get("file") != token:
+                raise spars.SparNotFoundError("Spar page not found.")
+            if "file" not in page or "content_sha256" not in page:
+                raise spars.SparError("Spar page is not registered for static serving.")
+            return page
+
+        def _handle_get_spar_client(self) -> None:
+            if registered_spar_root is None:
+                self._send_error_page(404, "Spar page not found", "Spar pages are not configured.")
+                return
+            if not self._host_ok():
+                self._send_error_page(403, "Forbidden", "This spar page only serves its configured loopback host.")
+                return
+            if self.headers.get_all("Origin") and not self._origin_ok():
+                self._send_error_page(403, "Forbidden", "This spar page only accepts its configured loopback origin.")
+                return
+            try:
+                body = spars.client_source()
+            except opinions.OpinionError as exc:
+                self._send_opinion_error(exc)
+                return
+            self._send_js(200, body)
+
+        def _handle_get_spar_page(self) -> None:
+            if registered_spar_root is None or store is None:
+                self._send_error_page(404, "Spar page not found", "Spar pages are not configured.")
+                return
+            if not self._host_ok():
+                self._send_error_page(403, "Forbidden", "This spar page only serves its configured loopback host.")
+                return
+            if self.headers.get_all("Origin") and not self._origin_ok():
+                self._send_error_page(403, "Forbidden", "This spar page only accepts its configured loopback origin.")
+                return
+            try:
+                review_id, token, query = self._spar_route()
+                manifest = store.load_manifest(review_id)
+                page = self._resolve_spar_page(manifest, token)
+                raw_page = spars.read_registered_page(registered_spar_root, page)
+                picks = store.load_picks(review_id)
+                saved_values = query.get("saved") or []
+                saved_page = saved_values[0] if saved_values else None
+                state = spars.page_state(review_id, page, picks, saved_page=saved_page)
+                body = spars.render_page(raw_page.decode("utf-8"), state)
+            except (UnicodeDecodeError, UnicodeEncodeError):
+                self._send_opinion_error(spars.SparError("Spar page is not valid UTF-8."))
+                return
+            except opinions.OpinionError as exc:
+                self._send_opinion_error(exc)
+                return
+            self._send_spar_html(200, body)
 
         def _render_post_error(self, review_id: str, exc: opinions.OpinionError) -> None:
             if isinstance(exc, (opinions.InvalidSubmissionError, opinions.StaleRevisionError)):
@@ -639,7 +748,13 @@ def make_handler(
                 self._send_error_page(400, "Bad Request", "Content-Length is invalid.")
                 return
             if length > opinions.MAX_BODY_BYTES:
-                self.close_connection = True
+                if length <= 65_536:
+                    try:
+                        self.rfile.read(length)
+                    except OSError:
+                        pass
+                else:
+                    self.close_connection = True
                 self._send_error_page(413, "Request too large", "Opinion save body exceeds the limit.")
                 return
             body = self.rfile.read(length)
@@ -720,6 +835,12 @@ def make_handler(
             if path == "/opinions" or path.startswith("/opinions/"):
                 self._handle_get_opinion()
                 return
+            if path == "/spar-client.js":
+                self._handle_get_spar_client()
+                return
+            if path == "/spar" or path.startswith("/spar/"):
+                self._handle_get_spar_page()
+                return
             self._send(404, b"not found", "text/plain; charset=utf-8")
 
         def do_POST(self) -> None:
@@ -739,10 +860,18 @@ def serve(
     opinion_store: Any = None,
     *,
     opinions_root: str | os.PathLike[str] | None = None,
+    spar_root: str | os.PathLike[str] | None = None,
+    spars_root: str | os.PathLike[str] | None = None,
 ) -> None:
     server = ThreadingHTTPServer(
         (HOST, port),
-        make_handler(collect_fn, opinion_store=opinion_store, opinions_root=opinions_root),
+        make_handler(
+            collect_fn,
+            opinion_store=opinion_store,
+            opinions_root=opinions_root,
+            spar_root=spar_root,
+            spars_root=spars_root,
+        ),
     )
     try:
         server.serve_forever()
@@ -753,9 +882,21 @@ def serve(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="serve.py", description="Serve the team board.")
     parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument(
+        "--spar-root",
+        "--spars-root",
+        dest="spar_root",
+        default=os.environ.get("HX_SPAR_ROOT") or os.environ.get("HX_SPARS_ROOT") or None,
+    )
+    parser.add_argument(
+        "--opinions-root",
+        "--opinion-store-root",
+        dest="opinions_root",
+        default=os.environ.get("HX_OPINIONS_ROOT") or os.environ.get("HX_OPINION_STORE_ROOT") or None,
+    )
     args = parser.parse_args(argv)
     try:
-        serve(port=args.port)
+        serve(port=args.port, opinions_root=args.opinions_root, spar_root=args.spar_root)
     except KeyboardInterrupt:
         return 0
     return 0
