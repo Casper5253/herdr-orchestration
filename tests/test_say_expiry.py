@@ -282,11 +282,15 @@ def test_an_uncertain_record_is_never_auto_resent(fake, tmp_path, capsys):
     assert "1 older uncertain records kept; hx say --pending --list to show them" in capsys.readouterr().out
 
 
-def test_an_uncertain_record_waits_for_reconcile_even_after_expiry(fake, tmp_path):
-    path = _record(tmp_path, target="dev-opencode", state="uncertain", expires_at=_ago(hours=1))
-    assert say.retry_pending() == 1
-    assert _state(path) == "uncertain"
+def test_an_uncertain_record_expires_at_original_expiry_without_resend(fake, tmp_path):
+    path = _record(tmp_path, target="dev-opencode", state="uncertain",
+                   created_at=_ago(hours=3), expires_at=_ago(hours=1))
+    assert say.retry_pending() == 0
+    assert _state(path) == "expired"
     assert fake.sent == []
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert "expired" in record["history"][-1]["note"]
+    assert record["history"][0]["state"] == "uncertain"
 
 
 def test_a_superseded_brief_is_cancelled(fake, tmp_path):

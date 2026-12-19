@@ -1201,6 +1201,19 @@ def _pending_age_expiry_reason(
     return f"age {int(age_s)}s"
 
 
+def _record_expiry_reason(record: dict, *, now: datetime.datetime | None = None) -> str | None:
+    expires_at = record.get("expires_at")
+    if expires_at is None:
+        return None
+    expires = context._timestamp(expires_at)
+    if expires is None:
+        return None
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    if expires <= current:
+        return f"expired {expires.isoformat()}"
+    return None
+
+
 def _classify_sweep(
     path: Path,
     record: dict,
@@ -1218,6 +1231,14 @@ def _classify_sweep(
         now=now, status_lookup=status_lookup)
     if reason is None and state in RETRYABLE_STATES and state != "queued-busy":
         reason = _pending_age_expiry_reason(record, policy or {}, now=now)
+    if reason is None and not lead_target and state in {"pending", "queued-busy", "uncertain"}:
+        replacement = _newer_delivered_equivalent(record)
+        if replacement is not None:
+            reason = f"equivalent delivered by {replacement.get('id')}; no send"
+    if reason is None and not lead_target and state == "uncertain":
+        reason = _record_expiry_reason(record, now=now)
+        if reason is None and _task_closed(record.get("task_id")):
+            reason = f"task {record.get('task_id')} is closed"
     if reason is not None:
         return "expire", reason
     if state in RETRYABLE_STATES:
@@ -1236,7 +1257,87 @@ def _ordinary_followup(body: object) -> bool:
             and not body.lstrip().lower().startswith("[team report"))
 
 
+
+_INTENT_POINTER = re.compile(
+    r"(?i)[\\/]?\.hx[\\/]briefs(?:[\\/][^\s`'\"<>()\[\]{}]+|[^\s`'\"<>()\[\]{} \\/]*\.md)"
+)
+
+
+def _intent_revision(record: dict) -> tuple:
+    return tuple(
+        (field, str(record.get(field)).strip())
+        for field in ("revision", "brief_revision", "reference")
+        if record.get(field) is not None
+    )
+
+
+def _normalised_intent_reference(record: dict) -> tuple[str, str] | None:
+    body = record.get("body", record.get("text"))
+    if not isinstance(body, str) or not body.strip() or body.lstrip().lower().startswith("[team report"):
+        return None
+    tokens = []
+    for match in _INTENT_POINTER.finditer(body):
+        left = match.start()
+        while left > 0 and body[left - 1] not in " \t\r\n`'\"<>()[]{}":
+            left -= 1
+        token = body[left:match.end()].replace("\\", "/").rstrip(".,;:!?)]}")
+        if token:
+            tokens.append(token.casefold())
+    unique = tuple(sorted(set(tokens)))
+    if len(unique) > 1:
+        return None
+    if unique:
+        return ("pointer", unique[0])
+    text = body.replace("\r\n", "\n").replace("\r", "\n")
+    return ("text", re.sub(r"\s+", " ", text).strip())
+
+
+def _equivalent_delivered_intent(older: dict, newer: dict) -> bool:
+    if older.get("id") is not None and older.get("id") == newer.get("id"):
+        return False
+    if _record_state(newer) != "delivered" or newer.get("delivered") is not True:
+        return False
+    if older.get("control") or newer.get("control") or older.get("unverified_sender") or newer.get("unverified_sender"):
+        return False
+    if not older.get("sender") or older.get("sender") != newer.get("sender"):
+        return False
+    old_key, new_key = older.get("sender_key"), newer.get("sender_key")
+    if old_key and new_key and old_key != new_key:
+        return False
+    old_target = str(older.get("target") or "").strip().casefold()
+    new_target = str(newer.get("target") or "").strip().casefold()
+    old_session = str(older.get("session_id") or "").strip()
+    new_session = str(newer.get("session_id") or "").strip()
+    old_task = str(older.get("task_id") or "").strip().upper()
+    new_task = str(newer.get("task_id") or "").strip().upper()
+    if (not old_target or old_target != new_target or not old_session or old_session != new_session
+            or not old_task or old_task != new_task):
+        return False
+    if _intent_revision(older) != _intent_revision(newer):
+        return False
+    before = _normalised_intent_reference(older)
+    after = _normalised_intent_reference(newer)
+    if not before or before != after:
+        return False
+    old_created = context._timestamp(older.get("created_at"))
+    new_created = context._timestamp(newer.get("created_at"))
+    return old_created is not None and new_created is not None and old_created < new_created
+
+
+def _newer_delivered_equivalent(record: dict, sender_key: str | None = None) -> dict | None:
+    key = sender_key or record.get("sender_key")
+    if not isinstance(key, str) or not key:
+        return None
+    try:
+        siblings = _all_records(key)
+    except (OSError, ValueError):
+        return None
+    return next((sibling for sibling in siblings if _equivalent_delivered_intent(record, sibling)), None)
+
+
 def _replaces_followup(older: dict, newer: dict) -> bool:
+    if _equivalent_delivered_intent(older, newer):
+        return True
     if (not newer.get("auto_supersede") or newer.get("unverified_sender")
             or not _ordinary_followup(older.get("body", older.get("text")))
             or not _ordinary_followup(newer.get("body", newer.get("text")))):
@@ -1916,6 +2017,13 @@ def _deliver(
             _write_state(path, "failed", note=note)
             return "failed", note, (target, "failed")
         where = str(destination["address"]) or name
+        sender_key = _sender_key(sender_member)
+        if work:
+            transition = _obsolete_state(path, sender_key, current, destination, policy)
+            if transition is not None:
+                state, note = transition
+                _write_state(path, state, note=note)
+                return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
         route_refusal = _v1_route_refusal(sender_member, destination, body, policy, roster or {})
         if route_refusal:
             note = f"refused: {route_refusal}"
@@ -1964,7 +2072,6 @@ def _deliver(
             except briefs.BriefError as exc:
                 _write_state(path, "failed", note=f"refused: {exc}")
                 return "failed", f"refused: {exc}", (where, "failed")
-        sender_key = _sender_key(sender_member)
         transition = _obsolete_state(path, sender_key, current, destination, policy) if work else None
         if lead_seat and not work and _ordinary_followup(body):
             replacement = next((record for record in _all_records(sender_key)
