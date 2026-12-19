@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import briefs, devin, host, ledger, say, say_intent, say_receipts, say_routing
+from hx import briefs, devin, host, ledger, say, say_intent, say_receipts, say_replay, say_routing
 
 
 _Q572 = Path(__file__).parent / "fixtures" / "q572"
@@ -1434,8 +1434,8 @@ def test_now_cancels_explicitly_superseded_held_followup_before_sending(lead_ste
     key = say._sender_key(sender)
     old = say._write_outbox(key, sender["name"], "dev-worker", "stale", "[team from dev-lead] stale")
     say._write_state(old, "queued-busy")
-    monkeypatch.setattr(say, "_flush_queued_busy_for",
-                        lambda *args: pytest.fail("urgent delivery should not drain old work first"))
+    monkeypatch.setattr(say_replay, "_flush_queued_busy_for",
+                        lambda *args, **kwargs: pytest.fail("urgent delivery should not drain old work first"))
     replacement = "[team from dev-lead] Correction for held follow-up."
     hc.on_send = lambda name: hc.views.update({
         name: f'\u203a <hc from="t24">{replacement}</hc>\n\n{_CODEX_IDLE_EMPTY}',
