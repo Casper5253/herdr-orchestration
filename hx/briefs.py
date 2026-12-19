@@ -240,8 +240,9 @@ def _pointer_entries(message: str) -> list[tuple[int, str]]:
 
 
 def _is_dispatch_pointer(message: str, token_start: int) -> bool:
-    tail = message[:token_start].rstrip(_POINTER_TRAIL)
-    return bool(_DISPATCH_TAIL.search(tail) or _NEW_BRIEF_PREFIX.match(tail))
+    preceding = message[:token_start]
+    tail = preceding.rstrip(_POINTER_TRAIL)
+    return bool(_DISPATCH_TAIL.search(tail) or _NEW_BRIEF_PREFIX.match(preceding))
 
 
 def has_dispatch_pointer(message: str) -> bool:
