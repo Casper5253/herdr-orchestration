@@ -23,6 +23,7 @@ and hx routes to the other pools.
 from __future__ import annotations
 
 import datetime
+from decimal import Decimal
 import errno
 import fnmatch
 import hashlib
@@ -45,6 +46,8 @@ PROVIDER = "devin"
 CLOUD_ROUTE = "ocrun-devin-cloud"
 FREE_TIER = "Free"
 LOCAL_RAM_FLOOR_GIB = 1.2
+LOCAL_RAM_FLOOR_BYTES = 1_288_490_189
+GIB_BYTES = 1024 ** 3
 DEFAULT_LOCAL_STAGE_PEAK_GIB = 0.5
 DEFAULT_KINDS = ("routine", "investigate", "feature", "debug", "refactor", "test")
 DEFAULT_MODELS = {"low": "swe-2-1-xhigh", "medium": "swe-2-1-xhigh", "high": "swe-2-1-xhigh", "max": "swe-2-1-max"}
@@ -872,7 +875,11 @@ def _require_local_ram(stage_peak_gib: float, active: list[Path]) -> None:
         except (AttributeError, OSError, ValueError):
             peak = None
         reserved += float(peak) if _positive_finite_gib(peak) else DEFAULT_LOCAL_STAGE_PEAK_GIB
-    if free < math.fsum((LOCAL_RAM_FLOOR_GIB, reserved, stage_peak_gib)):
+    free_bytes = Decimal(str(float(free) * GIB_BYTES))
+    required_bytes = (Decimal(LOCAL_RAM_FLOOR_BYTES)
+                      + Decimal(str(reserved)) * GIB_BYTES
+                      + Decimal(str(stage_peak_gib)) * GIB_BYTES)
+    if free_bytes < required_bytes:
         raise LocalMemoryRefusal(
             f"{free:.2f} GiB free cannot leave {LOCAL_RAM_FLOOR_GIB:.2f} GiB after "
             f"{stage_peak_gib:.2f} GiB for this stage and {reserved:.2f} GiB reserved by local Devin runs"
@@ -1044,25 +1051,38 @@ def release_slot(slot: Path | None, slot_id: str | None = None) -> None:
         pass
 
 
-def _active_slots_in(directory: Path, now: datetime.datetime) -> dict[Path, dict[str, Any]]:
+def _active_slots_in(directory: Path, now: datetime.datetime, *, strict: bool = False) -> dict[Path, dict[str, Any]]:
     active = {}
-    for slot in sorted(directory.glob("slot-*.json")):
+    if strict:
+        try:
+            slots = sorted(path for path in directory.iterdir() if path.match("slot-*.json"))
+        except FileNotFoundError:
+            return active
+    else:
+        slots = sorted(directory.glob("slot-*.json"))
+    for slot in slots:
         try:
             data = json.loads(slot.read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError):
+        except FileNotFoundError:
+            continue
+        except ValueError:
+            if strict:
+                raise
             continue
         except OSError:
-            if directory == cloud_slots_dir():
+            if strict or directory == cloud_slots_dir():
                 raise
             continue
         expires = _parse_ts(data.get("expires_at")) if isinstance(data, dict) else None
+        if expires is None and strict:
+            raise ValueError("reservation expiry is invalid")
         if expires and now < expires:
             active[slot] = data
     return active
 
 
-def active_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
-    return list(_active_slots_in(slots_dir(), now or _utcnow()).values())
+def active_slots(now: datetime.datetime | None = None, *, strict: bool = False) -> list[dict[str, Any]]:
+    return list(_active_slots_in(slots_dir(), now or _utcnow(), strict=strict).values())
 
 
 def active_cloud_slots(now: datetime.datetime | None = None) -> list[dict[str, Any]]:
