@@ -1848,3 +1848,23 @@ def test_v1_brief_stays_held_if_receiver_starts_work_before_transport(v1_steerin
     assert say.say("sol2", "New brief: read .hx/briefs/example.md") == 0
     assert capsys.readouterr().out.endswith("queued-busy (worker working; queued until idle)\n")
     assert hc.sent == []
+
+
+@pytest.mark.parametrize("predecessor", ["missing", "ambiguous"])
+def test_now_holds_unverified_superseded_predecessor(lead_steering, predecessor):
+    hc = lead_steering
+    hc.advance = False
+    hc.bind_provider("dev-worker")
+    old_id = "d" * 32
+    if predecessor == "ambiguous":
+        sender = hc.members["dev-lead"]
+        key = say._sender_key(sender)
+        old = say._write_outbox(key, sender["name"], "dev-worker", "old", "[team from dev-lead] old")
+        say._write_state(old, "cancelled")
+        old_id = old.stem
+        duplicate = say._outbox_dir(key, legacy=True) / old.name
+        duplicate.parent.mkdir(parents=True, exist_ok=True)
+        duplicate.write_bytes(old.read_bytes())
+    assert say.say("worker", "Use the corrected instruction.", now=True, control=True, supersedes=old_id) == 1
+    assert hc.sent == []
+    assert hc.keys == []
