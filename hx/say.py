@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from hx import briefs, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, seat_memory, team_structure, usage
+from hx import briefs, cloud_brief, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, seat_memory, team_structure, usage
 
 CLAIM_STALE_SECONDS = 120
 DELIVERY_WAIT_SECONDS = 2.0
@@ -786,6 +786,12 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 def _task_from_brief_pointer(body: str, project_root: Path | None = None) -> str | None:
+    if cloud_brief.is_pointer(body or ""):
+        try:
+            published = cloud_brief.parse(body)
+            return published.task if published else None
+        except ValueError:
+            return None
     if not _BRIEF_POINTER.search(body or ""):
         return None
     directory = (project_root / ".hx" / "briefs") if project_root is not None else None
@@ -833,9 +839,10 @@ def _record_targets_lead(record: dict, *, team: str = "", policy: dict | None = 
 
 
 def _is_brief_pointer_message(body: str) -> bool:
-    if not isinstance(body, str) or not _BRIEF_POINTER_FILE.search(body):
+    if not isinstance(body, str):
         return False
-    return not body.lstrip().lower().startswith("[team report")
+    return cloud_brief.is_pointer(body) or (bool(_BRIEF_POINTER_FILE.search(body))
+                                         and not body.lstrip().lower().startswith("[team report"))
 
 
 def _jotarium_status(ref: str) -> str | None:
@@ -904,7 +911,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
                   expires_at: str | None = None, supersedes: str | None = None,
                   control: bool = False, unverified_sender: str | None = None,
                   now: bool = False, auto_supersede: bool = False,
-                  message_id: str | None = None) -> Path:
+                  message_id: str | None = None, cloud_repo: str | None = None) -> Path:
     directory = _outbox_dir(sender_key)
     directory.mkdir(parents=True, exist_ok=True)
     message_id = message_id or uuid.uuid4().hex
@@ -930,6 +937,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
         "supersedes": supersedes,
         **({"now": True} if now else {}),
         **({"auto_supersede": True} if auto_supersede else {}),
+        **({"cloud_repo": cloud_repo} if cloud_repo else {}),
         "control": bool(control),
         "unverified_sender": unverified_sender,
     }
@@ -1693,6 +1701,33 @@ def _deliver(
             note = f"refused: {reason}"
             _write_state(path, "failed", note=note)
             return "failed", note, (where, "failed")
+        published_cloud = False
+        attached_cloud = bool(spec.get("slot") and destination.get("kind") == devin.PROVIDER
+                              and _cloud_prompt_policy_applies(detected, destination, policy, roster))
+        cloud_line = None
+        try:
+            if body.startswith("Cloud brief "):
+                published = cloud_brief.parse(body)
+                if published is None:
+                    raise ValueError("invalid published cloud brief pointer")
+                if (not attached_cloud or sender_member.get("role") not in {policy.get("lead_role", "lead"), spec.get("parent")}):
+                    raise ValueError("published cloud brief requires the verified Free attached pane and owning Sol or lead")
+                if len(text) > POINTER_MAX_CHARS or marker:
+                    raise ValueError("published cloud brief pointer exceeds the safe message size")
+                if current.get("task_id") != published.task:
+                    raise ValueError("published cloud brief task does not match the outbox record")
+                cloud_brief.verify(published, current.get("cloud_repo") or destination["cwd"])
+                published_cloud = True
+            elif spec.get("slot") and destination.get("kind") == devin.PROVIDER:
+                if attached_cloud:
+                    cloud_line = devin.cloud_pane_denied_line() or _denied_line_for(destination)
+                wire = f"{text} {cloud_line or ''}"
+                if cloud_brief.too_long(body) or cloud_brief.too_long(wire):
+                    raise ValueError("cloud message too long including boundary policy; prepare and publish a brief, then use hx cloud worker send --published-ref")
+        except (ValueError, KeyError) as exc:
+            note = f"refused: {exc}"
+            _write_state(path, "failed", note=note)
+            return "failed", note, (where, "failed")
         if not force and not steering and _under_pressure(name):
             return "pending", "pressure", (where, "pending")
         if work and not force and not steering and not current.get("control") and _over_pace(name, body):
@@ -1721,7 +1756,9 @@ def _deliver(
                 hold = "worker state unreadable"
                 _write_state(path, "uncertain", note=hold)
                 return "uncertain", hold, (where, "uncertain")
-        line = _prompt_policy_line(detected, destination, policy, roster)
+        line = "" if published_cloud else cloud_line
+        if line is None:
+            line = _prompt_policy_line(detected, destination, policy, roster)
         if line:
             text += " " + line
         if marker:
@@ -2510,11 +2547,14 @@ def _flush_queued_busy_for(detected: host.Host, sender_member: host.Member,
 
 def say(target: str | None, message: str, *, force: bool = False,
         control: bool = False, task: str | None = None, ttl: float | None = None,
-        supersedes: str | None = None, delivery_id: str | None = None, now: bool = False) -> int:
+        supersedes: str | None = None, delivery_id: str | None = None, now: bool = False,
+        cloud_repo: str | None = None) -> int:
     if os.environ.get("HX_OCRUN_SENDER"):
         raise ValueError("one-off workers report through their final message; hx say cannot use the caller identity")
     if not target:
         raise ValueError("hx say needs a teammate role or name, or --pending")
+    if cloud_repo is not None and not cloud_brief.is_pointer(message):
+        raise ValueError("cloud repository evidence requires a published cloud brief pointer")
     if delivery_id is not None and not re.fullmatch(r"[0-9a-f]{32}", delivery_id):
         raise ValueError("invalid durable delivery id")
     if ttl is not None and not (math.isfinite(ttl) and ttl > 0):
@@ -2606,7 +2646,8 @@ def say(target: str | None, message: str, *, force: bool = False,
                              task_id=task, session_id=destination.get("session_id"),
                              expires_at=expires_at, supersedes=supersedes,
                              control=bool(control or force), unverified_sender=marker,
-                             message_id=delivery_id, now=now, auto_supersede=auto_supersede)
+                             message_id=delivery_id, now=now, auto_supersede=auto_supersede,
+                             cloud_repo=cloud_repo)
     if supersedes:
         _cancel_superseded(_sender_key(sender_member), sender, name, supersedes, path.stem)
     if auto_supersede and (replacement := _read_record(path)):
