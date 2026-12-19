@@ -11,7 +11,7 @@ from hx import handoff_check, host
 
 
 def _member(name: str, address: str, turn: int, *, status: str = "idle", created_ms: int = 1) -> host.Member:
-    team, _, role = name.rpartition("-")
+    team, role = host._split_name(name)
     return host.Member(
         name=name, team=team, role=role, kind="devin" if role.startswith("cloud") else "codex",
         status=status, cwd="/repo", address=address, session_id=f"ses-{name}",
