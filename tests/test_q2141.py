@@ -8,7 +8,7 @@ may, so the split must be at the first hyphen.
 import ast
 from pathlib import Path
 
-from hx import context, host
+from hx import context, host, usage
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -143,6 +143,37 @@ def test_no_direct_rpartition_dash_in_production_or_test_helpers():
         "direct rpartition('-') seat-name splitting must go through the "
         f"shared first-hyphen parser: {offenders}"
     )
+
+
+def test_legacy_hyphenated_team_and_registered_compound_role_are_distinct():
+    policy = {"team_prefix": "dev-", "seat_name_compound_roles": ["astra-deep"]}
+    legacy = host.member({"name": "my-team-opencode"}, policy=policy)
+    deep = host.member({"name": "dev-astra-deep"}, policy=policy)
+    assert (legacy["team"], legacy["role"]) == ("my-team", "opencode")
+    assert (deep["team"], deep["role"]) == ("dev", "astra-deep")
+
+
+def test_reset_uses_exact_validated_labels_for_hyphenated_team():
+    agent = _agent("my-team-opencode", "my-team", "opencode")
+    assert context._reset_member_matches(agent, "my-team-opencode") is True
+    assert not context._reset_member_matches({**agent, "role": "wrong"}, "my-team-opencode")
+
+
+def test_verified_team_prefix_selects_whole_role_and_conflict_holds():
+    assert host._split_name("research-deep-reviewer", known_team="research") == ("research", "deep-reviewer")
+    assert host._split_name("foreign-deep-reviewer", known_team="research")[0] == ""
+    assert host._split_name("dev-astra-deep", team="dev", role="astra-deep") == ("dev", "astra-deep")
+    assert host._split_name("dev-astra-deep", team="dev", role="deep")[0] == ""
+
+
+def test_deep_own_prefix_uses_verified_labels(monkeypatch):
+    class FakeHost:
+        def own(self):
+            return _agent("dev-astra-deep", "dev", "astra-deep")
+
+    monkeypatch.delenv("HX_HERDR_PREFIX", raising=False)
+    monkeypatch.setattr(host, "detect", lambda: FakeHost())
+    assert usage.team_prefix({"team_prefix": "hx-"}) == "dev-"
 
 
 def test_ast_guard_detects_real_calls_not_strings_or_comments():
