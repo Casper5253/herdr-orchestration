@@ -33,13 +33,13 @@ Creator, 18 Dec: "Leads (opus, astra) can communicate with eachother but not exc
 | DeepSeek (`dev-opencode`) | the Sol that claimed it | anyone else; unclaimed it waits |
 | Deep Astra | Astra | anyone else |
 
-- Pod leads report to the lead who owns their repo: Pod 1 (todo-rpg and other product repos) to Astra, Pod 2 (herdr-orchestration) to Opus. Neither lead relays the other's pod.
+- Both pod leads report to Astra for Layer 1 review, including Pod 2 tooling gates. Opus receives reserved merge or publication decisions after Astra's check.
 - Leads to leads: decisions and reserved actions only, batched, at most one message per subject. No progress updates, no copies.
 - DeepSeek lifecycle: a lead allocates it to a pod (`ALLOCATE opencode pod1|pod2` to that Sol). The Sol claims it with `hx fly claim <Q>`, briefs it, and gates its work exactly like the pod's Devin. When the work is done, the Sol runs `hx fly release` and tells Astra `RELEASED opencode <Q> <outcome>`. Only the holder briefs it.
 - Every worker brief's Report line names its pod lead (`hx say sol1` or `hx say sol2`), never `lead` or `astra`.
 - One-off and headless runs (`hx ocrun`) are a last resort: RAM is tight. A pod uses its own panes first. At most one headless run at a time across the team. Astra approves it and checks free RAM first.
 
-Astra answers Pod 1 and allocates DeepSeek. Opus answers Pod 2.
+Astra handles both pod inboxes and allocates DeepSeek. Opus owns reserved integration and creator decisions.
 
 ### Astra's time goes to its strengths (creator, 18 Dec)
 
