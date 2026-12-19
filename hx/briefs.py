@@ -16,7 +16,7 @@ from hx import paths
 # delivery). The owner token is the whole payload: anything after the owner
 # means the line is not metadata and is treated as a command instead.
 REPORT_LINE_RE = re.compile(
-    r"^\s*Report\s*:\s*[`\"']?(hx\s+say\s+)?([A-Za-z0-9_-]+)[`\"']?\s*$",
+    r"^\s*Report\s*:\s*([`\"']?)(hx\s+say\s+)?([A-Za-z0-9_-]+)\1\s*$",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -39,15 +39,65 @@ class ReportLine:
 
 
 def parse_report_line(line: str) -> ReportLine | None:
-    """Parse one line as a strict Report metadata line, or return None."""
+    """Parse one line as a strict Report metadata line, or return None.
+
+    Quotes around the command/owner portion must be matched delimiters;
+    mismatched or one-sided quoting fails closed and is not metadata.
+    """
     match = REPORT_LINE_RE.match(line)
     if match is None:
         return None
-    return ReportLine(owner=match.group(2), uses_command=bool(match.group(1)))
+    return ReportLine(owner=match.group(3), uses_command=bool(match.group(2)))
 
 
-_NORMALIZE_FENCE_RE = re.compile(r"^\s*```")
-_NORMALIZE_INDENTED_RE = re.compile(r"^(?:    |\t)\S")
+_FENCE_MARKER_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_INDENTED_SHAPE_RE = re.compile(r"^(?:    |\t)\S")
+
+
+@dataclasses.dataclass(frozen=True)
+class LineClass:
+    """Shared physical-line classification for validation and normalization.
+
+    Fence rules: a marker line is up-to-three-space indented backticks or
+    tildes, three or more. A closer must use the opener's character, be at
+    least the opener's length, and carry no trailing non-whitespace content.
+    Anything indented as code is never a marker. Ambiguity never turns
+    fenced content into active metadata.
+    """
+
+    text: str
+    in_fence: bool      # fence content line (not a marker line)
+    fence_marker: bool  # valid opener or closer line
+    indented: bool      # indented-code shape
+
+
+def classify_lines(lines: list[str]) -> list[LineClass]:
+    """Classify physical lines once so validation and normalization agree."""
+    classes: list[LineClass] = []
+    fence_char = ""
+    fence_len = 0
+    in_fence = False
+    for line in lines:
+        indented = bool(_INDENTED_SHAPE_RE.match(line))
+        content = in_fence
+        marker = False
+        match = _FENCE_MARKER_RE.match(line)
+        if match and not indented:
+            chars = match.group(1)
+            if not in_fence:
+                marker = True
+                in_fence = True
+                fence_char = chars[0]
+                fence_len = len(chars)
+            elif (
+                chars[0] == fence_char
+                and len(chars) >= fence_len
+                and not line[match.end():].strip()
+            ):
+                marker = True
+                in_fence = False
+        classes.append(LineClass(line, content and not marker, marker, indented))
+    return classes
 
 
 def normalize_report_metadata(text: str) -> str:
@@ -55,18 +105,17 @@ def normalize_report_metadata(text: str) -> str:
 
     One-off workers cannot run hx say, so an accepted `Report: hx say <owner>`
     metadata line is delivered as `Report: <owner>` — stdout/final-message
-    metadata naming the same owner. Only physical lines outside fences and
-    indented code are active metadata; everything else is preserved
-    byte-for-byte, so arbitrary work commands are never sanitized away.
+    metadata naming the same owner. Only physical lines classified as active
+    (outside fences, not markers, not indented code) are metadata; everything
+    else is preserved byte-for-byte, so arbitrary work commands are never
+    sanitized away.
     """
+    lines = text.split("\n")
+    classes = classify_lines(lines)
     out: list[str] = []
-    in_fence = False
-    for line in text.split("\n"):
-        if _NORMALIZE_FENCE_RE.match(line):
-            in_fence = not in_fence
-            out.append(line)
-            continue
-        if not in_fence and not _NORMALIZE_INDENTED_RE.match(line):
+    for cls in classes:
+        line = cls.text
+        if not cls.in_fence and not cls.fence_marker and not cls.indented:
             parsed = parse_report_line(line)
             if parsed is not None and parsed.uses_command:
                 lead = line[: len(line) - len(line.lstrip())]
@@ -79,7 +128,7 @@ def normalize_report_metadata(text: str) -> str:
 def scan_report_lines(text: str) -> list[ReportLine]:
     """All Report metadata lines in a text, in order of appearance."""
     return [
-        ReportLine(owner=match.group(2), uses_command=bool(match.group(1)))
+        ReportLine(owner=match.group(3), uses_command=bool(match.group(2)))
         for match in REPORT_LINE_RE.finditer(text)
     ]
 

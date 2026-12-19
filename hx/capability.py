@@ -517,8 +517,13 @@ def _exec_position(before: str) -> bool:
 
 
 def _report_stripped(line: str) -> str:
-    match = re.match(r"(?i)^\s*(?:report\s*:\s*)?(hx\s+say\b.*)", line)
-    return match.group(1) if match else line
+    bare = re.match(r"(?i)^\s*(?:report\s*:\s*)?(hx\s+say\b.*)", line)
+    if bare:
+        return bare.group(1)
+    quoted = re.match(r"(?i)^\s*(?:report\s*:\s*)?([`\"'])(hx\s+say\b.*?)\1\s*$", line)
+    if quoted:
+        return quoted.group(2)
+    return line
 
 
 def _command_candidates(
@@ -526,40 +531,41 @@ def _command_candidates(
     one_off: bool = False,
     physical: list[str] | None = None,
     metadata_conflicted: bool = False,
+    classes: list | None = None,
 ) -> list[tuple[int, str]]:
     candidates: list[tuple[int, str]] = []
-    in_fence = False
     for lineno, line in enumerate(lines, 1):
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
+        cls = classes[lineno - 1] if classes is not None else None
+        if cls is not None and cls.fence_marker:
             continue
-        if in_fence:
+        if cls is not None and cls.in_fence:
             if line.strip():
-                # Fenced content is never metadata: strip any Report: prefix so
-                # the hx say tokens anchor the command segment they really are.
+                # Fenced content is never metadata: strip any Report: prefix or
+                # matched quoting so the hx say tokens anchor the command
+                # segment they really are.
                 candidates.append((lineno, _report_stripped(line)))
             continue
-        if _INDENTED_CODE_RE.match(line):
+        if cls is not None and cls.indented:
             candidates.append((lineno, _report_stripped(line)))
+            continue
+        # Delivery-aware Report contract (Q-2014): for one-off delivery a
+        # strict `Report: [hx say] <owner>` physical line is metadata naming
+        # the expected owner — the one-off reports through its final message.
+        # The exemption covers the whole physical line (nothing on it is a
+        # command) and applies only when the entire original physical line is
+        # the canonical shape: a clause split out of work prose never inherits
+        # it, and conflicting owners fail closed.
+        physical_line = physical[lineno - 1] if physical is not None else line
+        metadata = (
+            one_off
+            and not metadata_conflicted
+            and briefs.parse_report_line(physical_line) is not None
+        )
+        if metadata:
             continue
         report_command = re.match(r"(?i)^\s*(?:report\s*:\s*)?(hx\s+say\b.*)", line)
         if report_command:
-            # Delivery-aware Report contract (Q-2014): for one-off delivery a
-            # strict `Report: [hx say] <owner>` line is metadata naming the
-            # expected owner — the one-off reports through its final message —
-            # not a command. The exemption applies only when the whole original
-            # physical line is the canonical metadata shape: a clause split out
-            # of work prose never inherits it, and conflicting owners fail
-            # closed. Anything after the owner token, or any other spelling,
-            # stays a denied command.
-            physical_line = physical[lineno - 1] if physical is not None else line
-            metadata = (
-                one_off
-                and not metadata_conflicted
-                and briefs.parse_report_line(physical_line) is not None
-            )
-            if not metadata:
-                candidates.append((lineno, report_command.group(1)))
+            candidates.append((lineno, report_command.group(1)))
         for match in _CODE_SPAN_RE.finditer(line):
             if _exec_position(line[: match.start()]):
                 candidates.append((lineno, match.group(1)))
@@ -677,22 +683,23 @@ def prompt_findings(
     lines: list[str] = []
     source_lines: list[int] = []
     physical: list[str] = []
-    metadata_owners: list[str] = []
-    in_fence = False
-    for lineno, line in enumerate(prompt.splitlines(), 1):
-        fence = bool(_FENCE_RE.match(line))
-        if fence or in_fence or _INDENTED_CODE_RE.match(line):
+    clause_classes: list = []
+    owner_lines: dict[str, int] = {}
+    physical_lines = prompt.splitlines()
+    line_classes = briefs.classify_lines(physical_lines)
+    for lineno, line in enumerate(physical_lines, 1):
+        cls = line_classes[lineno - 1]
+        if cls.fence_marker or cls.in_fence or cls.indented:
             clauses = [line]
         else:
             clauses = re.split(r"(?<=[.!?;])\s+(?=(?:[^`]*`[^`]*`)*[^`]*$)", line)
             parsed = briefs.parse_report_line(line)
-            if parsed is not None:
-                metadata_owners.append(parsed.owner)
+            if parsed is not None and parsed.owner not in owner_lines:
+                owner_lines[parsed.owner] = len(lines) + 1
         lines.extend(clauses)
         source_lines.extend([lineno] * len(clauses))
         physical.extend([line] * len(clauses))
-        if fence:
-            in_fence = not in_fence
+        clause_classes.extend([cls] * len(clauses))
     skipped: set[int] = set()
     suppressed: dict[int, tuple[set[str], set[str]]] = {}
     for lineno, line in enumerate(lines, 1):
@@ -701,11 +708,20 @@ def prompt_findings(
             rules, tools = suppressed.setdefault(lineno, (set(), set()))
             _harvest_suppressed(profile, _prohibition_scope(line, match), rules, tools)
     findings: list[dict[str, Any]] = []
-    metadata_conflicted = len(set(metadata_owners)) > 1
+    metadata_conflicted = len(owner_lines) > 1
     for lineno, candidate in _command_candidates(
-        lines, one_off=one_off, physical=physical, metadata_conflicted=metadata_conflicted
+        lines, one_off=one_off, physical=physical,
+        metadata_conflicted=metadata_conflicted, classes=clause_classes,
     ):
         _eval_candidate(profile, candidate, lineno, findings)
+    if one_off and metadata_conflicted:
+        owners_text = ", ".join(sorted(owner_lines))
+        findings.append({
+            "kind": "conflicting-report-owners",
+            "command": f"Report owners {owners_text}",
+            "rule": "conflicting Report owners in one-off metadata",
+            "line": owner_lines[sorted(owner_lines)[1]],
+        })
     for lineno, line in enumerate(lines, 1):
         if lineno not in skipped:
             _scan_paths(profile, line, lineno, cwd, findings)
