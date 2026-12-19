@@ -467,9 +467,20 @@ def _codex_rollout_observation(session_id: str,
     order = 0
     for path in _codex_rollout_paths(sessions, session_id):
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            entry, order = _scan_codex_rollout(path, session_id, order)
         except OSError:
             continue
+        if entry is not None:
+            files.append(entry)
+    return {"session_id": session_id, "files": files}
+
+
+def _scan_codex_rollout(path: Path, session_id: str,
+                        order: int) -> tuple[dict[str, Any] | None, int]:
+    # Keep one physical line at a time, retaining splitlines' Unicode separators.
+    # Publish the file's observations and tie-break order only after a complete read.
+    with path.open(encoding="utf-8") as stream:
+        lines = (line for raw in stream for line in raw.splitlines())
         meta: dict[str, Any] | None = None
         sample: dict[str, Any] | None = None
         awaiting_compaction_count = False
@@ -535,12 +546,10 @@ def _codex_rollout_observation(session_id: str,
                         applied = keyed
                 elif fallback is None or keyed["key"] > fallback["key"]:
                     fallback = keyed
-        if not isinstance(meta, dict) or meta.get("id") != session_id:
-            continue
-        files.append({"path": path, "cwd": meta.get("cwd"),
-                      "sample": sample, "applied": applied,
-                      "fallback": fallback})
-    return {"session_id": session_id, "files": files}
+    if not isinstance(meta, dict) or meta.get("id") != session_id:
+        return None, order
+    return {"path": path, "cwd": meta.get("cwd"), "sample": sample,
+            "applied": applied, "fallback": fallback}, order
 
 
 def _codex_sample(agent: host.Member, session_id: str,
