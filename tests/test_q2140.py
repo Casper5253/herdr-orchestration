@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import host, say, say_outbox, say_routing
+from hx import host, say, say_intent, say_outbox, say_routing
 from hx.__main__ import main
 
 
@@ -97,7 +97,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("HX_LEASES_PATH", str(tmp_path / "leases.json"))
     monkeypatch.setenv("HX_LEASES_LOCK_PATH", str(tmp_path / "leases.lock"))
     monkeypatch.setattr(say_routing, "_policy", lambda: dict(POLICY))
-    monkeypatch.setattr(say, "_jotarium_status", lambda ref: None)
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda ref: None)
     monkeypatch.setattr(say, "_under_pressure", lambda name: False)
     monkeypatch.setattr(say, "_over_pace", lambda *args, **kwargs: False)
     monkeypatch.setattr(say_routing, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
@@ -468,7 +468,7 @@ def test_uncertain_snapshot_expire_requires_fresh_claim_revalidation(env):
 
 def test_uncertain_snapshot_keep_defers_new_expiry_until_next_sweep(env):
     path = write_record(env.tmp, message_id="uncertain-race", state="uncertain")
-    original_classify = say._classify_sweep
+    original_classify = say_intent._classify_sweep
     original_claim = say_outbox._claim
     claims = []
     changed = False
@@ -487,7 +487,7 @@ def test_uncertain_snapshot_keep_defers_new_expiry_until_next_sweep(env):
         claims.append(target)
         return original_claim(target)
 
-    env.monkeypatch.setattr(say, "_classify_sweep", classify_then_expire)
+    env.monkeypatch.setattr(say_intent, "_classify_sweep", classify_then_expire)
     env.monkeypatch.setattr(say_outbox, "_claim", counted_claim)
     assert say.retry_pending() == 1
     assert claims == []

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import briefs, devin, host, ledger, say, say_receipts, say_routing
+from hx import briefs, devin, host, ledger, say, say_intent, say_receipts, say_routing
 
 
 _Q572 = Path(__file__).parent / "fixtures" / "q572"
@@ -271,10 +271,10 @@ class FakeHc:
 def fake(monkeypatch: pytest.MonkeyPatch, tmp_path):
     monkeypatch.setattr(say_receipts, "SUBMIT_POLL_SECONDS", 0.03)
     monkeypatch.setattr(say_receipts, "KEY_SETTLE_SECONDS", 0.005)
-    monkeypatch.setattr(say, "RESUBMIT_WAIT_SECONDS", 0.03)
+    monkeypatch.setattr(say_intent, "RESUBMIT_WAIT_SECONDS", 0.03)
     monkeypatch.setattr(say_receipts, "POLL_INTERVAL_SECONDS", 0.002)
     # The resubmit wait is read from policy.json, whose 15s value overrides the
-    monkeypatch.setattr(say, "_resubmit_wait_seconds", lambda policy: 0.03)
+    monkeypatch.setattr(say_intent, "_resubmit_wait_seconds", lambda policy: 0.03)
     hc = FakeHc()
     monkeypatch.setenv("HC_TERMINAL_ID", "t9")
     monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))

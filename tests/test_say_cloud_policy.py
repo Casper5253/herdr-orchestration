@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hx import boundary, devin, host, say, say_routing
+from hx import boundary, devin, host, say, say_intent, say_routing
 
 
 SESSION = "cloud-session-01"
@@ -315,7 +315,7 @@ def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None,
         raise AssertionError(f"unexpected git command {argv}")
 
     monkeypatch.setattr(spawn, "run", run)
-    monkeypatch.setattr(say, "_jotarium_status", lambda *_: "in_progress")
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda *_: "in_progress")
     return calls
 
 
@@ -453,7 +453,7 @@ def test_q2089_queued_pointer_for_closed_task_is_expired(cloud_host, monkeypatch
     detected.members["dev-cloud2"]["status"] = "working"
     assert say.say("cloud2", _Q2089_POINTER) == 0
     assert detected.sent == []
-    monkeypatch.setattr(say, "_jotarium_status", lambda *_: "done")
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda *_: "done")
     detected.read_screen = DEVIN_IDLE
     detected.members["dev-cloud2"]["status"] = "idle"
     say.retry_pending_for(detected, "dev-cloud2")
