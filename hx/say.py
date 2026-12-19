@@ -248,32 +248,17 @@ def _turn_advanced(member: host.Member, sent_turn: int | None) -> bool:
 
 
 def _await_advance(detected: host.Host, name: str, sent_turn: int | None, seconds: float) -> bool:
-    """Submission evidence: the receiver's turn number advanced past ours.
-
-    `hc get` reports no progress counter finer than `turn`. Status alone is
-    never proof — a stale or unrelated working status would mark an
-    unsubmitted message delivered and prevent retry.
-    """
-    deadline = time.monotonic() + seconds
-    while True:
-        member = _host_member(detected, name)
-        if member is None:
-            return False
-        if _turn_advanced(member, sent_turn):
-            return True
-        if member["status"] in ("blocked", "error"):
-            return False
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(POLL_INTERVAL_SECONDS)
+    """Only a turn advance proves submission. A busy pane may be doing unrelated work."""
+    return _poll_turn(detected, name, sent_turn, seconds, stop_on_working=False) == "turn"
 
 
 def _wait_started(detected: host.Host, name: str, sent_turn: int | None, seconds: float) -> str:
-    """The start signal within the bound: "turn", "working", or "".
+    """A working pane must not take another submit key, even without a new turn."""
+    return _poll_turn(detected, name, sent_turn, seconds, stop_on_working=True)
 
-    A working pane is not proof that this message started, but it is proof the
-    pane is busy and must not take a submit-key press.
-    """
+
+def _poll_turn(detected: host.Host, name: str, sent_turn: int | None, seconds: float,
+               *, stop_on_working: bool) -> str:
     deadline = time.monotonic() + seconds
     while True:
         member = _host_member(detected, name)
@@ -281,7 +266,7 @@ def _wait_started(detected: host.Host, name: str, sent_turn: int | None, seconds
             return ""
         if _turn_advanced(member, sent_turn):
             return "turn"
-        if member["status"] == "working":
+        if stop_on_working and member["status"] == "working":
             return "working"
         if member["status"] in ("blocked", "error"):
             return ""
