@@ -1656,7 +1656,7 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
     elif source == "sol2":
         if target == "cloud2":
             return None
-        if target == lead_role and purpose in {"report", "merge"}:
+        if target == lead_role and purpose == "merge":
             return None
         if target == lead_role and purpose == "release":
             seat = roster.get(f"{sender['team']}-opencode")
@@ -1666,9 +1666,9 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
                         return None
                 except (OSError, ValueError, ledger.LockTimeout):
                     pass
-        if target == "astra" and purpose in {"release", "ram"}:
+        if target == "astra" and purpose in {"report", "merge", "release", "ram"}:
             return None
-        correct = "`hx say lead` for reports/merge, recorded Pod2 RELEASED, or `hx say astra` only for RELEASED/RAM"
+        correct = "`hx say astra` for reports/merge requests, RELEASED/RAM; `hx say lead` for reserved merge or recorded Pod2 RELEASED"
     else:
         return None
     return _route_error(sender, destination, correct)
