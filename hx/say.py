@@ -2192,8 +2192,8 @@ def _deliver(
                 return "queued-busy", hold, (where, "queued-busy")
             if steering and current.get("supersedes"):
                 old = _superseded_record(_sender_key(sender_member), sender, name, current["supersedes"])
-                if old and _record_state(old[1]) != "cancelled":
-                    note = "superseded Codex draft proof unavailable; no key pressed"
+                if old is None or _record_state(old[1]) != "cancelled":
+                    note = "superseded Codex predecessor cancellation unverified; no key pressed"
                     _write_state(path, "pending", note=note)
                     return "pending", note, (where, "pending")
             report_to_lead = body.startswith("[team report") and (
