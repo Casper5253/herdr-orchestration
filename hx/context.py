@@ -270,7 +270,7 @@ def _replacement_member_fingerprint(agent: host.Member) -> tuple[Any, ...]:
     )
 
 
-def _roster_verified_replacement(agent: host.Member) -> bool:
+def _roster_verified_replacement(agent: host.Member, held_sessions: set[str]) -> bool:
     """One current roster row must exactly be the positively bound replacement."""
     name = str(agent.get("name") or "")
     if not _reset_member_matches(agent, name) or not _positive_provider_session(agent):
@@ -283,6 +283,8 @@ def _roster_verified_replacement(agent: host.Member) -> bool:
     except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
         return False
     if not isinstance(members, list):
+        return False
+    if any(isinstance(row, dict) and _session(row) in held_sessions for row in members):
         return False
     named = [row for row in members if isinstance(row, dict) and row.get("name") == name]
     if len(named) != 1:
@@ -345,7 +347,7 @@ def _obsolete_compact_candidates(
         if not isinstance(lease.get("token"), str) or not lease.get("token"):
             continue
         held_sid = str(lease.get("session_id") or "")
-        if not held_sid or held_sid == live_sid:
+        if not held_sid or held_sid == live_sid or key != held_sid:
             continue
         if session_id and held_sid != session_id:
             continue
@@ -379,7 +381,8 @@ def release_verified_compact_replacement(
         peek = copy.deepcopy(led._load_leases().get("sessions", {}))
     candidates = _obsolete_compact_candidates(
         agent, peek, session_id=session_id, token=token)
-    if not candidates or not _roster_verified_replacement(agent):
+    held_sessions = set(candidates)
+    if not candidates or not _roster_verified_replacement(agent, held_sessions):
         return []
     initial = _replacement_member_fingerprint(agent)
     name = str(agent.get("name") or "")
@@ -388,7 +391,7 @@ def release_verified_compact_replacement(
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return []
     if (_replacement_member_fingerprint(rechecked) != initial
-            or not _roster_verified_replacement(rechecked)):
+            or not _roster_verified_replacement(rechecked, held_sessions)):
         return []
 
     def clear(leases: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
