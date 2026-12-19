@@ -1,0 +1,36 @@
+{
+  "coverage": {
+    "loss": true,
+    "race_exclusion": true,
+    "repetition": true,
+    "restart": true
+  },
+  "fake_calls_per_run": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "live_claim": false,
+  "notice_id": "85d0e04723dd45975a77ce75290b3a29007c560e0f7a76440de226c8acd619ef",
+  "passed": 20,
+  "reproducible": true,
+  "runs": 20,
+  "synthetic_only": true
+}
