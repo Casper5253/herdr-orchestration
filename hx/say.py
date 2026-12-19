@@ -1425,6 +1425,11 @@ def _observed_receiver_model(detected: host.Host, destination: host.Member, poli
 
 
 _REPORT_OWNER_LINE = re.compile(r"(?im)^\s*Report\s*:\s*(?:hx\s+say\s+)?([A-Za-z0-9_-]+)\s*$")
+_REPORT_OWNER_HEADING = re.compile(
+    r"(?im)^[ \t]{0,3}#{1,6}[ \t]+Report[ \t]*\r?\n"
+    r"(?:[ \t]*\r?\n)?[ \t]*(?:>[ \t]*)?(?:[-*][ \t]+)?"
+    r"[\`\"']?(?:hx[ \t]+say[ \t]+)?([A-Za-z0-9_-]+)[\`\"']?[ \t]*$"
+)
 
 
 def _expected_report_owner(destination: host.Member, policy: dict,
@@ -1466,20 +1471,25 @@ def _report_owner_error(message: str, destination: host.Member, policy: dict,
             text = briefs._brief_text(path)
         except briefs.BriefError:
             continue
-        found = False
-        for match in _REPORT_OWNER_LINE.finditer(text):
-            found = True
-            actual = match.group(1)
-            if actual not in accepted:
-                return (
-                    f"Brief {path} Report owner mismatch: expected Report: hx say {expected}, "
-                    f"actual Report: hx say {actual}. To fix it, change the Report line to "
-                    f"`Report: hx say {expected}` or send the brief to the worker owned by {actual}."
-                )
-        if not found:
+        owners = [match.group(1) for match in _REPORT_OWNER_LINE.finditer(text)]
+        owners.extend(match.group(1) for match in _REPORT_OWNER_HEADING.finditer(text))
+        distinct = sorted(set(owners))
+        if len(distinct) > 1:
+            return (
+                f"Brief {path} has conflicting Report owners {', '.join(distinct)}; "
+                f"expected only Report: hx say {expected}."
+            )
+        if not owners:
             return (
                 f"Brief {path} names no Report owner for receiver {destination.get('role')}. "
                 f"To fix it, add `Report: hx say {expected}`."
+            )
+        actual = owners[0]
+        if actual not in accepted:
+            return (
+                f"Brief {path} Report owner mismatch: expected Report: hx say {expected}, "
+                f"actual Report: hx say {actual}. To fix it, change the Report line to "
+                f"`Report: hx say {expected}` or send the brief to the worker owned by {actual}."
             )
     return None
 
@@ -1520,9 +1530,19 @@ def _validate_brief_for_receiver(
             print(f"Warning: {note}", file=sys.stderr)
 
 
-def _purpose(message: str) -> str:
+_TEAM_HEADER = re.compile(r"^\[team( report)? from ([A-Za-z0-9_-]+)\]\s*(.*)$", re.DOTALL)
+
+
+def _purpose(message: str, sender: host.Member | None = None) -> str:
     stripped = str(message or "").strip()
-    if stripped.lower().startswith("[team report"):
+    header = _TEAM_HEADER.match(stripped)
+    if header:
+        if sender is not None and header.group(2) != sender.get("name"):
+            return "spoofed"
+        if header.group(1):
+            return "report"
+        stripped = header.group(3).strip()
+    elif stripped.lower().startswith("[team report"):
         return "report"
     first = stripped.split(None, 1)[0].upper().rstrip(":") if stripped else ""
     if first in {"MERGE", "PUSH", "GOLIVE", "ACTIVATE"}:
@@ -1572,6 +1592,8 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
         return None
     if source == target:
         return _route_error(sender, destination, "another seat")
+    if _purpose(message, sender) == "spoofed":
+        return _route_error(sender, destination, "a message header naming the verified sender")
 
     if target == "opencode":
         ownership, problem = _opencode_ownership(sender, roster, destination)
@@ -1621,7 +1643,7 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
             return None
         return _route_error(sender, destination, "the owning Sol instead of a worker")
 
-    purpose = _purpose(message)
+    purpose = _purpose(message, sender)
     if source == "sol1":
         if target == "cloud1":
             return None

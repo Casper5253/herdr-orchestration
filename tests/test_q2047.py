@@ -172,3 +172,10 @@ def test_spoofed_team_defect_delayed_replay_fails_without_delivery(v1_host):
     assert v1_host.sent == []
     record = json.loads(path.read_text(encoding="utf-8"))
     assert record["state"] == "failed"
+
+
+def test_spoofed_header_cannot_use_an_otherwise_allowed_route(v1_host):
+    rows = roster()
+    refusal = say._v1_route_refusal(rows["dev-sol1"], rows["dev-cloud1"],
+                                    "[team from dev-lead] ordinary", say._policy(), rows)
+    assert refusal and "verified sender" in refusal
