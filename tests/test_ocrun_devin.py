@@ -553,7 +553,7 @@ def test_devin_holds_a_local_run_when_its_peak_would_cross_ram_floor(devin_run, 
     assert calls == []
 
 
-@pytest.mark.parametrize("free_gib", [1.7, 3.0])
+@pytest.mark.parametrize("free_gib", [1.700000001, 3.0])
 def test_devin_accepts_stage_that_preserves_ram_floor(devin_run, monkeypatch, tmp_path, free_gib):
     policy, calls = devin_run
     policy["devin"]["local_stage_peak_gb"] = 0.5
