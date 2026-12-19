@@ -98,7 +98,7 @@ def turn_events(started_ts, token_ts, complete_ts, output, *, cumulative=None, t
     return events
 
 
-META = {"timestamp": "2026-12-19T08:00:00Z", "type": "session_meta",
+META = {"timestamp": "2026-12-18T00:00:00Z", "type": "session_meta",
         "payload": {"id": "sess-a", "cwd": "/proj"}}
 
 

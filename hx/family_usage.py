@@ -116,6 +116,32 @@ def _event_key(event: dict[str, Any]) -> str:
         return repr(event)
 
 
+def _finalize_metrics(source: dict[str, Any], *, turns_obs: int | None, output_obs: int,
+                      turn_damage: list[str], output_damage: list[str],
+                      output_evidence_zero: bool = False) -> dict[str, Any]:
+    """Damage-aware metric finalization. Damaged evidence can hide real work,
+    so totals become unknown (None) — never zero — while the positively
+    attributable observed subtotal is preserved and explicitly labeled.
+    Genuine zero with undamaged evidence stays zero."""
+    if turn_damage:
+        source["turns"] = None
+        source["observed_turns"] = turns_obs or 0
+        source["turn_coverage"] = "partial" if turns_obs else "unknown"
+    else:
+        source["turns"] = turns_obs or 0
+    if output_damage:
+        source["output_tokens"] = None
+        source["partial_output_tokens"] = output_obs
+        source["output_coverage"] = "partial" if output_obs else "unknown"
+    else:
+        source["output_tokens"] = output_obs
+        source["output_coverage"] = "complete"
+    reasons = sorted(set(turn_damage + output_damage))
+    if reasons:
+        existing = source.get("reason") or ""
+        source["reason"] = (existing + " " + "; ".join(reasons)).strip()
+    return source
+
 def scan_codex_rollouts(sessions_dir: Path, start_ms: float, end_ms: float,
                         session_ids: set[str]) -> dict[str, Any]:
     """Completed turns and output tokens for verified in-scope sessions only.
@@ -175,6 +201,7 @@ def scan_codex_rollouts(sessions_dir: Path, start_ms: float, end_ms: float,
                 malformed += 1
                 continue
             meta_id: str | None = None
+            meta_ms: float | None = None
             meta_count = 0
             invalid = False
             file_events: list[tuple[float, dict]] = []
@@ -210,6 +237,8 @@ def scan_codex_rollouts(sessions_dir: Path, start_ms: float, end_ms: float,
                             # contradictory or foreign identity: reject wholesale
                             invalid = True
                             break
+                        meta_stamp = _instant(event.get("timestamp"))
+                        meta_ms = meta_stamp.timestamp() * 1000 if meta_stamp else None
                     elif first:
                         # metadata that is missing entirely is tolerated under
                         # uncontradicted filename identity, but nothing else may
@@ -226,6 +255,12 @@ def scan_codex_rollouts(sessions_dir: Path, start_ms: float, end_ms: float,
                         continue
                     file_events.append((stamp.timestamp() * 1000, event))
                     # any later session_meta conflicts with the proven identity
+            if not invalid and meta_ms is not None and file_events:
+                earliest = min(ms for ms, _ in file_events)
+                if meta_ms > earliest:
+                    # future-dated or ill-ordered metadata can never authorize
+                    # a zero baseline for evidence that precedes it
+                    invalid = True
             if invalid:
                 rejected += 1
                 continue
@@ -244,9 +279,11 @@ def scan_codex_rollouts(sessions_dir: Path, start_ms: float, end_ms: float,
     output_evidence = False
     missing_usage_turns = False
     saw_usage = False
+    ambiguous_total = 0
     for sid, bucket in sessions.items():
         ordered = sorted(bucket["events"].values(), key=lambda item: item[0])
         completed_turns: set[str] = set()
+        ambiguous_completions = 0
         turn_usage: set[str] = set()
         unattributed_usage = 0
         in_window_usage = 0
@@ -259,8 +296,11 @@ def scan_codex_rollouts(sessions_dir: Path, start_ms: float, end_ms: float,
             if ptype == "task_complete":
                 if in_window:
                     turn_id = payload.get("turn_id")
-                    key = turn_id if isinstance(turn_id, str) and turn_id else f"ts:{ms}"
-                    completed_turns.add(key)
+                    if isinstance(turn_id, str) and turn_id:
+                        completed_turns.add(turn_id)
+                    else:
+                        # no stable turn identity: never a time-derived turn
+                        ambiguous_completions += 1
                 continue
             if ptype != "token_count":
                 continue
@@ -302,48 +342,40 @@ def scan_codex_rollouts(sessions_dir: Path, start_ms: float, end_ms: float,
                 else:
                     output_total += delta
         turns += len(completed_turns)
+        ambiguous_total += ambiguous_completions
         # a completed turn with positively no usage evidence is unknown output,
         # never a fabricated zero; unattributed usage can cover unlinked turns
         for turn_key in completed_turns:
-            if turn_key.startswith("ts:"):
-                continue  # no stable turn id: usage linkage unprovable either way
             if turn_key not in turn_usage and unattributed_usage == 0:
                 missing_usage_turns = True
         if completed_turns and in_window_usage == 0:
             missing_usage_turns = True
 
-    source["turns"] = turns
-    if missing_usage_turns:
-        source["output_tokens"] = None
-        source["output_coverage"] = "unknown" if not output_evidence else "partial"
-        if output_total:
-            source["partial_output_tokens"] = output_total
-        source["reason"] = ("completed turns without usage evidence: output unknown, "
-                            "never a fabricated zero")
-    elif output_complete:
-        source["output_tokens"] = output_total
-    else:
-        source["output_tokens"] = None
-        source["output_coverage"] = "partial"
-        source["partial_output_tokens"] = output_total
-        source["reason"] = ("missing cumulative baseline without session-start evidence "
-                            "or unreported output: never assumed zero")
-    notes = []
+    turn_damage: list[str] = []
+    output_damage: list[str] = []
     if truncated:
         source["status"] = "truncated"
-        notes.append(f"rollout file cap {MAX_ROLLOUT_FILES} reached; most recent files kept")
+        turn_damage.append(f"rollout file cap {MAX_ROLLOUT_FILES} reached; most recent files kept")
+        output_damage.append("truncated evidence: totals unknown")
     if rejected:
-        notes.append(f"{rejected} files rejected: contradictory, foreign or late session metadata")
+        turn_damage.append(f"{rejected} files rejected: contradictory, foreign, late or ill-ordered session metadata")
+        output_damage.append("rejected evidence: totals unknown")
         if source["status"] == "ok":
             source["status"] = "partial"
     if malformed:
-        notes.append(f"{malformed} malformed or unreadable entries skipped")
+        turn_damage.append(f"{malformed} malformed or unreadable entries skipped")
+        output_damage.append("malformed evidence: totals unknown")
         if source["status"] == "ok":
             source["status"] = "partial"
-    if notes:
-        existing = source.get("reason") or ""
-        source["reason"] = (existing + " " + "; ".join(notes)).strip()
-    if not saw_usage and turns == 0 and not truncated and not malformed and not rejected:
+    if ambiguous_total:
+        turn_damage.append(f"{ambiguous_total} completions without stable turn identity")
+    if missing_usage_turns:
+        output_damage.append("completed turns without usage evidence: output unknown, never a fabricated zero")
+    elif not output_complete:
+        output_damage.append("missing cumulative baseline without session-start evidence or unreported output")
+    _finalize_metrics(source, turns_obs=turns, output_obs=output_total,
+                      turn_damage=turn_damage, output_damage=output_damage)
+    if not saw_usage and turns == 0 and not turn_damage and not output_damage:
         source["status"] = "empty"
     return source
 
@@ -377,6 +409,9 @@ def scan_opencode_deepseek(db_path: Path, start_ms: float, end_ms: float,
     output_complete = True
     unattributable = 0
     seen_rows: set[str] = set()
+    seen_ids: dict[tuple[str, str], str] = {}
+    conflict_ids: set[tuple[str, str]] = set()
+    invalid_ts = 0
     try:
         uri = db_path.resolve().as_uri() + "?mode=ro"
         placeholders = ",".join("?" for _ in session_ids)
@@ -387,27 +422,67 @@ def scan_opencode_deepseek(db_path: Path, start_ms: float, end_ms: float,
                 f"AND m.session_id IN ({placeholders}) "
                 f"ORDER BY m.time_created, m.rowid LIMIT ?",
                 (int(start_ms), int(end_ms), *sorted(session_ids), MAX_ROWS + 1)).fetchall()
+            # scoped invalid-timestamp coverage: count only, never payloads,
+            # and only for verified in-scope sessions. Valid out-of-window
+            # rows are excluded by the window itself without coverage loss.
+            invalid_ts = conn.execute(
+                f"SELECT COUNT(*) FROM message AS m "
+                f"WHERE m.session_id IN ({placeholders}) "
+                f"AND (m.time_created IS NULL OR typeof(m.time_created) NOT IN ('integer', 'real'))",
+                tuple(sorted(session_ids))).fetchone()[0]
     except Exception as exc:
         return {**source, "status": "unreadable", "turns": None, "output_tokens": None,
                 "reason": f"database read failed: {type(exc).__name__}"}
     if len(rows) > MAX_ROWS:
         truncated = True
         rows = rows[:MAX_ROWS]
+    # first pass: stable message-identity conflicts are detected before any
+    # counting, so conflicting copies are excluded wholesale — never guessed
+    parsed_rows: list[tuple[str, float, dict[str, Any] | None]] = []
     for row_session, ts_ms, raw in rows:
         try:
             data = json.loads(raw)
         except (ValueError, TypeError):
             malformed += 1
+            parsed_rows.append((row_session, ts_ms, None))
             continue
         if not isinstance(data, dict):
             malformed += 1
+            parsed_rows.append((row_session, ts_ms, None))
             continue
-        row_key = f"{row_session}:{ts_ms}:{raw}"
+        parsed_rows.append((row_session, ts_ms, data))
+    fingerprints: dict[tuple[str, str], str] = {}
+    for row_session, ts_ms, data in parsed_rows:
+        if not isinstance(data, dict) or data.get("role") != "assistant":
+            continue
+        payload_id = data.get("id")
+        if not (isinstance(payload_id, str) and payload_id):
+            continue
+        id_key = (row_session, payload_id)
+        fingerprint = json.dumps([data.get("parentID"), data.get("finish"),
+                                  ((data.get("tokens") or {}).get("output")
+                                   if isinstance(data.get("tokens"), dict) else None),
+                                  data.get("modelID")], sort_keys=True, default=str)
+        if id_key in fingerprints and fingerprints[id_key] != fingerprint:
+            conflict_ids.add(id_key)
+        fingerprints.setdefault(id_key, fingerprint)
+    for row_session, ts_ms, data in parsed_rows:
+        if data is None:
+            continue
+        row_key = f"{row_session}:{ts_ms}:{json.dumps(data, sort_keys=True, default=str)}"
         if row_key in seen_rows:
             continue  # byte-identical duplicated row: never counted twice
         seen_rows.add(row_key)
         if data.get("role") != "assistant":
             continue
+        payload_id = data.get("id")
+        if isinstance(payload_id, str) and payload_id:
+            id_key = (row_session, payload_id)
+            if id_key in conflict_ids:
+                continue  # conflicting evidence for one durable identity: excluded
+            if id_key in seen_ids:
+                continue  # one durable message identity: counted once, never per timestamp
+            seen_ids[id_key] = fingerprints.get(id_key, "")
         model = data.get("modelID")
         if model is None or (isinstance(model, str) and not model):
             # present in-scope assistant evidence that cannot be attributed
@@ -433,34 +508,40 @@ def scan_opencode_deepseek(db_path: Path, start_ms: float, end_ms: float,
             output_complete = False
         else:
             output_total += reported
-    source["turns"] = sum(1 for group in groups.values() if group["terminal"])
-    if output_complete:
-        source["output_tokens"] = output_total
-        source["output_coverage"] = "complete"
-    else:
-        source["output_tokens"] = None
-        source["output_coverage"] = "partial"
-        source["partial_output_tokens"] = output_total
-    notes = []
+    turn_damage: list[str] = []
+    output_damage: list[str] = []
     if truncated:
         source["status"] = "truncated"
-        notes.append(f"row cap {MAX_ROWS} reached; evidence is truncated partial")
+        turn_damage.append(f"row cap {MAX_ROWS} reached; evidence is truncated partial")
+        output_damage.append("truncated evidence: totals unknown")
     if unattributable:
-        notes.append(f"{unattributable} rows missing model or user-turn identity: "
-                     "unattributable, honest partial coverage")
+        turn_damage.append(f"{unattributable} rows missing model or user-turn identity: "
+                           "unattributable, honest partial coverage")
+        output_damage.append("unattributable rows: totals unknown")
         if source["status"] in ("ok", "empty"):
             source["status"] = "partial"
     if malformed:
-        notes.append(f"{malformed} malformed rows skipped")
+        turn_damage.append(f"{malformed} malformed rows skipped")
+        output_damage.append("malformed evidence: totals unknown")
         if source["status"] in ("ok", "empty"):
             source["status"] = "partial"
-    if notes:
-        existing = source.get("reason") or ""
-        source["reason"] = (existing + " " + "; ".join(notes)).strip()
-    if not groups and not truncated and not malformed and not unattributable:
+    if invalid_ts:
+        turn_damage.append(f"{invalid_ts} in-scope rows with null or non-numeric timestamps: "
+                           "cannot attribute to the local day")
+        output_damage.append("invalid-timestamp evidence: totals unknown")
+        if source["status"] in ("ok", "empty"):
+            source["status"] = "partial"
+    if conflict_ids:
+        turn_damage.append(f"{len(conflict_ids)} message ids with conflicting copies excluded")
+        output_damage.append("conflicting message evidence: totals unknown")
+        if source["status"] in ("ok", "empty"):
+            source["status"] = "partial"
+    if not output_complete:
+        output_damage.append("rows without positively reported output: totals unknown")
+    _finalize_metrics(source, turns_obs=sum(1 for group in groups.values() if group["terminal"]),
+                      output_obs=output_total, turn_damage=turn_damage, output_damage=output_damage)
+    if not groups and not turn_damage and not output_damage:
         source["status"] = "empty"
-        if output_complete:
-            source["output_tokens"] = 0
     return source
 
 def scan_devin_routing(paths: list[Path], start_ms: float, end_ms: float,
@@ -497,6 +578,7 @@ def scan_devin_routing(paths: list[Path], start_ms: float, end_ms: float,
     conflicts: set[str] = set()
     rows_out: list[dict[str, Any]] = []
     malformed = 0
+    decisionless = 0
     read_any = False
     for path in ordered:
         try:
@@ -528,7 +610,12 @@ def scan_devin_routing(paths: list[Path], start_ms: float, end_ms: float,
                     if not (start_ms <= ms < end_ms):
                         continue
                     decision = row.get("decision_id")
-                    key = decision if isinstance(decision, str) and decision else f"{session}:{ms}"
+                    if not (isinstance(decision, str) and decision):
+                        # no durable run identity in the tracked schema: never a
+                        # timestamp-derived run, and output cannot be attributed either
+                        decisionless += 1
+                        continue
+                    key = decision
                     fingerprint = _event_key(row)
                     if key in seen:
                         if seen[key] == fingerprint:
@@ -555,29 +642,41 @@ def scan_devin_routing(paths: list[Path], start_ms: float, end_ms: float,
             output_complete = False
         else:
             output_total += reported
-    source["runs"] = runs
-    if output_complete:
-        source["output_tokens"] = output_total
-    else:
-        source["output_tokens"] = None
-        source["output_coverage"] = "partial"
-        source["partial_output_tokens"] = output_total
-    notes = []
+    turn_damage: list[str] = []
+    output_damage: list[str] = []
     if truncated:
         source["status"] = "truncated"
-        notes.append(f"routing file cap {MAX_ROUTING_FILES} reached; most recent logs kept")
+        turn_damage.append(f"routing file cap {MAX_ROUTING_FILES} reached; most recent logs kept")
+        output_damage.append("truncated evidence: totals unknown")
     if conflicts:
-        notes.append(f"{len(conflicts)} decision ids with conflicting evidence excluded")
+        turn_damage.append(f"{len(conflicts)} decision ids with conflicting evidence excluded")
+        output_damage.append("conflicting run evidence: totals unknown")
+        if source["status"] in ("ok", "empty"):
+            source["status"] = "partial"
+    if decisionless:
+        turn_damage.append(f"{decisionless} outcome rows without durable decision identity: "
+                           "never timestamp-derived runs")
+        output_damage.append("unattributable run evidence: totals unknown")
         if source["status"] in ("ok", "empty"):
             source["status"] = "partial"
     if malformed:
-        notes.append(f"{malformed} malformed rows skipped")
+        turn_damage.append(f"{malformed} malformed rows skipped")
+        output_damage.append("malformed evidence: totals unknown")
         if source["status"] in ("ok", "empty"):
             source["status"] = "partial"
-    if notes:
-        existing = source.get("reason") or ""
-        source["reason"] = (existing + " " + "; ".join(notes)).strip()
-    if runs == 0 and not malformed and not conflicts and not truncated:
+    if not output_complete:
+        output_damage.append("runs without positively reported output: totals unknown")
+    _finalize_metrics(source, turns_obs=runs, output_obs=output_total,
+                      turn_damage=turn_damage, output_damage=output_damage)
+    source["runs"] = source["turns"] if not turn_damage else (None if turn_damage else runs)
+    if turn_damage:
+        source["runs"] = None
+        source["observed_runs"] = runs
+        source["runs_unknown"] = True
+    else:
+        source["runs"] = runs
+    source["turns"] = None  # headless runs are never comparable provider turns
+    if runs == 0 and not turn_damage and not output_damage:
         source["status"] = "empty"
     return source
 
@@ -621,9 +720,15 @@ def team_routing_paths(policy: dict[str, Any], *, max_projects: int = 128) -> li
         children = sorted(base.iterdir())[:max_projects]
     except OSError:
         return []
+    named = {str(name).casefold() for name in (projects.get("extra_folders") or [])}
     paths: list[Path] = []
     for child in children:
         try:
+            # positive team ownership evidence only: the child is its own git
+            # repo's main checkout or is named in the policy — never merely
+            # because a .hx/routing.jsonl happens to exist inside it
+            if not ((child / ".git").exists() or child.name.casefold() in named):
+                continue
             candidate = child / ".hx" / "routing.jsonl"
             if candidate.is_file():
                 paths.append(candidate)
@@ -698,8 +803,6 @@ def measure(*, now: dt.datetime | None = None, tz=None,
     providers = _resolve_scope(scope=scope, members=members)
     scope_trusted = scope is not None
 
-    if routing_paths is None:
-        routing_paths = team_routing_paths(policy)
     sources: list[dict[str, Any]] = []
     scans = (
         ("codex-rollouts", "codex", "codex",
@@ -707,7 +810,9 @@ def measure(*, now: dt.datetime | None = None, tz=None,
         ("opencode-deepseek", "deepseek", "opencode",
          lambda ids: scan_opencode_deepseek(Path(opencode_db_path), start_ms, end_ms, ids)),
         ("devin-routing", "devin", "devin",
-         lambda ids: scan_devin_routing([Path(p) for p in routing_paths], start_ms, end_ms, ids)),
+         lambda ids: scan_devin_routing(
+             [Path(p) for p in (routing_paths if routing_paths is not None else team_routing_paths(policy))],
+             start_ms, end_ms, ids)),
     )
     for name, family, provider, scan in scans:
         ids = providers.get(provider) or set()

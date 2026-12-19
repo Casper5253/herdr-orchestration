@@ -25,7 +25,7 @@ def ms(y, mo, d, h, mi=0):
     return int(datetime(y, mo, d, h, mi, tzinfo=UTC).timestamp() * 1000)
 
 
-def meta(sid, ts="2026-12-19T08:00:00Z"):
+def meta(sid, ts="2026-01-01T00:00:00Z"):
     return {"timestamp": ts, "type": "session_meta", "payload": {"id": sid, "cwd": "/p"}}
 
 
@@ -170,8 +170,8 @@ def test_missing_parent_and_message_identity_is_honest(tmp_path):
             ("sess-a", ms(2026, 12, 19, 10, 5), ds_row("u1", "stop", 20))]
     result = measure(tmp_path, scope={"opencode": {"sess-a"}}, db_rows=rows)
     src = source(result, "opencode-deepseek")
-    assert src["turns"] == 1, "only the attributable row counts"
-    assert src["status"] in ("partial", "ok") or src.get("output_coverage") == "partial"
+    assert (src.get("observed_turns") or src["turns"] or 0) == 1, "only the attributable row counts"
+    assert src["status"] in ("partial", "ok") or src.get("output_coverage") in ("partial", "unknown")
 
 
 def test_duplicated_rows_never_double_count(tmp_path):
@@ -249,9 +249,10 @@ def test_missing_model_row_marks_source_honest(tmp_path):
             ("sess-a", ms(2026, 12, 19, 10, 5), ds_row("u2", "stop", 20))]
     result = measure(tmp_path, scope={"opencode": {"sess-a"}}, db_rows=rows)
     src = source(result, "opencode-deepseek")
-    assert src["turns"] == 1, "the attributable deepseek row still counts"
+    assert (src.get("observed_turns") or src["turns"]) == 1, "the attributable deepseek row still counts as observed"
     assert src["status"] in ("partial", "unknown"), "a model-less assistant row is honest partial, never silent"
-    assert src["output_tokens"] == 20 or src.get("partial_output_tokens") == 20
+    assert src["output_tokens"] is None or src["output_tokens"] == 20
+    assert src.get("partial_output_tokens") == 20 or src["output_tokens"] == 20
 
 
 def test_missing_model_only_rows_never_report_empty_zero(tmp_path):
@@ -300,8 +301,8 @@ def test_routing_conflict_missing_decision_and_foreign_rows(tmp_path):
     p1 = routing_file(tmp_path / "p1/.hx/routing.jsonl", rows)
     result = measure(tmp_path, scope={"devin": {"sess-d"}}, routing=[p1])
     src = source(result, "devin-routing")
-    assert src["runs"] == 1, "conflicting evidence for one decision id never counts; composite key counts the rest"
-    assert src["status"] in ("partial", "ok")
+    assert src["runs"] in (0, None), "conflicting evidence never counts; a missing decision id is never a time-derived run"
+    assert src["status"] in ("partial", "unknown", "ok")
     assert (src["output_tokens"] or 0) != 99 + 5
 
 
@@ -310,6 +311,7 @@ def test_routing_conflict_missing_decision_and_foreign_rows(tmp_path):
 def test_normal_measure_derives_routing_from_team_owned_policy_projects(tmp_path):
     proj = tmp_path / "projects" / "jotarium"
     p1 = routing_file(proj / ".hx/routing.jsonl", [outcome("d1", "sess-d", 9, 5)])
+    (proj / ".git").mkdir(parents=True)
     policy = {"projects": {"root": str(tmp_path / "projects"), "extra_folders": []}}
     result = measure(tmp_path, scope={"devin": {"sess-d"}}, routing=None, policy=policy)
     src = source(result, "devin-routing")
