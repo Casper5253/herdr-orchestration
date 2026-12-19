@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from hx import host, say
+from hx.__main__ import main
 
 
 NOW = dt.datetime(2026, 12, 19, 12, 0, tzinfo=dt.timezone.utc)
@@ -149,7 +150,8 @@ def write_record(
     return path
 
 
-def delivered_equivalent(root: Path, source: dict, *, message_id: str, seconds: int = -100) -> Path:
+def delivered_equivalent(root: Path, source: dict, *, message_id: str, seconds: int = -100,
+                         **fields) -> Path:
     return write_record(
         root,
         sender=str(source["sender"]), sender_key=str(source["sender_key"]), target=str(source["target"]),
@@ -157,6 +159,7 @@ def delivered_equivalent(root: Path, source: dict, *, message_id: str, seconds: 
         created_at=iso(seconds), message_id=message_id,
         task_id=source.get("task_id"), session_id=str(source.get("session_id")),
         brief_fingerprints=source.get("brief_fingerprints"), receipt="submitted",
+        **fields,
     )
 
 
@@ -211,15 +214,27 @@ def test_sender_scan_is_bounded_and_benchmark_is_under_five_seconds(env, capsys)
         return original_read(path)
 
     env.monkeypatch.setattr(say, "_read_record", slow_read)
-    started = time.perf_counter()
-    exit_code = say.retry_pending(dry_run=True)
-    elapsed = time.perf_counter() - started
-    print(f"Q2140_BENCH reads={reads['count']} elapsed={elapsed:.3f} files={seeded['sender_files']}")
-    assert exit_code == 0
-    assert reads["count"] <= seeded["sender_files"], (
-        f"sender scan repeated: {reads['count']} record reads for {seeded['sender_files']} files")
-    assert elapsed < 5.0, f"synthetic sweep took {elapsed:.3f}s"
-    assert "Dry run:" in capsys.readouterr().out
+
+    def measure():
+        before = reads["count"]
+        started = time.perf_counter()
+        exit_code = main(["say", "--pending", "--dry-run"])
+        elapsed = time.perf_counter() - started
+        capsys.readouterr()
+        assert exit_code == 0
+        return reads["count"] - before, elapsed
+
+    cold_reads, cold_elapsed = measure()
+    warm_reads, warm_elapsed = measure()
+    print(
+        "Q2140_BENCH "
+        f"cold_reads={cold_reads} cold_elapsed={cold_elapsed:.3f} "
+        f"warm_reads={warm_reads} warm_elapsed={warm_elapsed:.3f} files={seeded['sender_files']}")
+    for label, count, elapsed in (
+            ("cold", cold_reads, cold_elapsed), ("warm", warm_reads, warm_elapsed)):
+        assert count <= seeded["sender_files"], (
+            f"{label} sender scan repeated: {count} record reads for {seeded['sender_files']} files")
+        assert elapsed < 5.0, f"{label} synthetic sweep took {elapsed:.3f}s"
 
 
 def tree_digests(root: Path) -> dict[str, str]:
@@ -301,3 +316,107 @@ def test_explicit_alternate_outbox_root_is_isolated_from_the_default_project(env
     assert counts["resend"] == 1
     assert "resend alternate-old" in out
     assert "equivalent delivered" not in out
+
+
+def write_real_brief_record(root: Path, brief: Path, *, message_id: str, created_at: str,
+                            state: str = "pending") -> Path:
+    body = f"New brief: read {brief.as_posix()} and do exactly that."
+    import hx.say as say_module
+    original_now = say_module._now
+    say_module._now = lambda: created_at
+    try:
+        path = say_module._write_outbox(
+            "dev__codex", "dev-codex", "dev-opencode", body,
+            f"[team from dev-codex] {body}", task_id="Q-2140",
+            session_id="ses-dev-opencode", expires_at=iso(3600), message_id=message_id)
+    finally:
+        say_module._now = original_now
+    if state != "pending":
+        say_module._write_state(path, state, receipt="submitted")
+    return path
+
+
+def test_actual_brief_fingerprints_changed_bytes_and_revision_boundaries_survive_scan(env, capsys) -> None:
+    briefs_dir = env.tmp / ".hx" / "briefs"
+    briefs_dir.mkdir(parents=True, exist_ok=True)
+    brief = briefs_dir / "q2140.md"
+    original = "Jotarium: Q-2140\nImplement the cached sweep\n"
+    brief.write_text(original, encoding="utf-8")
+    old = write_real_brief_record(env.tmp, brief, message_id="brief-old", created_at=iso(-500))
+    new = write_real_brief_record(env.tmp, brief, message_id="brief-new", created_at=iso(-100), state="delivered")
+    old_data = json.loads(old.read_text(encoding="utf-8"))
+    new_data = json.loads(new.read_text(encoding="utf-8"))
+    assert old_data["brief_fingerprints"] == new_data["brief_fingerprints"]
+    assert len(old_data["brief_fingerprints"][0]) == 64
+
+    brief.write_text(original + "changed bytes\n", encoding="utf-8")
+    assert say.retry_pending(dry_run=True) == 0
+    out = capsys.readouterr().out
+    assert "Would keep brief-old" in out
+    assert "brief content changed" in out
+    assert "Would expire brief-old" not in out
+
+    brief.write_text(original, encoding="utf-8")
+    assert say.retry_pending(dry_run=True) == 0
+    out = capsys.readouterr().out
+    assert "Would expire brief-old" in out
+    assert "equivalent delivered" in out
+
+    older_revision = write_record(
+        env.tmp, body="same body but another revision", message_id="rev-old", created_at=iso(-450),
+        revision="rev-a")
+    delivered_equivalent(
+        env.tmp, json.loads(older_revision.read_text(encoding="utf-8")),
+        message_id="rev-new", revision="rev-b")
+    capsys.readouterr()
+    assert say.retry_pending(dry_run=True) == 0
+    out = capsys.readouterr().out
+    assert "Would expire rev-old" not in out
+    assert env.fake.sent == []
+    assert env.fake.keys == []
+
+
+def test_a_record_terminal_mutation_before_transport_is_reread_under_claim(env) -> None:
+    path = write_record(env.tmp, body="record mutation probe", message_id="mutation-old", created_at=iso(-300))
+    original_deliver = say._deliver
+    mutated = {"done": False}
+
+    def mutating_deliver(*args, **kwargs):
+        if not mutated["done"]:
+            mutated["done"] = True
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data["state"] = "cancelled"
+            data["updated_at"] = iso()
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return original_deliver(*args, **kwargs)
+
+    env.monkeypatch.setattr(say, "_deliver", mutating_deliver)
+    assert say.retry_pending() == 0
+    assert mutated["done"] is True
+    assert env.fake.sent == []
+    assert env.fake.keys == []
+
+
+def test_dry_run_outbox_uses_one_sender_scan_per_root_and_writes_nothing(env) -> None:
+    total = 0
+    for sender, key in (("dev-codex", "dev__codex"), ("dev-sol2", "dev__sol2")):
+        for index in range(6):
+            write_record(env.tmp, sender=sender, sender_key=key, body=f"{sender} diagnostic {index}",
+                         message_id=f"{key}-{index}", task_id=f"Q-4{index}")
+            total += 1
+    before = tree_digests(env.tmp)
+    original_read = say._read_record
+    reads = {"count": 0}
+
+    def counting_read(path: Path):
+        reads["count"] += 1
+        return original_read(path)
+
+    env.monkeypatch.setattr(say, "_read_record", counting_read)
+    counts = say.dry_run_outbox(env.tmp / ".hx" / "outbox")
+    assert counts["resend"] == total
+    assert reads["count"] == total * 2, (
+        "one initial unresolved pass plus at most one cached scan for each of two sender keys")
+    assert tree_digests(env.tmp) == before
+    assert env.fake.sent == []
+    assert env.fake.keys == []
