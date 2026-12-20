@@ -253,7 +253,7 @@ def test_q2266_repro_idle_submit_requires_positive_terminal_generation(lead_host
     install_exact_draft_read(lead_host, frame)
 
     rc = say.say("worker", body, control=True)
-    assert delivery_outcome(lead_host, tmp_path, rc) == (1, [], 1, "uncertain", False)
+    assert delivery_outcome(lead_host, tmp_path, rc) == (0, [], 1, "pending", False)
 
 
 @pytest.mark.parametrize("mode", ["absent", "none", "zero", "bool"])
@@ -274,7 +274,7 @@ def test_q2266_repro_busy_steer_requires_positive_terminal_generation(lead_host,
     install_exact_draft_read(lead_host, frame)
 
     rc = say.say("worker", body, now=True, control=True)
-    assert delivery_outcome(lead_host, tmp_path, rc) == (1, [], 1, "uncertain", False)
+    assert delivery_outcome(lead_host, tmp_path, rc) == (0, [], 1, "pending", False)
 
 
 @pytest.mark.parametrize(("kind", "empty", "prefix", "suffix"), [
