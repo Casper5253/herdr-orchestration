@@ -671,3 +671,11 @@ def test_diagnostics_have_deterministic_order_independent_of_input_order():
     reverse = extract_seat_feed([bad_time, unknown], [identity()])
     assert forward["diagnostics"] == reverse["diagnostics"]
     assert len(forward["diagnostics"]) == 2
+
+
+def test_unmatched_or_multiline_inline_code_fails_closed():
+    hostile = "Here is text.\n`print('synthetic')\ncontinued`\nAfter."
+    result = extract_seat_feed([source_record(claude_text(hostile))], [identity()])
+    assert result["rows"] == []
+    assert result["diagnostics"][0]["code"] == "ambiguous_mixed_content"
+    assert "print('synthetic')" not in str(result)
