@@ -611,3 +611,16 @@ def test_q2222_successful_outbox_history_has_no_post_terminal_regression_or_dupl
     result = extract_seat_feed([], [ident()], outbox_records=[accepted_regressed, delivered_regressed, delivered_duplicate])
     assert result["rows"] == []
     assert [item["code"] for item in result["diagnostics"]] == ["contradictory_outbox_state"] * 3
+
+
+def test_q2222_native_replay_representative_prefers_earliest_sequence_not_locator_spelling():
+    payload = opencode(number=24)
+    early = direct(payload, provider="opencode", sequence=2)
+    early["source"] = {"path": "synthetic/provider-stream", "locator": "z-row"}
+    late = direct(copy.deepcopy(payload), provider="opencode", sequence=8)
+    late["source"] = {"path": "synthetic/provider-stream", "locator": "a-row"}
+    for rows in ((early, late), (late, early)):
+        result = extract_seat_feed([copy.deepcopy(row) for row in rows], [ident(provider="opencode")])
+        assert len(result["rows"]) == 1
+        assert result["rows"][0]["sequence"] == 2
+        assert result["rows"][0]["source"] == early["source"]
