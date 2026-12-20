@@ -1206,6 +1206,52 @@ def test_q2244_tolerant_inventory_reports_corruption_and_keeps_independent_valid
         store.record_event(duplicate_scope)
 
 
+def test_q2250_nested_json_depth_is_bounded_per_record_corruption(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    valid = create(store, tmp_path)
+    valid_path = tmp_path / "records" / "dev" / "wr_test.json"
+    valid_bytes = valid_path.read_bytes()
+
+    nested = "[" * 2000 + "0" + "]" * 2000
+    write_raw_record(tmp_path, "wr_deep", nested)
+    deep_path = tmp_path / "records" / "dev" / "wr_deep.json"
+    deep_bytes = deep_path.read_bytes()
+
+    ops_event = event(tmp_path, "e-ops", record_id="wr_ops")
+    ops_event["scope"]["team"] = "ops"
+    store.record_event(ops_event)
+    ops_path = tmp_path / "records" / "ops" / "wr_ops.json"
+    ops_bytes = ops_path.read_bytes()
+
+    inventory = store.internal_projection_inventory("dev")
+    assert inventory["coverage"] == "partial_unknown"
+    assert [row["record_id"] for row in inventory["records"]] == ["wr_test"]
+    assert inventory["diagnostics"] == [
+        {"team": "dev", "record_id": "wr_deep", "coverage": "unknown", "reason": "corrupt_record"},
+    ]
+    encoded_diagnostics = json.dumps(inventory["diagnostics"])
+    assert str(tmp_path) not in encoded_diagnostics
+    assert "[" * 20 not in json.dumps(inventory)
+
+    ops_inventory = store.internal_projection_inventory("ops")
+    assert ops_inventory["coverage"] == "complete"
+    assert [row["record_id"] for row in ops_inventory["records"]] == ["wr_ops"]
+
+    with pytest.raises(CorruptRecord):
+        store.get("dev", "wr_deep")
+    with pytest.raises(CorruptRecord):
+        list(store.iter_records("dev"))
+
+    duplicate = event(tmp_path, "e-duplicate", record_id="wr_duplicate")
+    with pytest.raises(CorruptRecord):
+        store.record_event(duplicate)
+    assert not (tmp_path / "records" / "dev" / "wr_duplicate.json").exists()
+    assert valid_path.read_bytes() == valid_bytes
+    assert deep_path.read_bytes() == deep_bytes
+    assert ops_path.read_bytes() == ops_bytes
+    assert store.get("dev", "wr_test") == valid
+
+
 def test_q2244_inventory_distinguishes_empty_partial_and_all_unknown_coverage(tmp_path):
     unknown_store = WorkRecordStore(tmp_path / "unknown-records")
     empty = unknown_store.internal_projection_inventory("dev")
@@ -1239,7 +1285,7 @@ def test_q2244_inventory_repo_filter_is_exact_but_never_hides_corrupt_unknowns(t
     write_raw_record(tmp_path, "wr_bad", "{not json")
 
     filtered = store.internal_projection_inventory("dev", repo_root=str(tmp_path / "repo"))
-    assert filtered["repo_root"] == str(tmp_path / "repo")
+    assert filtered["repo_root"] == os.path.normcase(os.path.normpath(str(tmp_path / "repo")))
     assert [row["record_id"] for row in filtered["records"]] == ["wr_one"]
     assert filtered["diagnostics"] == [
         {"team": "dev", "record_id": "wr_bad", "coverage": "unknown", "reason": "corrupt_record"},
@@ -1247,7 +1293,21 @@ def test_q2244_inventory_repo_filter_is_exact_but_never_hides_corrupt_unknowns(t
     assert filtered["coverage"] == "partial_unknown"
 
 
-def test_q2244_inventory_scope_failures_and_record_symlink_behavior(tmp_path):
+def test_q2244_inventory_scope_failures_fail_closed(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    with pytest.raises(InvalidEvent):
+        store.internal_projection_inventory("../dev")
+
+
+def test_q2244_inventory_symlink_scope_failures(tmp_path):
+    probe = tmp_path / "symlink-probe"
+    try:
+        probe.symlink_to(tmp_path / "probe-target")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation unavailable")
+    else:
+        probe.unlink()
+
     link_root = tmp_path / "root-link"
     real_root = tmp_path / "real-root"
     real_root.mkdir()
@@ -1256,9 +1316,6 @@ def test_q2244_inventory_scope_failures_and_record_symlink_behavior(tmp_path):
         WorkRecordStore(link_root)
 
     store = WorkRecordStore(tmp_path / "records")
-    with pytest.raises(InvalidEvent):
-        store.internal_projection_inventory("../dev")
-
     outside = tmp_path / "outside.json"
     outside.write_text("{}", encoding="utf-8")
     team_dir = tmp_path / "records" / "dev"
@@ -1276,28 +1333,34 @@ def test_q2244_inventory_scope_failures_and_record_symlink_behavior(tmp_path):
         store.internal_projection_inventory("ops")
 
 
-def test_q2244_inventory_unreadable_scope_and_invalid_record_filename_fail_closed(tmp_path):
+def test_q2244_inventory_unreadable_scope_and_invalid_record_filename_fail_closed(tmp_path, monkeypatch):
     team_root = tmp_path / "team-unreadable"
     team_dir = team_root / "dev"
     team_dir.mkdir(parents=True)
     store = WorkRecordStore(team_root)
-    team_dir.chmod(0)
-    try:
-        with pytest.raises(InvalidEvent, match="unreadable"):
-            store.internal_projection_inventory("dev")
-    finally:
-        team_dir.chmod(0o700)
+    assert store.internal_projection_inventory("dev")["coverage"] == "empty"
 
     root = tmp_path / "root-unreadable"
     root_team = root / "dev"
     root_team.mkdir(parents=True)
     root_store = WorkRecordStore(root)
-    root.chmod(0)
-    try:
-        with pytest.raises(InvalidEvent, match="unreadable"):
-            root_store.internal_projection_inventory("dev")
-    finally:
-        root.chmod(0o700)
+    assert root_store.internal_projection_inventory("dev")["coverage"] == "empty"
+
+    real_listdir = os.listdir
+    unreadable = {team_dir, root_team}
+
+    def raising_listdir(path):
+        if type(team_dir)(path) in unreadable:
+            raise PermissionError("synthetic scope denial")
+        return real_listdir(path)
+
+    import hx.work_record as work_record_mod
+    monkeypatch.setattr(work_record_mod.os, "listdir", raising_listdir)
+    with pytest.raises(InvalidEvent, match="unreadable"):
+        store.internal_projection_inventory("dev")
+    with pytest.raises(InvalidEvent, match="unreadable"):
+        root_store.internal_projection_inventory("dev")
+    monkeypatch.undo()
 
     named = WorkRecordStore(tmp_path / "named-records")
     named_dir = tmp_path / "named-records" / "dev"
