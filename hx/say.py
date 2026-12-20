@@ -901,6 +901,37 @@ def _record_outcome(path: Path, where: str, state: str,
     return state, note, (where, state)
 
 
+def _codex_binding_capture(
+    detected: host.Host,
+    name: str,
+    destination: host.Member,
+    status_before: str,
+    expect_turn: int | None = None,
+) -> tuple[host.Member | None, str | None]:
+    """Strict positive Codex receiver capture, or a refusal reason.
+
+    No unfenced middle ground: an unreadable, conflicting, or generation-
+    deficient receiver — missing/None/zero/bool created_ms or pid, blank
+    address or session — refuses before any recipient mutation. The capture
+    carries exact identity including turn, so a later fence or revalidation
+    detects any replacement.
+    """
+    live = _host_member(detected, name)
+    if live is None:
+        return None, "Codex receiver not readable; transport refused"
+    live = live.copy()
+    if live["status"] != status_before:
+        return None, "Codex receiver status conflicted before transport; transport refused"
+    if expect_turn is not None and live.get("turn") != expect_turn:
+        return None, "Codex receiver turn conflicted before transport; transport refused"
+    if not all(destination.get(field) == live.get(field)
+               for field in ("name", "team", "role", "kind", "address", "created_ms", "session_id", "pid")):
+        return None, "Codex receiver identity conflicted before transport; transport refused"
+    if not _same_codex_terminal(destination, live):
+        return None, "Codex receiver binding not positively proven; transport refused"
+    return live, None
+
+
 def _deliver(
     detected: host.Host,
     sender_member: host.Member,
@@ -1207,6 +1238,18 @@ def _deliver(
             hold = "worker working; queued until idle"
             _write_state(path, "queued-busy", note=hold, queued_at=_now())
             return "queued-busy", hold, (where, "queued-busy")
+        hc_codex_early = isinstance(detected, host.HcHost) and composer_kind == "codex"
+        binding_refusal = None
+        initial_capture = None
+        if hc_codex_early:
+            initial_capture, binding_refusal = _codex_binding_capture(
+                detected, name, destination, status_before, expect_turn=destination.get("turn"))
+        if binding_refusal is not None:
+            # No recipient mutation at all — not even a supersession pop/clear —
+            # without a readable, positive, exact, consistent binding.
+            return _record_outcome(path, where, "pending", binding_refusal)
+
+
         if steering and current.get("supersedes"):
             reason = _drop_codex_followup(detected, sender_member, destination, name, current)
             if reason:
@@ -1217,25 +1260,7 @@ def _deliver(
         hc_codex = isinstance(detected, host.HcHost) and composer_kind == "codex"
         idle_codex = hc_codex and status_before in {"idle", "done"}
         idle_report = idle_codex and lead_seat and body.startswith("[team report")
-        initial_recipient = _host_member(detected, name) if hc_codex else None
-        binding_refusal = None
-        if hc_codex:
-            if initial_recipient is None:
-                binding_refusal = "Codex receiver not readable; transport refused"
-            else:
-                initial_recipient = initial_recipient.copy()
-                if initial_recipient["status"] != status_before:
-                    binding_refusal = "Codex receiver status conflicted before transport; transport refused"
-                elif not all(destination.get(field) == initial_recipient.get(field)
-                             for field in ("name", "team", "role", "kind", "address",
-                                           "created_ms", "session_id", "pid")):
-                    # A conflicting receiver is never a fallback unfenced send.
-                    binding_refusal = "Codex receiver identity conflicted before transport; transport refused"
-                elif not _same_codex_terminal(destination, initial_recipient):
-                    # Same member, but without positive generation proof: the one
-                    # initial transport may still happen unfenced, while no recovery
-                    # key or delivery can ever be earned from it.
-                    initial_recipient = None
+        initial_recipient = initial_capture
         cloud_seat = (policy.get("team_v1") or {}).get(destination.get("role"), {})
         cloud_parent = (isinstance(detected, host.HcHost) and cloud_seat.get("slot")
                         and sender_member.get("role") == cloud_seat.get("parent")
@@ -1264,8 +1289,18 @@ def _deliver(
                 state, note = transition
                 _write_state(path, state, note=note)
                 return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
-        if binding_refusal is not None:
-            return _record_outcome(path, where, "pending", binding_refusal)
+        if hc_codex:
+            # Re-read after legitimate pre-send steps (supersession pop/clear can
+            # advance the turn by our own key): identity and generation must be
+            # unchanged; the fresh capture carries the post-step turn for the fence.
+            recapture, rebind_refusal = _codex_binding_capture(
+                detected, name, destination, status_before)
+            if rebind_refusal is not None:
+                return _record_outcome(path, where, "pending", rebind_refusal)
+            if initial_recipient is None or not _same_codex_terminal(initial_recipient, recapture):
+                return _record_outcome(path, where, "pending",
+                                       "Codex receiver changed before transport; transport refused")
+            initial_recipient = recapture
         sent_ms = int(time.time() * 1000)
         transport_started = True
         fence = {"expected_member": initial_recipient} if initial_recipient is not None else {}

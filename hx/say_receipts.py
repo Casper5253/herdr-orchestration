@@ -285,7 +285,24 @@ def _exact_envelopes(text: str, sender: host.Member) -> tuple[str, ...]:
 
 
 def _codex_envelope_matches(rows: list[str], text: str, sender: host.Member) -> bool:
-    """Exact visible ownership: one full row, byte-identical, no wrap boundary.
+    """Descriptive compatibility only: rows plausibly render the envelope.
+
+    This matcher intentionally tolerates the zero/one hidden separating
+    space a wrap boundary can conceal — it describes what the screen could
+    be showing, never what it proves. It MUST NOT authorize anything; every
+    key, pop, mutation or durable receipt requires _strict_codex_envelope.
+    """
+    if not text or "\n" in text or "\r" in text or not all(row.strip() for row in rows):
+        return False
+    address = str(sender["address"])
+    return bool(address and any(
+        _wrapped_rows_match(rows, f'<hc from="{origin}">{text}</hc>')
+        for origin in (address, f'{address} {sender["name"]}')
+    ))
+
+
+def _strict_codex_envelope(rows: list[str], text: str, sender: host.Member) -> bool:
+    """Authorization-grade ownership: one full row, byte-identical, no wrap boundary.
 
     Any multi-row draft is structurally ambiguous: every wrap boundary can
     hide one recipient-controlled ASCII space without changing a single
@@ -305,7 +322,7 @@ def _only_codex_followup(screen: str, text: str, sender: host.Member) -> bool:
     # The queue prefix is "  ↳ " and continuation rows align with its body.
     if not rows or any(not row.startswith("    ") for row in rows[1:]):
         return False
-    return _codex_envelope_matches([rows[0], *(row[4:] for row in rows[1:])], text, sender)
+    return _strict_codex_envelope([rows[0], *(row[4:] for row in rows[1:])], text, sender)
 
 
 def _codex_composer_status(screen: str, working: bool) -> int | None:
@@ -322,12 +339,29 @@ def _codex_composer_status(screen: str, working: bool) -> int | None:
 
 
 def _exact_codex_draft(screen: str, text: str, sender: host.Member, *, working: bool = False) -> bool:
-    """Match the full Herdr envelope, preserving spaces within each visible row."""
-    if _queue_visible(screen, "codex"):
+    """Descriptive compatibility: the visible rows plausibly render the full
+    Herdr envelope, tolerating hidden wrap-boundary spacing. Never sufficient
+    for authorization — see _strict_exact_codex_draft."""
+    rows = _codex_draft_rows(screen, working)
+    return rows is not None and _codex_envelope_matches(rows, text, sender)
+
+
+def _strict_exact_codex_draft(screen: str, text: str, sender: host.Member, *, working: bool = False) -> bool:
+    """Authorization-grade draft proof: the lenient descriptive shape plus a
+    single-row byte-identical sender-bound envelope. Required before any key,
+    pop, mutation or durable receipt; the descriptive matcher alone never suffices."""
+    if not _exact_codex_draft(screen, text, sender, working=working):
         return False
+    rows = _codex_draft_rows(screen, working)
+    return rows is not None and _strict_codex_envelope(rows, text, sender)
+
+
+def _codex_draft_rows(screen: str, working: bool = False) -> list[str] | None:
+    if _queue_visible(screen, "codex"):
+        return None
     status = _codex_composer_status(screen, working)
     if status is None:
-        return False
+        return None
     rows = []
     for line in reversed(screen.splitlines()[:status]):
         if not line.strip() and not rows:
@@ -336,12 +370,12 @@ def _exact_codex_draft(screen: str, text: str, sender: host.Member, *, working: 
             rows.append(line[2:])
             break
         if not line.startswith("  ") or not line[2:].strip():
-            return False
+            return None
         rows.append(line[2:])
     else:
-        return False
+        return None
     rows.reverse()
-    return _codex_envelope_matches(rows, text, sender)
+    return rows
 
 
 def _same_codex_terminal(before: host.Member, after: host.Member | None) -> bool:
@@ -425,7 +459,7 @@ def _codex_receipt(
                 return "uncertain", missing
             time.sleep(POLL_INTERVAL_SECONDS)
             continue
-        if not _exact_codex_draft(screen, text, sender, working=working):
+        if not _strict_exact_codex_draft(screen, text, sender, working=working):
             return "uncertain", missing
         if claimed_status is None:
             # Claim durably, then read the draft, identity, status and turn again.
