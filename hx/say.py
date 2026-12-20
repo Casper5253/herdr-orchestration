@@ -1521,7 +1521,7 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
         return "pending", "receiver turn is unknown; advisory held without transport"
     if staged is None:
         return "pending", "composer could not be read completely; advisory held without transport"
-    if staged != "":
+    if not host._composer_empty(staged, "codex"):
         return "pending", "composer is occupied; advisory held without transport"
     if host._below_codex_status(screen):
         return "pending", "popup or footer content owns the composer; advisory held without transport"

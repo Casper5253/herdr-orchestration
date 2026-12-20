@@ -347,3 +347,10 @@ def test_initial_cli_roster_change_gets_no_transport(hc, tmp_path, monkeypatch, 
     assert hc.transport == []
     assert hc.keys == []
     assert 'allocate-notice-unsent' in actions(tmp_path)
+
+
+def test_idle_placeholder_composer_counts_as_empty_for_allocate(hc, tmp_path):
+    hc.views["dev-sol2"] = f"› Ask Codex to do anything\n\n{STATUS}\n"
+    assert allocate_cli() == 0
+    assert hc.transport == [("dev-sol2", "ALLOCATE opencode pod2")]
+    assert hc.keys == []
