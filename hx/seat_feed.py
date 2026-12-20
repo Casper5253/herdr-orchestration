@@ -622,7 +622,7 @@ def terminal_progress(first: dict[str, Any], second: dict[str, Any]) -> dict[str
 
 def position_key(row: dict[str, Any]) -> tuple[Any, ...]:
     source = row["source"]
-    return source["path"], source["locator"], row["sequence"]
+    return row["sequence"], source["path"], source["locator"]
 
 
 def merge_rows(rows_in: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
