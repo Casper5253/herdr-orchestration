@@ -462,13 +462,14 @@ def test_q2222_unhashable_discriminators_and_boundary_timestamp_do_not_abort_adj
         direct(bad_opencode, provider="opencode", sequence=4),
         direct(bad_devin, provider="devin", sequence=5),
         direct(boundary, sequence=6),
-    ], [ident(), ident(provider="codex"), ident(provider="opencode"), ident(provider="devin")], outbox_records=[bad_outbox])
+    ], [ident(), ident(provider="codex"), ident(provider="opencode"), ident(provider="devin")])
+    outbox_result = extract_seat_feed([], [ident()], outbox_records=[bad_outbox])
 
     assert [row["text"] for row in result["rows"]] == ["healthy adjacent prose"]
     counts = Counter(item["code"] for item in result["diagnostics"])
     assert counts["malformed_event"] == 4
     assert counts["invalid_timestamp"] == 1
-    assert counts["malformed_outbox"] == 1
+    assert [item["code"] for item in outbox_result["diagnostics"]] == ["malformed_outbox"]
 
 
 def test_q2222_opencode_layered_identity_and_native_message_ids_are_corroborated():
