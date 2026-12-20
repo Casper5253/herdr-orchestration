@@ -291,9 +291,10 @@ def _codex_followups(screen: str) -> list[str]:
 
 
 def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
-                        screen: str, staged: str | None, key: str) -> bool:
+                        screen: str, staged: str | None, key: str, text: str,
+                        sender: host.Member | None = None) -> bool:
     return say_receipts._codex_pop_followup(
-        detected, member, name, screen, staged, key)
+        detected, member, name, screen, staged, key, text, sender)
 
 
 def _exact_codex_draft(screen: str, text: str, sender: host.Member) -> bool:
@@ -314,10 +315,11 @@ def _submission_evidence(
     evidence: dict[str, object],
     before_screen: str = "",
     observe_only: bool = False,
+    sender: host.Member | None = None,
 ) -> tuple[str, str | None]:
     return say_receipts._submission_evidence(
         detected, name, result, text, sent_ms, status_before, evidence,
-        before_screen, observe_only)
+        before_screen, observe_only, sender)
 
 
 def _resume_uncertain(
@@ -854,7 +856,7 @@ def _drop_codex_followup(detected: host.Host, sender: host.Member, destination: 
     if _claim(path) != "claimed":
         return "superseded follow-up delivery is in flight"
     try:
-        if not _codex_pop_followup(detected, destination, name, screen, staged, key):
+        if not _codex_pop_followup(detected, destination, name, screen, staged, key, text, sender):
             return "superseded follow-up is not the last uniquely identified Codex queue entry"
         if not detected.press(destination, "ctrl+u"):
             return "could not clear superseded Codex draft"
@@ -1251,9 +1253,10 @@ def _deliver(
                 return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
         sent_ms = int(time.time() * 1000)
         transport_started = True
+        fence = {"expected_member": initial_recipient} if initial_recipient is not None else {}
         try:
-            result = (detected.send_checked(name, text, if_status="working") if steer_busy
-                      else detected.send_checked(name, text))
+            result = (detected.send_checked(name, text, if_status="working", **fence) if steer_busy
+                      else detected.send_checked(name, text, **fence))
         except host.SendNotAttempted as exc:
             transport_started = False
             # Provably never sent (vanished target, missing hc): pending again.
@@ -1289,7 +1292,7 @@ def _deliver(
                     and state == "delivered"):
                 outcome, reason = _submission_evidence(
                     detected, name, result, text, sent_ms, status_before, receipt_evidence, before_screen,
-                    observe_only=True,
+                    observe_only=True, sender=sender_member,
                 )
             state = "delivered" if outcome in {"submitted", "steered", "queued"} else "uncertain"
         if (idle_report and initial_recipient and initial_recipient["status"] in {"idle", "done"}
@@ -1312,7 +1315,7 @@ def _deliver(
             if not isinstance(detected, host.HerdrHost):
                 outcome, receipt_reason = _submission_evidence(
                     detected, name, result, text, sent_ms, status_before,
-                    receipt_evidence, before_screen)
+                    receipt_evidence, before_screen, sender=sender_member)
                 if outcome == "pending":
                     state = "pending"
                     reason = receipt_reason or "paste still staged"

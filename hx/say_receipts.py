@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import time
 from collections.abc import Callable
 
-from hx import host
+from hx import host, usage
 
 _SAME_TURN_COMPOSERS = frozenset({"opencode", "devin"})
 SUBMIT_POLL_SECONDS = 10.0  # a busy receiver's turn advances at its next provider turn
@@ -211,6 +212,25 @@ def _codex_transcript_inputs(screen: str) -> list[str]:
     return [_codex_input_key(prompt) for prompt in prompts[:-1]]
 
 
+def _codex_echo_count(screen: str, text: str, sender: host.Member) -> int:
+    """Fresh exact sender-bound echoes: single-row prompts byte-identical to
+    the full Herdr envelope. Foreign senders, edited spacing and wrapped
+    multi-row echoes never count — they are not proof of this send."""
+    envelopes = _exact_envelopes(text, sender)
+    if not envelopes:
+        return 0
+    lines = screen.splitlines()
+    status = next((i for i in reversed(range(len(lines))) if host._CODEX_STATUS_LINE.search(lines[i])), 0)
+    blocks = re.split(r"\n\s*\n", "\n".join(lines[:status]))
+    prompts = [block.strip() for block in blocks if block.strip().startswith("\u203a")]
+    count = 0
+    for block in prompts[:-1]:
+        rows = block.splitlines()
+        if len(rows) == 1 and rows[0].startswith("\u203a ") and rows[0][2:] in envelopes:
+            count += 1
+    return count
+
+
 def _codex_followup_rows(screen: str) -> list[str]:
     queue = screen.rpartition("Queued follow-up inputs")[2].partition("edit last queued message")
     if not queue[1]:
@@ -226,7 +246,8 @@ def _codex_followups(screen: str) -> list[str]:
 
 
 def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
-                        screen: str, staged: str | None, key: str) -> bool:
+                        screen: str, staged: str | None, key: str, text: str,
+                        sender: host.Member | None = None) -> bool:
     queue = _codex_followups(screen)
     if (not queue or queue[-1] != key or queue.count(key) != 1 or staged is None
             or not host._composer_empty(staged, "codex")):
@@ -238,7 +259,75 @@ def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
     if not detected.press(live, "shift+left"):
         return False
     after, draft = _read_composer(detected, name, "codex")
-    return draft is not None and _codex_input_key(draft) == key and _codex_followups(after) == queue[:-1]
+    return (draft is not None and sender is not None
+            and draft in _exact_envelopes(text, sender)
+            and _codex_followups(after) == queue[:-1])
+
+
+def exact_rollout_delivery_proof(record: dict, sender_member: host.Member) -> bool:
+    """One exact, independently bound provider proof for an uncertain delivery.
+
+    A rollout file counts only when its own first ``session_meta`` binds it
+    to the recipient session recorded at send time, and it carries a user
+    input event byte-identical to the full sender-bound Herdr envelope:
+    either an ``event_msg`` ``user_message`` or a ``response_item`` user
+    message ``input_text``. No whitespace normalization, no substring or
+    foreign-sender matching, no extra transport or keys. Anything weaker —
+    an absent or mismatched session binding, edited spacing, a partial echo —
+    leaves the record uncertain.
+    """
+    text = record.get("text")
+    session_id = record.get("session_id")
+    if (not isinstance(text, str) or not text
+            or not isinstance(session_id, str) or not session_id):
+        return False
+    envelopes = _exact_envelopes(text, sender_member)
+    if not envelopes:
+        return False
+    sessions = usage.default_codex_sessions_dir()
+    try:
+        candidates = sorted(sessions.rglob(f"*{session_id}*.jsonl"))
+    except OSError:
+        return False
+    for path in candidates:
+        try:
+            bound = False
+            with path.open(encoding="utf-8") as stream:
+                for line in stream:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    payload = event.get("payload")
+                    if not isinstance(payload, dict):
+                        continue
+                    etype = event.get("type")
+                    if etype == "session_meta":
+                        # Only the file's own first meta binds it; a meta for
+                        # another session means every line here is unbound.
+                        if not bound and payload.get("id") != session_id:
+                            break
+                        if payload.get("id") == session_id:
+                            bound = True
+                        continue
+                    if not bound:
+                        continue
+                    if (etype == "event_msg" and payload.get("type") == "user_message"
+                            and payload.get("message") in envelopes):
+                        return True
+                    if (etype == "response_item" and payload.get("type") == "message"
+                            and payload.get("role") == "user"):
+                        content = payload.get("content")
+                        if isinstance(content, list) and any(
+                                isinstance(part, dict) and part.get("type") == "input_text"
+                                and part.get("text") in envelopes
+                                for part in content):
+                            return True
+        except OSError:
+            continue
+    return False
 
 
 def _wrapped_rows_match(rows: list[str], expected: str) -> bool:
@@ -254,14 +343,25 @@ def _wrapped_rows_match(rows: list[str], expected: str) -> bool:
     return offset == len(expected)
 
 
+def _exact_envelopes(text: str, sender: host.Member) -> tuple[str, ...]:
+    address = str(sender["address"] or "")
+    if not address:
+        return ()
+    return tuple(f'<hc from="{origin}">{text}</hc>'
+                 for origin in (address, f'{address} {sender["name"]}'))
+
+
 def _codex_envelope_matches(rows: list[str], text: str, sender: host.Member) -> bool:
-    if not text or "\n" in text or "\r" in text or not all(row.strip() for row in rows):
+    """Exact visible ownership: one full row, byte-identical, no wrap boundary.
+
+    Any multi-row draft is structurally ambiguous: every wrap boundary can
+    hide one recipient-controlled ASCII space without changing a single
+    visible byte, so rows can never prove the raw draft. Only a single-row
+    exact envelope is ownership evidence in this screen model.
+    """
+    if not text or "\n" in text or "\r" in text or len(rows) != 1 or not rows[0].strip():
         return False
-    address = str(sender["address"])
-    return bool(address and any(
-        _wrapped_rows_match(rows, f'<hc from="{origin}">{text}</hc>')
-        for origin in (address, f'{address} {sender["name"]}')
-    ))
+    return rows[0] in _exact_envelopes(text, sender)
 
 
 def _only_codex_followup(screen: str, text: str, sender: host.Member) -> bool:
@@ -312,9 +412,13 @@ def _exact_codex_draft(screen: str, text: str, sender: host.Member, *, working: 
 
 
 def _same_codex_terminal(before: host.Member, after: host.Member | None) -> bool:
-    return bool(after and after["kind"] == "codex"
-                and all(before.get(field) == after.get(field)
-                        for field in ("name", "team", "role", "address", "created_ms", "session_id", "pid")))
+    """Positive-generation binding, not mere equality of absent fields.
+
+    Absent, null, zero or boolean created_ms/pid and empty address/session
+    never prove the same terminal, so they can never authorize a submit key
+    or a delivery receipt.
+    """
+    return bool(after and after["kind"] == "codex" and host._same_bound_member(before, after))
 
 
 def _codex_receipt(
@@ -335,7 +439,7 @@ def _codex_receipt(
         return "uncertain", "unverified Codex receiver"
     same_terminal = host._same_bound_member if advisory else _same_codex_terminal
     key = _codex_input_key(text)
-    previous = _codex_transcript_inputs(previous_screen).count(key)
+    previous = _codex_echo_count(previous_screen, text, sender)
     already_queued = key in _codex_followups(previous_screen)
     missing = "no same-turn submission evidence" if steer else "no exact idle draft submission evidence"
     deadline = time.monotonic() + SUBMIT_POLL_SECONDS
@@ -349,7 +453,7 @@ def _codex_receipt(
             return "uncertain", "receiver changed during Codex submission"
         working = live["status"] == "working"
         empty = staged is not None and host._composer_empty(staged, "codex")
-        new_input = _codex_transcript_inputs(screen).count(key) > previous
+        new_input = _codex_echo_count(screen, text, sender) > previous
         if (empty and _turn_advanced(live, before.get("turn")) and (not steer or claimed_status)
                 and (not advisory or not host._below_codex_status(screen))):
             return "submitted", None
@@ -380,7 +484,7 @@ def _codex_receipt(
             if _queue_visible(screen, "codex"):
                 if (not steer or not working or already_queued or popped
                         or not _only_codex_followup(screen, text, sender)
-                        or not _codex_pop_followup(detected, live, name, screen, staged, key)):
+                        or not _codex_pop_followup(detected, live, name, screen, staged, key, text, sender)):
                     return "uncertain", missing
                 popped = True
                 continue
@@ -406,6 +510,21 @@ def _codex_receipt(
         deadline = time.monotonic() + SUBMIT_POLL_SECONDS
 
 
+def _exact_staged_composer(staged: str, text: str, sender: host.Member | None) -> bool:
+    """Exact raw visible comparison: byte-identical spacing, no stripping.
+
+    An envelope-wrapped composer must match the full sender-bound envelope
+    exactly; a bare composer must match the sent text byte for byte. Any
+    recipient edit — even one ASCII space — fails closed.
+    """
+    envelopes = _exact_envelopes(text, sender) if sender is not None else ()
+    if staged in envelopes:
+        return True
+    if staged.startswith("<hc "):
+        return False
+    return staged == text
+
+
 def _submission_evidence(
     detected: host.Host,
     name: str,
@@ -416,6 +535,7 @@ def _submission_evidence(
     evidence: dict[str, object],
     before_screen: str = "",
     observe_only: bool = False,
+    sender: host.Member | None = None,
 ) -> tuple[str, str | None]:
     member = _host_member(detected, name)
     evidence["sent_turn"] = result["turn"]
@@ -450,10 +570,8 @@ def _submission_evidence(
             # OpenCode shows a `[Pasted ~N lines]` chip instead of a long pasted
             paste_summary = kind == "opencode" and host._opencode_paste_summary(staged)
             if same_turn and not paste_summary:
-                wrapped = re.fullmatch(r'<hc from="[^"]+">(.*)</hc>', staged)
-                body = wrapped[1] if wrapped else staged
-                if "".join(body.split()) != "".join(text.split()):
-                    provider = {"devin": "Devin", "opencode": "OpenCode"}[kind]
+                provider = {"devin": "Devin", "opencode": "OpenCode"}[kind]
+                if not _exact_staged_composer(staged, text, sender):
                     return "uncertain", f"staged {provider} text differs from send"
             if not paste_summary:
                 if _screen_history_shows_message(screen, kind, text, before_screen):

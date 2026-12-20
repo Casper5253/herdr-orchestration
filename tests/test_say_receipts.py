@@ -137,10 +137,14 @@ def test_uncertain_receipt_records_submission_evidence(fake, capsys):
 
 def _member(name, role=None, kind="codex", status="idle", address="t1"):
     team = name.rsplit("-", 1)[0]
+    # Generation-complete seats: real v2-bound members always carry a positive
+    # integer created_ms/pid and a nonempty session. Tests for absent, zero or
+    # foreign generation overwrite these fields explicitly.
     return host.Member(
         name=name, team=team, role=role or name.rsplit("-", 1)[-1],
         kind=kind, status=status, cwd="C:\\repo", address=address,
-        session_id=None, session_reason=None, focused=None, turn=4)
+        session_id=f"session-{name}", session_reason="v2 binding", focused=None, turn=4,
+        created_ms=42, pid=301)
 
 
 # Live screen shapes, captured read-only with `hc read` on 16 Nov. A mid-turn
@@ -242,9 +246,22 @@ class FakeHc:
     def send(self, name, text):
         return 0
 
-    def send_checked(self, name, text, **_):
+    def send_checked(self, name, text, **kwargs):
         if self.attempt_error:
             raise self.attempt_error
+        current = self.members[name]
+        # Fidelity with host.HcHost.send_checked: the conditional boundary is
+        # verified before any byte is transported, exactly like the real API.
+        expected = kwargs.get("expected_member")
+        if expected is not None and (
+                not host._same_bound_member(expected, current)
+                or current.get("turn") != expected.get("turn")
+                or current.get("status") != expected.get("status")):
+            raise host.SendNotAttempted("receiver changed before conditional send")
+        wanted = kwargs.get("if_status")
+        if wanted is not None and current["status"] != wanted:
+            return host.SendResult(started=False, status=current["status"], turn=None,
+                                   ended=False, reason="status_mismatch")
         self.sent.append((name, text))
         status = self.members[name]["status"]
         if self.advance:
@@ -1350,7 +1367,7 @@ class SteeringHc(FakeHc, host.HcHost):
         self.views["dev-worker"] = _CODEX_IDLE_EMPTY
 
     def send_checked(self, name, text, **kwargs):
-        self.checked.append(kwargs)
+        self.checked.append({key: value for key, value in kwargs.items() if key != "expected_member"})
         return super().send_checked(name, text, **kwargs)
 
 
@@ -1678,7 +1695,8 @@ def test_astra_message_to_busy_deep_astra_steers_without_flags(v1_steering, monk
     hc.members["dev-astra"] = _member("dev-astra", status="idle", address="t8m")
     hc.members["dev-astra-deep"] = host.Member(
         name="dev-astra-deep", team="dev", role="astra-deep", kind="codex", status="working",
-        cwd=r"C:\repo", address="t94", session_id=None, session_reason=None, focused=None, turn=4)
+        cwd=r"C:\repo", address="t94", session_id="session-dev-astra-deep", session_reason="v2 binding",
+        focused=None, turn=4, created_ms=42, pid=301)
     hc.views["dev-astra-deep"] = _CODEX_IDLE_EMPTY
     monkeypatch.setattr(hc, "own", lambda: hc.members["dev-astra"])
     note = "[team from dev-astra] Q-1816 HOLD: isolate the measured inputs before the replay."
@@ -1989,7 +2007,9 @@ def test_v1_auto_supersession_cancels_only_held_followups_in_the_same_scope(v1_s
         path = say._write_outbox(key, sender["name"], target, body, body, task_id=task, session_id=session_id)
         say._write_state(path, "queued-busy")
         return path
-    old = held("Old timing")
+    # Same scope means the receiver's current session binding; the generation-
+    # complete seats in this fixture carry session-dev-sol2 for dev-sol2.
+    old = held("Old timing", session_id="session-dev-sol2")
     distinct = [
         held("New brief: read .hx/briefs/example.md"),
         held("[team report from dev-codex] Done."),
