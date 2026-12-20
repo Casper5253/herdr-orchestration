@@ -203,6 +203,12 @@ _NOTICE_BOUNDARY_ACTIONS = {"allocate", "claim", "release"}
 # terminal outcome, attempt without an intervening positive unsent, or boundary
 # before delivery is contradictory and fails closed.  The reducer never treats
 # malformed modern rows as legacy merely because an exact row is absent.
+#
+# Documented legacy compatibility is narrow: a Q-2013 allocation has no id and
+# no modern created/PID generation fields; a pre-receipt-schema intent may omit
+# team and allocator role only together; and a no-attempt positive unsent may
+# omit notice.  Omitting just one of team/role, omitting modern transport
+# bindings, or mixing those legacy shapes with transport evidence is malformed.
 _ALLOCATE_NOTICE_TRANSITIONS = {
     "intended": {
         "attempt": "attempted", "unsent": "retryable",
