@@ -842,6 +842,41 @@ def test_q2262_unsent_after_uncertain_is_conflicting_and_not_retryable(hc, tmp_p
     assert actions(tmp_path).count("allocate-notice-unsent") == 1
 
 
+def test_q2262_mismatched_unsent_notice_does_not_authorize_retry(hc, tmp_path):
+    hc.mode = "race-status-in-send"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    unsent = next(row for row in rows if row["action"] == "allocate-notice-unsent")
+    unsent["notice"] = "0" * 32 if unsent["notice"] != "0" * 32 else "1" * 32
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert allocate_cli() == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert hc.transport == []
+    assert hc.keys == []
+
+
+def test_q2262_duplicate_intent_makes_unsent_retry_ambiguous(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    duplicate = dict(intent, id="0" * 32 if intent["id"] != "0" * 32 else "1" * 32)
+    unsent_index = next(index for index, row in enumerate(rows)
+                        if row["action"] == "allocate-notice-unsent")
+    rows.insert(unsent_index, duplicate)
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert allocate_cli() == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert hc.transport == []
+    assert hc.keys == []
+
+
 def test_q2262_positive_unsent_after_last_attempt_still_allows_one_safe_retry(hc, tmp_path):
     hc.mode = "race-status-in-send"
     assert allocate_cli() == 1

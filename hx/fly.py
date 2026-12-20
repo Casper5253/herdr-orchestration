@@ -177,11 +177,15 @@ def _legacy_release_rows(events: list[dict]) -> list[dict]:
     return [event for event in events if event["action"] in names]
 
 
-def _allocate_unsent_is_retryable(rows: list[dict], unsent_index: int) -> bool:
+def _allocate_unsent_is_retryable(rows: list[dict], unsent_index: int, notice: str) -> bool:
     conflicting = {
         _RECEIPT_ACTION, "allocate-notice-delivered", "allocate-notice-uncertain",
     }
     if any(row["action"] in conflicting for row in rows[:unsent_index]):
+        return False
+    transport_rows = [row for row in rows[:unsent_index]
+                      if row["action"] in {_ATTEMPT_ACTION, _RECEIPT_ACTION}]
+    if any(row.get("notice") != notice for row in transport_rows):
         return False
     attempts = [index for index, row in enumerate(rows[:unsent_index])
                 if row["action"] == _ATTEMPT_ACTION]
@@ -211,12 +215,21 @@ def _notice_state(events: list[dict], kind: str, lifecycle: str | None) -> str:
             else _notice_rows(events, kind, lifecycle))
     if rows:
         if kind == "allocate":
+            intents = [row for row in rows if row["action"] == "allocate-notice-intent"]
+            if len(intents) != 1 or not isinstance(intents[0].get("id"), str) or not intents[0]["id"]:
+                return "uncertain"
+            notice = intents[0]["id"]
+            if any(row["action"] != "allocate-notice-intent"
+                   and row.get("notice") is not None and row.get("notice") != notice
+                   for row in rows):
+                return "uncertain"
             for index in range(len(rows) - 1, -1, -1):
                 latest = rows[index]["action"]
                 if latest == "allocate-notice-delivered":
                     return "done"
                 if latest == "allocate-notice-unsent":
-                    return "retryable" if _allocate_unsent_is_retryable(rows, index) else "uncertain"
+                    return ("retryable" if _allocate_unsent_is_retryable(rows, index, notice)
+                            else "uncertain")
                 return "uncertain"
         if any(event["action"] == f"{kind}-notice-delivered" for event in rows):
             return "done"
