@@ -372,3 +372,13 @@ def test_outbox_state_without_corresponding_history_is_contradictory():
     result = extract_seat_feed([], [ident()], outbox_records=[record])
     assert result["rows"] == []
     assert result["diagnostics"][0]["code"] == "contradictory_outbox_state"
+
+
+def test_opencode_nested_data_session_contradiction_is_rejected():
+    payload = opencode()
+    part_data = json.loads(payload["part"]["data"])
+    part_data["session_id"] = "other"
+    payload["part"]["data"] = json.dumps(part_data)
+    result = extract_seat_feed([direct(payload, provider="opencode")], [ident(provider="opencode")])
+    assert result["rows"] == []
+    assert result["diagnostics"][0]["code"] == "contradictory_metadata"
