@@ -1344,13 +1344,19 @@ def test_q2244_inventory_unreadable_scope_and_invalid_record_filename_fail_close
     team_dir = team_root / "dev"
     team_dir.mkdir(parents=True)
     store = WorkRecordStore(team_root)
-    assert store.internal_projection_inventory("dev")["coverage"] == "empty"
+    create(store, tmp_path)
+    team_positive = store.internal_projection_inventory("dev")
+    assert team_positive["coverage"] == "complete"
+    assert [row["record_id"] for row in team_positive["records"]] == ["wr_test"]
 
     root = tmp_path / "root-unreadable"
     root_team = root / "dev"
     root_team.mkdir(parents=True)
     root_store = WorkRecordStore(root)
-    assert root_store.internal_projection_inventory("dev")["coverage"] == "empty"
+    create(root_store, tmp_path)
+    root_positive = root_store.internal_projection_inventory("dev")
+    assert root_positive["coverage"] == "complete"
+    assert [row["record_id"] for row in root_positive["records"]] == ["wr_test"]
 
     real_listdir = os.listdir
     unreadable = {team_dir, root_team}
@@ -1367,6 +1373,8 @@ def test_q2244_inventory_unreadable_scope_and_invalid_record_filename_fail_close
     with pytest.raises(InvalidEvent, match="unreadable"):
         root_store.internal_projection_inventory("dev")
     monkeypatch.undo()
+    assert store.internal_projection_inventory("dev")["coverage"] == "complete"
+    assert root_store.internal_projection_inventory("dev")["coverage"] == "complete"
 
     named = WorkRecordStore(tmp_path / "named-records")
     named_dir = tmp_path / "named-records" / "dev"
