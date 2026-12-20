@@ -599,3 +599,15 @@ def test_q2222_locator_rewrite_is_detected_even_after_canonical_replay_represent
         result = extract_seat_feed([copy.deepcopy(row) for row in permutation], [ident(provider="opencode")])
         assert result["rows"] == []
         assert any(item["code"] == "source_conflict" for item in result["diagnostics"])
+
+
+def test_q2222_successful_outbox_history_has_no_post_terminal_regression_or_duplicate_submission():
+    accepted_regressed = outbox("accepted-regressed", state="accepted", body="[team report from dev-sol1] STATUS: x")
+    accepted_regressed["history"].append({"state": "uncertain", "at": T0})
+    delivered_regressed = outbox("delivered-regressed")
+    delivered_regressed["history"].append({"state": "uncertain", "at": T0})
+    delivered_duplicate = outbox("delivered-duplicate")
+    delivered_duplicate["history"].extend([{"state": "acknowledged", "at": T0}, {"state": "submitted", "at": T0}])
+    result = extract_seat_feed([], [ident()], outbox_records=[accepted_regressed, delivered_regressed, delivered_duplicate])
+    assert result["rows"] == []
+    assert [item["code"] for item in result["diagnostics"]] == ["contradictory_outbox_state"] * 3
