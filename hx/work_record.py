@@ -5,8 +5,12 @@ read hc, provider files, Jotarium, or user-wide state.  Future integration must
 supply already-validated actor and evidence facts: transport writers supply the
 outbox/ledger ids they durably wrote, host-facing callers supply fresh positive
 terminal/session proof, and recovery callers supply explicit replacement or
-loss events.  A replacement binding starts without inherited active proof; a
-separate positive proof event is required before ``active_verified``.
+loss events.  Active and report actors must be the assignment owner; active
+proof must match the intended terminal/session unless an evidenced replacement
+binding was recorded first.  Reports and closes require durable evidence whose
+payload task matches the record.  A replacement binding starts without
+inherited active proof; a separate positive proof event is required before
+``active_verified``.
 
 Records are small JSON documents below an injected store root.  A sibling
 ``work-records.lock`` serializes mutations using the repository's existing
@@ -121,6 +125,33 @@ def _positive_int(value: Any, field: str) -> int:
     return value
 
 
+def _canonical_repo_root(value: Any) -> str:
+    raw = _nonblank(value, "scope.repo_root")
+    if "\x00" in raw:
+        raise InvalidEvent("scope.repo_root must not contain NUL")
+    path = Path(raw)
+    if not path.is_absolute() or ".." in path.parts:
+        raise InvalidEvent("scope.repo_root must be absolute and must not traverse")
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def _load_json_strict(path: Path) -> Any:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle, object_pairs_hook=_unique_json_object)
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        raise CorruptRecord(path, str(exc)) from exc
+
+
 def _validate_endpoint(value: Any, field: str) -> dict[str, Any] | None:
     if value is None:
         return None
@@ -163,9 +194,11 @@ def _validate_payload(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise InvalidEvent("payload must be an object")
     try:
-        json.dumps(value, sort_keys=True)
+        encoded = json.dumps(value, sort_keys=True)
     except (TypeError, ValueError) as exc:
         raise InvalidEvent("payload must be JSON serializable") from exc
+    if json.loads(encoded) != value:
+        raise InvalidEvent("payload must use canonical JSON types and string keys")
     return _json_copy(value)
 
 
@@ -204,10 +237,7 @@ def validate_event(event: dict[str, Any]) -> dict[str, Any]:
         raise InvalidEvent(f"scope has unknown fields: {sorted(scope_unknown)}")
     team = _safe_token(scope.get("team"), "scope.team")
     task_id = _safe_token(scope.get("task_id"), "scope.task_id")
-    repo_root = _nonblank(scope.get("repo_root"), "scope.repo_root")
-    if not Path(repo_root).is_absolute():
-        raise InvalidEvent("scope.repo_root must be absolute")
-    repo_root = os.path.normpath(repo_root)
+    repo_root = _canonical_repo_root(scope.get("repo_root"))
     assignment_generation = _positive_int(scope.get("assignment_generation"), "scope.assignment_generation")
     normalized_scope: dict[str, Any] = {
         "team": team,
@@ -289,6 +319,140 @@ def _binding_tuple(binding: dict[str, Any]) -> tuple[Any, ...]:
     )
 
 
+def _transport_session(target: dict[str, Any]) -> str | None:
+    return target.get("session_id") or target.get("outbox_session_id")
+
+
+def _validate_binding_matches_transport(record: dict[str, Any], binding: dict[str, Any], *, require: bool = True) -> None:
+    target = record.get("transport_target") or {}
+    address = target.get("address")
+    session = _transport_session(target)
+    if require and (not address or not session):
+        raise InvalidEvent("transport target lacks exact terminal/session identity")
+    if address and binding["address"] != address:
+        raise InvalidEvent("binding does not match the intended transport target")
+    if session and binding["session_id"] != session:
+        raise InvalidEvent("binding does not match the intended transport target")
+
+
+def _validate_matching_task_evidence(record: dict[str, Any], event: dict[str, Any], kind: str) -> None:
+    if not event.get("evidence_refs"):
+        raise InvalidEvent(f"{kind} requires durable matching evidence")
+    if event.get("payload", {}).get("task_id") != record["task_id"]:
+        raise InvalidEvent(f"{kind} evidence does not match the assignment task")
+
+
+def _validate_owner_actor(record: dict[str, Any], event: dict[str, Any], kind: str) -> None:
+    owner = (record.get("owner") or {}).get("name")
+    if event.get("actor") != owner:
+        raise InvalidEvent(f"{kind} actor does not match the assignment owner")
+
+
+def _transition_event(transition: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "event_id": transition["event_id"],
+        "type": transition["type"],
+        "at": transition["at"],
+        "actor": transition["actor"],
+        "owner": transition.get("owner"),
+        "transport_target": transition.get("transport_target"),
+        "evidence_refs": transition.get("evidence_refs") or {},
+        "payload": transition.get("payload") or {},
+    }
+
+
+def _replay_skeleton(record: dict[str, Any], first: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "version": VERSION,
+        "record_id": record["record_id"],
+        "team": record["team"],
+        "repo_root": record["repo_root"],
+        "repo_key": record.get("repo_key"),
+        "task_id": record["task_id"],
+        "assignment_generation": record["assignment_generation"],
+        "jotarium_ref": record.get("jotarium_ref"),
+        "title": record.get("title"),
+        "owner": _json_copy(first.get("owner")),
+        "transport_target": _json_copy(first.get("transport_target")),
+        "execution_binding": None,
+        "binding_generation": 0,
+        "dispatch_state": "intended",
+        "execution_state": "intended",
+        "health_state": "ok",
+        "created_at": first["at"],
+        "updated_at": first["at"],
+        "closed_at": None,
+        "evidence": {},
+        "transitions": [],
+        "conflicts": [],
+        "unknowns": [],
+        "generation": 0,
+    }
+
+
+def _validate_transition_shape(transition: dict[str, Any]) -> None:
+    required = {"seq", "event_id", "type", "at", "actor", "owner", "transport_target", "evidence_refs", "payload"}
+    if set(transition) != required:
+        raise InvalidEvent("transition fields are incomplete or unknown")
+    if transition["type"] not in EVENT_TYPES and transition["type"] != "evidence_conflict":
+        raise InvalidEvent("unknown transition type")
+    _timestamp(transition["at"], "transition.at")
+    _nonblank(transition["actor"], "transition.actor")
+    if transition.get("owner") is not None:
+        _validate_endpoint(transition["owner"], "transition.owner")
+    if transition.get("transport_target") is not None:
+        _validate_endpoint(transition["transport_target"], "transition.transport_target")
+    _validate_evidence_refs(transition.get("evidence_refs"))
+    _validate_payload(transition.get("payload"))
+
+
+def _replay_consistent(record: dict[str, Any], path: Path) -> None:
+    def bad(reason: str) -> CorruptRecord:
+        return CorruptRecord(path, reason)
+
+    transitions = record["transitions"]
+    if not transitions:
+        raise bad("record has no authoritative transitions")
+    first = transitions[0]
+    if first["type"] not in _INITIAL_TYPES:
+        raise bad("first authoritative transition is not an assignment intent")
+    replayed = _replay_skeleton(record, first)
+    try:
+        for transition in transitions:
+            event = _transition_event(transition)
+            if event["type"] == "evidence_conflict":
+                payload = event.get("payload") or {}
+                conflicting_id = payload.get("conflicting_event_id")
+                rejected = payload.get("rejected_event")
+                if not isinstance(conflicting_id, str) or not isinstance(rejected, dict):
+                    raise InvalidEvent("malformed evidence conflict transition")
+                replayed["conflicts"].append({"event_id": conflicting_id, "event": _json_copy(rejected)})
+                replayed["health_state"] = "conflicting_evidence"
+                if replayed["execution_state"] == "active_verified":
+                    replayed["execution_state"] = "unknown"
+                    replayed["unknowns"].append({
+                        "reason": "conflicting evidence after active proof",
+                        "at": event["at"],
+                        "event_id": conflicting_id,
+                    })
+            else:
+                WorkRecordStore._merge_evidence(replayed, event.get("evidence_refs") or {})
+                WorkRecordStore._mutate_state(replayed, event)
+            replayed["generation"] += 1
+            replayed["updated_at"] = event["at"]
+    except (InvalidEvent, TypeError, KeyError) as exc:
+        raise bad(f"transitions do not replay: {exc}") from exc
+
+    compare = (
+        "owner", "transport_target", "execution_binding", "binding_generation",
+        "dispatch_state", "execution_state", "health_state", "created_at", "updated_at",
+        "closed_at", "evidence", "conflicts", "unknowns", "generation",
+    )
+    inconsistent = [key for key in compare if replayed.get(key) != record.get(key)]
+    if inconsistent:
+        raise bad(f"projection does not replay from transitions: {inconsistent}")
+
+
 def _validate_stored(record: Any, path: Path) -> dict[str, Any]:
     def bad(reason: str) -> CorruptRecord:
         return CorruptRecord(path, reason)
@@ -302,8 +466,11 @@ def _validate_stored(record: Any, path: Path) -> dict[str, Any]:
         "closed_at", "evidence", "transitions", "conflicts", "unknowns", "generation",
     }
     missing = required - set(record)
+    unknown = set(record) - (required | {"repo_key", "jotarium_ref", "title"})
     if missing:
         raise bad(f"missing fields {sorted(missing)}")
+    if unknown:
+        raise bad(f"unknown fields {sorted(unknown)}")
     try:
         if record["version"] != VERSION:
             raise bad("unsupported version")
@@ -316,12 +483,15 @@ def _validate_stored(record: Any, path: Path) -> dict[str, Any]:
             raise bad("bad binding generation")
         _safe_token(record["team"], "team")
         _safe_token(record["task_id"], "task_id")
-        if not isinstance(record["repo_root"], str) or not Path(record["repo_root"]).is_absolute():
-            raise bad("repo_root is not an absolute path")
+        if not isinstance(record["repo_root"], str) or record["repo_root"] != _canonical_repo_root(record["repo_root"]):
+            raise bad("repo_root is not a canonical absolute path")
         if (isinstance(record["assignment_generation"], bool)
                 or not isinstance(record["assignment_generation"], int)
                 or record["assignment_generation"] <= 0):
             raise bad("bad assignment generation")
+        for optional in ("repo_key", "jotarium_ref", "title"):
+            if record.get(optional) is not None:
+                _nonblank(record.get(optional), optional)
         if _validate_endpoint(record["owner"], "owner") is None:
             raise bad("owner is incomplete")
         if _validate_endpoint(record["transport_target"], "transport_target") is None:
@@ -351,10 +521,10 @@ def _validate_stored(record: Any, path: Path) -> dict[str, Any]:
             event_id = transition.get("event_id")
             if not isinstance(event_id, str) or not event_id or event_id in seen:
                 raise bad("duplicate or invalid transition event id")
-            if not isinstance(transition.get("type"), str) or not transition.get("type"):
-                raise bad("transition type is invalid")
-            _timestamp(transition.get("at"), "transition.at")
-            _nonblank(transition.get("actor"), "transition.actor")
+            try:
+                _validate_transition_shape(transition)
+            except InvalidEvent as exc:
+                raise bad(f"malformed transition: {exc}") from exc
             seen.add(event_id)
         if not isinstance(record["evidence"], dict):
             raise bad("evidence is not an object")
@@ -363,6 +533,18 @@ def _validate_stored(record: Any, path: Path) -> dict[str, Any]:
             raise bad("conflict entries are invalid")
         if not isinstance(record["unknowns"], list):
             raise bad("unknowns is not a list")
+        if record["execution_state"] == "active_verified":
+            if record["health_state"] != "ok" or record["execution_binding"] is None or record["binding_generation"] < 1:
+                raise bad("active projection lacks consistent health and exact binding")
+        if record["execution_binding"] is None and record["binding_generation"] != 0:
+            raise bad("binding generation without binding")
+        if record["execution_binding"] is not None and record["binding_generation"] < 1:
+            raise bad("binding without positive generation")
+        if record["execution_state"] in TERMINAL_EXECUTION_STATES and record["closed_at"] is None:
+            raise bad("terminal state has no close timestamp")
+        if record["execution_state"] not in TERMINAL_EXECUTION_STATES and record["closed_at"] is not None:
+            raise bad("nonterminal state has a close timestamp")
+        _replay_consistent(record, path)
     except CorruptRecord:
         raise
     except Exception as exc:
@@ -397,49 +579,93 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
         raise
 
 
-def default_store_root() -> Path:
-    """Machine-local record root proposed for integration callers."""
-    return Path.home() / ".herdr-team" / "state" / "work-records"
+def _validated_store_root(root: str | Path | None) -> Path:
+    if root is None:
+        raise InvalidEvent("an explicit store root is required")
+    raw = Path(root)
+    if not raw.is_absolute() or ".." in raw.parts:
+        raise InvalidEvent("store root must be an absolute non-traversing path")
+    absolute = Path(os.path.abspath(str(raw)))
+    try:
+        resolved = absolute.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        raise InvalidEvent(f"store root cannot be resolved safely: {exc}") from exc
+    if resolved != absolute:
+        raise InvalidEvent("store root must not traverse symlinks, junctions, or reparse points")
+    return absolute
+
+
+def _check_team_directory(path: Path) -> None:
+    if path.is_symlink():
+        raise InvalidEvent(f"team record directory must not be a link: {path}")
+    if path.exists():
+        if not path.is_dir():
+            raise InvalidEvent(f"team record path is not a directory: {path}")
+        if path.resolve() != path:
+            raise InvalidEvent(f"team record directory must not traverse links: {path}")
+
+
+def _check_record_file(path: Path) -> None:
+    if path.is_symlink():
+        raise CorruptRecord(path, "record path must not be a link")
+    if path.exists():
+        if not path.is_file():
+            raise CorruptRecord(path, "record path is not a regular file")
+        if path.resolve() != path:
+            raise CorruptRecord(path, "record path must not traverse links")
 
 
 class WorkRecordStore:
-    """Store and mutate authoritative assignment records below ``root``."""
+    """Store and mutate authoritative assignment records below an explicit ``root``."""
 
     def __init__(self, root: str | Path | None = None):
-        self.root = Path(root) if root is not None else default_store_root()
+        self.root = _validated_store_root(root)
         self.lock_path = self.root / "work-records.lock"
 
+    def _check_root(self) -> None:
+        if self.root.is_symlink():
+            raise InvalidEvent(f"store root must not be a link: {self.root}")
+        try:
+            resolved = self.root.resolve(strict=False)
+        except (OSError, RuntimeError) as exc:
+            raise InvalidEvent(f"store root cannot be resolved safely: {exc}") from exc
+        if resolved != self.root:
+            raise InvalidEvent(f"store root must not traverse links: {self.root}")
+        if self.root.exists() and not self.root.is_dir():
+            raise InvalidEvent(f"store root is not a directory: {self.root}")
+
     def _path(self, team: str, record_id: str) -> Path:
+        self._check_root()
         team = _safe_token(team, "team")
         if not _RECORD_ID.fullmatch(record_id or ""):
             raise InvalidEvent("record_id must be a safe wr_<id> token")
         return self.root / team / f"{record_id}.json"
 
-    def get(self, team: str, record_id: str) -> dict[str, Any] | None:
-        path = self._path(team, record_id)
+    def _read_path(self, path: Path, team: str, record_id: str) -> dict[str, Any] | None:
+        _check_team_directory(path.parent)
+        _check_record_file(path)
         if not path.exists():
             return None
-        try:
-            with open(path, "r", encoding="utf-8") as handle:
-                data = json.load(handle)
-        except (OSError, json.JSONDecodeError) as exc:
-            raise CorruptRecord(path, str(exc)) from exc
-        return _validate_stored(data, path)
+        record = _validate_stored(_load_json_strict(path), path)
+        if record["team"] != team or record["record_id"] != record_id:
+            raise CorruptRecord(path, "record identity does not match its team/record path")
+        return record
 
-    def iter_records(self, team: str | None = None) -> Iterator[dict[str, Any]]:
-        base = self.root / team if team else self.root
-        if team:
-            _safe_token(team, "team")
+    def get(self, team: str, record_id: str) -> dict[str, Any] | None:
+        path = self._path(team, record_id)
+        return self._read_path(path, _safe_token(team, "team"), record_id)
+
+    def iter_records(self, team: str) -> Iterator[dict[str, Any]]:
+        self._check_root()
+        team = _safe_token(team, "team")
+        base = self.root / team
+        _check_team_directory(base)
         if not base.exists():
             return
-        paths = sorted(base.glob("*.json")) if team else sorted(self.root.glob("*/*.json"))
-        for path in paths:
-            try:
-                with open(path, "r", encoding="utf-8") as handle:
-                    data = json.load(handle)
-            except (OSError, json.JSONDecodeError) as exc:
-                raise CorruptRecord(path, str(exc)) from exc
-            yield _validate_stored(data, path)
+        for path in sorted(base.glob("*.json")):
+            record_id = path.name[:-5]
+            if _RECORD_ID.fullmatch(record_id):
+                yield self._read_path(path, team, record_id)
 
     def record_event(self, event: dict[str, Any], *, expected_generation: int | None = None) -> dict[str, Any]:
         incoming = validate_event(event)
@@ -452,6 +678,7 @@ class WorkRecordStore:
                     raise InvalidEvent("first event must be an assignment/brief intent")
                 if expected_generation not in (None, 0):
                     raise GenerationConflict("new record generation is 0")
+                self._ensure_unique_scope(scope, incoming["record_id"])
                 current = self._new_record(incoming)
             else:
                 self._check_scope(current, scope)
@@ -470,6 +697,8 @@ class WorkRecordStore:
                     )
                 updated = self._apply_conflict(current, incoming)
                 _validate_stored(updated, path)
+                _check_team_directory(path.parent)
+                _check_record_file(path)
                 _atomic_write_json(path, updated)
                 return _json_copy(updated)
 
@@ -514,6 +743,17 @@ class WorkRecordStore:
             "generation": 0,
         }
 
+    def _ensure_unique_scope(self, scope: dict[str, Any], record_id: str) -> None:
+        for other in self.iter_records(scope["team"]):
+            if other["record_id"] == record_id:
+                continue
+            if (other["repo_root"] == scope["repo_root"]
+                    and other["task_id"] == scope["task_id"]
+                    and other["assignment_generation"] == scope["assignment_generation"]):
+                raise InvalidEvent(
+                    f"duplicate assignment scope already held by {other['record_id']}"
+                )
+
     def _check_scope(self, record: dict[str, Any], scope: dict[str, Any]) -> None:
         expected = {
             "team": record["team"],
@@ -552,7 +792,8 @@ class WorkRecordStore:
             for conflict in record.get("conflicts", [])
         )
 
-    def _merge_evidence(self, record: dict[str, Any], refs: dict[str, Any]) -> None:
+    @staticmethod
+    def _merge_evidence(record: dict[str, Any], refs: dict[str, Any]) -> None:
         for key, value in refs.items():
             if key in record["evidence"] and record["evidence"][key] != value:
                 raise InvalidEvent(f"evidence reference {key} is immutable")
@@ -592,9 +833,17 @@ class WorkRecordStore:
             payload={"conflicting_event_id": event["event_id"], "rejected_event": _canonical_event(event)},
         )
         updated["health_state"] = "conflicting_evidence"
+        if updated["execution_state"] == "active_verified":
+            updated["execution_state"] = "unknown"
+            updated["unknowns"].append({
+                "reason": "conflicting evidence after active proof",
+                "at": event["at"],
+                "event_id": event["event_id"],
+            })
         return updated
 
-    def _set_binding_if_absent(self, record: dict[str, Any], binding: dict[str, Any]) -> None:
+    @staticmethod
+    def _set_binding_if_absent(record: dict[str, Any], binding: dict[str, Any]) -> None:
         current = record.get("execution_binding")
         if current is None:
             record["execution_binding"] = _json_copy(binding)
@@ -602,97 +851,127 @@ class WorkRecordStore:
         elif _binding_tuple(current) != _binding_tuple(binding):
             raise InvalidEvent("binding change requires an explicit binding_replaced event")
 
-    def _apply_event(self, current: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
-        updated = _json_copy(current)
-        self._merge_evidence(updated, event.get("evidence_refs") or {})
+    @staticmethod
+    def _mutate_state(record: dict[str, Any], event: dict[str, Any]) -> None:
         event_type = event["type"]
 
         if event_type in _INITIAL_TYPES:
-            if updated["generation"] != 0:
+            if record["generation"] != 0:
                 raise InvalidEvent("assignment intent cannot rewrite an existing record")
-            updated["dispatch_state"] = "intended"
-            updated["execution_state"] = "intended"
+            record["dispatch_state"] = "intended"
+            record["execution_state"] = "intended"
         elif event_type == "brief_held":
-            updated["dispatch_state"] = "held"
-            if updated["execution_state"] == "intended":
-                updated["execution_state"] = "not_started"
+            if record["dispatch_state"] in {"delivered", "uncertain"}:
+                raise InvalidEvent("stale hold cannot regress positive or uncertain delivery")
+            record["dispatch_state"] = "held"
+            if record["execution_state"] == "intended":
+                record["execution_state"] = "not_started"
         elif event_type == "brief_queued":
-            updated["dispatch_state"] = "queued"
-            if updated["execution_state"] == "intended":
-                updated["execution_state"] = "not_started"
+            if record["dispatch_state"] in {"delivered", "uncertain"}:
+                raise InvalidEvent("stale queue cannot regress positive or uncertain delivery")
+            record["dispatch_state"] = "queued"
+            if record["execution_state"] == "intended":
+                record["execution_state"] = "not_started"
         elif event_type == "brief_refused":
-            if updated["dispatch_state"] in {"delivered", "uncertain"}:
+            if record["dispatch_state"] in {"delivered", "uncertain"}:
                 raise InvalidEvent("refusal cannot regress delivery state")
-            updated["dispatch_state"] = "refused"
-            updated["execution_state"] = "not_started"
+            record["dispatch_state"] = "refused"
+            record["execution_state"] = "not_started"
         elif event_type == "brief_delivered":
             binding = event.get("payload", {}).get("binding")
             if binding is not None:
-                self._set_binding_if_absent(updated, _validate_binding(binding, "binding"))
-            updated["dispatch_state"] = "delivered"
-            if updated["execution_state"] in {"intended", "not_started", "active_unknown", "unknown"}:
-                updated["execution_state"] = "delivered_unverified"
+                validated_binding = _validate_binding(binding, "binding")
+                if record.get("execution_binding") is None:
+                    _validate_binding_matches_transport(record, validated_binding, require=False)
+                self._set_binding_if_absent(record, validated_binding)
+            record["dispatch_state"] = "delivered"
+            if record["execution_state"] in {"intended", "not_started", "active_unknown", "unknown"}:
+                record["execution_state"] = "delivered_unverified"
         elif event_type == "delivery_uncertain":
-            if updated["dispatch_state"] == "delivered":
+            if record["dispatch_state"] == "delivered":
                 raise InvalidEvent("uncertainty cannot regress positive delivery")
-            updated["dispatch_state"] = "uncertain"
-            updated["execution_state"] = "active_unknown"
+            record["dispatch_state"] = "uncertain"
+            record["execution_state"] = "active_unknown"
         elif event_type == "active_verified":
-            proof = _validate_positive_proof(updated, event)
-            current_binding = updated.get("execution_binding")
+            if record["dispatch_state"] in {"refused", "expired", "cancelled"}:
+                raise InvalidEvent("active proof contradicts refused or finished dispatch")
+            _validate_owner_actor(record, event, "active proof")
+            if record["health_state"] in {"conflicting_evidence", "evidence_corrupt"}:
+                raise InvalidEvent("conflicting or corrupt evidence cannot produce verified active state")
+            proof = _validate_positive_proof(record, event)
+            current_binding = record.get("execution_binding")
             if current_binding is not None and _binding_tuple(current_binding) != _binding_tuple(proof):
                 raise InvalidEvent("active proof does not match current binding; record binding_replaced first")
             if current_binding is None:
-                updated["execution_binding"] = _json_copy(proof)
-                updated["binding_generation"] = 1
-            updated["execution_state"] = "active_verified"
+                _validate_binding_matches_transport(record, proof)
+                record["execution_binding"] = _json_copy(proof)
+                record["binding_generation"] = 1
+            record["execution_state"] = "active_verified"
+            if record["health_state"] == "binding_lost":
+                record["health_state"] = "ok"
         elif event_type == "active_released":
-            updated["execution_state"] = "released"
-            updated["closed_at"] = event["at"]
+            _validate_matching_task_evidence(record, event, "active release")
+            record["execution_state"] = "released"
+            record["closed_at"] = event["at"]
         elif event_type in {"report_accepted", "report_delivered", "report_visible"}:
-            updated["execution_state"] = "reported"
+            _validate_matching_task_evidence(record, event, "report")
+            _validate_owner_actor(record, event, "report")
+            record["execution_state"] = "reported"
         elif event_type in {"assignment_closed", "assignment_completed"}:
-            updated["execution_state"] = "closed"
-            updated["closed_at"] = event["at"]
+            _validate_matching_task_evidence(record, event, "close")
+            record["execution_state"] = "closed"
+            record["closed_at"] = event["at"]
         elif event_type == "assignment_failed":
-            updated["execution_state"] = "failed"
-            updated["closed_at"] = event["at"]
+            _validate_matching_task_evidence(record, event, "failure close")
+            record["execution_state"] = "failed"
+            record["closed_at"] = event["at"]
         elif event_type == "assignment_released":
-            updated["execution_state"] = "released"
-            updated["closed_at"] = event["at"]
+            _validate_matching_task_evidence(record, event, "release")
+            record["execution_state"] = "released"
+            record["closed_at"] = event["at"]
         elif event_type == "assignment_cancelled":
-            updated["execution_state"] = "cancelled"
-            updated["closed_at"] = event["at"]
+            _validate_matching_task_evidence(record, event, "cancellation")
+            record["execution_state"] = "cancelled"
+            record["closed_at"] = event["at"]
         elif event_type == "binding_replaced":
-            proof = _validate_positive_proof(updated, event)
-            current_binding = updated.get("execution_binding")
+            if not event.get("evidence_refs"):
+                raise InvalidEvent("replacement requires explicit durable evidence")
+            proof = _validate_positive_proof(record, event)
+            current_binding = record.get("execution_binding")
             if current_binding is None or _binding_tuple(current_binding) != _binding_tuple(proof):
-                updated["binding_generation"] += 1
-                if updated["dispatch_state"] == "uncertain":
-                    updated["execution_state"] = "active_unknown"
-                elif updated["dispatch_state"] == "delivered":
-                    updated["execution_state"] = "delivered_unverified"
+                record["binding_generation"] += 1
+                if record["dispatch_state"] == "uncertain":
+                    record["execution_state"] = "active_unknown"
+                elif record["dispatch_state"] == "delivered":
+                    record["execution_state"] = "delivered_unverified"
                 else:
-                    updated["execution_state"] = "not_started"
-            updated["execution_binding"] = _json_copy(proof)
-            if updated["health_state"] == "binding_lost":
-                updated["health_state"] = "ok"
+                    record["execution_state"] = "not_started"
+            record["execution_binding"] = _json_copy(proof)
+            if record["health_state"] == "binding_lost":
+                record["health_state"] = "ok"
         elif event_type == "binding_lost":
-            updated["execution_state"] = "unknown"
-            updated["health_state"] = "binding_lost"
+            record["execution_state"] = "unknown"
+            record["health_state"] = "binding_lost"
         elif event_type == "reconciled_orphan":
-            updated["execution_state"] = "orphaned"
-            if updated["health_state"] == "ok":
-                updated["health_state"] = "unknown"
+            record["execution_state"] = "orphaned"
+            if record["health_state"] == "ok":
+                record["health_state"] = "unknown"
         else:  # pragma: no cover - validate_event rejects this first
             raise InvalidEvent(f"unsupported event type {event_type!r}")
 
+
+    def _apply_event(self, current: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
+        updated = _json_copy(current)
+        self._merge_evidence(updated, event.get("evidence_refs") or {})
+        self._mutate_state(updated, event)
         self._append_transition(updated, event)
         return updated
 
     def project(self, record: dict[str, Any]) -> dict[str, Any]:
         """Return the deterministic consumer projection for one validated record."""
+        record = _validate_stored(record, Path("<projection>"))
         binding = record.get("execution_binding") or {}
+        verified_active = record["execution_state"] == "active_verified" and record["health_state"] == "ok"
         return {
             "record_id": record["record_id"],
             "team": record["team"],
@@ -704,7 +983,7 @@ class WorkRecordStore:
             "dispatch_state": record["dispatch_state"],
             "execution_state": record["execution_state"],
             "health_state": record["health_state"],
-            "active": record["execution_state"] == "active_verified",
+            "active": verified_active,
             "closed": record["execution_state"] in TERMINAL_EXECUTION_STATES,
             "binding_generation": record["binding_generation"],
             "session_id": binding.get("session_id"),
