@@ -59,12 +59,21 @@ def _location(team: str) -> Path:
     return team_structure.state_dir() / f"fly-{team}.jsonl"
 
 
+def _object_without_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key in flying-seat log")
+        result[key] = value
+    return result
+
+
 def _events(path: Path) -> list[dict]:
     rows = []
     try:
         with path.open(encoding="utf-8") as handle:
             for line in handle:
-                event = json.loads(line)
+                event = json.loads(line, object_pairs_hook=_object_without_duplicate_keys)
                 if not isinstance(event, dict) or event.get("action") not in _ACTIONS:
                     raise ValueError("invalid flying-seat log")
                 rows.append(event)
@@ -168,9 +177,47 @@ def _legacy_release_rows(events: list[dict]) -> list[dict]:
     return [event for event in events if event["action"] in names]
 
 
+def _allocate_unsent_is_retryable(rows: list[dict], unsent_index: int) -> bool:
+    conflicting = {
+        _RECEIPT_ACTION, "allocate-notice-delivered", "allocate-notice-uncertain",
+    }
+    if any(row["action"] in conflicting for row in rows[:unsent_index]):
+        return False
+    attempts = [index for index, row in enumerate(rows[:unsent_index])
+                if row["action"] == _ATTEMPT_ACTION]
+    if not attempts:
+        return True
+    unsent_positions = [index for index, row in enumerate(rows[:unsent_index + 1])
+                        if row["action"] == "allocate-notice-unsent"]
+    for position, attempt_index in enumerate(attempts):
+        next_attempt = (attempts[position + 1] if position + 1 < len(attempts)
+                        else unsent_index + 1)
+        if not any(attempt_index < unsent < next_attempt for unsent in unsent_positions):
+            return False
+    return True
+
+
+def _allocate_notice_rows(events: list[dict], lifecycle: str | None) -> list[dict]:
+    if not lifecycle:
+        return []
+    actions = {_ATTEMPT_ACTION, _RECEIPT_ACTION}
+    return [event for event in events
+            if event.get("lifecycle") == lifecycle
+            and (event["action"].startswith("allocate-notice-") or event["action"] in actions)]
+
+
 def _notice_state(events: list[dict], kind: str, lifecycle: str | None) -> str:
-    rows = _notice_rows(events, kind, lifecycle)
+    rows = (_allocate_notice_rows(events, lifecycle) if kind == "allocate"
+            else _notice_rows(events, kind, lifecycle))
     if rows:
+        if kind == "allocate":
+            for index in range(len(rows) - 1, -1, -1):
+                latest = rows[index]["action"]
+                if latest == "allocate-notice-delivered":
+                    return "done"
+                if latest == "allocate-notice-unsent":
+                    return "retryable" if _allocate_unsent_is_retryable(rows, index) else "uncertain"
+                return "uncertain"
         if any(event["action"] == f"{kind}-notice-delivered" for event in rows):
             return "done"
         latest = rows[-1]["action"]
@@ -422,6 +469,8 @@ def _verify_notice_receipt(proof, intent: dict | None):
     if len(allocation_positions) != 1:
         return _receipt_reject("cannot establish the allocation lifecycle for the notice receipt")
     allocation_index, allocation = allocation_positions[0]
+    if not allocation_index < intent_index:
+        return _receipt_reject("notice allocation ordering contradicts the lifecycle log")
     latest_allocation = _latest(events, "allocate")
     if latest_allocation is None or latest_allocation.get("id") != lifecycle:
         return _receipt_reject("notice receipt is stale because the allocation lifecycle was replaced")
@@ -507,8 +556,8 @@ def _verify_notice_receipt(proof, intent: dict | None):
     if len(attempt_rows) != 1:
         return _receipt_reject("notice receipt transport attempt is missing or ambiguous")
     attempt_index, attempt = attempt_rows[0]
-    if not intent_index < attempt_index < receipt_index:
-        return _receipt_reject("notice attempt and receipt ordering contradicts the lifecycle log")
+    if not allocation_index < intent_index < attempt_index < receipt_index:
+        return _receipt_reject("notice causal ordering contradicts the lifecycle log")
     if any(index > attempt_index and event["action"] == "allocate-notice-unsent"
            and (event.get("lifecycle") == lifecycle or event.get("notice") == notice)
            for index, event in enumerate(events)):

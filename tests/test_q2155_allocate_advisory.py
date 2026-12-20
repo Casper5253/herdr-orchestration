@@ -788,17 +788,58 @@ def test_q2262_no_proof_crash_after_later_attempt_or_receipt_never_replays(hc, t
     write_events(tmp_path, [row for row in rows if row["action"] not in rejected])
     before = events_path(tmp_path).read_bytes()
 
-    assert allocate_cli() == 1
+    for _ in range(2):
+        assert allocate_cli() == 1
+        assert events_path(tmp_path).read_bytes() == before
+        assert len(hc.transport) == 1
+        assert hc.keys == []
+        assert actions(tmp_path).count("allocate-notice-intent") == 1
+
+    intent_id = next(row["id"] for row in rows if row["action"] == "allocate-notice-intent")
+    wrong_notice = "0" * 32 if intent_id != "0" * 32 else "1" * 32
+    assert allocate_cli_proof(wrong_notice) == 1
     assert events_path(tmp_path).read_bytes() == before
     assert len(hc.transport) == 1
     assert hc.keys == []
-    assert actions(tmp_path).count("allocate-notice-intent") == 1
 
     assert main(["fly", "allocate", "pod1"]) == 1
     assert events_path(tmp_path).read_bytes() == before
     assert len(hc.transport) == 1
     assert hc.keys == []
     assert actions(tmp_path).count("allocate-notice-intent") == 1
+
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    if remove_receipt:
+        assert allocate_cli_proof(intent["id"]) == 1
+        assert events_path(tmp_path).read_bytes() == before
+    else:
+        assert allocate_cli_proof(intent["id"]) == 0
+        assert actions(tmp_path).count("allocate-notice-delivered") == 1
+        assert allocate_cli() == 0
+        assert actions(tmp_path).count("allocate-notice-delivered") == 1
+    assert len(hc.transport) == 1
+    assert hc.keys == []
+
+
+def test_q2262_unsent_after_uncertain_is_conflicting_and_not_retryable(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    unsent = next(row for row in rows if row["action"] == "allocate-notice-unsent")
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    uncertain = dict(unsent, action="allocate-notice-uncertain", reason="synthetic conflicting outcome")
+    rows = [row for row in rows if row["action"] != "allocate-notice-unsent"]
+    insert_at = next(index for index, row in enumerate(rows) if row["action"] == "allocate-notice-intent") + 1
+    rows[insert_at:insert_at] = [uncertain, unsent]
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    assert intent["id"] == unsent["notice"]
+
+    assert allocate_cli() == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert hc.transport == []
+    assert hc.keys == []
+    assert actions(tmp_path).count("allocate-notice-unsent") == 1
 
 
 def test_q2262_positive_unsent_after_last_attempt_still_allows_one_safe_retry(hc, tmp_path):
