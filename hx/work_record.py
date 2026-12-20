@@ -149,7 +149,7 @@ def _load_json_strict(path: Path) -> Any:
     try:
         with open(path, "r", encoding="utf-8") as handle:
             return json.load(handle, object_pairs_hook=_unique_json_object)
-    except (OSError, json.JSONDecodeError, ValueError) as exc:
+    except (OSError, json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise CorruptRecord(path, str(exc)) from exc
 
 
