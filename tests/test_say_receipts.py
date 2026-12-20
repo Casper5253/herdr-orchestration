@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import subprocess
 import time
 from pathlib import Path
@@ -1364,6 +1365,128 @@ def steering_host(fake, monkeypatch):
 def lead_steering(steering_host, monkeypatch):
     monkeypatch.setattr(steering_host, "own", lambda: steering_host.members["dev-lead"])
     return steering_host
+
+
+_Q2245_FOOTER = (
+    "\n\n\n  GPT-6.3-Astra xhigh · ~\\Documents\\Projects\\herdr-orchestration · Analyze Astra deep trading\n"
+    "                                                                           ⚠ 2 warnings · f2 to view\n"
+)
+
+
+@pytest.mark.parametrize("delay", [False, True])
+def test_q2245_t94_wrapped_brief_submits_once(lead_steering, delay, capsys):
+    hc = lead_steering
+    hc.members["dev-lead"]["address"] = "t5n"
+    recipient = hc.members["dev-worker"]
+    recipient.update(status="idle", address="t94", session_id="q2245", created_ms=47, pid=301)
+    hc.advance = False
+    body = ("New brief: read C:/Users/caspe/Documents/Projects/herdr-orchestration/"
+            ".hx/briefs/astra-deep-q2200-1220.md and do exactly that.")
+    # Composer and warning from stuck-t94-1231.txt, including the absent shortcut hint.
+    captured = ('› <hc from="t5n">[team from dev-lead] New brief: read C:/Users/caspe/Documents/Projects/herdr-\n'
+                '  orchestration/.hx/briefs/astra-deep-q2200-1220.md and do exactly that.</hc>' + _Q2245_FOOTER)
+    frames = iter([_CODEX_IDLE_EMPTY] if delay else [])
+
+    def read(name, lines):
+        return next(frames, captured) if hc.sent and not hc.keys else _CODEX_IDLE_EMPTY
+
+    def press(member, *keys):
+        hc.keys.append(keys)
+        recipient.update(status="working", turn=5)
+        return True
+
+    hc.read, hc.press = read, press
+    assert say.say("worker", body, control=True) == 0
+    assert hc.sent == [("dev-worker", "[team from dev-lead] " + body)]
+    assert hc.keys == [("enter",)]
+    assert capsys.readouterr().out.endswith("submitted\n")
+
+
+def test_q2245_wrapping_preserves_visible_characters_and_sender():
+    rng = random.Random(2245)
+    sender = _member("dev-lead", address="t5n")
+    for _ in range(500):
+        width = rng.randint(8, 118)
+        body = "".join(rng.choices("abcQ17. /-_:ü漢", k=rng.randint(12, 300)))
+        text = f"[team from dev-lead] {body} end"
+        origin = rng.choice(("t5n", "t5n dev-lead"))
+        remaining = f'<hc from="{origin}">{text}</hc>'
+        rows = []
+        while remaining:
+            row, remaining = remaining[:width], remaining[width:]
+            if remaining and row.endswith(" "):
+                row = row[:-1]
+            rows.append(row)
+        frame = "› " + "\n  ".join(rows) + _Q2245_FOOTER
+        assert say._exact_codex_draft(frame, text, sender), (width, rows)
+        assert not say._exact_codex_draft(frame, text.replace("team", "Team", 1), sender)
+        assert not say._exact_codex_draft(frame, text, dict(sender, address="t95"))
+
+
+@pytest.mark.parametrize("status", ["working", "idle", "done"])
+def test_q2245_b46e_busy_steer_can_settle_with_our_wrapped_draft(lead_steering, status, capsys):
+    hc = lead_steering
+    hc.advance = False
+    recipient = hc.members["dev-worker"]
+    recipient.update(session_id="same-session", created_ms=47, pid=301)
+    body = "Follow up on herdr-orchestration."
+    frame = ('› <hc from="t24 dev-lead">[team from dev-lead] Follow up on herdr-\n'
+             '  orchestration.</hc>')
+
+    def stage(name):
+        recipient["status"] = status
+        hc.views[name] = frame + _Q2245_FOOTER
+
+    def press(member, *keys):
+        hc.keys.append(keys)
+        if status == "working":
+            hc.views[member["name"]] = frame + "\n\n" + _CODEX_IDLE_EMPTY
+        else:
+            recipient.update(status="working", turn=5)
+            hc.views[member["name"]] = _CODEX_IDLE_EMPTY
+        return True
+
+    hc.on_send, hc.press = stage, press
+    assert say.say("worker", body, now=True, control=True) == 0
+    assert len(hc.sent) == 1
+    assert hc.checked == [{"if_status": "working"}]
+    assert hc.keys == [("enter",)]
+    assert capsys.readouterr().out.endswith(("steered\n", "submitted\n"))
+
+
+@pytest.mark.parametrize("case", ["bare", "foreign", "space", "edited", "popup", "session", "turn", "lost"])
+def test_q2245_busy_guard_never_submits_a_replacement_or_retries(lead_steering, case):
+    hc = lead_steering
+    hc.advance = False
+    recipient = hc.members["dev-worker"]
+    recipient.update(session_id="same-session", created_ms=47, pid=301)
+    body = "Keep my exact words."
+    text = "[team from dev-lead] " + body
+    envelope = f'<hc from="t24">{text}</hc>'
+    reads = 0
+
+    def read(name, lines):
+        nonlocal reads
+        if not hc.sent:
+            return _CODEX_IDLE_EMPTY
+        reads += 1
+        if case == "session":
+            recipient["session_id"] = "new-session"
+        if case == "turn":
+            recipient["turn"] = 5
+        draft = {"bare": text, "foreign": envelope.replace("t24", "t25"),
+                 "space": envelope.replace("my exact", "my  exact"),
+                 "edited": envelope if reads == 1 else "my unfinished reply"}.get(case, envelope)
+        return "› " + draft + _Q2245_FOOTER + ("Continue? [y/n]" if case == "popup" else "")
+
+    def press(member, *keys):
+        hc.keys.append(keys)
+        return False
+
+    hc.read, hc.press = read, press
+    assert say.say("worker", body, now=True, control=True) == 1
+    assert len(hc.sent) == 1
+    assert hc.keys == ([("enter",)] if case == "lost" else [])
 
 
 def test_now_steers_same_turn_and_receipts_exact_new_input(lead_steering, capsys):

@@ -148,6 +148,68 @@ def test_a_preexisting_working_empty_codex_gets_no_advisory_transport(hc, tmp_pa
     assert hc.views["dev-astra"] == EMPTY
 
 
+@pytest.mark.parametrize("case", ["submit", "edited", "replaced", "incomplete", "lost"])
+def test_q2245_t8m_cloud_finish_claims_one_enter_for_its_exact_alert(hc, tmp_path, case, monkeypatch):
+    from hx import say_receipts
+
+    monkeypatch.setattr(say_receipts, "SUBMIT_POLL_SECONDS", 0)
+    hc.members["dev-sol2"]["address"] = "t8r"
+    hc.members["dev-astra"]["address"] = "t8m"
+    hc.members["dev-cloud2"] = member("dev-cloud2", "t92", kind="devin")
+    path = tmp_path / "3ecf9b43559e49a7b41a19950ce9cf96.json"
+    observation = tmp_path / "handoff-checks" / path.name
+    check = dict(child="dev-cloud2", child_address="t92", child_created_ms=17, child_turn=3,
+                 recipient="dev-sol2", sender="dev-cloud2", source="cloud finish", flag_to="astra",
+                 sent_at=100, parent_at_dispatch=hc.own())
+    # The entire visible composer from stuck-t8m-1231.txt.
+    captured = (
+        '› <hc from="t8r dev-sol2">Idle hand-off 3ecf9b43559e49a7b41a19950ce9cf96 (cloud finish) from dev-\n'
+        '  cloud2 to dev-sol2 still has no observed new turn after 60 seconds. Inspect the existing hand-off.\n'
+        '  The original report was not resent.</hc>\n\n\n'
+        '  GPT-6.3-Astra medium · ~\\Documents\\Projects\\herdr-orchestration · Read Astra design brief\n'
+        '                                                                           ⚠ 2 warnings · f2 to view\n'
+    )
+    now = 100
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    def send(name, text, **kwargs):
+        assert name == "dev-astra" and kwargs["if_status"] == "idle"
+        hc.transport.append((name, text))
+        return host.SendResult(started=False, status="idle", turn=4, ended=False, reason=None)
+
+    def read(name, lines):
+        if not hc.transport or hc.keys:
+            return EMPTY
+        if json.loads(observation.read_text()).get("notification_enter_attempted"):
+            if case == "edited":
+                return USER_DRAFT
+            if case == "incomplete":
+                return Incomplete(captured)
+            if case == "replaced":
+                hc.members[name]["pid"] += 1
+        return captured
+
+    def press(target, *keys):
+        assert json.loads(observation.read_text())["notification_enter_attempted"] is True
+        hc.keys.append(keys)
+        if case == "lost":
+            return False
+        hc.members["dev-astra"]["turn"] += 1
+        return True
+
+    hc.send_checked, hc.read, hc.press = send, read, press
+    for _ in range(2):
+        handoff_check.run(path, check, detected=hc, ready=lambda: None, clock=lambda: now, sleep=sleep)
+    receipt = json.loads(observation.read_text())
+    assert len(hc.transport) == 1
+    assert receipt.get("notification_enter_attempted") is True
+    assert hc.keys == ([("enter",)] if case in {"submit", "lost"} else [])
+    assert receipt["notification"] == ("delivered" if case == "submit" else "uncertain")
+
+
 def test_a_preexisting_working_user_draft_is_preserved_byte_for_byte(hc, tmp_path):
     hc.members["dev-astra"]["status"] = "working"
     hc.views["dev-astra"] = USER_DRAFT
