@@ -887,3 +887,374 @@ def test_q2207_conflicting_evidence_cannot_project_verified_active(tmp_path):
     assert changed["conflicts"]
     with pytest.raises(InvalidEvent):
         store.record_event(event(tmp_path, "e4", "active_verified", payload={"proof": proof(tmp_path)}))
+
+
+T0 = "2026-12-20T08:00:00+00:00"
+T1 = "2026-12-20T08:01:00+00:00"
+T2 = "2026-12-20T08:02:00+00:00"
+T3 = "2026-12-20T08:03:00+00:00"
+T4 = "2026-12-20T08:04:00+00:00"
+T5 = "2026-12-20T08:05:00+00:00"
+T6 = "2026-12-20T08:06:00+00:00"
+T9 = "2026-12-20T08:09:00+00:00"
+T10 = "2026-12-20T08:10:00+00:00"
+
+
+def scoped_event(tmp_path, record_id="wr_test", generation=1, repo_name="repo", **kwargs):
+    item = event(tmp_path, **kwargs)
+    item["record_id"] = record_id
+    item["scope"]["assignment_generation"] = generation
+    item["scope"]["repo_root"] = str(tmp_path / repo_name)
+    return item
+
+
+def deliver_with_binding(store, tmp_path, *, record_id="wr_test", generation=1,
+                         repo_name="repo", event_id="e2", session="s1", verified_at=T1):
+    return store.record_event(scoped_event(
+        tmp_path, record_id, generation, repo_name,
+        event_id=event_id, event_type="brief_delivered", at=T1,
+        payload={"binding": binding(tmp_path, session=session, verified_at=verified_at)},
+    ))
+
+
+def prove_active(store, tmp_path, *, record_id="wr_test", generation=1,
+                 repo_name="repo", event_id="e3", session="s1", verified_at=T2, at=T3):
+    return store.record_event(scoped_event(
+        tmp_path, record_id, generation, repo_name,
+        event_id=event_id, event_type="active_verified", at=at,
+        payload={"proof": proof(tmp_path, session=session, verified_at=verified_at)},
+    ))
+
+
+def create_active_record(store, tmp_path, *, record_id="wr_test", generation=1, repo_name="repo"):
+    store.record_event(scoped_event(tmp_path, record_id, generation, repo_name, event_id="e1", at=T0))
+    deliver_with_binding(store, tmp_path, record_id=record_id, generation=generation, repo_name=repo_name)
+    return prove_active(store, tmp_path, record_id=record_id, generation=generation, repo_name=repo_name)
+
+
+def public_projection_keys():
+    return {
+        "record_id", "team", "repo_root", "task_id", "assignment_generation",
+        "owner", "transport_target", "dispatch_state", "execution_state", "health_state",
+        "active", "closed", "binding_generation", "session_id", "generation", "updated_at",
+        "conflict_count",
+    }
+
+
+def internal_projection_keys():
+    return public_projection_keys() | {
+        "current_binding", "current_binding_verified_at", "active_proof",
+    }
+
+
+def assert_internal_shape(details):
+    assert set(details) == internal_projection_keys()
+    if details["current_binding"] is not None:
+        assert set(details["current_binding"]) == {
+            "provider", "address", "pid", "terminal_created_ms", "session_id",
+        }
+    if details["active_proof"] is not None:
+        assert set(details["active_proof"]) == {"event_id", "seq", "verified_at"}
+
+
+def test_q2244_public_project_shape_remains_exact_and_internal_shape_is_explicit(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    record = create_active_record(store, tmp_path)
+
+    public = store.project(record)
+    assert set(public) == public_projection_keys()
+    assert "current_binding" not in public
+    assert "active_proof" not in public
+
+    details = store.internal_projection(record)
+    assert_internal_shape(details)
+    for key in public_projection_keys():
+        assert details[key] == public[key]
+
+
+def test_q2244_internal_projection_separates_binding_delivery_and_active_proof_times(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    record = create_active_record(store, tmp_path)
+    assert record["execution_binding"]["verified_at"] == T1
+    assert record["updated_at"] == T3
+
+    details = store.internal_projection(record)
+    assert details["current_binding"] == {
+        "provider": "opencode",
+        "address": "w1:p2",
+        "pid": 123,
+        "terminal_created_ms": 456,
+        "session_id": "s1",
+    }
+    assert details["current_binding_verified_at"] == T1
+    assert details["active_proof"] == {"event_id": "e3", "seq": 3, "verified_at": T2}
+    assert details["active_proof"]["verified_at"] not in {T1, T3, record["updated_at"]}
+
+
+def test_q2244_repeated_active_proof_uses_latest_transition_sequence_not_max_wallclock(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create_active_record(store, tmp_path)
+    record = prove_active(store, tmp_path, event_id="e4", verified_at=T1, at=T4)
+
+    details = store.internal_projection(record)
+    assert details["active_proof"] == {"event_id": "e4", "seq": 4, "verified_at": T1}
+
+
+def test_q2244_same_tuple_replacement_updates_binding_time_without_rewriting_active_proof(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create_active_record(store, tmp_path)
+    replacement = proof(tmp_path, session="s1", verified_at=T9)
+    record = store.record_event(scoped_event(
+        tmp_path,
+        event_id="e4", event_type="binding_replaced", at=T10,
+        evidence_refs={"replacement": "same-tuple"},
+        payload={"proof": replacement},
+    ))
+
+    details = store.internal_projection(record)
+    assert record["binding_generation"] == 1
+    assert details["current_binding_verified_at"] == T9
+    assert details["active_proof"] == {"event_id": "e3", "seq": 3, "verified_at": T2}
+
+
+def test_q2244_changed_replacement_invalidates_proof_until_matching_active_transition(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create_active_record(store, tmp_path)
+    replaced = store.record_event(scoped_event(
+        tmp_path,
+        event_id="e4", event_type="binding_replaced", at=T4,
+        evidence_refs={"replacement": "reset-1"},
+        payload={"proof": proof(tmp_path, session="s2", verified_at=T4)},
+    ))
+
+    replaced_details = store.internal_projection(replaced)
+    assert replaced_details["binding_generation"] == 2
+    assert replaced_details["current_binding"]["session_id"] == "s2"
+    assert replaced_details["current_binding_verified_at"] == T4
+    assert replaced_details["execution_state"] == "delivered_unverified"
+    assert replaced_details["active_proof"] is None
+
+    proof2 = prove_active(store, tmp_path, event_id="e5", session="s2", verified_at=T6, at=T6)
+    details = store.internal_projection(proof2)
+    assert details["active"] is True
+    assert details["active_proof"] == {"event_id": "e5", "seq": 5, "verified_at": T6}
+
+
+def test_q2244_no_active_proof_for_intended_or_delivery_only_records(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    intended = create(store, tmp_path)
+    intended_details = store.internal_projection(intended)
+    assert intended_details["current_binding"] is None
+    assert intended_details["current_binding_verified_at"] is None
+    assert intended_details["active_proof"] is None
+
+    delivered = deliver_with_binding(store, tmp_path)
+    delivered_details = store.internal_projection(delivered)
+    assert delivered_details["current_binding"] is not None
+    assert delivered_details["current_binding_verified_at"] == T1
+    assert delivered_details["execution_state"] == "delivered_unverified"
+    assert delivered_details["active_proof"] is None
+
+
+def close_event_for(tmp_path, record_id, generation, event_id="e9", event_type="assignment_closed"):
+    return scoped_event(
+        tmp_path, record_id, generation,
+        event_id=event_id, event_type=event_type, at=T9,
+        evidence_refs={"ledger": "rev-1"}, payload={"task_id": "Q-2206"},
+    )
+
+
+def test_q2244_conflict_loss_report_and_terminal_states_have_no_current_active_proof(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+
+    create_active_record(store, tmp_path, record_id="wr_conflict", generation=1)
+    conflicting = scoped_event(
+        tmp_path, "wr_conflict", 1,
+        event_id="e3", event_type="report_accepted", actor="dev-sol2",
+        evidence_refs={"report": "other"}, payload={"task_id": "Q-other"},
+    )
+    conflicted = store.record_event(conflicting)
+    assert conflicted["health_state"] == "conflicting_evidence"
+    assert store.internal_projection(conflicted)["active_proof"] is None
+
+    store.record_event(scoped_event(tmp_path, "wr_lost", 2, event_id="e1"))
+    deliver_with_binding(store, tmp_path, record_id="wr_lost", generation=2)
+    prove_active(store, tmp_path, record_id="wr_lost", generation=2)
+    lost = store.record_event(scoped_event(
+        tmp_path, "wr_lost", 2, event_id="e4", event_type="binding_lost", at=T4,
+    ))
+    assert lost["execution_state"] == "unknown"
+    assert store.internal_projection(lost)["active_proof"] is None
+
+    store.record_event(scoped_event(tmp_path, "wr_report", 3, event_id="e1"))
+    deliver_with_binding(store, tmp_path, record_id="wr_report", generation=3)
+    prove_active(store, tmp_path, record_id="wr_report", generation=3)
+    reported = store.record_event(scoped_event(
+        tmp_path, "wr_report", 3,
+        event_id="e4", event_type="report_accepted", actor="dev-sol2", at=T4,
+        evidence_refs={"report": "r1"}, payload={"task_id": "Q-2206"},
+    ))
+    assert reported["execution_state"] == "reported"
+    assert store.internal_projection(reported)["active_proof"] is None
+
+    store.record_event(scoped_event(tmp_path, "wr_closed", 4, event_id="e1"))
+    deliver_with_binding(store, tmp_path, record_id="wr_closed", generation=4)
+    prove_active(store, tmp_path, record_id="wr_closed", generation=4)
+    closed = store.record_event(close_event_for(tmp_path, "wr_closed", 4))
+    assert closed["execution_state"] == "closed"
+    assert store.internal_projection(closed)["active_proof"] is None
+
+
+def test_q2244_projection_outputs_cannot_mutate_input_or_store(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    record = create_active_record(store, tmp_path)
+    before_input = copy.deepcopy(record)
+    path = tmp_path / "records" / "dev" / "wr_test.json"
+    before_bytes = path.read_bytes()
+
+    details = store.internal_projection(record)
+    details["current_binding"]["session_id"] = "mutated"
+    details["active_proof"]["verified_at"] = "mutated"
+    inventory = store.internal_projection_inventory("dev")
+    inventory["records"][0]["current_binding"]["session_id"] = "mutated-again"
+
+    assert record == before_input
+    assert store.get("dev", "wr_test") == before_input
+    assert path.read_bytes() == before_bytes
+    fresh = store.internal_projection(store.get("dev", "wr_test"))
+    assert fresh["current_binding"]["session_id"] == "s1"
+    assert fresh["active_proof"]["verified_at"] == T2
+
+
+def write_raw_record(tmp_path, record_id, text):
+    team_dir = tmp_path / "records" / "dev"
+    team_dir.mkdir(parents=True, exist_ok=True)
+    (team_dir / f"{record_id}.json").write_text(text, encoding="utf-8")
+
+
+def test_q2244_tolerant_inventory_reports_corruption_and_keeps_independent_valid_rows(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    valid = create_active_record(store, tmp_path, record_id="wr_valid", generation=1)
+    valid_path = tmp_path / "records" / "dev" / "wr_valid.json"
+    valid_data = json.loads(valid_path.read_text(encoding="utf-8"))
+
+    write_raw_record(tmp_path, "wr_a_duplicate", '{"version": 1, "version": 1}')
+    foreign = copy.deepcopy(valid_data)
+    foreign["team"] = "ops"
+    foreign["record_id"] = "wr_b_foreign"
+    write_raw_record(tmp_path, "wr_b_foreign", json.dumps(foreign))
+    invalid = copy.deepcopy(valid_data)
+    invalid["record_id"] = "wr_c_invalid"
+    invalid.pop("updated_at")
+    write_raw_record(tmp_path, "wr_c_invalid", json.dumps(invalid))
+    write_raw_record(tmp_path, "wr_d_malformed", "{not json")
+
+    other_team_event = event(tmp_path, "e-other", record_id="wr_other")
+    other_team_event["scope"]["team"] = "ops"
+    store.record_event(other_team_event)
+
+    inventory = store.internal_projection_inventory("dev")
+    assert inventory["coverage"] == "partial_unknown"
+    assert [row["record_id"] for row in inventory["records"]] == ["wr_valid"]
+    assert inventory["records"][0]["task_id"] == valid["task_id"]
+    assert inventory["diagnostics"] == [
+        {"team": "dev", "record_id": "wr_a_duplicate", "coverage": "unknown", "reason": "corrupt_record"},
+        {"team": "dev", "record_id": "wr_b_foreign", "coverage": "unknown", "reason": "corrupt_record"},
+        {"team": "dev", "record_id": "wr_c_invalid", "coverage": "unknown", "reason": "corrupt_record"},
+        {"team": "dev", "record_id": "wr_d_malformed", "coverage": "unknown", "reason": "corrupt_record"},
+    ]
+    encoded = json.dumps(inventory)
+    assert str(tmp_path) not in encoded
+    assert "{not json" not in encoded
+    assert "ops" not in {row["team"] for row in inventory["records"]}
+
+    with pytest.raises(CorruptRecord):
+        list(store.iter_records("dev"))
+    duplicate_scope = scoped_event(tmp_path, "wr_new", 1, event_id="e-new")
+    with pytest.raises(CorruptRecord):
+        store.record_event(duplicate_scope)
+
+
+def test_q2244_inventory_distinguishes_empty_partial_and_all_unknown_coverage(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    empty = store.internal_projection_inventory("dev")
+    assert empty == {"team": "dev", "repo_root": None, "coverage": "empty", "records": [], "diagnostics": []}
+
+    write_raw_record(tmp_path, "wr_bad", "{not json")
+    unknown = store.internal_projection_inventory("dev")
+    assert unknown["coverage"] == "unknown"
+    assert unknown["records"] == []
+    assert unknown["diagnostics"] == [
+        {"team": "dev", "record_id": "wr_bad", "coverage": "unknown", "reason": "corrupt_record"},
+    ]
+
+    create(store, tmp_path)
+    partial = store.internal_projection_inventory("dev")
+    assert partial["coverage"] == "partial_unknown"
+    assert [row["record_id"] for row in partial["records"]] == ["wr_test"]
+
+
+def test_q2244_inventory_repo_filter_is_exact_but_never_hides_corrupt_unknowns(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    store.record_event(scoped_event(tmp_path, "wr_one", 1, "repo", event_id="e1"))
+    store.record_event(scoped_event(tmp_path, "wr_two", 1, "repo-other", event_id="e2"))
+    write_raw_record(tmp_path, "wr_bad", "{not json")
+
+    filtered = store.internal_projection_inventory("dev", repo_root=str(tmp_path / "repo"))
+    assert filtered["repo_root"] == str(tmp_path / "repo")
+    assert [row["record_id"] for row in filtered["records"]] == ["wr_one"]
+    assert filtered["diagnostics"] == [
+        {"team": "dev", "record_id": "wr_bad", "coverage": "unknown", "reason": "corrupt_record"},
+    ]
+    assert filtered["coverage"] == "partial_unknown"
+
+
+def test_q2244_inventory_scope_failures_and_record_symlink_behavior(tmp_path):
+    link_root = tmp_path / "root-link"
+    real_root = tmp_path / "real-root"
+    real_root.mkdir()
+    link_root.symlink_to(real_root, target_is_directory=True)
+    with pytest.raises(InvalidEvent):
+        WorkRecordStore(link_root)
+
+    store = WorkRecordStore(tmp_path / "records")
+    with pytest.raises(InvalidEvent):
+        store.internal_projection_inventory("../dev")
+
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    team_dir = tmp_path / "records" / "dev"
+    team_dir.mkdir(parents=True)
+    (team_dir / "wr_link.json").symlink_to(outside)
+    inventory = store.internal_projection_inventory("dev")
+    assert inventory["coverage"] == "unknown"
+    assert inventory["diagnostics"] == [
+        {"team": "dev", "record_id": "wr_link", "coverage": "unknown", "reason": "corrupt_record"},
+    ]
+
+    team_link = tmp_path / "records" / "ops"
+    team_link.symlink_to(team_dir, target_is_directory=True)
+    with pytest.raises(InvalidEvent):
+        store.internal_projection_inventory("ops")
+
+
+def test_q2244_inventory_disappearing_record_is_unknown_not_empty(tmp_path, monkeypatch):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    victim = tmp_path / "records" / "dev" / "wr_test.json"
+    team_dir = tmp_path / "records" / "dev"
+    real_glob = type(team_dir).glob
+
+    def disappearing_glob(self, pattern):
+        paths = list(real_glob(self, pattern))
+        if self == team_dir and victim in paths:
+            victim.unlink()
+        return iter(paths)
+
+    monkeypatch.setattr(type(team_dir), "glob", disappearing_glob)
+    inventory = store.internal_projection_inventory("dev")
+    assert inventory["coverage"] == "unknown"
+    assert inventory["records"] == []
+    assert inventory["diagnostics"] == [
+        {"team": "dev", "record_id": "wr_test", "coverage": "unknown", "reason": "corrupt_record"},
+    ]
