@@ -198,14 +198,12 @@ def _open_intent(rows: list[dict], kind: str) -> dict | None:
 
 
 def _notice_intent(kind: str, lifecycle: str, sender: dict, target: str, text: str) -> dict:
-    return {
+    event = {
         "at": _now(),
         "action": f"{kind}-notice-intent",
         "id": uuid4().hex,
         "lifecycle": lifecycle,
-        "team": sender["team"],
         "by": sender["name"],
-        "by_role": sender.get("role"),
         "by_terminal": sender.get("address"),
         "by_session": sender.get("session_id"),
         "by_created_ms": sender.get("created_ms"),
@@ -213,6 +211,10 @@ def _notice_intent(kind: str, lifecycle: str, sender: dict, target: str, text: s
         "target": target,
         "text": text,
     }
+    if kind == "allocate":
+        event["team"] = sender["team"]
+        event["by_role"] = sender.get("role")
+    return event
 
 
 def _positive_unsent(state: str | None, reason: str | None) -> bool:
