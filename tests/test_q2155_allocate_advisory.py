@@ -399,6 +399,13 @@ def allocate_cli_proof(notice: str, pod: str = "pod2") -> int:
     return main(["fly", "allocate", pod, "--notice-proof", f"notice-receipt:{notice}"])
 
 
+def write_raw_events(tmp_path: Path, rows: list[dict | str]) -> None:
+    lines = []
+    for row in rows:
+        lines.append(row if isinstance(row, str) else json.dumps(row))
+    events_path(tmp_path).write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
 def test_q2255_normal_cli_receipt_recovers_exactly_once_without_transport_or_keys(hc, tmp_path):
     intent, _receipt = production_uncertain_receipt(hc, tmp_path)
     transport_before = list(hc.transport)
@@ -763,3 +770,134 @@ def test_q2255_prior_attempt_without_positive_unsent_is_ambiguous_and_rejected(h
     assert allocate_cli_proof(intent["id"]) == 1
     assert events_path(tmp_path).read_bytes() == before
     assert len(hc.transport) == 1
+
+
+@pytest.mark.parametrize("remove_receipt", [False, True])
+def test_q2262_no_proof_crash_after_later_attempt_or_receipt_never_replays(hc, tmp_path, remove_receipt):
+    hc.mode = "race-status-in-send"
+    assert allocate_cli() == 1
+    hc.members["dev-sol2"]["status"] = "idle"
+    assert allocate_cli() == 0
+    assert len(hc.transport) == 1
+    rows = events(tmp_path)
+    assert actions(tmp_path).count("allocate-notice-unsent") == 1
+    assert actions(tmp_path).count("allocate-transport-attempt") == 2
+    rejected = {"allocate-notice-delivered"}
+    if remove_receipt:
+        rejected.add("allocate-transport-receipt")
+    write_events(tmp_path, [row for row in rows if row["action"] not in rejected])
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli() == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+    assert hc.keys == []
+    assert actions(tmp_path).count("allocate-notice-intent") == 1
+
+    assert main(["fly", "allocate", "pod1"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+    assert hc.keys == []
+    assert actions(tmp_path).count("allocate-notice-intent") == 1
+
+
+def test_q2262_positive_unsent_after_last_attempt_still_allows_one_safe_retry(hc, tmp_path):
+    hc.mode = "race-status-in-send"
+    assert allocate_cli() == 1
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert allocate_cli() == 0
+    assert len(hc.transport) == 1
+    assert hc.keys == []
+    assert actions(tmp_path).count("allocate-notice-unsent") == 1
+    assert actions(tmp_path).count("allocate-transport-attempt") == 2
+    assert actions(tmp_path).count("allocate-notice-delivered") == 1
+
+
+def test_q2262_valid_receipt_recovery_after_unsent_retry_is_repeatedly_idempotent(hc, tmp_path):
+    hc.mode = "race-status-in-send"
+    assert allocate_cli() == 1
+    hc.members["dev-sol2"]["status"] = "idle"
+    assert allocate_cli() == 0
+    rows = events(tmp_path)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    write_events(tmp_path, [row for row in rows if row["action"] != "allocate-notice-delivered"])
+    transport_before = list(hc.transport)
+
+    results = []
+
+    def recover():
+        results.append(allocate_cli_proof(intent["id"]))
+
+    threads = [threading.Thread(target=recover) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(2.0)
+    assert not any(thread.is_alive() for thread in threads)
+    assert sorted(results) == [0, 0]
+    assert allocate_cli_proof(intent["id"]) == 0
+    assert actions(tmp_path).count("allocate-notice-delivered") == 1
+    assert hc.transport == transport_before
+    assert hc.keys == []
+
+
+@pytest.mark.parametrize("allocation_insert", [1, 2, 3])
+def test_q2262_receipt_rejects_noncausal_allocation_chronology(hc, tmp_path, allocation_insert):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    allocation = next(row for row in rows if row["action"] == "allocate")
+    rows = [row for row in rows if row["action"] != "allocate"]
+    rows.insert(allocation_insert, allocation)
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+    assert "allocate-notice-delivered" not in actions(tmp_path)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_q2262_duplicate_json_keys_corrupt_lifecycle_log_without_echo(hc, tmp_path, capsys, nested):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    if nested:
+        target = next(row for row in rows if row["action"] == "allocate-notice-intent")
+        encoded = json.dumps(target)
+        duplicate = (
+            '"details": {"lifecycle": "secret-marker", "lifecycle": "'
+            + target["lifecycle"] + '"}, '
+        )
+        raw = encoded[0] + duplicate + encoded[1:]
+        rows = [raw if row is target else row for row in rows]
+    else:
+        target = next(row for row in rows if row["action"] == "allocate-transport-receipt")
+        encoded = json.dumps(target)
+        raw = encoded[0] + '"lifecycle": "secret-marker", ' + encoded[1:]
+        rows = [raw if row is target else row for row in rows]
+    write_raw_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    capsys.readouterr()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    err = capsys.readouterr().err
+    assert "duplicate key" in err
+    assert "secret-marker" not in err
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+    assert hc.keys == []
+    assert "allocate-notice-delivered" not in actions(tmp_path)
+
+
+def test_q2262_clean_legacy_nested_intent_metadata_does_not_block_valid_receipt(hc, tmp_path):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    target = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    target["details"] = {"legacy": {"nested": ["clean"]}}
+    write_events(tmp_path, rows)
+
+    assert allocate_cli_proof(intent["id"]) == 0
+    assert actions(tmp_path).count("allocate-notice-delivered") == 1
+    assert len(hc.transport) == 1
+    assert hc.keys == []
