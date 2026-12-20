@@ -406,3 +406,13 @@ def test_oversize_text_is_bounded_omitted_and_not_echoed():
     assert result["rows"] == []
     assert result["diagnostics"][0]["code"] == "oversize_content"
     assert "x" * 1000 not in str(result)
+
+
+def test_outbox_delivered_flag_must_be_exact_boolean_consistent_with_state():
+    missing = outbox("missing-flag", state="accepted", body="[team report from dev-sol1] STATUS: x")
+    missing["delivered"] = None
+    truthy = outbox("truthy-flag", state="accepted", body="[team report from dev-sol1] STATUS: x")
+    truthy["delivered"] = 1
+    result = extract_seat_feed([], [ident()], outbox_records=[missing, truthy])
+    assert result["rows"] == []
+    assert [item["code"] for item in result["diagnostics"]] == ["contradictory_outbox_state"] * 2
