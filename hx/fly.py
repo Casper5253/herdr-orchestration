@@ -1142,14 +1142,24 @@ def _notify_allocate_advisory(team: str, initial_destination: dict):
                 or initial_destination.get("turn") != destination.get("turn")
                 or initial_destination.get("status") != destination.get("status")):
             return "not-attempted", "allocation recipient changed after CLI roster resolution"
-        attempt = _transport_attempt(intent, sender, destination)
-        if not _positive_receipt_identity(attempt, "sender") or not _positive_receipt_identity(attempt, "recipient"):
-            return "not-attempted", "allocation attempt participant binding is incomplete"
-        _append(path, attempt)
+        attempt = None
+
+        def before_conditional_send() -> bool:
+            nonlocal attempt
+            if not _same_allocate_participants(detected, team, sender, destination, target):
+                return False
+            candidate = _transport_attempt(intent, sender, destination)
+            if (not _positive_receipt_identity(candidate, "sender")
+                    or not _positive_receipt_identity(candidate, "recipient")):
+                return False
+            _append(path, candidate)
+            attempt = candidate
+            return True
+
         state, reason = say.notify_advisory(
             target, text, detected=detected, sender_member=sender,
             expected_destination=destination,
-            before_send=lambda: _same_allocate_participants(detected, team, sender, destination, target))
+            before_send=before_conditional_send)
         if state == "not-attempted":
             return "not-attempted", reason
         after_intent, _after_allocation, after_error = _allocate_notice_proof(
@@ -1160,6 +1170,8 @@ def _notify_allocate_advisory(team: str, initial_destination: dict):
             detected, team, sender, destination, target)
         same_participants = after_destination is not None
         if state == "delivered" and same_lifecycle and same_participants:
+            if attempt is None:
+                return "uncertain", "allocation transport lacked a durable attempt record"
             receipt = _transport_receipt(intent, sender, destination, after_destination, attempt)
             if not _receipt_evidence_complete(receipt):
                 return "uncertain", "allocation receipt evidence was incomplete after transport"

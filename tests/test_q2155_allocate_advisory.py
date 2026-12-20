@@ -618,7 +618,7 @@ def test_q2255_prior_refused_attempt_does_not_invalidate_later_crash_receipt(hc,
     rows = events(tmp_path)
     assert len(hc.transport) == 1
     assert actions(tmp_path).count("allocate-notice-unsent") == 1
-    assert actions(tmp_path).count("allocate-transport-attempt") == 2
+    assert actions(tmp_path).count("allocate-transport-attempt") == 1
     intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
     write_events(tmp_path, [row for row in rows if row["action"] != "allocate-notice-delivered"])
     before = events_path(tmp_path).read_bytes()
@@ -693,6 +693,7 @@ def test_q2255_pending_before_transport_has_no_receipt_authority(hc, tmp_path, c
     rows = events(tmp_path)
     intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
     assert not any(row["action"] == "allocate-transport-receipt" for row in rows)
+    assert not any(row["action"] == "allocate-transport-attempt" for row in rows)
     before = events_path(tmp_path).read_bytes()
     capsys.readouterr()
 
