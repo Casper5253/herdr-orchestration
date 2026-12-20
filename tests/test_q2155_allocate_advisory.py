@@ -499,6 +499,7 @@ def test_q2255_normal_cli_receipt_recovers_exactly_once_without_transport_or_key
     ("team", "ops"),
     ("target", "sol1"),
     ("text", "ALLOCATE opencode pod1"),
+    ("team", "ops"),
     ("sender_name", "dev-astra"),
     ("sender_role", "astra"),
     ("sender_address", "t999"),

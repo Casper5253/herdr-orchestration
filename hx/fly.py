@@ -322,12 +322,14 @@ def _expect_transport_shape(row: dict, intent: dict, allocation: dict, *, receip
     return None
 
 
-def _validate_allocation_intent(intent: dict, allocation: dict) -> str | None:
+def _validate_allocation_intent(intent: dict, allocation: dict, team: str | None = None) -> str | None:
     pod = str(allocation.get("pod") or "")
     expected_target = f"sol{pod[-1]}" if pod in {"pod1", "pod2"} else ""
     if (intent.get("target") != expected_target
             or intent.get("text") != f"ALLOCATE opencode {pod}"):
         return "allocation notice target or text conflicts with its lifecycle"
+    if team is not None and intent.get("team") != team:
+        return "allocation notice team conflicts with its lifecycle log"
     allocator_fields = ("by", "by_terminal", "by_session", "by_created_ms", "by_pid")
     if any(intent.get(field) != allocation.get(field) for field in allocator_fields):
         return "allocation notice allocator conflicts with its lifecycle"
@@ -351,7 +353,7 @@ def _allocation_validation(events: list[dict], lifecycle: str) -> tuple[int | No
     return index, allocation, None
 
 
-def _allocate_notice_authority(events: list[dict], lifecycle: str) -> AllocateNoticeAuthority:
+def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | None = None) -> AllocateNoticeAuthority:
     """Reduce the current allocation notice through the explicit transition table.
 
     Evidence after the unique current allocation is never discarded merely for
@@ -408,7 +410,7 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str) -> AllocateNo
                           allocation_index=allocation_index, intent=intent,
                           intent_index=intent_index,
                           error="allocation notice causal ordering is invalid")
-    intent_error = _validate_allocation_intent(intent, allocation)
+    intent_error = _validate_allocation_intent(intent, allocation, team)
     if intent_error is not None:
         return _authority("uncertain", "contradictory", allocation=allocation,
                           allocation_index=allocation_index, intent=intent,
@@ -816,7 +818,7 @@ def _verify_notice_receipt(proof, intent: dict | None):
     lifecycle = recorded_intent.get("lifecycle")
     if not _valid_receipt_id(lifecycle):
         return _receipt_reject("cannot establish the current notice lifecycle generation")
-    authority = _allocate_notice_authority(events, lifecycle)
+    authority = _allocate_notice_authority(events, lifecycle, team)
     if authority.error is not None:
         return _receipt_reject(f"cannot establish exact notice lifecycle authority: {authority.error}")
     if authority.intent is not recorded_intent or authority.intent_index != intent_index:
@@ -1055,7 +1057,7 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
                     return held
                 raise ValueError("allocation notice is uncertain: malformed modern allocation lifecycle")
             lifecycle = str(active.get("id") or "")
-            authority = _allocate_notice_authority(events, lifecycle)
+            authority = _allocate_notice_authority(events, lifecycle, sender["team"])
             state = authority.state
             open_intent = authority.intent
             if state == "done":
@@ -1117,7 +1119,8 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
                                  and _legacy_positive_allocation(events, allocation_index)
                                  else "uncertain")
                 else:
-                    old_state = _notice_state(events, "allocate", str(active.get("id") or ""))
+                    old_state = _allocate_notice_authority(
+                        events, str(active.get("id") or ""), sender["team"]).state
                 if old_state == "uncertain":
                     raise ValueError("prior allocation notice is uncertain; reconcile it before reallocating")
             lifecycle = uuid4().hex
@@ -1426,7 +1429,8 @@ def _allocate_notice_proof(path: Path, target: str, text: str, *, locked: bool =
     lifecycle = str(intent.get("lifecycle") or "")
     if not lifecycle:
         return None, None, "allocation notice lifecycle is empty"
-    authority = _allocate_notice_authority(events, lifecycle)
+    path_team = path.stem.removeprefix("fly-")
+    authority = _allocate_notice_authority(events, lifecycle, path_team)
     if authority.error is not None:
         return None, None, authority.error
     if authority.intent is not intent or authority.intent_index != intent_index:

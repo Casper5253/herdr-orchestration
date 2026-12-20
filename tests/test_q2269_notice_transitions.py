@@ -240,8 +240,31 @@ def oracle_state(rows: list[dict]) -> str:
         return "hold"
     if any(row["action"] in EVIDENCE for row in rows[rows.index(allocations[0]) + 1:rows.index(intent)]):
         return "hold"
+    allocation = allocations[0]
+    pod = str(allocation.get("pod") or "")
+    expected_target = f"sol{pod[-1]}" if pod in {"pod1", "pod2"} else ""
+    if (intent.get("target") != expected_target
+            or intent.get("text") != f"ALLOCATE opencode {pod}"
+            or any(intent.get(field) != allocation.get(field) for field in
+                   ("by", "by_terminal", "by_session", "by_created_ms", "by_pid"))):
+        return "hold"
+
+    def positive_identity(row: dict, prefix: str) -> bool:
+        return bool(
+            isinstance(row.get(f"{prefix}_address"), str) and row.get(f"{prefix}_address", "").strip()
+            and isinstance(row.get(f"{prefix}_session"), str) and row.get(f"{prefix}_session", "").strip()
+            and type(row.get(f"{prefix}_created_ms")) is int and row.get(f"{prefix}_created_ms") > 0
+            and type(row.get(f"{prefix}_pid")) is int and row.get(f"{prefix}_pid") > 0
+        )
+
+    def same_identity(first: dict, second: dict, prefix: str) -> bool:
+        return all(first.get(f"{prefix}_{field}") == second.get(f"{prefix}_{field}")
+                   for field in ("team", "name", "role", "address", "session", "created_ms", "pid"))
+
     state = "intended"
     attempts = 0
+    attempt_ids = set()
+    last_attempt = None
     for row in rows[rows.index(intent) + 1:]:
         action = row["action"]
         if action not in EVIDENCE:
@@ -256,8 +279,38 @@ def oracle_state(rows: list[dict]) -> str:
         if row_lifecycle != lifecycle or (row_notice != notice and not (action == "allocate-notice-unsent" and row_notice is None and attempts == 0)):
             return "hold"
         kind = EVIDENCE[action]
+        if kind in {"attempt", "receipt"}:
+            expected_recipient = f"{intent.get('team')}-{expected_target}"
+            sender_fields = (
+                row.get("sender_team") == intent.get("team")
+                and row.get("sender_name") == intent.get("by")
+                and row.get("sender_role") == intent.get("by_role")
+                and row.get("sender_address") == intent.get("by_terminal")
+                and row.get("sender_session") == intent.get("by_session")
+                and row.get("sender_created_ms") == intent.get("by_created_ms")
+                and row.get("sender_pid") == intent.get("by_pid")
+            )
+            recipient_fields = (
+                row.get("recipient_team") == intent.get("team")
+                and row.get("recipient_name") == expected_recipient
+                and row.get("recipient_role") == expected_target
+                and row.get("recipient_kind") == "codex"
+            )
+            if (row.get("target") != intent.get("target") or row.get("text") != intent.get("text")
+                    or row.get("team") != intent.get("team") or not sender_fields or not recipient_fields
+                    or not positive_identity(row, "sender") or not positive_identity(row, "recipient")):
+                return "hold"
         if kind == "attempt":
             attempts += 1
+            if row.get("id") in attempt_ids:
+                return "hold"
+            attempt_ids.add(row.get("id"))
+            last_attempt = row
+        if kind == "receipt":
+            if (last_attempt is None or row.get("attempt") != last_attempt.get("id")
+                    or not same_identity(last_attempt, row, "sender")
+                    or not same_identity(last_attempt, row, "recipient")):
+                return "hold"
         if kind == "delivered" and attempts and state != "received":
             return "hold"
         state = ORACLE_TRANSITIONS.get(state, {}).get(kind, "hold")
@@ -344,6 +397,8 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
         receipts[-1].pop("lifecycle", None)
     elif mutation == "wrong-intent-lifecycle" and intent:
         mutate_field(intent, "lifecycle", "wrong")
+    elif mutation == "wrong-intent-team" and intent:
+        intent["team"] = "ops"
     elif mutation == "reused-attempt-id" and len(attempts) >= 1:
         rows.append(copy.deepcopy(attempts[-1]))
     elif mutation == "outcome-after-terminal" and intent:
@@ -356,6 +411,35 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
                                     "reason": "contradictory no transport"})
     elif mutation == "delete-receipt":
         rows = [row for row in rows if row["action"] != "allocate-transport-receipt"]
+    elif mutation == "null-attempt-lifecycle" and attempts:
+        attempts[-1]["lifecycle"] = None
+    elif mutation == "wrong-receipt-notice" and receipts:
+        receipts[-1]["notice"] = other_hex(receipts[-1]["notice"])
+    elif mutation == "missing-receipt-attempt" and receipts:
+        receipts[-1].pop("attempt", None)
+    elif mutation == "reused-receipt-id" and receipts:
+        rows.append(copy.deepcopy(receipts[-1]))
+    elif mutation == "null-sender-pid" and attempts:
+        attempts[-1]["sender_pid"] = None
+    elif mutation == "wrong-recipient-session" and receipts:
+        receipts[-1]["recipient_session"] = "session-replaced"
+    elif mutation == "wrong-target" and attempts:
+        attempts[-1]["target"] = "sol1"
+    elif mutation == "conflicting-sender-role" and attempts:
+        attempts[-1]["sender_role"] = "astra"
+    elif mutation == "delete-attempt":
+        rows = [row for row in rows if row["action"] != "allocate-transport-attempt"]
+    elif mutation == "receipt-before-attempt" and attempts and receipts:
+        attempt = attempts[-1]
+        receipt = receipts[-1]
+        rows.remove(attempt)
+        rows.insert(rows.index(receipt) + 1, attempt)
+    elif mutation == "null-unsent-notice" and outcomes:
+        next(row for row in rows if row["action"] == "allocate-notice-unsent")["notice"] = None
+    elif mutation == "wrong-unsent-lifecycle" and outcomes:
+        mutate_field(next(row for row in rows if row["action"] == "allocate-notice-unsent"), "lifecycle", "wrong")
+    elif mutation == "reused-attempt-after-unsent" and attempts:
+        rows.append(copy.deepcopy(attempts[-1]))
     else:
         raise AssertionError(f"bad case mutation {mutation}")
     return rows
@@ -379,6 +463,20 @@ INVALID_CASES = [
     ("delivered", "outcome-after-terminal"),
     ("receipt-crash", "unsent-before-receipt"),
     ("delivered", "delete-receipt"),
+    ("receipt-crash", "null-attempt-lifecycle"),
+    ("receipt-crash", "wrong-receipt-notice"),
+    ("receipt-crash", "missing-receipt-attempt"),
+    ("receipt-crash", "reused-receipt-id"),
+    ("receipt-crash", "null-sender-pid"),
+    ("receipt-crash", "wrong-recipient-session"),
+    ("receipt-crash", "wrong-target"),
+    ("receipt-crash", "conflicting-sender-role"),
+    ("receipt-crash", "delete-attempt"),
+    ("receipt-crash", "receipt-before-attempt"),
+    ("refused-attempt", "null-unsent-notice"),
+    ("refused-attempt", "wrong-unsent-lifecycle"),
+    ("refused-attempt", "reused-attempt-after-unsent"),
+    ("receipt-crash", "wrong-intent-team"),
 ]
 
 
@@ -431,6 +529,6 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
             covered_mutations.add(mutation)
 
     assert valid_runs == 32
-    assert invalid_runs == 52
+    assert invalid_runs == 108
     assert covered_shapes == set(VALID_SHAPES)
     assert covered_mutations == {mutation for _shape, mutation in INVALID_CASES}
