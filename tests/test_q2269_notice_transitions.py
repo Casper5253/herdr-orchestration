@@ -343,6 +343,12 @@ def oracle_state(rows: list[dict]) -> str:
     def local_transport_wellformed(row: dict, receipt: bool) -> bool:
         if not hex32(row.get("id")) or not hex32(row.get("lifecycle")) or not hex32(row.get("notice")):
             return False
+        string_fields = ("team", "target", "text", "sender_team", "sender_name", "sender_role",
+                         "recipient_team", "recipient_name", "recipient_role", "recipient_kind")
+        if any(not isinstance(row.get(field), str) or not row.get(field) for field in string_fields):
+            return False
+        if not positive_identity(row, "sender") or not positive_identity(row, "recipient"):
+            return False
         if type(row.get("recipient_turn_before")) is not int or row.get("recipient_turn_before") < 0:
             return False
         if type(row.get("recipient_status_before")) is not str or row.get("recipient_status_before") not in {"idle", "done"}:
@@ -398,6 +404,18 @@ def oracle_state(rows: list[dict]) -> str:
             return "hold"
         kind = EVIDENCE[action]
         if kind in {"attempt", "receipt"}:
+            turn_before = row.get("recipient_turn_before")
+            if (not hex32(row.get("id")) or type(turn_before) is not int or turn_before < 0
+                    or type(row.get("recipient_status_before")) is not str
+                    or row.get("recipient_status_before") not in {"idle", "done"}):
+                return "hold"
+            if kind == "receipt":
+                turn_after = row.get("recipient_turn_after")
+                if (type(turn_after) is not int or turn_after <= turn_before
+                        or type(row.get("recipient_status_after")) is not str
+                        or row.get("recipient_status_after") not in {"idle", "working", "done", "blocked", "error"}
+                        or not hex32(row.get("attempt"))):
+                    return "hold"
             expected_recipient = f"{intent.get('team')}-{expected_target}"
             sender_fields = (
                 row.get("sender_team") == intent.get("team")
@@ -615,6 +633,18 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
         mutate_field(foreign_receipt, "notice", "wrong")
         foreign_receipt["recipient_status_before"] = []
         rows.append(foreign_receipt)
+    elif mutation == "list-attempt-status" and attempts:
+        attempts[-1]["recipient_status_before"] = []
+    elif mutation == "object-attempt-status" and attempts:
+        attempts[-1]["recipient_status_before"] = {}
+    elif mutation == "null-receipt-status-after" and receipts:
+        receipts[-1]["recipient_status_after"] = None
+    elif mutation == "bool-receipt-attempt-reference" and receipts:
+        receipts[-1]["attempt"] = True
+    elif mutation == "missing-receipt-status-before" and receipts:
+        receipts[-1].pop("recipient_status_before", None)
+    elif mutation == "wrong-receipt-attempt-reference" and receipts:
+        receipts[-1]["attempt"] = "bogus"
     elif mutation == "receipt-id-reuses-attempt-id" and attempts and receipts:
         receipts[-1]["id"] = attempts[-1]["id"]
     elif mutation == "duplicate-unsent" and outcomes:
@@ -674,6 +704,12 @@ INVALID_CASES = [
     ("refused-attempt", "foreign-receipt-current-attempt-before-attempt"),
     ("refused-attempt", "foreign-receipt-malformed-attempt-type"),
     ("refused-attempt", "foreign-receipt-malformed-status-type"),
+    ("refused-attempt", "list-attempt-status"),
+    ("refused-attempt", "object-attempt-status"),
+    ("receipt-crash", "null-receipt-status-after"),
+    ("receipt-crash", "bool-receipt-attempt-reference"),
+    ("receipt-crash", "missing-receipt-status-before"),
+    ("receipt-crash", "wrong-receipt-attempt-reference"),
     ("delivered", "receipt-id-reuses-attempt-id"),
 ]
 
@@ -754,7 +790,7 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
             covered_mutations.add(mutation)
 
     assert valid_runs == 72
-    assert invalid_runs == 148
+    assert invalid_runs == 172
     assert covered_shapes == set(VALID_SHAPES)
     assert covered_mutations == {mutation for _shape, mutation in INVALID_CASES}
 

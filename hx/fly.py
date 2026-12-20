@@ -75,14 +75,16 @@ def _events(path: Path) -> list[dict]:
         with path.open(encoding="utf-8") as handle:
             for line in handle:
                 event = json.loads(line, object_pairs_hook=_object_without_duplicate_keys)
-                if not isinstance(event, dict) or event.get("action") not in _ACTIONS:
+                action = event.get("action") if isinstance(event, dict) else None
+                if not isinstance(event, dict) or not isinstance(action, str) or action not in _ACTIONS:
                     raise ValueError("invalid flying-seat log")
                 rows.append(event)
     except FileNotFoundError:
         pass
     for event in rows:
         action = event["action"]
-        if action == "allocate" and event.get("pod") not in {"pod1", "pod2"}:
+        if action == "allocate" and (not isinstance(event.get("pod"), str)
+                                     or event.get("pod") not in {"pod1", "pod2"}):
             raise ValueError("invalid flying-seat allocation")
         if action == "claim" and not all(isinstance(event.get(key), str) and event[key]
                                         for key in ("holder", "task", "terminal")):
@@ -269,19 +271,74 @@ def _notice_action_kind(action: str) -> str | None:
     return None
 
 
+def _transport_row_locally_wellformed(row: dict, *, receipt: bool) -> bool:
+    """Type-check transport evidence before using it to prove foreignness.
+
+    This is deliberately independent of the current allocation intent.  A row
+    that cannot even be decoded as the transport schema is not demonstrably
+    foreign and must remain inside the shared authority instead of disappearing.
+    """
+    expected_keys = _RECEIPT_KEYS if receipt else _ATTEMPT_KEYS
+    if set(row) != expected_keys:
+        return False
+    if (not _valid_iso_timestamp(row.get("at"))
+            or not _valid_receipt_id(row.get("id"))
+            or not _valid_receipt_id(row.get("lifecycle"))
+            or not _valid_receipt_id(row.get("notice"))
+            or row.get("authority") != _RECEIPT_AUTHORITY
+            or row.get("transport") != _RECEIPT_TRANSPORT):
+        return False
+    string_fields = ("team", "target", "text", "sender_team", "sender_name", "sender_role",
+                     "recipient_team", "recipient_name", "recipient_role", "recipient_kind")
+    if any(not isinstance(row.get(field), str) or not row.get(field) for field in string_fields):
+        return False
+    if not _positive_receipt_identity(row, "sender") or not _positive_receipt_identity(row, "recipient"):
+        return False
+    turn_before = row.get("recipient_turn_before")
+    if (type(turn_before) is not int or turn_before < 0
+            or type(row.get("recipient_status_before")) is not str
+            or row.get("recipient_status_before") not in {"idle", "done"}):
+        return False
+    if receipt:
+        turn_after = row.get("recipient_turn_after")
+        if (type(turn_after) is not int or turn_after <= turn_before
+                or type(row.get("recipient_status_after")) is not str
+                or row.get("recipient_status_after") not in host.STATUSES
+                or not _valid_receipt_id(row.get("attempt"))):
+            return False
+    return True
+
+
 def _positive_foreign_transport(row: dict, lifecycle: str, notice: str) -> bool:
-    """Whether both positive bindings demonstrably belong to another notice."""
+    """Whether a well-formed row demonstrably belongs to another notice."""
     row_lifecycle = row.get("lifecycle")
     row_notice = row.get("notice")
     return bool(
         _valid_receipt_id(row_lifecycle) and row_lifecycle != lifecycle
         and _valid_receipt_id(row_notice) and row_notice != notice
+        and _transport_row_locally_wellformed(row, receipt=row.get("action") == _RECEIPT_ACTION)
     )
 
 
-def _transport_row_relevant(row: dict, lifecycle: str, notice: str) -> bool:
+def _linked_current_attempt_ids(events: list[dict], lifecycle: str, notice: str) -> set[str]:
+    """Attempt IDs that cannot be excluded from the current notice authority."""
+    linked: set[str] = set()
+    for row in events:
+        if row.get("action") != _ATTEMPT_ACTION:
+            continue
+        if not _positive_foreign_transport(row, lifecycle, notice) and isinstance(row.get("id"), str):
+            linked.add(row["id"])
+    return linked
+
+
+def _transport_row_relevant(row: dict, lifecycle: str, notice: str,
+                            linked_attempt_ids: set[str]) -> bool:
     if row.get("lifecycle") == lifecycle or row.get("notice") == notice:
         return True
+    if row.get("action") == _RECEIPT_ACTION:
+        attempt = row.get("attempt")
+        if isinstance(attempt, str) and attempt in linked_attempt_ids:
+            return True
     return not _positive_foreign_transport(row, lifecycle, notice)
 
 
@@ -321,11 +378,13 @@ def _expect_transport_shape(row: dict, intent: dict, allocation: dict, *, receip
         return "notice transport evidence sender or recipient binding does not match its lifecycle"
     turn_before = row.get("recipient_turn_before")
     if (type(turn_before) is not int or turn_before < 0
+            or type(row.get("recipient_status_before")) is not str
             or row.get("recipient_status_before") not in {"idle", "done"}):
         return "notice transport evidence lacks exact receiver turn and status evidence"
     if receipt:
         turn_after = row.get("recipient_turn_after")
         if (type(turn_after) is not int or turn_after <= turn_before
+                or type(row.get("recipient_status_after")) is not str
                 or row.get("recipient_status_after") not in host.STATUSES
                 or not _valid_receipt_id(row.get("attempt"))):
             return "notice receipt lacks exact receiver-turn advancement or attempt identity"
@@ -404,6 +463,7 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
     window = events[allocation_index + 1:]
     if not exact_intents:
         related = []
+        linked_attempt_ids = _linked_current_attempt_ids(events, lifecycle, "")
         for row in window:
             action = row["action"]
             if action in {"claim", "release", "allocate"}:
@@ -411,10 +471,7 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
             elif action == "allocate-notice-intent":
                 related.append(row)
             elif action in _NOTICE_EVIDENCE_ACTIONS:
-                if row.get("lifecycle") == lifecycle or not (
-                        _valid_receipt_id(row.get("lifecycle"))
-                        and row.get("lifecycle") != lifecycle
-                        and _valid_receipt_id(row.get("notice"))):
+                if _transport_row_relevant(row, lifecycle, "", linked_attempt_ids):
                     related.append(row)
         if not related:
             return _authority("needed", "allocated", allocation=allocation,
@@ -441,13 +498,15 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
                           allocation_index=allocation_index, intent=intent,
                           intent_index=intent_index, error=intent_error)
 
+    linked_attempt_ids = _linked_current_attempt_ids(events, lifecycle, notice)
     rows: list[dict] = []
     for index in range(allocation_index + 1, len(events)):
         row = events[index]
         action = row["action"]
         if index == intent_index or action in _NOTICE_BOUNDARY_ACTIONS:
             rows.append(row)
-        elif action in _NOTICE_EVIDENCE_ACTIONS and _transport_row_relevant(row, lifecycle, notice):
+        elif action in _NOTICE_EVIDENCE_ACTIONS and _transport_row_relevant(
+                row, lifecycle, notice, linked_attempt_ids):
             rows.append(row)
         elif action == "allocate-notice-intent":
             rows.append(row)
@@ -457,6 +516,8 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
     for row in events[:allocation_index]:
         if row["action"] in _NOTICE_TIMELINE_ACTIONS and (
                 row.get("lifecycle") == lifecycle or row.get("notice") == notice
+                or (row["action"] == _RECEIPT_ACTION and isinstance(row.get("attempt"), str)
+                    and row.get("attempt") in linked_attempt_ids)
                 or (row["action"] == "allocate-notice-intent" and row.get("id") == notice)):
             return _authority("uncertain", "contradictory", rows, intent=intent,
                               allocation=allocation, allocation_index=allocation_index,
