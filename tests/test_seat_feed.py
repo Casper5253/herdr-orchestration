@@ -585,3 +585,17 @@ def test_q2222_unhashable_history_state_is_diagnostic_not_abort():
     result = extract_seat_feed([], [ident()], outbox_records=[bad, good])
     assert [row["event_id"] for row in result["rows"]] == ["hxsay:dev:dev__sol1:healthy-history"]
     assert result["diagnostics"][0]["code"] == "malformed_outbox"
+
+
+def test_q2222_locator_rewrite_is_detected_even_after_canonical_replay_representative_changes():
+    import itertools
+
+    payload = opencode(number=23)
+    first = direct(payload, provider="opencode", sequence=8)
+    replay = direct(copy.deepcopy(payload), provider="opencode", sequence=2)
+    rewrite = direct(copy.deepcopy(payload), provider="opencode", sequence=1)
+    rewrite["source"] = copy.deepcopy(first["source"])
+    for permutation in itertools.permutations((first, replay, rewrite)):
+        result = extract_seat_feed([copy.deepcopy(row) for row in permutation], [ident(provider="opencode")])
+        assert result["rows"] == []
+        assert any(item["code"] == "source_conflict" for item in result["diagnostics"])
