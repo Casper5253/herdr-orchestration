@@ -575,3 +575,12 @@ def test_q2222_outbox_history_follows_durable_writer_transitions():
     negative = extract_seat_feed([], [ident()], outbox_records=[bad_accepted, bad_delivered, bad_order])
     assert negative["rows"] == []
     assert [item["code"] for item in negative["diagnostics"]] == ["contradictory_outbox_state"] * 3
+
+
+def test_q2222_unhashable_history_state_is_diagnostic_not_abort():
+    bad = outbox("bad-history-type")
+    bad["history"] = [{"state": [], "at": T0}]
+    good = outbox("healthy-history")
+    result = extract_seat_feed([], [ident()], outbox_records=[bad, good])
+    assert [row["event_id"] for row in result["rows"]] == ["hxsay:dev:dev__sol1:healthy-history"]
+    assert result["diagnostics"][0]["code"] == "malformed_outbox"
