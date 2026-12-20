@@ -624,3 +624,102 @@ def test_q2222_native_replay_representative_prefers_earliest_sequence_not_locato
         assert len(result["rows"]) == 1
         assert result["rows"][0]["sequence"] == 2
         assert result["rows"][0]["source"] == early["source"]
+
+
+def test_q2224_replay_alias_locator_collision_is_permutation_invariant_and_marks_all_events():
+    import itertools
+
+    first = direct(opencode(number=21), provider="opencode", sequence=2)
+    alias = direct(copy.deepcopy(opencode(number=21)), provider="opencode", sequence=8)
+    other = direct(opencode(number=22), provider="opencode", sequence=8)
+    other["source"] = copy.deepcopy(alias["source"])
+
+    positive = extract_seat_feed([copy.deepcopy(first), copy.deepcopy(alias)], [ident(provider="opencode")])
+    assert len(positive["rows"]) == 1
+    assert positive["duplicates"] == 1
+    assert positive["diagnostics"] == []
+
+    expected = None
+    for permutation in itertools.permutations((first, alias, other)):
+        result = extract_seat_feed([copy.deepcopy(row) for row in permutation], [ident(provider="opencode")])
+        assert result["rows"] == []
+        assert result["duplicates"] == 1
+        assert [item["code"] for item in result["diagnostics"]] == ["source_conflict"]
+        assert result["diagnostics"][0]["source"] == alias["source"]
+        if expected is None:
+            expected = result
+        else:
+            assert result == expected
+
+
+def test_q2224_acknowledgement_never_precedes_submission_and_writer_positive_sequence_passes():
+    positive = outbox("writer-positive")
+    positive["history"] = [
+        {"state": "held", "at": T0},
+        {"state": "queued-busy", "at": T0},
+        {"state": "uncertain", "at": T0},
+        {"state": "submitted", "at": T0},
+        {"state": "acknowledged", "at": T0},
+    ]
+    swept = outbox("writer-swept", state="swept", body="[team report from dev-sol1] STATUS: swept")
+    positive_result = extract_seat_feed([], [ident()], outbox_records=[positive, swept])
+    assert len(positive_result["rows"]) == 2
+    assert positive_result["diagnostics"] == []
+
+    early = outbox("ack-before-submit")
+    early["history"] = [
+        {"state": "held", "at": T0},
+        {"state": "acknowledged", "at": T0},
+        {"state": "submitted", "at": T0},
+    ]
+    both = outbox("ack-before-and-after")
+    both["history"] = [
+        {"state": "held", "at": T0},
+        {"state": "acknowledged", "at": T0},
+        {"state": "submitted", "at": T0},
+        {"state": "acknowledged", "at": T0},
+    ]
+    negative = extract_seat_feed([], [ident()], outbox_records=[early, both])
+    assert negative["rows"] == []
+    assert [item["code"] for item in negative["diagnostics"]] == ["contradictory_outbox_state"] * 2
+
+    malformed = outbox("malformed-history-entry")
+    malformed["history"] = [{"state": "held"}]
+    malformed_result = extract_seat_feed([], [ident()], outbox_records=[malformed])
+    assert malformed_result["rows"] == []
+    assert malformed_result["diagnostics"][0]["code"] == "malformed_outbox"
+
+
+def test_q2224_nested_session_alias_and_owner_role_envelopes_are_validated():
+    contradictory = opencode(number=31)
+    data = json.loads(contradictory["part"]["data"])
+    data["sessionID"] = "other-session"
+    contradictory["part"]["data"] = json.dumps(data)
+    rejected = extract_seat_feed([direct(contradictory, provider="opencode")], [ident(provider="opencode")])
+    assert rejected["rows"] == []
+    assert rejected["diagnostics"][0]["code"] == "contradictory_metadata"
+
+    matching = opencode(number=32)
+    matching_data = json.loads(matching["part"]["data"])
+    matching_data["sessionID"] = "s-one"
+    matching_data["role"] = "assistant"
+    matching["part"]["data"] = json.dumps(matching_data)
+    accepted = extract_seat_feed([direct(matching, provider="opencode")], [ident(provider="opencode")])
+    assert len(accepted["rows"]) == 1
+    assert accepted["diagnostics"] == []
+
+    owner_envelope = opencode(number=33)
+    owner_data = json.loads(owner_envelope["part"]["data"])
+    owner_data.update({"team": "dev", "seat": "dev-sol1", "provider": "opencode", "role": "assistant"})
+    owner_envelope["part"]["data"] = json.dumps(owner_data)
+    owner_rejected = extract_seat_feed([direct(owner_envelope, provider="opencode")], [ident(provider="opencode")])
+    assert owner_rejected["rows"] == []
+    assert owner_rejected["diagnostics"][0]["code"] == "contradictory_metadata"
+
+    owner_positive = opencode(number=34)
+    owner_positive_data = json.loads(owner_positive["part"]["data"])
+    owner_positive_data.update({"team": "dev", "seat": "dev-sol1", "provider": "opencode", "role": "sol1"})
+    owner_positive["part"]["data"] = json.dumps(owner_positive_data)
+    owner_accepted = extract_seat_feed([direct(owner_positive, provider="opencode")], [ident(provider="opencode")])
+    assert len(owner_accepted["rows"]) == 1
+    assert owner_accepted["diagnostics"] == []
