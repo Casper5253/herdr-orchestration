@@ -181,7 +181,7 @@ def sanitize(text: str) -> tuple[str | None, str, list[str], str | None]:
 
 
 def payload_conflicts(payload: dict[str, Any], binding: dict[str, Any]) -> bool:
-    for key in ("session_id", "sessionId"):
+    for key in ("session_id", "sessionId", "sessionID"):
         if payload.get(key) is not None and payload.get(key) != binding["session_id"]:
             return True
     owner_keys = ("team", "seat", "provider")
@@ -477,6 +477,8 @@ def valid_writer_history(state: str, states: list[str]) -> bool:
     if states.count("submitted") != 1:
         return False
     submitted_at = states.index("submitted")
+    if "acknowledged" in states[:submitted_at]:
+        return False
     suffix = states[submitted_at + 1:]
     if suffix not in ([], ["acknowledged"]):
         return False
@@ -625,47 +627,68 @@ def position_key(row: dict[str, Any]) -> tuple[Any, ...]:
     return row["sequence"], source["path"], source["locator"]
 
 
-def merge_rows(rows_in: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
-    events: dict[str, dict[str, Any]] = {}
-    event_positions: dict[str, dict[tuple[Any, ...], int]] = {}
-    locators: dict[tuple[Any, ...], dict[str, Any]] = {}
-    bad_events: set[str] = set()
-    bad_locators: set[tuple[Any, ...]] = set()
-    duplicates = 0
-    for row in rows_in:
-        event_id = row["event_id"]
-        place = locator(row)
-        old = events.get(event_id)
-        if old is not None:
-            same_statement = fingerprint(old, include_position=False) == fingerprint(row, include_position=False)
-            if fingerprint(old) == fingerprint(row) or same_statement:
-                seen = event_positions.setdefault(event_id, {})
-                if same_statement and place in seen and seen[place] != row["sequence"]:
-                    bad_events.add(event_id)
-                    bad_locators.add(place)
-                    continue
-                seen.setdefault(place, row["sequence"])
-                duplicates += 1
-                if position_key(row) < position_key(old):
-                    events[event_id] = row
-                continue
-            if (old["kind"] == row["kind"] == "delivery_statement"
-                    and statement_without_delivery(old) == statement_without_delivery(row)):
-                progressed = terminal_progress(old, row)
-                if progressed is not None:
-                    events[event_id] = progressed
-                    locators[place] = progressed
-                    continue
-            bad_events.add(event_id)
-        previous = locators.get(place)
-        if previous is not None and (previous["sequence"] != row["sequence"] or fingerprint(previous, include_position=False) != fingerprint(row, include_position=False)):
-            bad_locators.add(place)
-        if event_id not in events:
-            events[event_id] = row
-            event_positions.setdefault(event_id, {})[place] = row["sequence"]
-        locators.setdefault(place, row)
+def compatible_claim(first: dict[str, Any], second: dict[str, Any]) -> bool:
+    if first["event_id"] != second["event_id"] or first["sequence"] != second["sequence"]:
+        return False
+    if fingerprint(first, include_position=False) == fingerprint(second, include_position=False):
+        return True
+    return (first["kind"] == second["kind"] == "delivery_statement"
+            and statement_without_delivery(first) == statement_without_delivery(second)
+            and terminal_progress(first, second) is not None)
 
-    rows = [row for row in events.values() if row["event_id"] not in bad_events and locator(row) not in bad_locators]
+
+def reconcile_event_group(rows: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, int, bool]:
+    if any(row["kind"] != rows[0]["kind"] for row in rows):
+        return None, 0, True
+    if rows[0]["kind"] == "delivery_statement":
+        if len({statement_without_delivery(row) for row in rows}) != 1:
+            return None, 0, True
+        states = {delivery(row) for row in rows}
+        if "delivered" in states and "swept_report" in states:
+            return None, 0, True
+        terminal = "delivered" if "delivered" in states else "swept_report" if "swept_report" in states else "accepted_report"
+        candidates = [row for row in rows if delivery(row) == terminal]
+        representative = min(candidates, key=position_key)
+        return copy.deepcopy(representative), len(rows) - len(states), False
+
+    if len({fingerprint(row, include_position=False) for row in rows}) != 1:
+        return None, 0, True
+    representative = min(rows, key=position_key)
+    return copy.deepcopy(representative), len(rows) - 1, False
+
+
+def merge_rows(rows_in: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for row in rows_in:
+        groups.setdefault(row["event_id"], []).append(row)
+
+    representatives: dict[str, dict[str, Any]] = {}
+    bad_events: set[str] = set()
+    duplicates = 0
+    for event_id in sorted(groups):
+        representative, duplicate_count, conflict = reconcile_event_group(groups[event_id])
+        duplicates += duplicate_count
+        if conflict or representative is None:
+            bad_events.add(event_id)
+        else:
+            representatives[event_id] = representative
+
+    claims: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for row in rows_in:
+        claims.setdefault(locator(row), []).append(row)
+    bad_locators: set[tuple[Any, ...]] = set()
+    affected_events: set[str] = set()
+    for place in sorted(claims, key=repr):
+        place_claims = claims[place]
+        first = place_claims[0]
+        if any(not compatible_claim(first, row) for row in place_claims[1:]):
+            bad_locators.add(place)
+            affected_events.update(row["event_id"] for row in place_claims)
+
+    rows = [
+        row for event_id, row in representatives.items()
+        if event_id not in bad_events and event_id not in affected_events
+    ]
     for row in rows:
         row.pop("_raw_sha256", None)
     rows.sort(key=lambda row: (row["timestamp"], row["provider"], row.get("session_id") or "", row["sequence"], row["event_id"]))
