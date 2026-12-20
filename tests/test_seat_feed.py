@@ -342,3 +342,16 @@ def test_opencode_malformed_native_part_id_is_rejected_not_replaced_by_rowid():
     result = extract_seat_feed([direct(payload, provider="opencode")], [ident(provider="opencode")])
     assert result["rows"] == []
     assert result["diagnostics"][0]["code"] == "malformed_event"
+
+
+def test_local_devin_malformed_tool_and_observation_shapes_are_diagnostics():
+    bad_calls = devin("visible")
+    bad_calls["tool_calls"] = {"not": "a list"}
+    bad_observation = devin("visible")
+    bad_observation["observation"] = "not an object"
+    result = extract_seat_feed([
+        direct(bad_calls, provider="devin"),
+        direct(bad_observation, provider="devin", sequence=2),
+    ], [ident(provider="devin")])
+    assert result["rows"] == []
+    assert [item["code"] for item in result["diagnostics"]] == ["malformed_event"] * 2
