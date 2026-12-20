@@ -74,6 +74,13 @@ def devin(text="Local Devin visible answer.", when=T0, **extra):
 
 def outbox(message_id="m-out", state="delivered", sender="dev-sol1", key="dev__sol1", body="STATUS: synthetic"):
     outgoing = body if body.startswith("[team") else f"[team from {sender}] {body}"
+    history = [{"state": "held", "at": T0}]
+    if state == "accepted":
+        history.append({"state": "accepted", "at": T0})
+    elif state == "swept":
+        history.extend([{"state": "accepted", "at": T0}, {"state": "submitted", "at": T0}, {"state": "acknowledged", "at": T0}])
+    elif state == "delivered":
+        history.append({"state": "submitted", "at": T0})
     return {
         "id": message_id,
         "sender": sender,
@@ -83,8 +90,8 @@ def outbox(message_id="m-out", state="delivered", sender="dev-sol1", key="dev__s
         "text": outgoing,
         "created_at": T0,
         "updated_at": T0,
+        "history": history,
         "state": state,
-        "history": [{"state": "held", "at": T0}],
         "delivered": state == "delivered",
         "delivered_at": T0 if state == "delivered" else None,
         "session_id": "destination-session",
@@ -290,12 +297,14 @@ def test_outbox_replacement_sessions_and_terminal_conflict_behavior():
     accepted = outbox("transition", state="accepted", body="[team report from dev-sol1] STATUS: progress")
     delivered = copy.deepcopy(accepted)
     delivered.update({"state": "delivered", "delivered": True, "delivered_at": T0})
+    delivered["history"].append({"state": "submitted", "at": T0})
     merged = extract_seat_feed([], [ident()], outbox_records=[accepted, delivered])
     assert len(merged["rows"]) == 1
     assert merged["rows"][0]["provenance"]["delivery"] == "delivered"
 
     swept = copy.deepcopy(accepted)
     swept["state"] = "swept"
+    swept["history"].extend([{"state": "submitted", "at": T0}, {"state": "acknowledged", "at": T0}])
     conflict = extract_seat_feed([], [ident()], outbox_records=[delivered, swept])
     assert conflict["rows"] == []
     assert any(item["code"] == "source_conflict" for item in conflict["diagnostics"])
@@ -355,3 +364,11 @@ def test_local_devin_malformed_tool_and_observation_shapes_are_diagnostics():
     ], [ident(provider="devin")])
     assert result["rows"] == []
     assert [item["code"] for item in result["diagnostics"]] == ["malformed_event"] * 2
+
+
+def test_outbox_state_without_corresponding_history_is_contradictory():
+    record = outbox("missing-history")
+    record["history"] = [{"state": "held", "at": T0}]
+    result = extract_seat_feed([], [ident()], outbox_records=[record])
+    assert result["rows"] == []
+    assert result["diagnostics"][0]["code"] == "contradictory_outbox_state"
