@@ -416,7 +416,10 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
         rows.remove(attempts[0])
         rows.insert(rows.index(intent), attempts[0])
     elif mutation == "missing-unsent-notice" and outcomes:
-        next(row for row in rows if row["action"] == "allocate-notice-unsent").pop("notice", None)
+        unsent = next((row for row in rows if row["action"] == "allocate-notice-unsent"), None)
+        if unsent is None:
+            raise AssertionError("no unsent")
+        unsent.pop("notice", None)
     elif mutation == "wrong-attempt-notice" and attempts:
         attempts[-1]["notice"] = other_hex(attempts[-1]["notice"])
     elif mutation == "missing-receipt-lifecycle" and receipts:
@@ -461,9 +464,15 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
         rows.remove(attempt)
         rows.insert(rows.index(receipt) + 1, attempt)
     elif mutation == "null-unsent-notice" and outcomes:
-        next(row for row in rows if row["action"] == "allocate-notice-unsent")["notice"] = None
+        unsent = next((row for row in rows if row["action"] == "allocate-notice-unsent"), None)
+        if unsent is None:
+            raise AssertionError("no unsent")
+        unsent["notice"] = None
     elif mutation == "wrong-unsent-lifecycle" and outcomes:
-        mutate_field(next(row for row in rows if row["action"] == "allocate-notice-unsent"), "lifecycle", "wrong")
+        unsent = next((row for row in rows if row["action"] == "allocate-notice-unsent"), None)
+        if unsent is None:
+            raise AssertionError("no unsent")
+        mutate_field(unsent, "lifecycle", "wrong")
     elif mutation == "reused-attempt-after-unsent" and attempts:
         rows.append(copy.deepcopy(attempts[-1]))
     elif mutation == "claim-without-notice-evidence":
@@ -483,6 +492,17 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
         rows.append(foreign)
     elif mutation == "receipt-id-reuses-attempt-id" and attempts and receipts:
         receipts[-1]["id"] = attempts[-1]["id"]
+    elif mutation == "duplicate-unsent" and outcomes:
+        unsent = next((row for row in rows if row["action"] == "allocate-notice-unsent"), None)
+        if unsent is None:
+            raise AssertionError("no unsent")
+        rows.append(copy.deepcopy(unsent))
+    elif mutation == "foreign-unique-transport" and attempts:
+        foreign = copy.deepcopy(attempts[-1])
+        foreign["id"] = "9" * 32 if attempts[-1]["id"] != "9" * 32 else "8" * 32
+        mutate_field(foreign, "lifecycle", "wrong")
+        mutate_field(foreign, "notice", "wrong")
+        rows.extend([foreign, receipt_for_attempt(foreign, receipt_id="a" * 32)])
     else:
         raise AssertionError(f"bad case mutation {mutation}")
     return rows
@@ -607,3 +627,59 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
     assert invalid_runs == 128
     assert covered_shapes == set(VALID_SHAPES)
     assert covered_mutations == {mutation for _shape, mutation in INVALID_CASES}
+
+def test_q2269_seeded_compound_mutations_use_oracle_verdict_instead_of_assuming_invalid(hc, tmp_path):
+    mutations = [mutation for _shape, mutation in INVALID_CASES] + [
+        "duplicate-unsent", "foreign-unique-transport",
+    ]
+    valid_after_mutation = 0
+    invalid_after_mutation = 0
+    for seed in range(226920, 226924):
+        rng = random.Random(seed)
+        shape = rng.choice([shape for shape in VALID_SHAPES if shape != "empty"])
+        rows = rows_for_shape(hc, tmp_path, shape)
+        applied = []
+        for _ in range(rng.randint(1, 3)):
+            for _attempt in range(len(mutations)):
+                mutation = rng.choice(mutations)
+                try:
+                    rows = mutate_sequence(rows, mutation)
+                    applied.append(mutation)
+                    break
+                except AssertionError:
+                    continue
+        assert applied
+        expected = oracle_state(rows)
+        write_rows(tmp_path, rows)
+        before = events_path(tmp_path).read_bytes()
+        reset_host(hc)
+        rc = allocate_cli()
+        after = events_path(tmp_path).read_bytes()
+        if expected in {"empty", "unnotified", "retryable"}:
+            assert rc == 0, (seed, shape, applied, expected)
+            assert len(hc.transport) == 1
+            assert after != before
+            valid_after_mutation += 1
+        elif expected == "done":
+            assert rc == 0, (seed, shape, applied, expected)
+            assert hc.transport == []
+            assert after == before
+            valid_after_mutation += 1
+        else:
+            assert rc == 1, (seed, shape, applied, expected)
+            assert hc.transport == []
+            assert after == before
+            invalid_after_mutation += 1
+    for shape, mutation in [
+        ("refused-noattempt", "duplicate-unsent"),
+        ("refused-attempt", "foreign-unique-transport"),
+    ]:
+        rows = mutate_sequence(rows_for_shape(hc, tmp_path, shape), mutation)
+        assert oracle_state(rows) == "retryable"
+        write_rows(tmp_path, rows)
+        reset_host(hc)
+        assert allocate_cli() == 0
+        assert len(hc.transport) == 1
+        valid_after_mutation += 1
+    assert valid_after_mutation > 0
+    assert invalid_after_mutation > 0
