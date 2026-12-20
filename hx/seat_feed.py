@@ -70,7 +70,11 @@ def clean_stamp(value: Any) -> str | None:
         return None
     if moment.tzinfo is None:
         return None
-    return moment.astimezone(dt.timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    try:
+        moment = moment.astimezone(dt.timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return moment.isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def clean_iso_stamp(value: Any) -> str | None:
@@ -92,7 +96,7 @@ def valid_identity(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict) or set(value) != wanted:
         raise ValueError("identity binding requires exactly the validated binding fields")
     provider = value.get("provider")
-    if provider not in PROVIDERS:
+    if not isinstance(provider, str) or provider not in PROVIDERS:
         raise ValueError("unsupported identity provider")
     if safe_token(value.get("session_id")) is None or not OBJECT_ID.fullmatch(value["session_id"]):
         raise ValueError("unsafe or missing session id")
@@ -120,8 +124,10 @@ def opaque_source(source: Any) -> dict[str, str] | None:
     if len(path) > 512 or len(locator) > 512 or "\x00" in path or "\x00" in locator:
         return None
     for label in (path, locator):
-        if (label.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:[\\/]", label)
-                or PRIVATE_PATH.search(label) or ".." in re.split(r"[/\\]+", label)):
+        if (not all(char.isprintable() for char in label)
+                or label.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:[\\/]", label)
+                or SECRET.search(label) or PRIVATE_PATH.search(label)
+                or ".." in re.split(r"[/\\]+", label)):
             return None
     return {"path": path, "locator": locator}
 
@@ -178,18 +184,24 @@ def payload_conflicts(payload: dict[str, Any], binding: dict[str, Any]) -> bool:
     for key in ("session_id", "sessionId"):
         if payload.get(key) is not None and payload.get(key) != binding["session_id"]:
             return True
-    for key in ("team", "seat", "provider"):
+    owner_keys = ("team", "seat", "provider")
+    for key in owner_keys:
         if payload.get(key) is not None and payload.get(key) != binding[key]:
             return True
+    if any(key in payload for key in owner_keys) and payload.get("role") is not None and payload.get("role") != binding["role"]:
+        return True
     return False
 
 
 def parse_claude(event: Any, binding: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(event, dict):
         return {"state": "bad", "code": "malformed_event"}
-    if event.get("type") in {"user", "tool_result"}:
+    event_type = event.get("type")
+    if not isinstance(event_type, str):
+        return {"state": "bad", "code": "malformed_event"}
+    if event_type in {"user", "tool_result"}:
         return {"state": "exclude"}
-    if event.get("type") != "assistant":
+    if event_type != "assistant":
         return {"state": "bad", "code": "unexpected_type"}
     if payload_conflicts(event, binding):
         return {"state": "bad", "code": "contradictory_metadata"}
@@ -224,6 +236,8 @@ def parse_codex(event: Any, binding: dict[str, Any]) -> dict[str, Any]:
     if payload_conflicts(event, binding) or payload_conflicts(body, binding):
         return {"state": "bad", "code": "contradictory_metadata"}
     outer = event.get("type")
+    if not isinstance(outer, str):
+        return {"state": "bad", "code": "malformed_event"}
     if outer == "session_meta":
         if body.get("id") != binding["session_id"]:
             return {"state": "bad", "code": "contradictory_metadata"}
@@ -232,9 +246,12 @@ def parse_codex(event: Any, binding: dict[str, Any]) -> dict[str, Any]:
         return {"state": "exclude"}
     if outer != "response_item":
         return {"state": "bad", "code": "unexpected_type"}
-    if body.get("type") in {"function_call", "custom_tool_call", "function_call_output", "reasoning"}:
+    body_type = body.get("type")
+    if not isinstance(body_type, str):
+        return {"state": "bad", "code": "malformed_event"}
+    if body_type in {"function_call", "custom_tool_call", "function_call_output", "reasoning"}:
         return {"state": "exclude"}
-    if body.get("type") != "message":
+    if body_type != "message":
         return {"state": "bad", "code": "unexpected_type"}
     if body.get("role") == "user":
         return {"state": "exclude"}
@@ -288,6 +305,9 @@ def parse_opencode(event: Any, binding: dict[str, Any]) -> dict[str, Any]:
     part = event.get("part")
     if not isinstance(message, dict) or not isinstance(part, dict):
         return {"state": "bad", "code": "malformed_event"}
+    if (payload_conflicts(event, binding) or payload_conflicts(message, binding)
+            or payload_conflicts(part, binding)):
+        return {"state": "bad", "code": "contradictory_metadata"}
     if message.get("session_id") != binding["session_id"] or part.get("session_id") != binding["session_id"]:
         return {"state": "bad", "code": "contradictory_metadata"}
     message_id = safe_token(message.get("id"))
@@ -299,8 +319,15 @@ def parse_opencode(event: Any, binding: dict[str, Any]) -> dict[str, Any]:
         return {"state": "bad", "code": "malformed_event"}
     if payload_conflicts(message_data, binding) or payload_conflicts(part_data, binding):
         return {"state": "bad", "code": "contradictory_metadata"}
+    nested_message_refs = [part_data.get(key) for key in ("messageID", "messageId") if key in part_data]
+    if any(ref != message_id for ref in nested_message_refs):
+        return {"state": "bad", "code": "contradictory_metadata"}
+    if "id" in message_data and message_data.get("id") != message_id:
+        return {"state": "bad", "code": "contradictory_metadata"}
     role = message_data.get("role")
     kind = part_data.get("type")
+    if not isinstance(role, str) or not isinstance(kind, str):
+        return {"state": "bad", "code": "malformed_event"}
     if role == "user" or kind in {"tool", "patch", "reasoning"}:
         return {"state": "exclude"}
     if role != "assistant":
@@ -334,9 +361,12 @@ def parse_devin(event: Any, binding: dict[str, Any]) -> dict[str, Any]:
         return {"state": "bad", "code": "malformed_event"}
     if payload_conflicts(event, binding):
         return {"state": "bad", "code": "contradictory_metadata"}
-    if event.get("source") in {"user", "tool", "observation"}:
+    source_type = event.get("source")
+    if not isinstance(source_type, str):
+        return {"state": "bad", "code": "malformed_event"}
+    if source_type in {"user", "tool", "observation"}:
         return {"state": "exclude"}
-    if event.get("source") != "agent":
+    if source_type != "agent":
         return {"state": "bad", "code": "unexpected_type"}
     calls = event.get("tool_calls")
     if calls is not None and not isinstance(calls, list):
@@ -431,6 +461,35 @@ def direct_row(record: Any, bindings: dict[tuple[str, str, str], dict[str, Any]]
     return row, []
 
 
+def valid_writer_history(state: str, states: list[str]) -> bool:
+    """Validate append-only history against hx say's successful terminal writes.
+
+    Wall-clock values are evidence only; the serialized history sequence is the
+    ordering authority. Cancellation is terminal for these confirmed states.
+    Accepted reports have not entered transport, swept reports must have been
+    accepted before print submission, and delivered rows must have submission.
+    Acknowledgement, when present, follows submission.
+    """
+    if "cancelled" in states:
+        return False
+    if state == "accepted":
+        return states[-1] == "accepted" and "submitted" not in states and "acknowledged" not in states
+    if states.count("submitted") != 1:
+        return False
+    submitted_at = states.index("submitted")
+    suffix = states[submitted_at + 1:]
+    if suffix not in ([], ["acknowledged"]):
+        return False
+    if state == "swept":
+        try:
+            accepted_at = states.index("accepted")
+        except ValueError:
+            return False
+        if accepted_at >= submitted_at:
+            return False
+    return True
+
+
 def outbox_row(record: Any, identities: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     if not isinstance(record, dict):
         return None, [issue("malformed_outbox")]
@@ -452,6 +511,8 @@ def outbox_row(record: Any, identities: list[dict[str, Any]]) -> tuple[dict[str,
     binding = candidates[0]
 
     state = record.get("state")
+    if not isinstance(state, str):
+        return None, [issue("malformed_outbox")]
     if state not in {"delivered", "accepted", "swept"}:
         return None, [issue("unconfirmed_outbox_state")]
     if state == "delivered" and record.get("delivered") is not True:
@@ -486,12 +547,11 @@ def outbox_row(record: Any, identities: list[dict[str, Any]]) -> tuple[dict[str,
     if not isinstance(history, list) or not history:
         return None, [issue("malformed_outbox")]
     known_history = {"held", "queued-busy", "accepted", "submitted", "uncertain", "cancelled", "acknowledged"}
-    if any(not isinstance(entry, dict) or entry.get("state") not in known_history or clean_iso_stamp(entry.get("at")) is None for entry in history):
+    if any(not isinstance(entry, dict) or not isinstance(entry.get("state"), str)
+            or entry.get("state") not in known_history or clean_iso_stamp(entry.get("at")) is None for entry in history):
         return None, [issue("malformed_outbox")]
-    history_states = {entry.get("state") for entry in history}
-    if ((state == "delivered" and "submitted" not in history_states)
-            or (state == "accepted" and "accepted" not in history_states)
-            or (state == "swept" and not {"accepted", "submitted"} <= history_states)):
+    history_states = [entry["state"] for entry in history]
+    if not valid_writer_history(state, history_states):
         return None, [issue("contradictory_outbox_state")]
 
     visible, completeness, warnings, omission = sanitize(text)
@@ -560,8 +620,14 @@ def terminal_progress(first: dict[str, Any], second: dict[str, Any]) -> dict[str
     return first if delivery(first) == wanted else second
 
 
+def position_key(row: dict[str, Any]) -> tuple[Any, ...]:
+    source = row["source"]
+    return source["path"], source["locator"], row["sequence"]
+
+
 def merge_rows(rows_in: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
     events: dict[str, dict[str, Any]] = {}
+    event_positions: dict[str, dict[tuple[Any, ...], int]] = {}
     locators: dict[tuple[Any, ...], dict[str, Any]] = {}
     bad_events: set[str] = set()
     bad_locators: set[tuple[Any, ...]] = set()
@@ -571,8 +637,17 @@ def merge_rows(rows_in: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], lis
         place = locator(row)
         old = events.get(event_id)
         if old is not None:
-            if fingerprint(old) == fingerprint(row) or fingerprint(old, include_position=False) == fingerprint(row, include_position=False):
+            same_statement = fingerprint(old, include_position=False) == fingerprint(row, include_position=False)
+            if fingerprint(old) == fingerprint(row) or same_statement:
+                seen = event_positions.setdefault(event_id, {})
+                if same_statement and place in seen and seen[place] != row["sequence"]:
+                    bad_events.add(event_id)
+                    bad_locators.add(place)
+                    continue
+                seen.setdefault(place, row["sequence"])
                 duplicates += 1
+                if position_key(row) < position_key(old):
+                    events[event_id] = row
                 continue
             if (old["kind"] == row["kind"] == "delivery_statement"
                     and statement_without_delivery(old) == statement_without_delivery(row)):
@@ -585,7 +660,9 @@ def merge_rows(rows_in: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], lis
         previous = locators.get(place)
         if previous is not None and (previous["sequence"] != row["sequence"] or fingerprint(previous, include_position=False) != fingerprint(row, include_position=False)):
             bad_locators.add(place)
-        events.setdefault(event_id, row)
+        if event_id not in events:
+            events[event_id] = row
+            event_positions.setdefault(event_id, {})[place] = row["sequence"]
         locators.setdefault(place, row)
 
     rows = [row for row in events.values() if row["event_id"] not in bad_events and locator(row) not in bad_locators]
