@@ -1,0 +1,336 @@
+import copy
+import json
+
+import pytest
+
+from hx.seat_feed import extract_seat_feed
+
+T0 = "2026-12-20T08:00:00+00:00"
+TERM = {"address": "w:1", "pid": 101, "created_ms": 500}
+
+
+def ident(provider="claude", session="s-one", team="dev", seat="dev-sol1", role="sol1"):
+    return {
+        "provider": provider,
+        "session_id": session,
+        "team": team,
+        "seat": seat,
+        "role": role,
+        "terminal_generation": dict(TERM),
+    }
+
+
+def direct(event, provider="claude", sequence=1, **overrides):
+    row = {
+        "provider": provider,
+        "session_id": "s-one",
+        "team": "dev",
+        "seat": "dev-sol1",
+        "role": "sol1",
+        "sequence": sequence,
+        "terminal_generation": dict(TERM),
+        "source": {"path": "synthetic/provider-stream", "locator": f"ordinal:{sequence}"},
+        "event": event,
+    }
+    row.update(overrides)
+    return row
+
+
+def claude(text="Claude visible answer.", when=T0, blocks=None):
+    return {
+        "type": "assistant",
+        "timestamp": when,
+        "message": {"role": "assistant", "content": blocks or [{"type": "text", "text": text}]},
+    }
+
+
+def codex(text="Codex visible answer.", when=T0):
+    return {
+        "type": "response_item",
+        "timestamp": when,
+        "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]},
+    }
+
+
+def opencode(text="OpenCode visible answer.", number=1, role="assistant", kind="text"):
+    data = {"id": f"part-{number}", "type": kind, "text": text}
+    return {
+        "message": {"id": f"msg-{number}", "session_id": "s-one", "data": json.dumps({"role": role})},
+        "part": {
+            "rowid": number,
+            "message_id": f"msg-{number}",
+            "session_id": "s-one",
+            "time_created": 1766246400000 + number,
+            "data": json.dumps(data),
+        },
+    }
+
+
+def devin(text="Local Devin visible answer.", when=T0, **extra):
+    row = {"source": "agent", "timestamp": when, "message": text, "tool_calls": [], "observation": {"results": []}}
+    row.update(extra)
+    return row
+
+
+def outbox(message_id="m-out", state="delivered", sender="dev-sol1", key="dev__sol1", body="STATUS: synthetic"):
+    outgoing = body if body.startswith("[team") else f"[team from {sender}] {body}"
+    return {
+        "id": message_id,
+        "sender": sender,
+        "sender_key": key,
+        "target": "dev-lead",
+        "body": body,
+        "text": outgoing,
+        "created_at": T0,
+        "updated_at": T0,
+        "state": state,
+        "history": [{"state": "held", "at": T0}],
+        "delivered": state == "delivered",
+        "delivered_at": T0 if state == "delivered" else None,
+        "session_id": "destination-session",
+    }
+
+
+def test_claude_whitelist_includes_plain_text_and_excludes_user_tool_and_reasoning():
+    mixed_tool = claude(blocks=[
+        {"type": "text", "text": "partial"},
+        {"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "pytest"}},
+    ])
+    result = extract_seat_feed([
+        direct({"type": "user", "timestamp": T0, "message": {"content": "brief"}}),
+        direct(claude(), sequence=2),
+        direct(mixed_tool, sequence=3),
+        direct(claude(blocks=[{"type": "thinking", "thinking": "hidden"}]), sequence=4),
+    ], [ident()])
+    assert [row["text"] for row in result["rows"]] == ["Claude visible answer."]
+    row = result["rows"][0]
+    assert row["kind"] == "assistant_text"
+    assert row["provenance"] == {"channel": "direct_transcript", "schema": "claude_assistant_text"}
+    assert row["sender_session_binding"] == "exact"
+    assert row["completeness"] == "complete"
+    assert any(item["code"] == "mixed_content" for item in result["diagnostics"])
+
+
+def test_codex_whitelist_excludes_user_calls_outputs_reasoning_and_counts_duplicate_once():
+    payload = codex()
+    rows = [
+        direct({"type": "session_meta", "timestamp": T0, "payload": {"id": "s-one"}}, provider="codex"),
+        direct({"type": "event_msg", "timestamp": T0, "payload": {"type": "user_message", "message": "brief"}}, provider="codex", sequence=2),
+        direct({"type": "response_item", "timestamp": T0, "payload": {"type": "function_call", "arguments": "{}"}}, provider="codex", sequence=3),
+        direct({"type": "response_item", "timestamp": T0, "payload": {"type": "function_call_output", "output": "secret output"}}, provider="codex", sequence=4),
+        direct({"type": "response_item", "timestamp": T0, "payload": {"type": "reasoning", "summary": "hidden"}}, provider="codex", sequence=5),
+        direct(payload, provider="codex", sequence=6),
+        direct(copy.deepcopy(payload), provider="codex", sequence=6),
+    ]
+    result = extract_seat_feed(rows, [ident(provider="codex")])
+    assert [row["text"] for row in result["rows"]] == ["Codex visible answer."]
+    assert result["duplicates"] == 1
+
+
+def test_opencode_json_rows_use_native_ids_and_exclude_user_tool_patch():
+    rows = [
+        direct(opencode("user text", role="user"), provider="opencode"),
+        direct(opencode("tool payload", number=2, kind="tool"), provider="opencode", sequence=2),
+        direct(opencode("patch payload", number=3, kind="patch"), provider="opencode", sequence=3),
+        direct(opencode(number=4), provider="opencode", sequence=4),
+    ]
+    result = extract_seat_feed(rows, [ident(provider="opencode")])
+    assert [row["text"] for row in result["rows"]] == ["OpenCode visible answer."]
+    assert result["rows"][0]["event_id"] == "opencode:dev:s-one:native:msg-4:part-4"
+
+
+def test_local_devin_whitelist_excludes_tool_observation_and_user_steps():
+    result = extract_seat_feed([
+        direct(devin(), provider="devin"),
+        direct(devin("not visible", tool_calls=[{"tool_call_id": "x"}]), provider="devin", sequence=2),
+        direct(devin("not visible", observation={"results": [{"content": "output"}]}), provider="devin", sequence=3),
+        direct({"source": "user", "timestamp": T0, "message": "brief"}, provider="devin", sequence=4),
+    ], [ident(provider="devin")])
+    assert [row["text"] for row in result["rows"]] == ["Local Devin visible answer."]
+    assert any(item["code"] == "mixed_content" for item in result["diagnostics"])
+
+
+def test_valid_plain_sentence_is_not_blanket_omitted():
+    sentence = "The implementation is complete and ready for review."
+    result = extract_seat_feed([direct(claude(sentence))], [ident()])
+    assert len(result["rows"]) == 1
+    assert result["rows"][0]["text"] == sentence
+    assert result["rows"][0]["warnings"] == []
+
+
+def test_fenced_and_unfenced_code_are_removed_with_partial_warning():
+    text = "Before.\n```python\nprint('synthetic')\n```\nAfter.\ndef synthetic():\n    return True\nStill prose."
+    result = extract_seat_feed([direct(claude(text))], [ident()])
+    assert len(result["rows"]) == 1
+    row = result["rows"][0]
+    assert "print(" not in row["text"] and "def synthetic" not in row["text"] and "return True" not in row["text"]
+    assert "Before." in row["text"] and "After." in row["text"] and "Still prose." in row["text"]
+    assert row["completeness"] == "partial"
+    assert "code_removed" in row["warnings"]
+
+
+@pytest.mark.parametrize("hostile", [
+    "api_key=synthetic-value-that-is-not-real",
+    "-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----",
+    "look at /home/alice/private/file.txt",
+    "<tool_call>{\"command\":\"echo synthetic\"}</tool_call>",
+    "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b",
+    "`print('synthetic')\ncontinued`",
+])
+def test_hostile_secret_private_tool_patch_and_ambiguous_text_fails_closed(hostile):
+    result = extract_seat_feed([direct(claude(hostile))], [ident()])
+    assert result["rows"] == []
+    assert result["diagnostics"]
+    assert hostile not in str(result)
+
+
+def test_identity_mismatch_wrong_team_session_seat_provider_terminal_rejected():
+    rows = [
+        direct(claude(), team="other"),
+        direct(claude(), session_id="other", sequence=2),
+        direct(claude(), seat="dev-sol2", sequence=3),
+        direct(claude(), provider="codex", sequence=4),
+        direct(claude(), sequence=5, terminal_generation={"address": "w:1", "pid": 101, "created_ms": 999}),
+    ]
+    result = extract_seat_feed(rows, [ident()])
+    assert result["rows"] == []
+    assert [item["code"] for item in result["diagnostics"]] == ["identity_mismatch"] * 5
+
+
+def test_replacement_sessions_same_text_are_distinct_streams():
+    one = ident(session="s-one")
+    two = ident(session="s-two")
+    result = extract_seat_feed([
+        direct(claude("same")),
+        direct(claude("same"), session_id="s-two"),
+    ], [one, two])
+    assert len(result["rows"]) == 2
+    assert {row["session_id"] for row in result["rows"]} == {"s-one", "s-two"}
+    assert len({row["event_id"] for row in result["rows"]}) == 2
+
+
+def test_late_rows_sort_by_time_and_exact_duplicates_count_once():
+    early = claude("early", when="2026-12-20T08:01:00+00:00")
+    late = claude("late", when="2026-12-20T08:03:00+00:00")
+    result = extract_seat_feed([
+        direct(late, sequence=3),
+        direct(early, sequence=1),
+        direct(copy.deepcopy(early), sequence=1),
+    ], [ident()])
+    assert [row["text"] for row in result["rows"]] == ["early", "late"]
+    assert result["duplicates"] == 1
+
+
+def test_same_locator_different_content_conflicts_without_replacement():
+    first = direct(claude("before"))
+    rewritten = direct(claude("after"))
+    result = extract_seat_feed([first, rewritten], [ident()])
+    assert result["rows"] == []
+    assert any(item["code"] == "source_conflict" for item in result["diagnostics"])
+    assert "after" not in str(result)
+
+
+def test_corrupt_unknown_and_contradictory_events_are_diagnostics():
+    bad_codex = {"type": "session_meta", "timestamp": T0, "payload": {"id": "other"}}
+    result = extract_seat_feed([
+        direct({"type": "unknown"}),
+        direct({"type": "assistant", "timestamp": "bad", "message": {"content": []}}, sequence=2),
+        direct({"type": "assistant", "timestamp": T0, "message": {"content": "bad"}}, sequence=3),
+        direct(bad_codex, provider="codex", sequence=4),
+        {"provider": "claude"},
+    ], [ident(), ident(provider="codex", session="s-codex")])
+    assert result["rows"] == []
+    assert len(result["diagnostics"]) == 5
+    assert {item["code"] for item in result["diagnostics"]} >= {"unexpected_type", "invalid_timestamp", "malformed_event", "contradictory_metadata"}
+
+
+def test_outbox_delivered_statement_uses_logical_provenance_not_destination_session():
+    result = extract_seat_feed([], [ident()], outbox_records=[outbox()])
+    assert len(result["rows"]) == 1
+    row = result["rows"][0]
+    assert row["kind"] == "delivery_statement"
+    assert row["text"] == "[team from dev-sol1] STATUS: synthetic"
+    assert row["session_id"] is None
+    assert row["terminal_generation"] is None
+    assert row["sender_session_binding"] == "unproven"
+    assert row["provenance"]["channel"] == "hx_say_outbox"
+    assert row["provenance"]["delivery"] == "delivered"
+    assert row["provenance"]["destination_session_id"] == "destination-session"
+
+
+def test_outbox_accepted_and_swept_reports_are_distinct_but_pending_is_excluded():
+    accepted = outbox("acc", state="accepted", body="[team report from dev-sol1] STATUS: accepted")
+    swept = outbox("swp", state="swept", body="[team report from dev-sol1] STATUS: swept")
+    pending = outbox("pen", state="pending")
+    result = extract_seat_feed([], [ident()], outbox_records=[accepted, swept, pending])
+    assert [row["provenance"]["delivery"] for row in result["rows"]] == ["accepted_report", "swept_report"]
+
+
+def test_outbox_schema_identity_state_text_history_and_corruption_are_validated():
+    wrong_key = outbox("bad-key", key="dev__wrong")
+    wrong_text = outbox("bad-text", body="one")
+    wrong_text["text"] = "two"
+    wrong_state = outbox("bad-state", state="uncertain")
+    bad_history = outbox("bad-history")
+    bad_history["history"] = []
+    unverified = outbox("bad-sender")
+    unverified["unverified_sender"] = "unverified"
+    result = extract_seat_feed([], [ident()], outbox_records=[wrong_key, wrong_text, wrong_state, bad_history, unverified])
+    assert result["rows"] == []
+    assert len(result["diagnostics"]) == 5
+
+
+def test_outbox_replacement_sessions_and_terminal_conflict_behavior():
+    first = ident(session="s-one")
+    second = ident(session="s-two")
+    second["terminal_generation"] = {"address": "w:1", "pid": 102, "created_ms": 999}
+    result = extract_seat_feed([], [first, second], outbox_records=[outbox()])
+    assert len(result["rows"]) == 1
+
+    accepted = outbox("transition", state="accepted", body="[team report from dev-sol1] STATUS: progress")
+    delivered = copy.deepcopy(accepted)
+    delivered.update({"state": "delivered", "delivered": True, "delivered_at": T0})
+    merged = extract_seat_feed([], [ident()], outbox_records=[accepted, delivered])
+    assert len(merged["rows"]) == 1
+    assert merged["rows"][0]["provenance"]["delivery"] == "delivered"
+
+    swept = copy.deepcopy(accepted)
+    swept["state"] = "swept"
+    conflict = extract_seat_feed([], [ident()], outbox_records=[delivered, swept])
+    assert conflict["rows"] == []
+    assert any(item["code"] == "source_conflict" for item in conflict["diagnostics"])
+
+
+def test_same_outbox_id_in_different_sender_directories_is_distinct():
+    second_ident = ident(session="s-two", seat="dev-sol2", role="sol2")
+    first = outbox("same")
+    second = outbox("same", sender="dev-sol2", key="dev__sol2", body="STATUS: other")
+    result = extract_seat_feed([], [ident(), second_ident], outbox_records=[first, second])
+    assert len(result["rows"]) == 2
+    assert len({row["event_id"] for row in result["rows"]}) == 2
+
+
+def test_devin_cloud_direct_is_unknown_but_outbox_statement_remains():
+    cloud_ident = ident(provider="devin-cloud", seat="dev-cloud1", role="cloud1")
+    record = direct({"stdout": "possible prose"}, provider="devin-cloud", seat="dev-cloud1", role="cloud1")
+    statement = outbox(sender="dev-cloud1", key="dev__cloud1")
+    result = extract_seat_feed([record], [cloud_ident], outbox_records=[statement])
+    assert [row["kind"] for row in result["rows"]] == ["delivery_statement"]
+    assert result["coverage"] == [{"provider": "devin-cloud", "state": "unknown", "reason": "no durable typed local prose source"}]
+    assert any(item["code"] == "cloud_visibility_unknown" for item in result["diagnostics"])
+
+
+def test_replay_input_order_is_deterministic():
+    rows = [
+        direct(claude("one", when="2026-12-20T08:01:00+00:00"), sequence=1),
+        direct(claude("two", when="2026-12-20T08:02:00+00:00"), sequence=2),
+    ]
+    forward = extract_seat_feed(rows, [ident()], outbox_records=[outbox()])
+    reverse = extract_seat_feed(list(reversed(rows)), [ident()], outbox_records=[outbox()])
+    assert forward["rows"] == reverse["rows"]
+    assert forward["diagnostics"] == reverse["diagnostics"]
+
+
+def test_malformed_identity_fails_fast():
+    with pytest.raises(ValueError):
+        extract_seat_feed([], [{"provider": "claude", "session_id": "s-one"}])
