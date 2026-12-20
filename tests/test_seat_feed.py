@@ -382,3 +382,27 @@ def test_opencode_nested_data_session_contradiction_is_rejected():
     result = extract_seat_feed([direct(payload, provider="opencode")], [ident(provider="opencode")])
     assert result["rows"] == []
     assert result["diagnostics"][0]["code"] == "contradictory_metadata"
+
+
+def test_same_locator_whitespace_rewrite_conflicts_even_when_visible_text_matches():
+    first = direct(claude("visible "))
+    rewritten = direct(claude("visible"))
+    result = extract_seat_feed([first, rewritten], [ident()])
+    assert result["rows"] == []
+    assert any(item["code"] == "source_conflict" for item in result["diagnostics"])
+
+
+def test_opencode_native_duplicate_counts_once_across_replay_positions():
+    payload = opencode(number=7)
+    first = direct(payload, provider="opencode", sequence=2)
+    replay = direct(copy.deepcopy(payload), provider="opencode", sequence=8)
+    result = extract_seat_feed([first, replay], [ident(provider="opencode")])
+    assert len(result["rows"]) == 1
+    assert result["duplicates"] == 1
+
+
+def test_oversize_text_is_bounded_omitted_and_not_echoed():
+    result = extract_seat_feed([direct(claude("x" * 70000))], [ident()])
+    assert result["rows"] == []
+    assert result["diagnostics"][0]["code"] == "oversize_content"
+    assert "x" * 1000 not in str(result)
