@@ -52,7 +52,7 @@ def test_two_items_on_one_line_are_allowed(tmp_path: Path) -> None:
 
 def test_a_missing_item_names_the_fix(tmp_path: Path) -> None:
     path = _brief(tmp_path, "missing.md", None)
-    with pytest.raises(briefs.BriefError, match="Create a child item for this round"):
+    with pytest.raises(briefs.BriefError, match="Create a unique child item for this round"):
         briefs.validate_message(f"Read {path}", path.parent)
 
 
