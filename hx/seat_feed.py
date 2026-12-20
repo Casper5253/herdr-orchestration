@@ -637,6 +637,19 @@ def compatible_claim(first: dict[str, Any], second: dict[str, Any]) -> bool:
             and terminal_progress(first, second) is not None)
 
 
+def compatible_claim_group(rows: list[dict[str, Any]]) -> bool:
+    """Validate a whole immutable-locator group before using pairwise progression."""
+    if rows and rows[0]["kind"] == "delivery_statement":
+        states = {delivery(row) for row in rows}
+        if "delivered" in states and "swept_report" in states:
+            return False
+    return all(
+        compatible_claim(rows[index], rows[other])
+        for index in range(len(rows))
+        for other in range(index + 1, len(rows))
+    )
+
+
 def reconcile_event_group(rows: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, int, bool]:
     if any(row["kind"] != rows[0]["kind"] for row in rows):
         return None, 0, True
@@ -680,8 +693,7 @@ def merge_rows(rows_in: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], lis
     affected_events: set[str] = set()
     for place in sorted(claims, key=repr):
         place_claims = claims[place]
-        first = place_claims[0]
-        if any(not compatible_claim(first, row) for row in place_claims[1:]):
+        if not compatible_claim_group(place_claims):
             bad_locators.add(place)
             affected_events.update(row["event_id"] for row in place_claims)
 
