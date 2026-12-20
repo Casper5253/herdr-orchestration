@@ -353,6 +353,15 @@ def _allocation_validation(events: list[dict], lifecycle: str) -> tuple[int | No
     return index, allocation, None
 
 
+def _allocate_allocation_authority(events: list[dict], lifecycle: str) -> AllocateNoticeAuthority:
+    """Typed fixed-shape allocation validation used by the notice reducer."""
+    allocation_index, allocation, error = _allocation_validation(events, lifecycle)
+    if error is not None:
+        return _authority("uncertain", "contradictory", error=error)
+    return _authority("valid", "allocated", allocation=allocation,
+                      allocation_index=allocation_index)
+
+
 def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | None = None) -> AllocateNoticeAuthority:
     """Reduce the current allocation notice through the explicit transition table.
 
@@ -360,9 +369,11 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
     carrying a bad lifecycle.  A transport row is ignored as unrelated only when
     both its lifecycle and notice are positive, valid, different identities.
     """
-    allocation_index, allocation, error = _allocation_validation(events, lifecycle)
-    if error is not None:
-        return _authority("uncertain", "contradictory", error=error)
+    allocation_authority = _allocate_allocation_authority(events, lifecycle)
+    if allocation_authority.error is not None:
+        return allocation_authority
+    allocation_index = allocation_authority.allocation_index
+    allocation = allocation_authority.allocation
 
     exact_intents = [(index, event) for index, event in enumerate(events)
                      if event["action"] == "allocate-notice-intent"

@@ -152,6 +152,10 @@ def test_q2269_authority_has_one_typed_result_shape(hc, tmp_path):
     assert hasattr(authority, "error")
     assert hasattr(authority, "intent")
     assert hasattr(authority, "rows")
+    allocation_authority = fly._allocate_allocation_authority(events(tmp_path), "not-hex")
+    assert allocation_authority.state == "uncertain"
+    assert allocation_authority.error == "allocation notice lifecycle is invalid"
+    assert allocation_authority.intent is None
 
 
 def test_q2269_seeded_receipt_proof_paths_cover_exact_stale_malformed_conflicting_and_absent(hc, tmp_path):
@@ -188,6 +192,8 @@ def test_q2269_seeded_receipt_proof_paths_cover_exact_stale_malformed_conflictin
                 assert rc == 0
                 assert actions_count(tmp_path, "allocate-notice-delivered") == 1
                 assert events_path(tmp_path).read_bytes() != before
+                assert allocate_cli_proof(proof_notice) == 0
+                assert actions_count(tmp_path, "allocate-notice-delivered") == 1
             else:
                 assert rc == 1, (seed, mode)
                 assert events_path(tmp_path).read_bytes() == before
@@ -517,7 +523,7 @@ INVALID_CASES = [
 ]
 
 
-def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_path):
+def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_path, capsys):
     valid_runs = 0
     invalid_runs = 0
     covered_shapes = set()
@@ -576,10 +582,17 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
             write_rows(tmp_path, rows)
             before = events_path(tmp_path).read_bytes()
             reset_host(hc)
+            capsys.readouterr()
             assert allocate_cli() == 1, (seed, shape, mutation)
+            same_error = capsys.readouterr().err
+            assert "Traceback" not in same_error
+            assert "allocation" in same_error or "notice" in same_error or "flying seat" in same_error
             assert events_path(tmp_path).read_bytes() == before
             assert hc.transport == []
             assert main(["fly", "allocate", "pod1"]) == 1
+            cross_error = capsys.readouterr().err
+            assert "Traceback" not in cross_error
+            assert "allocation" in cross_error or "notice" in cross_error or "flying seat" in cross_error
             assert events_path(tmp_path).read_bytes() == before
             assert hc.transport == []
             invalid_runs += 1
