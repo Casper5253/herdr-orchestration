@@ -302,7 +302,7 @@ def _proof_verdict(proof, intent: dict | None, verifier=None) -> tuple[bool, str
     if isinstance(proof, str):
         referenced = _receipt_reference_proof(proof)
         if referenced is None:
-            return False, "bare notice id is not verified delivery proof; use typed notice-receipt proof"
+            return False, "bare notice id is not verified delivery proof"
         proof = referenced
     if intent is None or proof is None or not isinstance(proof, dict):
         return False, None
