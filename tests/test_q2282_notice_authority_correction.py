@@ -209,6 +209,22 @@ def test_q2282_event_action_and_allocation_pod_types_are_controlled(hc, tmp_path
     assert hc.keys == []
 
 
+@pytest.mark.parametrize("collision", ["receipt-reference", "attempt-id"])
+def test_q2282_historical_identity_collision_with_current_attempt_holds(hc, tmp_path, collision):
+    rows, _intent, attempt, _unsent = first_refused_rows(hc, tmp_path)
+    if collision == "receipt-reference":
+        row = receipt_for_attempt(attempt, receipt_id="c" * 32)
+        foreign_ids(row)
+    else:
+        row = copy.deepcopy(attempt)
+        foreign_ids(row)
+    rows.insert(0, row)
+    write_rows(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 0)
+
+
 def test_q2282_seeded_compounded_foreign_reference_mutations_hold(hc, tmp_path):
     placements = ["before-unsent", "after-unsent", "before-attempt"]
     extras = ["duplicate", "reorder-forward", "delete-unsent", "null-sender-pid", "list-attempt-reference"]
