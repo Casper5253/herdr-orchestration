@@ -220,6 +220,8 @@ def _sanitize_prose(text: str) -> tuple[str | None, str, list[str], str | None]:
         if "code_removed" not in warnings:
             warnings.append("code_removed")
         cleaned = _INLINE_CODE.sub("[code omitted]", cleaned)
+    if "`" in cleaned:
+        return None, "complete", [], "ambiguous_mixed_content"
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     if not cleaned:
         return None, "complete", [], "no_visible_prose"
@@ -717,6 +719,7 @@ def extract_seat_feed(records: list[dict[str, Any]], identities: list[dict[str, 
 
     rows, merge_diagnostics, duplicates = _merge_rows(candidates)
     diagnostics.extend(merge_diagnostics)
+    diagnostics.sort(key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")))
     coverage = []
     if any(binding["provider"] == "devin-cloud" for binding in validated):
         coverage.append({
