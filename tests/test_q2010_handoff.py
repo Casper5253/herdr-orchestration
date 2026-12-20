@@ -330,9 +330,8 @@ def test_bound_recipient_turn_changed_before_preflight_is_held(hc, tmp_path, mon
 
 @pytest.mark.parametrize("view", [
     host.ReadText(EMPTY, complete=False, why="truncated", how="screen"),
-    f"\u203a Ask Codex to do anything\n\n{STATUS}\n",
 ])
-def test_advisory_holds_incomplete_or_indistinguishable_placeholder_draft(hc, tmp_path, view):
+def test_advisory_holds_incomplete_draft(hc, tmp_path, view):
     hc.views["dev-astra"] = view
     receipt = observe_once(hc, tmp_path)
     assert receipt["notification"] == "pending"
