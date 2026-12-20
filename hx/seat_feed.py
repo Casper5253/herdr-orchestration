@@ -73,6 +73,10 @@ def clean_stamp(value: Any) -> str | None:
     return moment.astimezone(dt.timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+def clean_iso_stamp(value: Any) -> str | None:
+    return clean_stamp(value) if isinstance(value, str) else None
+
+
 def safe_token(value: Any, *, hc_label: bool = False) -> str | None:
     if not isinstance(value, str) or not value.strip() or "\x00" in value or len(value) > MAX_LABEL:
         return None
@@ -189,7 +193,7 @@ def parse_claude(event: Any, binding: dict[str, Any]) -> dict[str, Any]:
         return {"state": "bad", "code": "unexpected_type"}
     if payload_conflicts(event, binding):
         return {"state": "bad", "code": "contradictory_metadata"}
-    stamp = clean_stamp(event.get("timestamp"))
+    stamp = clean_iso_stamp(event.get("timestamp"))
     if stamp is None:
         return {"state": "bad", "code": "invalid_timestamp"}
     message = event.get("message")
@@ -236,7 +240,7 @@ def parse_codex(event: Any, binding: dict[str, Any]) -> dict[str, Any]:
         return {"state": "exclude"}
     if body.get("role") != "assistant":
         return {"state": "bad", "code": "malformed_event"}
-    stamp = clean_stamp(event.get("timestamp"))
+    stamp = clean_iso_stamp(event.get("timestamp"))
     if stamp is None:
         return {"state": "bad", "code": "invalid_timestamp"}
     content = body.get("content")
@@ -345,7 +349,7 @@ def parse_devin(event: Any, binding: dict[str, Any]) -> dict[str, Any]:
         return {"state": "bad", "code": "malformed_event"}
     if calls or results:
         return {"state": "bad", "code": "mixed_content"}
-    stamp = clean_stamp(event.get("timestamp"))
+    stamp = clean_iso_stamp(event.get("timestamp"))
     if stamp is None:
         return {"state": "bad", "code": "invalid_timestamp"}
     text = event.get("message")
@@ -450,7 +454,9 @@ def outbox_row(record: Any, identities: list[dict[str, Any]]) -> tuple[dict[str,
     state = record.get("state")
     if state not in {"delivered", "accepted", "swept"}:
         return None, [issue("unconfirmed_outbox_state")]
-    if (state == "delivered") is not (record.get("delivered") is True):
+    if state == "delivered" and record.get("delivered") is not True:
+        return None, [issue("contradictory_outbox_state")]
+    if state != "delivered" and record.get("delivered") is not False:
         return None, [issue("contradictory_outbox_state")]
     body = record.get("body")
     text = record.get("text")
@@ -466,19 +472,21 @@ def outbox_row(record: Any, identities: list[dict[str, Any]]) -> tuple[dict[str,
     if state in {"accepted", "swept"} and not body.startswith("[team report from"):
         return None, [issue("unconfirmed_outbox_state")]
 
-    created = clean_stamp(record.get("created_at"))
-    updated = clean_stamp(record.get("updated_at"))
-    delivered_at = clean_stamp(record.get("delivered_at"))
+    created = clean_iso_stamp(record.get("created_at"))
+    updated = clean_iso_stamp(record.get("updated_at"))
+    delivered_at = clean_iso_stamp(record.get("delivered_at"))
     target = record.get("target")
     if created is None or updated is None or updated < created or safe_token(target, hc_label=True) is None:
         return None, [issue("malformed_outbox")]
     if state == "delivered" and (delivered_at is None or delivered_at < created or delivered_at > updated):
         return None, [issue("contradictory_outbox_state")]
+    if state != "delivered" and record.get("delivered_at") is not None:
+        return None, [issue("contradictory_outbox_state")]
     history = record.get("history")
     if not isinstance(history, list) or not history:
         return None, [issue("malformed_outbox")]
     known_history = {"held", "queued-busy", "accepted", "submitted", "uncertain", "cancelled", "acknowledged"}
-    if any(not isinstance(entry, dict) or entry.get("state") not in known_history or clean_stamp(entry.get("at")) is None for entry in history):
+    if any(not isinstance(entry, dict) or entry.get("state") not in known_history or clean_iso_stamp(entry.get("at")) is None for entry in history):
         return None, [issue("malformed_outbox")]
     history_states = {entry.get("state") for entry in history}
     if ((state == "delivered" and "submitted" not in history_states)
