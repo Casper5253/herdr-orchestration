@@ -6,8 +6,9 @@ supply already-validated actor and evidence facts: transport writers supply the
 outbox/ledger ids they durably wrote, host-facing callers supply fresh positive
 terminal/session proof, and recovery callers supply explicit replacement or
 loss events.  Active and report actors must be the assignment owner; active
-proof must match the intended terminal/session unless an evidenced replacement
-binding was recorded first.  Reports and closes require durable evidence whose
+proof requires positive durable delivery and must match the intended
+terminal/session unless an evidenced replacement binding was recorded first.
+Reports and closes require durable evidence whose
 payload task matches the record.  A replacement binding starts without
 inherited active proof; a separate positive proof event is required before
 ``active_verified``.
@@ -883,7 +884,7 @@ class WorkRecordStore:
                 validated_binding = _validate_binding(binding, "binding")
                 if record.get("execution_binding") is None:
                     _validate_binding_matches_transport(record, validated_binding, require=False)
-                self._set_binding_if_absent(record, validated_binding)
+                WorkRecordStore._set_binding_if_absent(record, validated_binding)
             record["dispatch_state"] = "delivered"
             if record["execution_state"] in {"intended", "not_started", "active_unknown", "unknown"}:
                 record["execution_state"] = "delivered_unverified"
@@ -893,8 +894,8 @@ class WorkRecordStore:
             record["dispatch_state"] = "uncertain"
             record["execution_state"] = "active_unknown"
         elif event_type == "active_verified":
-            if record["dispatch_state"] in {"refused", "expired", "cancelled"}:
-                raise InvalidEvent("active proof contradicts refused or finished dispatch")
+            if record["dispatch_state"] != "delivered":
+                raise InvalidEvent("active proof requires positive durable delivery")
             _validate_owner_actor(record, event, "active proof")
             if record["health_state"] in {"conflicting_evidence", "evidence_corrupt"}:
                 raise InvalidEvent("conflicting or corrupt evidence cannot produce verified active state")
