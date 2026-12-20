@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import threading
 
 import pytest
@@ -316,3 +317,218 @@ def test_active_proof_cannot_create_a_record(tmp_path):
     with pytest.raises(InvalidEvent):
         store.record_event(active)
     assert store.get("dev", "wr_test") is None
+
+
+def test_q2207_refused_delivery_cannot_become_active_and_stale_hold_cannot_regress(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    store.record_event(event(tmp_path, "e2", "brief_refused"))
+    active = event(tmp_path, "e3", "active_verified", payload={"proof": proof(tmp_path)})
+    with pytest.raises(InvalidEvent):
+        store.record_event(active)
+    assert store.project(store.get("dev", "wr_test"))["active"] is False
+
+    delivered_store = WorkRecordStore(tmp_path / "delivered")
+    create(delivered_store, tmp_path)
+    delivered_store.record_event(event(tmp_path, "e2", "brief_delivered"))
+    with pytest.raises(InvalidEvent):
+        delivered_store.record_event(event(tmp_path, "e3", "brief_held"))
+    with pytest.raises(InvalidEvent):
+        delivered_store.record_event(event(tmp_path, "e4", "brief_queued"))
+    assert delivered_store.get("dev", "wr_test")["dispatch_state"] == "delivered"
+
+
+def test_q2207_report_and_close_require_matching_task_evidence(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    bad_report = event(
+        tmp_path, "e2", "report_accepted",
+        actor="dev-sol2",
+        evidence_refs={"report": "r1"},
+        payload={"task_id": "Q-other"},
+    )
+    with pytest.raises(InvalidEvent):
+        store.record_event(bad_report)
+    no_evidence = event(
+        tmp_path, "e3", "report_accepted",
+        actor="dev-sol2",
+        evidence_refs={},
+        payload={"task_id": "Q-2206"},
+    )
+    with pytest.raises(InvalidEvent):
+        store.record_event(no_evidence)
+    bad_close = event(
+        tmp_path, "e4", "assignment_closed",
+        evidence_refs={"ledger": "rev-7"},
+        payload={"task_id": "Q-other"},
+    )
+    with pytest.raises(InvalidEvent):
+        store.record_event(bad_close)
+
+
+def test_q2207_cross_target_proof_cannot_create_foreign_active_binding(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    store.record_event(event(tmp_path, "e2", "brief_delivered"))
+    foreign = event(
+        tmp_path, "e3", "active_verified",
+        payload={"proof": proof(tmp_path, session="foreign-session", address="t999")},
+    )
+    with pytest.raises(InvalidEvent):
+        store.record_event(foreign)
+    record = store.get("dev", "wr_test")
+    assert record["execution_binding"] is None
+    assert store.project(record)["active"] is False
+
+
+def test_q2207_replacement_requires_explicit_evidence_and_separate_active_proof(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    store.record_event(event(tmp_path, "e2", "brief_delivered"))
+    replacement = event(
+        tmp_path, "e3", "binding_replaced",
+        evidence_refs={},
+        payload={"proof": proof(tmp_path, session="s2")},
+    )
+    with pytest.raises(InvalidEvent):
+        store.record_event(replacement)
+
+    proven = event(
+        tmp_path, "e4", "binding_replaced",
+        evidence_refs={"replacement": "reset-1"},
+        payload={"proof": proof(tmp_path, session="s2")},
+    )
+    replaced = store.record_event(proven)
+    assert store.project(replaced)["active"] is False
+    active = event(
+        tmp_path, "e5", "active_verified",
+        payload={"proof": proof(tmp_path, session="s2")},
+    )
+    assert store.record_event(active)["execution_state"] == "active_verified"
+
+
+def test_q2207_inconsistent_active_projection_is_corruption_and_direct_projection_validates(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    path = tmp_path / "records" / "dev" / "wr_test.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["execution_state"] = "active_verified"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(CorruptRecord):
+        store.get("dev", "wr_test")
+    with pytest.raises(CorruptRecord):
+        store.project(data)
+
+
+def test_q2207_duplicate_json_keys_and_unknown_transition_are_corruption(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    path = tmp_path / "records" / "dev" / "wr_test.json"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace('"version": 1,', '"version": 1, "version": 1,', 1), encoding="utf-8")
+    with pytest.raises(CorruptRecord):
+        store.get("dev", "wr_test")
+
+    second_store = WorkRecordStore(tmp_path / "second")
+    create(second_store, tmp_path)
+    second_path = tmp_path / "second" / "dev" / "wr_test.json"
+    data = json.loads(second_path.read_text(encoding="utf-8"))
+    data["transitions"][0]["type"] = "unknown-transition"
+    second_path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(CorruptRecord):
+        second_store.get("dev", "wr_test")
+
+
+def test_q2207_cross_team_path_identity_and_symlinks_fail_closed(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    path = tmp_path / "records" / "dev" / "wr_test.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["team"] = "other"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(CorruptRecord):
+        store.get("dev", "wr_test")
+
+    with pytest.raises(InvalidEvent):
+        WorkRecordStore()
+
+    if hasattr(os, "symlink"):
+        real_root = tmp_path / "real-root"
+        real_root.mkdir()
+        root_link = tmp_path / "root-link"
+        try:
+            os.symlink(real_root, root_link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            with pytest.raises(InvalidEvent):
+                WorkRecordStore(root_link)
+
+        team_root = tmp_path / "team-root"
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        team_root.mkdir()
+        try:
+            os.symlink(outside, team_root / "dev", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            symlinked = WorkRecordStore(team_root)
+            with pytest.raises((InvalidEvent, CorruptRecord)):
+                symlinked.get("dev", "wr_test")
+
+
+def test_q2207_duplicate_assignment_scope_is_rejected_and_new_generation_allowed(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    duplicate = event(tmp_path, "e-other", record_id="wr_other")
+    with pytest.raises(InvalidEvent):
+        store.record_event(duplicate)
+
+    next_generation = event(tmp_path, "e-next", record_id="wr_next")
+    next_generation["scope"]["assignment_generation"] = 2
+    assert store.record_event(next_generation)["assignment_generation"] == 2
+
+
+def test_q2207_concurrent_distinct_ids_cannot_create_duplicate_assignment(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    events = [
+        event(tmp_path, "e1", record_id="wr_one"),
+        event(tmp_path, "e2", record_id="wr_two"),
+    ]
+    results = []
+    errors = []
+
+    def write(item):
+        try:
+            results.append(store.record_event(copy.deepcopy(item)))
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write, args=(item,)) for item in events]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(results) == 1
+    assert len(errors) == 1
+    assert isinstance(errors[0], InvalidEvent)
+
+
+def test_q2207_conflicting_evidence_cannot_project_verified_active(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    store.record_event(event(tmp_path, "e2", "brief_delivered"))
+    active = event(tmp_path, "e3", "active_verified", payload={"proof": proof(tmp_path)})
+    store.record_event(active)
+
+    contradictory = copy.deepcopy(active)
+    contradictory["type"] = "report_accepted"
+    contradictory["payload"] = {"task_id": "Q-other"}
+    changed = store.record_event(contradictory)
+    assert changed["health_state"] == "conflicting_evidence"
+    assert changed["execution_state"] != "active_verified"
+    assert store.project(changed)["active"] is False
+    assert changed["conflicts"]
