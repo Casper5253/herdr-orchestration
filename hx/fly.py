@@ -331,15 +331,30 @@ def _linked_current_attempt_ids(events: list[dict], lifecycle: str, notice: str)
     return linked
 
 
+def _positive_foreign_attempt_ids(events: list[dict], lifecycle: str, notice: str) -> set[str]:
+    return {
+        row["id"] for row in events
+        if row.get("action") == _ATTEMPT_ACTION
+        and _positive_foreign_transport(row, lifecycle, notice)
+        and isinstance(row.get("id"), str)
+    }
+
+
 def _transport_row_relevant(row: dict, lifecycle: str, notice: str,
-                            linked_attempt_ids: set[str]) -> bool:
+                            linked_attempt_ids: set[str],
+                            foreign_attempt_ids: set[str]) -> bool:
     if row.get("lifecycle") == lifecycle or row.get("notice") == notice:
         return True
     if row.get("action") == _RECEIPT_ACTION:
         attempt = row.get("attempt")
         if isinstance(attempt, str) and attempt in linked_attempt_ids:
             return True
-    return not _positive_foreign_transport(row, lifecycle, notice)
+    if not _positive_foreign_transport(row, lifecycle, notice):
+        return True
+    if row.get("action") != _RECEIPT_ACTION:
+        return False
+    attempt = row.get("attempt")
+    return not (isinstance(attempt, str) and attempt in foreign_attempt_ids)
 
 
 def _expect_transport_shape(row: dict, intent: dict, allocation: dict, *, receipt: bool,
@@ -464,6 +479,7 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
     if not exact_intents:
         related = []
         linked_attempt_ids = _linked_current_attempt_ids(events, lifecycle, "")
+        foreign_attempt_ids = _positive_foreign_attempt_ids(events, lifecycle, "")
         for row in window:
             action = row["action"]
             if action in {"claim", "release", "allocate"}:
@@ -471,7 +487,7 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
             elif action == "allocate-notice-intent":
                 related.append(row)
             elif action in _NOTICE_EVIDENCE_ACTIONS:
-                if _transport_row_relevant(row, lifecycle, "", linked_attempt_ids):
+                if _transport_row_relevant(row, lifecycle, "", linked_attempt_ids, foreign_attempt_ids):
                     related.append(row)
         if not related:
             return _authority("needed", "allocated", allocation=allocation,
@@ -499,6 +515,7 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
                           intent_index=intent_index, error=intent_error)
 
     linked_attempt_ids = _linked_current_attempt_ids(events, lifecycle, notice)
+    foreign_attempt_ids = _positive_foreign_attempt_ids(events, lifecycle, notice)
     rows: list[dict] = []
     for index in range(allocation_index + 1, len(events)):
         row = events[index]
@@ -506,7 +523,7 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
         if index == intent_index or action in _NOTICE_BOUNDARY_ACTIONS:
             rows.append(row)
         elif action in _NOTICE_EVIDENCE_ACTIONS and _transport_row_relevant(
-                row, lifecycle, notice, linked_attempt_ids):
+                row, lifecycle, notice, linked_attempt_ids, foreign_attempt_ids):
             rows.append(row)
         elif action == "allocate-notice-intent":
             rows.append(row)

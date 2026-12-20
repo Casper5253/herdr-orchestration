@@ -104,6 +104,18 @@ def test_q2282_foreign_receipt_for_distinct_foreign_attempt_remains_unrelated(hc
     assert sum(row["action"] == "allocate-notice-delivered" for row in events(tmp_path)) == 1
 
 
+def test_q2282_foreign_receipt_without_matching_foreign_attempt_is_not_demonstrably_unrelated(hc, tmp_path):
+    rows, _intent, attempt, _unsent = first_refused_rows(hc, tmp_path)
+    receipt = receipt_for_attempt(attempt, receipt_id="c" * 32)
+    foreign_ids(receipt)
+    receipt["attempt"] = "7" * 32 if attempt["id"] != "7" * 32 else "6" * 32
+    rows.append(receipt)
+    write_rows(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 0)
+
+
 def assert_controlled_no_mutation(hc, tmp_path, before: bytes, transport_count: int, capsys, intent_id: str) -> None:
     capsys.readouterr()
     assert allocate_cli() == 1

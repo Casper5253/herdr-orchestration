@@ -367,10 +367,13 @@ def oracle_state(rows: list[dict]) -> str:
                 and hex32(row.get("notice")) and row.get("notice") != notice)
 
     linked_attempt_ids = set()
+    foreign_attempt_ids = set()
     for row in rows:
         if row["action"] == "allocate-transport-attempt":
             strictly_foreign = highlevel_foreign(row) and local_transport_wellformed(row, receipt=False)
-            if not strictly_foreign and hex32(row.get("id")):
+            if strictly_foreign and hex32(row.get("id")):
+                foreign_attempt_ids.add(row.get("id"))
+            elif hex32(row.get("id")):
                 linked_attempt_ids.add(row.get("id"))
 
     state = "intended"
@@ -396,8 +399,9 @@ def oracle_state(rows: list[dict]) -> str:
         row_notice = row.get("notice")
         foreign = highlevel_foreign(row) and local_transport_wellformed(
             row, receipt=action == "allocate-transport-receipt")
-        if foreign and action == "allocate-transport-receipt" and row.get("attempt") in linked_attempt_ids:
-            foreign = False
+        if foreign and action == "allocate-transport-receipt":
+            if row.get("attempt") in linked_attempt_ids or row.get("attempt") not in foreign_attempt_ids:
+                foreign = False
         if foreign:
             continue
         if row_lifecycle != lifecycle or (row_notice != notice and not (action == "allocate-notice-unsent" and row_notice is None and attempts == 0)):
@@ -627,6 +631,12 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
         mutate_field(foreign_receipt, "notice", "wrong")
         foreign_receipt["attempt"] = []
         rows.append(foreign_receipt)
+    elif mutation == "foreign-receipt-unmatched-attempt" and attempts:
+        foreign_receipt = receipt_for_attempt(attempts[-1], receipt_id="c" * 32)
+        mutate_field(foreign_receipt, "lifecycle", "wrong")
+        mutate_field(foreign_receipt, "notice", "wrong")
+        foreign_receipt["attempt"] = "7" * 32 if attempts[-1]["id"] != "7" * 32 else "6" * 32
+        rows.append(foreign_receipt)
     elif mutation == "foreign-receipt-malformed-status-type" and attempts:
         foreign_receipt = receipt_for_attempt(attempts[-1], receipt_id="c" * 32)
         mutate_field(foreign_receipt, "lifecycle", "wrong")
@@ -703,6 +713,7 @@ INVALID_CASES = [
     ("refused-attempt", "foreign-receipt-current-attempt-after-unsent"),
     ("refused-attempt", "foreign-receipt-current-attempt-before-attempt"),
     ("refused-attempt", "foreign-receipt-malformed-attempt-type"),
+    ("refused-attempt", "foreign-receipt-unmatched-attempt"),
     ("refused-attempt", "foreign-receipt-malformed-status-type"),
     ("refused-attempt", "list-attempt-status"),
     ("refused-attempt", "object-attempt-status"),
@@ -790,7 +801,7 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
             covered_mutations.add(mutation)
 
     assert valid_runs == 72
-    assert invalid_runs == 172
+    assert invalid_runs == 176
     assert covered_shapes == set(VALID_SHAPES)
     assert covered_mutations == {mutation for _shape, mutation in INVALID_CASES}
 
