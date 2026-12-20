@@ -1218,6 +1218,61 @@ def apply_q2263_seeded_mutation(rows: list[dict], mutation: str) -> list[dict]:
     return rows
 
 
+@pytest.mark.parametrize("mode", ["absent", "null", "wrong"])
+def test_q2263_explicit_proof_rejects_related_transport_lifecycle_mismatch(hc, tmp_path, mode):
+    intent, receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    attempt = next(row for row in rows if row["action"] == "allocate-transport-attempt"
+                   and row["id"] == receipt["attempt"])
+    extra = copy.deepcopy(attempt)
+    extra["id"] = other_hex(attempt["id"])
+    extra["notice"] = intent["id"]
+    mutate_field(extra, "lifecycle", mode)
+    rows.append(extra)
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+    assert hc.keys == []
+    assert "allocate-notice-delivered" not in actions(tmp_path)
+
+
+def test_q2263_reversed_attempt_receipt_chronology_not_hidden_by_delivered(hc, tmp_path):
+    intent, receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    attempt_index = next(index for index, row in enumerate(rows)
+                         if row["action"] == "allocate-transport-attempt")
+    receipt_index = next(index for index, row in enumerate(rows)
+                         if row["action"] == "allocate-transport-receipt")
+    rows[attempt_index], rows[receipt_index] = rows[receipt_index], rows[attempt_index]
+    rows.append({
+        "at": "synthetic", "action": "allocate-notice-delivered",
+        "lifecycle": intent["lifecycle"], "notice": intent["id"], "reason": "forged positive outcome",
+    })
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 1)
+    assert receipt["action"] == "allocate-transport-receipt"
+
+
+def test_q2263_unsent_after_receipt_chronology_not_hidden_by_delivered(hc, tmp_path):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    unsent = {
+        "at": "synthetic", "action": "allocate-notice-unsent",
+        "lifecycle": intent["lifecycle"], "notice": intent["id"], "reason": "contradictory no-transport outcome",
+    }
+    delivered = dict(unsent, action="allocate-notice-delivered", reason="forged positive outcome")
+    rows.extend([unsent, delivered])
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 1)
+
+
 def test_q2263_seeded_contradictory_mutations_hold_without_writes_or_transport(hc, tmp_path):
     base_rows, _intent = second_attempt_crash_rows(hc, tmp_path)
     mutations = [
