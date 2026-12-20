@@ -236,7 +236,7 @@ def test_corrupt_unknown_and_contradictory_events_are_diagnostics():
         direct({"type": "unknown"}),
         direct({"type": "assistant", "timestamp": "bad", "message": {"content": []}}, sequence=2),
         direct({"type": "assistant", "timestamp": T0, "message": {"content": "bad"}}, sequence=3),
-        direct(bad_codex, provider="codex", sequence=4),
+        direct(bad_codex, provider="codex", sequence=4, session_id="s-codex"),
         {"provider": "claude"},
     ], [ident(), ident(provider="codex", session="s-codex")])
     assert result["rows"] == []
@@ -334,3 +334,11 @@ def test_replay_input_order_is_deterministic():
 def test_malformed_identity_fails_fast():
     with pytest.raises(ValueError):
         extract_seat_feed([], [{"provider": "claude", "session_id": "s-one"}])
+
+
+def test_opencode_malformed_native_part_id_is_rejected_not_replaced_by_rowid():
+    payload = opencode()
+    payload["part"]["data"] = json.dumps({"id": "bad id", "type": "text", "text": "visible"})
+    result = extract_seat_feed([direct(payload, provider="opencode")], [ident(provider="opencode")])
+    assert result["rows"] == []
+    assert result["diagnostics"][0]["code"] == "malformed_event"
