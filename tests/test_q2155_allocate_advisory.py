@@ -374,3 +374,213 @@ def test_accepted_ambiguity_history_above_placeholder_counts_as_empty(hc, tmp_pa
     hc.views["dev-sol2"] = f"› earlier message in history\n\n› Ask Codex to do anything\n\n{STATUS}\n"
     assert allocate_cli() == 0
     assert hc.transport == [("dev-sol2", "ALLOCATE opencode pod2")]
+
+
+
+def write_events(tmp_path: Path, rows: list[dict]) -> None:
+    events_path(tmp_path).write_text(
+        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
+def production_uncertain_receipt(hc, tmp_path: Path) -> tuple[dict, dict]:
+    """A real conditional transport receipt whose outcome append is absent."""
+    assert allocate_cli() == 0
+    rows = events(tmp_path)
+    assert len(hc.transport) == 1
+    assert any(row["action"] == "allocate-transport-receipt" for row in rows)
+    write_events(tmp_path, [row for row in rows if row["action"] != "allocate-notice-delivered"])
+    rows = events(tmp_path)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    receipt = next(row for row in rows if row["action"] == "allocate-transport-receipt")
+    return intent, receipt
+
+
+def allocate_cli_proof(notice: str, pod: str = "pod2") -> int:
+    return main(["fly", "allocate", pod, "--notice-proof", f"notice-receipt:{notice}"])
+
+
+def test_q2255_normal_cli_receipt_recovers_exactly_once_without_transport_or_keys(hc, tmp_path):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    transport_before = list(hc.transport)
+
+    assert allocate_cli_proof(intent["id"]) == 0
+    assert actions(tmp_path).count("allocate-notice-delivered") == 1
+    assert actions(tmp_path).count("allocate-transport-receipt") == 1
+    assert hc.transport == transport_before
+    assert hc.keys == []
+
+    assert allocate_cli_proof(intent["id"]) == 0
+    assert actions(tmp_path).count("allocate-notice-delivered") == 1
+    assert actions(tmp_path).count("allocate-transport-receipt") == 1
+    assert hc.transport == transport_before
+    assert hc.keys == []
+
+    hc.own_role = "sol2"
+    assert main(["fly", "claim", "Q-2255"]) == 0
+    assert hc.transport == transport_before
+    assert hc.keys == []
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("lifecycle", "0" * 32),
+    ("notice", "1" * 32),
+    ("team", "ops"),
+    ("target", "sol1"),
+    ("text", "ALLOCATE opencode pod1"),
+    ("sender_name", "dev-astra"),
+    ("sender_role", "astra"),
+    ("sender_address", "t999"),
+    ("sender_session", "session-replaced"),
+    ("sender_created_ms", 9999),
+    ("sender_pid", 9999),
+    ("recipient_name", "dev-sol1"),
+    ("recipient_address", "t999"),
+    ("recipient_session", "session-replaced"),
+    ("recipient_created_ms", 9999),
+    ("recipient_pid", 9999),
+    ("recipient_turn_after", 4),
+    ("authority", "forged-advisory"),
+])
+def test_q2255_receipt_binding_mismatch_rejects_without_mutation_or_replay(hc, tmp_path, field, value):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    receipt_row = next(row for row in rows if row["action"] == "allocate-transport-receipt")
+    receipt_row[field] = value
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+    assert hc.keys == []
+    assert "allocate-notice-delivered" not in actions(tmp_path)
+
+
+@pytest.mark.parametrize("corruption", ["missing-sender-pid", "extra-field"])
+def test_q2255_malformed_receipt_rejects_without_mutation(hc, tmp_path, corruption):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    receipt_row = next(row for row in rows if row["action"] == "allocate-transport-receipt")
+    if corruption == "missing-sender-pid":
+        receipt_row.pop("sender_pid")
+    else:
+        receipt_row["verified"] = True
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+    assert "allocate-notice-delivered" not in actions(tmp_path)
+
+
+def test_q2255_bare_id_forged_json_and_malformed_receipt_reference_reject(hc, tmp_path):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    before = events_path(tmp_path).read_bytes()
+    bad_proofs = [
+        intent["id"],
+        "notice-receipt:not-a-receipt",
+        '{"verified":true}',
+        "verified:true",
+    ]
+    for proof in bad_proofs:
+        assert main(["fly", "allocate", "pod2", "--notice-proof", proof]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+    assert hc.keys == []
+
+
+def test_q2255_unknown_or_pending_transport_has_no_receipt_authority(hc, tmp_path, capsys):
+    hc.mode = "ambiguous"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    assert not any(row["action"] == "allocate-transport-receipt" for row in rows)
+    before = events_path(tmp_path).read_bytes()
+    capsys.readouterr()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    err = capsys.readouterr().err
+    assert "cannot establish" in err and "delivered proof" in err
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+    assert hc.keys == []
+
+
+@pytest.mark.parametrize("different_id", [False, True])
+def test_q2255_duplicated_receipt_is_ambiguous_and_rejected(hc, tmp_path, different_id):
+    intent, receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    duplicate = copy.deepcopy(receipt)
+    if different_id:
+        duplicate["id"] = "2" * 32
+    rows.append(duplicate)
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+    assert "allocate-notice-delivered" not in actions(tmp_path)
+
+
+def test_q2255_stale_lifecycle_or_other_pod_cannot_use_receipt(hc, tmp_path):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    append_lifecycle_event(tmp_path, "claim")
+    before = events_path(tmp_path).read_bytes()
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+
+    rows = events(tmp_path)
+    write_events(tmp_path, [row for row in rows if row["action"] != "claim"])
+    before = events_path(tmp_path).read_bytes()
+    assert allocate_cli_proof(intent["id"], pod="pod1") == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+
+
+def test_q2255_prior_receipt_cannot_be_reused_for_later_notice(hc, tmp_path):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    allocation = next(row for row in rows if row["action"] == "allocate")
+    second_lifecycle = "3" * 32
+    second_notice = "4" * 32
+    second_allocation = dict(allocation, id=second_lifecycle)
+    second_intent = dict(intent, id=second_notice, lifecycle=second_lifecycle)
+    rows.extend([second_allocation, second_intent])
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+
+
+def test_q2255_replacement_allocator_identity_cannot_reconcile_valid_receipt(hc, tmp_path):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    hc.members["dev-lead"]["session_id"] = "session-replaced-lead"
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+
+
+def test_q2255_concurrent_reconciliation_appends_one_delivered_without_replay(hc, tmp_path):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    results = []
+
+    def run():
+        results.append(allocate_cli_proof(intent["id"]))
+
+    first = threading.Thread(target=run)
+    second = threading.Thread(target=run)
+    first.start()
+    second.start()
+    first.join(2.0)
+    second.join(2.0)
+    assert not first.is_alive() and not second.is_alive()
+    assert len(results) == 2
+    assert actions(tmp_path).count("allocate-notice-delivered") == 1
+    assert len(hc.transport) == 1
+    assert hc.keys == []

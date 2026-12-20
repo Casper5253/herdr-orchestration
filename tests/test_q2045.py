@@ -81,7 +81,7 @@ def test_replacement_session_cannot_use_claim_idempotence_or_release(seats):
     assert held["task"] == "Q-9002"
 
 
-def test_fully_bound_dict_still_requires_verified_proof_authority(seats):
+def test_fully_bound_dict_still_requires_verified_proof_authority(seats, monkeypatch):
     calls = []
 
     def uncertain(target, text):
@@ -97,6 +97,10 @@ def test_fully_bound_dict_still_requires_verified_proof_authority(seats):
     def forbidden(target, text):
         raise AssertionError("proof attempt replayed transport")
 
+    with pytest.raises(ValueError, match="verified proof authority rejected|unsupported|not verified"):
+        fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
+                     notifier=forbidden, proof=proof)
+    monkeypatch.delattr(host, "verify_notice_receipt", raising=False)
     with pytest.raises(ValueError, match="proof capability unavailable"):
         fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
                      notifier=forbidden, proof=proof)
@@ -178,7 +182,7 @@ def test_authority_receipt_need_not_repeat_self_asserted_delivery_state(seats):
                      notifier=lambda target, text: ("uncertain", "acceptance unknown"))
     intent = next(event for event in log_events() if event["action"] == "allocate-notice-intent")
     receipt = {"notice": intent["id"], "lifecycle": intent["lifecycle"], "receipt": "authority-evidence"}
-    with pytest.raises(ValueError, match="proof capability unavailable"):
+    with pytest.raises(ValueError, match="verified proof authority rejected|unsupported|not verified"):
         fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
                      notifier=lambda target, text: (_ for _ in ()).throw(AssertionError("replay")),
                      proof=receipt)
