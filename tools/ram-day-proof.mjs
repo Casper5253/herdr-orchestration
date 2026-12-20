@@ -65,7 +65,8 @@ export const jobs = [
     shots: ['phone-invitation', 'phone-planned', 'phone-handwriting', 'phone-front', 'desktop', 'sam-offline', 'alex-shared', 'sam-shared']
   },
   {
-    id: 'projects', title: 'Jotarium · Projects matrix', refs: 'Q-1963', repo: jotarium,
+    id: 'projects', title: 'Jotarium · Projects matrix', refs: 'Q-1963',
+    repo: home + '/.worktrees/todo-rpg/Q-2278', pin: '409e89f5aab4a70201300aa5b37689bcb99d6e90',
     script: matrix, modules: ['node_modules'],
     scope: [...matrixFiles, 'src', 'public', ...['gear', 'badges', 'ui', 'locations', 'frames', 'avatar',
       'outfits', 'creatures', 'placeholders'].map(dir => 'art/' + dir)],
