@@ -97,7 +97,7 @@ def expected_child_step(subject: str, name: str) -> str:
         "A top-level item is not necessarily a task: never attach the child to an arbitrary top-level item. "
         "If the starting item is a subtask, create a sibling under its owning task; "
         "never attach a child to a subtask (Jotarium returns invalidParent). "
-        "If there is no task parent, select or locate a valid existing task parent; "
+        "A subtask without a task parent is invalid: when no task parent exists, select or locate a valid existing task parent; "
         "only if the work is intended standalone, create a task rather than a parentless subtask. "
         f"Then write the unique child Q-ID in {name} as `Jotarium: Q-<new>`."
     )
