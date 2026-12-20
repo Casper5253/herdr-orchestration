@@ -139,7 +139,7 @@ def local_start(devin_run, tmp_path, monkeypatch):
 
     def run(mode, *, evidence=None, finish=98, timeout=None, empty_repo=False, confirmed=True,
             session_id="ses_devin_1", write_final=True, windows_job=False, preseed=None,
-            on_stop=None, starts=None):
+            on_stop=None, starts=None, noise_stdout=False):
         def stop(child):
             stopped.append(clock.now)
             if on_stop is not None:
@@ -175,7 +175,22 @@ def local_start(devin_run, tmp_path, monkeypatch):
                     raise subprocess.TimeoutExpired("synthetic", timeout)
                 return 0
 
-            child = SimpleNamespace(poll=poll, wait=wait, stdout=None, stderr=None, returncode=0)
+            class NoiseStream:
+                def __init__(self):
+                    self.lines = 3
+
+                def readline(self):
+                    if self.lines:
+                        self.lines -= 1
+                        return "output noise\n"
+                    return ""
+
+                def close(self):
+                    pass
+
+            child = SimpleNamespace(
+                poll=poll, wait=wait, stdout=NoiseStream() if noise_stdout else None,
+                stderr=None, returncode=0)
             close_job = (lambda: stop(child)) if windows_job else None
             return ocrun._capture_watched(
                 child, activity, close_job, ocrun._ActivityTracker(cwd), stop_state,
@@ -238,6 +253,24 @@ def test_devin_no_session_invalid_export_cannot_extend_startup(local_start, mode
     assert result["session_id"] is None
     assert "session" in result["failure"]["reason"]
     assert "no commits" not in result["failure"]["reason"]
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+def test_devin_output_noise_cannot_extend_no_session_deadline(local_start, mode):
+    result, stopped = local_start(mode, evidence=lambda t: '{', noise_stdout=True)
+    assert stopped == [60.0]
+    assert not result["ok"] and result["session_id"] is None
+    assert "session" in result["failure"]["reason"]
+
+
+@pytest.mark.parametrize("mode", ["headless", "visible"])
+def test_devin_tool_and_token_noise_without_session_id_cannot_extend_startup(local_start, mode):
+    noise = _export_doc(MODEL)
+    noise.pop("session_id")
+    result, stopped = local_start(mode, evidence=lambda t: json.dumps(noise))
+    assert stopped == [60.0]
+    assert not result["ok"] and result["session_id"] is None
+    assert "session" in result["failure"]["reason"]
 
 
 @pytest.mark.parametrize("mode", ["headless", "visible"])
