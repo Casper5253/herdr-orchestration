@@ -424,3 +424,16 @@ def test_outbox_non_delivered_state_must_not_have_delivery_timestamp():
     result = extract_seat_feed([], [ident()], outbox_records=[record])
     assert result["rows"] == []
     assert result["diagnostics"][0]["code"] == "contradictory_outbox_state"
+
+
+def test_iso_schema_providers_reject_epoch_numeric_timestamps():
+    numeric_claude = claude()
+    numeric_claude["timestamp"] = 1766246400000
+    numeric_devin = devin()
+    numeric_devin["timestamp"] = 1766246400000
+    result = extract_seat_feed([
+        direct(numeric_claude),
+        direct(numeric_devin, provider="devin", sequence=2),
+    ], [ident(), ident(provider="devin")])
+    assert result["rows"] == []
+    assert [item["code"] for item in result["diagnostics"]] == ["invalid_timestamp"] * 2
