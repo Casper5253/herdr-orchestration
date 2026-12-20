@@ -583,3 +583,23 @@ def test_corrupt_outbox_state_and_timestamp_metadata_fail_closed():
     assert result["rows"] == []
     assert len(result["diagnostics"]) == 3
     assert {item["code"] for item in result["diagnostics"]} == {"malformed_outbox_record", "contradictory_outbox_state"}
+
+
+def test_replay_order_permutation_is_deterministic():
+    direct = [
+        source_record(claude_text("first", timestamp="2026-12-20T08:01:00+00:00"), sequence=1),
+        source_record(claude_text("second", timestamp="2026-12-20T08:02:00+00:00"), sequence=2),
+        source_record(claude_text("first", timestamp="2026-12-20T08:01:00+00:00"), sequence=1),
+    ]
+    accepted = outbox_record(
+        "progress-permutation", state="accepted",
+        body="[team report from dev-sol1] STATUS: progressing",
+    )
+    delivered = copy.deepcopy(accepted)
+    delivered.update({"state": "delivered", "delivered": True, "delivered_at": delivered["updated_at"]})
+    outbox = [accepted, delivered]
+    forward = extract_seat_feed(direct, [identity()], outbox_records=outbox)
+    reverse = extract_seat_feed(list(reversed(direct)), [identity()], outbox_records=list(reversed(outbox)))
+    assert forward["rows"] == reverse["rows"]
+    assert forward["duplicates"] == reverse["duplicates"] == 1
+    assert [row["kind"] for row in forward["rows"]] == ["delivery_statement", "assistant_text", "assistant_text"]
