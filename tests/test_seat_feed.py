@@ -339,6 +339,23 @@ def test_q2236_contradictory_terminal_variants_at_one_locator_are_permutation_in
             assert result == expected
 
 
+def test_q2236_positive_accepted_terminal_progressions_remain():
+    accepted = outbox("positive-transition", state="accepted", body="[team report from dev-sol1] STATUS: progress")
+    delivered = copy.deepcopy(accepted)
+    delivered.update({"state": "delivered", "delivered": True, "delivered_at": T0})
+    delivered["history"].append({"state": "submitted", "at": T0})
+    swept = copy.deepcopy(accepted)
+    swept["state"] = "swept"
+    swept["history"].extend([{"state": "submitted", "at": T0}, {"state": "acknowledged", "at": T0}])
+
+    for terminal, expected in ((delivered, "delivered"), (swept, "swept_report")):
+        result = extract_seat_feed([], [ident()], outbox_records=[copy.deepcopy(accepted), copy.deepcopy(terminal)])
+        assert len(result["rows"]) == 1
+        assert result["rows"][0]["provenance"]["delivery"] == expected
+        assert result["diagnostics"] == []
+        assert result["duplicates"] == 0
+
+
 def test_same_outbox_id_in_different_sender_directories_is_distinct():
     second_ident = ident(session="s-two", seat="dev-sol2", role="sol2")
     first = outbox("same")
