@@ -256,18 +256,25 @@ def _allocate_transport_chronology_valid(rows: list[dict], notice: str) -> bool:
     return bool(prior_attempts and prior_attempts[-1] == attempt_index)
 
 
-def _allocate_notice_authority(events: list[dict], lifecycle: str):
-    """Validate allocation/intent authority and return exactly related evidence."""
+def _allocate_allocation_authority(events: list[dict], lifecycle: str):
     if not _valid_receipt_id(lifecycle):
-        return None, None, None, None, "allocation notice lifecycle is invalid"
+        return None, None, None, "allocation notice lifecycle is invalid"
     allocation_positions = [(index, event) for index, event in enumerate(events)
                             if event["action"] == "allocate" and event.get("id") == lifecycle]
     if len(allocation_positions) != 1:
-        return None, None, None, None, "allocation lifecycle is missing or ambiguous"
+        return None, None, None, "allocation lifecycle is missing or ambiguous"
     allocation_index, allocation = allocation_positions[0]
     latest_allocation = _latest(events, "allocate")
     if latest_allocation is None or latest_allocation.get("id") != lifecycle:
-        return None, None, None, None, "allocation lifecycle was replaced"
+        return None, None, None, "allocation lifecycle was replaced"
+    return allocation_index, allocation, None
+
+
+def _allocate_notice_authority(events: list[dict], lifecycle: str):
+    """Validate allocation/intent authority and return exactly related evidence."""
+    allocation_index, allocation, allocation_error = _allocate_allocation_authority(events, lifecycle)
+    if allocation_error is not None:
+        return None, None, None, None, allocation_error
     exact_intents = [(index, event) for index, event in enumerate(events)
                      if event["action"] == "allocate-notice-intent"
                      and event.get("lifecycle") == lifecycle]
@@ -323,6 +330,18 @@ def _notice_state(events: list[dict], kind: str, lifecycle: str | None) -> str:
     if kind == "allocate":
         if not lifecycle:
             return "needed"
+        _checked_index, _checked_allocation, allocation_error = _allocate_allocation_authority(events, lifecycle)
+        if allocation_error is not None:
+            return "uncertain"
+        if not any(event["action"] == "allocate-notice-intent" and event.get("lifecycle") == lifecycle
+                   for event in events):
+            evidence_actions = {
+                _ATTEMPT_ACTION, _RECEIPT_ACTION,
+                "allocate-notice-unsent", "allocate-notice-delivered", "allocate-notice-uncertain",
+            }
+            if not any(event["action"] in evidence_actions and event.get("lifecycle") == lifecycle
+                       for event in events):
+                return "needed"
         rows, _intent, _allocation_index, _intent_index, error = _allocate_notice_authority(events, lifecycle)
         if error is not None:
             return "uncertain"
