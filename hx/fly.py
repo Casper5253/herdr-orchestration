@@ -208,7 +208,8 @@ _NOTICE_BOUNDARY_ACTIONS = {"allocate", "claim", "release"}
 # no modern created/PID generation fields; a pre-receipt-schema intent may omit
 # team and allocator role only together; and a no-attempt positive unsent may
 # omit notice.  Omitting just one of team/role, omitting modern transport
-# bindings, or mixing those legacy shapes with transport evidence is malformed.
+# bindings is malformed.  A legacy intent may continue through exactly one
+# canonical modern transport lifecycle; inconsistent mixed evidence is malformed.
 _ALLOCATE_NOTICE_TRANSITIONS = {
     "intended": {
         "attempt": "attempted", "unsent": "retryable",
