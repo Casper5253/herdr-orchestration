@@ -79,7 +79,7 @@ def devin_step(text=None, timestamp=AT, tool_calls=None, source="agent"):
     return step
 
 
-def outbox_record(message_id="out-1", state="delivered", sender="dev-sol1", sender_key="dev__claude",
+def outbox_record(message_id="out-1", state="delivered", sender="dev-sol1", sender_key="dev__sol1",
                   body="STATUS: done", text=None, created=AT):
     return {
         "id": message_id,
@@ -92,6 +92,7 @@ def outbox_record(message_id="out-1", state="delivered", sender="dev-sol1", send
         "updated_at": created,
         "state": state,
         "delivered": state == "delivered",
+        "delivered_at": created if state == "delivered" else None,
         "session_id": "destination-session-not-sender",
     }
 
@@ -150,7 +151,7 @@ def test_opencode_text_parts_use_native_ids_and_exclude_user_tool_patch_parts():
     result = extract_seat_feed(rows_in, [identity(provider="opencode", seat="dev-deep1", role="deep1")],
                                )
     assert [row["text"] for row in result["rows"]] == ["OpenCode visible sentence."]
-    assert result["rows"][0]["event_id"] == "opencode:dev:s1:m4:p4"
+    assert result["rows"][0]["event_id"] == "opencode:dev:s1:2:m4:2:p4"
 
 
 def test_local_devin_emits_only_no_tool_agent_message_steps():
@@ -277,7 +278,7 @@ def test_outbox_delivered_statement_has_logical_provenance_not_destination_sessi
     assert row["provenance"]["channel"] == "hx_say_outbox"
     assert row["provenance"]["delivery"] == "delivered"
     assert row["provenance"]["destination_session_id"] == "destination-session-not-sender"
-    assert row["event_id"].startswith("hxsay:dev:dev__claude:out-1")
+    assert row["event_id"].startswith("hxsay:dev:dev__sol1:out-1")
 
 
 def test_outbox_accepted_report_has_distinct_provenance_and_pending_is_excluded():
@@ -294,7 +295,7 @@ def test_outbox_accepted_report_has_distinct_provenance_and_pending_is_excluded(
 
 def test_outbox_wrong_sender_team_key_state_or_text_mismatch_is_rejected():
     wrong_sender = outbox_record("a", sender="other-sol1")
-    wrong_key = outbox_record("b", sender_key="other__claude")
+    wrong_key = outbox_record("b", sender_key="other__sol1")
     wrong_state = outbox_record("c", state="failed")
     mismatch = outbox_record("d", body="one", text="two")
     result = extract_seat_feed([], [identity()], outbox_records=[wrong_sender, wrong_key, wrong_state, mismatch])
@@ -305,7 +306,7 @@ def test_outbox_wrong_sender_team_key_state_or_text_mismatch_is_rejected():
 def test_devin_cloud_stdout_is_unknown_but_outbox_statement_remains_available():
     stdout = source_record({"stdout": "I started editing.\nAgent error: synthetic"}, provider="devin-cloud", seat="dev-cloud1", role="cloud1")
     result = extract_seat_feed([stdout], [identity(provider="devin-cloud", seat="dev-cloud1", role="cloud1")],
-                               outbox_records=[outbox_record(sender="dev-cloud1", sender_key="dev__devin")])
+                               outbox_records=[outbox_record(sender="dev-cloud1", sender_key="dev__cloud1")])
     assert [row["kind"] for row in result["rows"]] == ["delivery_statement"]
     assert result["coverage"] == [{
         "channel": "direct_transcript",
@@ -351,9 +352,11 @@ def test_outbox_accepted_non_report_is_not_a_durable_report_statement():
 def test_outbox_survives_replacement_sessions_for_same_logical_seat():
     first = identity(session="s1")
     second = identity(session="s2")
+    second["terminal_generation"] = {"address": "w1:p2", "pid": 124, "created_ms": 999}
     result = extract_seat_feed([], [first, second], outbox_records=[outbox_record()])
     assert len(result["rows"]) == 1
     assert result["rows"][0]["sender_session_binding"] == "unproven"
+    assert result["rows"][0]["terminal_generation"] is None
 
 
 def test_opencode_same_native_part_id_with_different_text_conflicts():
@@ -407,6 +410,7 @@ def test_outbox_delivery_progression_is_one_statement_and_not_a_conflict():
     delivered = copy.deepcopy(accepted)
     delivered["state"] = "delivered"
     delivered["delivered"] = True
+    delivered["delivered_at"] = delivered["updated_at"]
     result = extract_seat_feed([], [identity()], outbox_records=[accepted, delivered])
     assert len(result["rows"]) == 1
     assert result["rows"][0]["provenance"]["delivery"] == "delivered"
@@ -426,7 +430,7 @@ def test_opencode_sqlite_json_data_strings_are_structured_rows_not_unparsed_text
         [identity(provider="opencode", seat="dev-deep1", role="deep1")],
     )
     assert [row["text"] for row in result["rows"]] == ["OpenCode database sentence."]
-    assert result["rows"][0]["event_id"] == "opencode:dev:s1:m8:p8"
+    assert result["rows"][0]["event_id"] == "opencode:dev:s1:2:m8:2:p8"
 
 
 def test_same_locator_whitespace_only_rewrite_is_conflict_not_silent_dedupe():
@@ -457,3 +461,93 @@ def test_valid_plain_prose_sentence_is_not_blanket_omitted():
     assert result["rows"][0]["text"] == text
     assert result["rows"][0]["completeness"] == "complete"
     assert result["rows"][0]["warnings"] == []
+
+
+def test_opencode_same_native_part_id_duplicate_counts_once_across_replay_positions():
+    payload = opencode_part("replayed", sequence=9)
+    first = source_record(payload, provider="opencode", sequence=2, seat="dev-deep1", role="deep1")
+    replay = source_record(copy.deepcopy(payload), provider="opencode", sequence=7, seat="dev-deep1", role="deep1")
+    result = extract_seat_feed([first, replay], [identity(provider="opencode", seat="dev-deep1", role="deep1")])
+    assert len(result["rows"]) == 1
+    assert result["duplicates"] == 1
+    assert not any(item["code"] == "conflicting_source_content" for item in result["diagnostics"])
+
+
+def test_outbox_unverified_sender_marker_is_not_logical_identity_proof():
+    record = outbox_record("unverified-1")
+    record["unverified_sender"] = "unverified-dev-sol1"
+    result = extract_seat_feed([], [identity()], outbox_records=[record])
+    assert result["rows"] == []
+    assert result["diagnostics"][0]["code"] == "outbox_identity_mismatch"
+
+
+def test_local_devin_observation_results_are_not_user_visible_prose():
+    payload = devin_step("step text")
+    payload["observation"] = {"results": [{"content": "synthetic output"}]}
+    result = extract_seat_feed([source_record(payload, provider="devin")], [identity(provider="devin")])
+    assert result["rows"] == []
+    assert result["diagnostics"][0]["code"] == "mixed_or_nonvisible_content"
+
+
+def test_fractional_timestamps_sort_in_true_chronological_order():
+    whole = claude_text("whole", timestamp="2026-12-20T08:00:00+00:00")
+    fraction = claude_text("fraction", timestamp="2026-12-20T08:00:00.500000+00:00")
+    rows_in = [source_record(fraction, sequence=2), source_record(whole, sequence=1)]
+    result = extract_seat_feed(rows_in, [identity()])
+    assert [row["text"] for row in result["rows"]] == ["whole", "fraction"]
+    assert all(row["timestamp"].endswith("000000Z") or ".500000Z" in row["timestamp"] for row in result["rows"])
+
+
+def test_unknown_speaker_roles_are_diagnostics_not_silent_zero_evidence():
+    codex = codex_message("visible")
+    codex["payload"]["role"] = "system"
+    opencode = opencode_part("visible")
+    opencode["message"]["data"]["role"] = "system"
+    result = extract_seat_feed([
+        source_record(codex, provider="codex"),
+        source_record(opencode, provider="opencode", sequence=2, seat="dev-deep1", role="deep1"),
+    ], [identity(provider="codex"), identity(provider="opencode", seat="dev-deep1", role="deep1")])
+    assert result["rows"] == []
+    assert len(result["diagnostics"]) == 2
+    assert all(item["code"] == "malformed_event" for item in result["diagnostics"])
+
+
+def test_private_or_escaping_source_labels_are_not_propagated():
+    private = source_record(claude_text("visible"), path="/home/alice/private/transcript.jsonl")
+    escaping = source_record(claude_text("visible"), path="../outside", sequence=2)
+    result = extract_seat_feed([private, escaping], [identity()])
+    assert result["rows"] == []
+    assert len(result["diagnostics"]) == 2
+    assert all(item["code"] == "private_like_source" for item in result["diagnostics"])
+    assert "/home/alice" not in str(result)
+    assert "../outside" not in str(result)
+
+
+def test_oversize_prose_is_bounded_and_omitted_without_echoing_content():
+    payload = claude_text("x" * 70000)
+    result = extract_seat_feed([source_record(payload)], [identity()])
+    assert result["rows"] == []
+    assert result["diagnostics"][0]["code"] == "oversize_content"
+    assert "x" * 1000 not in str(result)
+
+
+def test_capitalized_prose_mentioning_git_is_not_mistaken_for_a_command():
+    text = "Git is ready for the reviewer, and the report is complete."
+    result = extract_seat_feed([source_record(claude_text(text))], [identity()])
+    assert len(result["rows"]) == 1
+    assert result["rows"][0]["text"] == text
+
+
+def test_codex_empty_annotations_are_inert_schema_metadata():
+    payload = codex_message("Codex answer with whitelisted empty annotations.")
+    payload["payload"]["content"][0]["annotations"] = []
+    result = extract_seat_feed([source_record(payload, provider="codex")], [identity(provider="codex")])
+    assert [row["text"] for row in result["rows"]] == ["Codex answer with whitelisted empty annotations."]
+
+
+def test_codex_unexpected_content_metadata_fails_closed():
+    payload = codex_message("metadata-carrying text")
+    payload["payload"]["content"][0]["annotations"] = [{"type": "synthetic-citation"}]
+    result = extract_seat_feed([source_record(payload, provider="codex")], [identity(provider="codex")])
+    assert result["rows"] == []
+    assert result["diagnostics"][0]["code"] == "mixed_or_nonvisible_content"
