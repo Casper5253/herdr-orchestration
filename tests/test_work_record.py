@@ -92,7 +92,8 @@ def test_concurrent_duplicate_event_is_idempotent(tmp_path):
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(timeout=5)
+    assert all(not thread.is_alive() for thread in threads)
 
     assert not errors
     assert len(results) == 8
@@ -384,9 +385,11 @@ def test_q2213_active_proof_requires_positive_delivery(tmp_path, intermediate):
     if intermediate is not None:
         store.record_event(event(tmp_path, "e2", intermediate))
     active = event(tmp_path, "e3", "active_verified", payload={"proof": proof(tmp_path)})
-    with pytest.raises(InvalidEvent):
+    before = store.get("dev", "wr_test")
+    with pytest.raises(InvalidEvent, match="positive durable delivery"):
         store.record_event(active)
-    assert store.project(store.get("dev", "wr_test"))["active"] is False
+    assert store.get("dev", "wr_test") == before
+    assert store.project(before)["active"] is False
 
 
 def test_q2213_replay_rejects_active_transition_without_delivery(tmp_path):
@@ -422,9 +425,168 @@ def test_q2213_uncertain_cannot_regress_positive_delivery(tmp_path):
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
     store.record_event(event(tmp_path, "e2", "brief_delivered"))
+    before = store.get("dev", "wr_test")
     with pytest.raises(InvalidEvent):
         store.record_event(event(tmp_path, "e3", "delivery_uncertain"))
-    assert store.get("dev", "wr_test")["dispatch_state"] == "delivered"
+    assert store.get("dev", "wr_test") == before
+    assert before["dispatch_state"] == "delivered"
+
+
+@pytest.mark.parametrize(
+    ("field", "wrong"),
+    [
+        ("address", "wrong-address"),
+        ("session_id", "wrong-session"),
+        ("pid", 999),
+        ("terminal_created_ms", 999),
+    ],
+)
+def test_q2238_active_proof_rejects_each_binding_dimension(tmp_path, field, wrong):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    exact_binding = binding(tmp_path)
+    store.record_event(event(
+        tmp_path, "e2", "brief_delivered", payload={"binding": exact_binding},
+    ))
+    before = store.get("dev", "wr_test")
+    wrong_proof = proof(tmp_path, **{field: wrong})
+    with pytest.raises(InvalidEvent, match="does not match current binding"):
+        store.record_event(event(tmp_path, "e3", "active_verified", payload={"proof": wrong_proof}))
+    assert store.get("dev", "wr_test") == before
+    assert store.project(before)["active"] is False
+
+
+def test_q2238_foreign_delivery_binding_fails_specifically_then_exact_binding_replays(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    store.record_event(event(tmp_path, "e2", "brief_delivered"))
+    before = store.get("dev", "wr_test")
+    foreign = event(
+        tmp_path, "e3", "brief_delivered",
+        payload={"binding": binding(tmp_path, session="foreign-session")},
+    )
+    with pytest.raises(InvalidEvent, match="intended transport target"):
+        store.record_event(foreign)
+    assert store.get("dev", "wr_test") == before
+
+    exact_binding = binding(tmp_path)
+    delivered = store.record_event(event(
+        tmp_path, "e4", "brief_delivered", payload={"binding": exact_binding},
+    ))
+    assert delivered["execution_binding"] == exact_binding
+    assert store.get("dev", "wr_test")["execution_binding"] == exact_binding
+    verified = store.record_event(event(
+        tmp_path, "e5", "active_verified", payload={"proof": proof(tmp_path)},
+    ))
+    assert verified["execution_state"] == "active_verified"
+    assert store.project(store.get("dev", "wr_test"))["active"] is True
+
+
+def test_q2238_invalid_stored_timestamp_fails_closed_and_preserves_bytes(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    valid = store.get("dev", "wr_test")
+    assert store.project(valid)["generation"] == 1
+    path = tmp_path / "records" / "dev" / "wr_test.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["transitions"][0]["at"] = "not-a-timestamp"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    corrupt_bytes = path.read_bytes()
+
+    with pytest.raises(CorruptRecord):
+        store.get("dev", "wr_test")
+    with pytest.raises(CorruptRecord):
+        list(store.iter_records("dev"))
+    with pytest.raises(CorruptRecord):
+        store.project(data)
+    with pytest.raises(CorruptRecord):
+        store.record_event(event(tmp_path, "e2", "brief_delivered"))
+    assert path.read_bytes() == corrupt_bytes
+
+
+def test_q2238_embedded_cross_team_record_fails_closed_without_touching_valid_records(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    next_generation = event(tmp_path, "e-next", record_id="wr_next")
+    next_generation["scope"]["assignment_generation"] = 2
+    store.record_event(next_generation)
+    other_team = event(tmp_path, "e-other-team", record_id="wr_other")
+    other_team["scope"]["team"] = "ops"
+    store.record_event(other_team)
+
+    path = tmp_path / "records" / "dev" / "wr_test.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["team"] = "ops"
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(CorruptRecord):
+        store.get("dev", "wr_test")
+    iteration = store.iter_records("dev")
+    assert next(iteration)["record_id"] == "wr_next"
+    with pytest.raises(CorruptRecord):
+        next(iteration)
+    assert store.get("dev", "wr_next")["assignment_generation"] == 2
+    independent = list(store.iter_records("ops"))
+    assert len(independent) == 1
+    assert independent[0]["team"] == "ops"
+
+
+def test_q2238_conflict_latches_across_replay_and_invalid_close_report_do_not_mutate(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    store.record_event(event(tmp_path, "e2", "brief_delivered"))
+    active = event(tmp_path, "e3", "active_verified", payload={"proof": proof(tmp_path)})
+    store.record_event(active)
+    contradictory = copy.deepcopy(active)
+    contradictory["type"] = "report_accepted"
+    contradictory["payload"] = {"task_id": "Q-other"}
+    changed = store.record_event(contradictory)
+
+    reread = store.get("dev", "wr_test")
+    assert reread == changed
+    assert reread["health_state"] == "conflicting_evidence"
+    assert store.project(reread)["active"] is False
+    assert store.project(reread)["conflict_count"] == 1
+
+    bad_report = event(
+        tmp_path, "e4", "report_accepted", actor="dev-sol2",
+        evidence_refs={"report": "r1"}, payload={"task_id": "Q-other"},
+    )
+    with pytest.raises(InvalidEvent):
+        store.record_event(bad_report)
+    bad_close = event(
+        tmp_path, "e5", "assignment_closed",
+        evidence_refs={}, payload={"task_id": "Q-2206"},
+    )
+    with pytest.raises(InvalidEvent):
+        store.record_event(bad_close)
+    assert store.get("dev", "wr_test") == reread
+
+
+def test_q2238_exact_delivery_report_and_terminal_duplicates_remain_idempotent(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    intended = event(tmp_path)
+    delivered = event(tmp_path, "e2", "brief_delivered")
+    report = event(
+        tmp_path, "e3", "report_accepted", actor="dev-sol2",
+        evidence_refs={"report": "r1"}, payload={"task_id": "Q-2206"},
+    )
+    closed = event(
+        tmp_path, "e4", "assignment_closed",
+        evidence_refs={"ledger": "rev-1"}, payload={"task_id": "Q-2206"},
+    )
+    store.record_event(intended)
+    store.record_event(delivered)
+    store.record_event(report)
+    final = store.record_event(closed)
+
+    for duplicate in (intended, delivered, report, closed):
+        assert store.record_event(copy.deepcopy(duplicate)) == final
+    reread = store.get("dev", "wr_test")
+    assert reread == final
+    assert reread["generation"] == 4
+    assert reread["execution_state"] == "closed"
+    assert store.project(reread)["active"] is False
 
 
 @pytest.mark.parametrize(
@@ -481,11 +643,13 @@ def test_q2207_refused_delivery_cannot_become_active_and_stale_hold_cannot_regre
     delivered_store = WorkRecordStore(tmp_path / "delivered")
     create(delivered_store, tmp_path)
     delivered_store.record_event(event(tmp_path, "e2", "brief_delivered"))
+    before = delivered_store.get("dev", "wr_test")
     with pytest.raises(InvalidEvent):
         delivered_store.record_event(event(tmp_path, "e3", "brief_held"))
     with pytest.raises(InvalidEvent):
         delivered_store.record_event(event(tmp_path, "e4", "brief_queued"))
-    assert delivered_store.get("dev", "wr_test")["dispatch_state"] == "delivered"
+    assert delivered_store.get("dev", "wr_test") == before
+    assert before["dispatch_state"] == "delivered"
 
 
 def test_q2207_report_and_close_require_matching_task_evidence(tmp_path):
@@ -682,11 +846,28 @@ def test_q2207_concurrent_distinct_ids_cannot_create_duplicate_assignment(tmp_pa
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join()
+        thread.join(timeout=5)
+    assert all(not thread.is_alive() for thread in threads)
 
     assert len(results) == 1
     assert len(errors) == 1
     assert isinstance(errors[0], InvalidEvent)
+    stored = list(store.iter_records("dev"))
+    assert len(stored) == 1
+    assert stored[0]["generation"] == 1
+    assert len(list((tmp_path / "records" / "dev").glob("*.json"))) == 1
+
+    winner_id = results[0]["record_id"]
+    loser = next(item for item in events if item["record_id"] != winner_id)
+    with pytest.raises(InvalidEvent):
+        store.record_event(copy.deepcopy(loser))
+    assert len(list(store.iter_records("dev"))) == 1
+
+    separate_team = event(tmp_path, "e-other-team", record_id="wr_other_team")
+    separate_team["scope"]["team"] = "ops"
+    assert store.record_event(separate_team)["team"] == "ops"
+    assert len(list(store.iter_records("dev"))) == 1
+    assert len(list(store.iter_records("ops"))) == 1
 
 
 def test_q2207_conflicting_evidence_cannot_project_verified_active(tmp_path):
