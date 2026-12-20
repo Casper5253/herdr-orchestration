@@ -1301,8 +1301,14 @@ def test_q2244_inventory_scope_failures_fail_closed(tmp_path):
 
 def test_q2244_inventory_symlink_scope_failures(tmp_path):
     probe = tmp_path / "symlink-probe"
+    probe_file = tmp_path / "probe-file"
+    probe_dir = tmp_path / "probe-dir"
+    probe_file.write_text("probe", encoding="utf-8")
+    probe_dir.mkdir()
     try:
-        probe.symlink_to(tmp_path / "probe-target")
+        probe.symlink_to(probe_file)
+        probe.unlink()
+        probe.symlink_to(probe_dir, target_is_directory=True)
     except (OSError, NotImplementedError):
         pytest.skip("symlink creation unavailable")
     else:
