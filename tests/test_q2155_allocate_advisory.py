@@ -704,3 +704,62 @@ def test_q2255_pending_before_transport_has_no_receipt_authority(hc, tmp_path, c
     assert events_path(tmp_path).read_bytes() == before
     assert hc.transport == []
     assert hc.keys == []
+
+
+def test_q2255_duplicate_intent_in_receipt_lifecycle_is_ambiguous_and_rejected(hc, tmp_path):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    duplicate = dict(intent, id="5" * 32)
+    rows.insert(1, duplicate)
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+
+
+def test_q2255_foreign_receipt_in_same_lifecycle_is_conflicting_and_rejected(hc, tmp_path):
+    intent, receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    foreign = copy.deepcopy(receipt)
+    foreign["id"] = "6" * 32
+    foreign["notice"] = "7" * 32
+    rows.append(foreign)
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+
+
+def test_q2255_attempt_after_receipt_is_conflicting_and_rejected(hc, tmp_path):
+    intent, receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    attempt = next(row for row in rows if row["action"] == "allocate-transport-attempt"
+                   and row["id"] == receipt["attempt"])
+    later = dict(attempt, id="8" * 32)
+    rows.append(later)
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+
+
+def test_q2255_prior_attempt_without_positive_unsent_is_ambiguous_and_rejected(hc, tmp_path):
+    intent, receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    attempt_index = next(index for index, row in enumerate(rows)
+                         if row["action"] == "allocate-transport-attempt"
+                         and row["id"] == receipt["attempt"])
+    prior = dict(rows[attempt_index], id="9" * 32)
+    rows.insert(attempt_index, prior)
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1

@@ -411,6 +411,11 @@ def _verify_notice_receipt(proof, intent: dict | None):
     lifecycle = recorded_intent.get("lifecycle")
     if not _valid_receipt_id(lifecycle):
         return _receipt_reject("cannot establish the current notice lifecycle generation")
+    lifecycle_intents = [row for row in events
+                         if row["action"] == "allocate-notice-intent"
+                         and row.get("lifecycle") == lifecycle]
+    if len(lifecycle_intents) != 1 or lifecycle_intents[0].get("id") != notice:
+        return _receipt_reject("notice lifecycle has duplicate or conflicting intents")
 
     allocation_positions = [(index, row) for index, row in enumerate(events)
                             if row["action"] == "allocate" and row.get("id") == lifecycle]
@@ -439,6 +444,13 @@ def _verify_notice_receipt(proof, intent: dict | None):
             or recorded_intent.get("by_pid") != allocation.get("by_pid")):
         return _receipt_reject("notice allocator identity does not match its allocation lifecycle")
 
+    lifecycle_receipts = [row for row in events
+                          if row["action"] == _RECEIPT_ACTION and row.get("lifecycle") == lifecycle]
+    if len(lifecycle_receipts) > 1 or (lifecycle_receipts and lifecycle_receipts[0].get("notice") != notice):
+        return _receipt_reject("conflicting receipts in the notice lifecycle make delivery unproven")
+    if any(row["action"] == _ATTEMPT_ACTION and row.get("lifecycle") == lifecycle
+           and row.get("notice") != notice for row in events):
+        return _receipt_reject("conflicting transport attempts in the notice lifecycle make delivery unproven")
     candidates = [(index, row) for index, row in enumerate(events)
                   if row["action"] == _RECEIPT_ACTION and row.get("notice") == notice]
     if not candidates:
@@ -449,6 +461,10 @@ def _verify_notice_receipt(proof, intent: dict | None):
     if len(candidates) != 1:
         return _receipt_reject("duplicated or ambiguous notice receipts make delivery unproven")
     receipt_index, receipt = candidates[0]
+    if any(index > receipt_index and event["action"] == _ATTEMPT_ACTION
+           and event.get("lifecycle") == lifecycle and event.get("notice") == notice
+           for index, event in enumerate(events)):
+        return _receipt_reject("notice receipt conflicts with a later transport attempt")
     outcome_actions = {"allocate-notice-delivered", "allocate-notice-uncertain"}
     if any(event["action"] in outcome_actions
            and event.get("lifecycle") == lifecycle and event.get("notice") == notice
@@ -497,6 +513,19 @@ def _verify_notice_receipt(proof, intent: dict | None):
            and event.get("lifecycle") == lifecycle and event.get("notice") == notice
            for index, event in enumerate(events)):
         return _receipt_reject("notice receipt conflicts with a later no-transport outcome")
+    attempt_positions = [index for index, event in enumerate(events)
+                         if event["action"] == _ATTEMPT_ACTION
+                         and event.get("lifecycle") == lifecycle
+                         and event.get("notice") == notice
+                         and index <= attempt_index]
+    for position in attempt_positions[:-1]:
+        next_attempt = next(index for index in attempt_positions if index > position)
+        if not any(position < index < next_attempt
+                   and event["action"] == "allocate-notice-unsent"
+                   and event.get("lifecycle") == lifecycle
+                   and event.get("notice") == notice
+                   for index, event in enumerate(events)):
+            return _receipt_reject("prior transport attempt lacks positive no-transport evidence")
     if set(attempt) != _ATTEMPT_KEYS:
         return _receipt_reject("authoritative notice transport attempt is malformed")
     if (not _valid_iso_timestamp(attempt.get("at"))
