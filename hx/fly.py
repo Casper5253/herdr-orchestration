@@ -584,11 +584,22 @@ def _legacy_positive_allocation(events: list[dict], allocation_index: int) -> bo
     allocation = events[allocation_index]
     if "id" in allocation:
         return False
-    modern_fields = {"by_role", "by_session", "by_created_ms", "by_pid"}
+    modern_fields = {"by_created_ms", "by_pid"}
     if any(field in allocation for field in modern_fields):
         return False
     return not any(event["action"] in _NOTICE_TIMELINE_ACTIONS
                    for event in events[allocation_index + 1:])
+
+
+def _legacy_allocation_authority(events: list[dict], allocation_index: int) -> AllocateNoticeAuthority:
+    """Classify a no-id allocation without mistaking malformed modern rows for Q-2013."""
+    allocation = events[allocation_index]
+    if _legacy_positive_allocation(events, allocation_index):
+        return _authority("done", "legacy-delivered", allocation=allocation,
+                          allocation_index=allocation_index, legacy=True)
+    return _authority("uncertain", "contradictory", allocation=allocation,
+                      allocation_index=allocation_index,
+                      error="malformed modern allocation lifecycle")
 
 
 def _notice_state(events: list[dict], kind: str, lifecycle: str | None) -> str:
@@ -923,11 +934,14 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
         if active is not None and active.get("pod") == pod:
             if "id" not in active:
                 allocation_index = _latest_index(events, "allocate")
-                if allocation_index is not None and _legacy_positive_allocation(events, allocation_index):
+                legacy_authority = (_legacy_allocation_authority(events, allocation_index)
+                                    if allocation_index is not None else None)
+                if legacy_authority is not None and legacy_authority.state == "done":
                     # Q-2013 appended an allocation only after its notifier returned
                     # delivered, so that exact historical record itself is positive proof.
                     return held
-                raise ValueError("allocation notice is uncertain: malformed modern allocation lifecycle")
+                error = legacy_authority.error if legacy_authority is not None else "allocation lifecycle is missing"
+                raise ValueError(f"allocation notice is uncertain: {error}")
             lifecycle = str(active.get("id") or "")
             authority = _allocate_notice_authority(events, lifecycle, sender["team"])
             state = authority.state
@@ -987,9 +1001,8 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
             if active is not None:
                 if "id" not in active:
                     allocation_index = _latest_index(events, "allocate")
-                    old_state = ("done" if allocation_index is not None
-                                 and _legacy_positive_allocation(events, allocation_index)
-                                 else "uncertain")
+                    old_state = (_legacy_allocation_authority(events, allocation_index).state
+                                 if allocation_index is not None else "uncertain")
                 else:
                     old_state = _allocate_notice_authority(
                         events, str(active.get("id") or ""), sender["team"]).state

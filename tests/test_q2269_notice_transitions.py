@@ -119,7 +119,8 @@ def test_q2269_modern_allocation_missing_id_is_not_q2013_positive_history(hc, tm
 def test_q2269_q2013_no_id_allocation_positive_control(hc, tmp_path):
     allocation = {
         "at": "synthetic", "action": "allocate", "by": "dev-lead",
-        "by_terminal": TERMINALS["lead"], "pod": "pod2",
+        "by_terminal": TERMINALS["lead"], "by_session": "session-lead",
+        "by_role": "lead", "pod": "pod2",
     }
     write_rows(tmp_path, [allocation])
     assert allocate_cli() == 0
