@@ -56,6 +56,7 @@ VERSION = 1
 SUPPORTED_PROVIDERS = {"claude", "codex", "opencode", "devin", "devin-cloud"}
 _TERMINAL_KEYS = {"address", "pid", "created_ms"}
 _OUTBOX_STATES = {"delivered", "accepted", "swept"}
+_OUTBOX_HISTORY_STATES = {"held", "queued-busy", "accepted", "submitted", "uncertain", "cancelled", "acknowledged"}
 _MAX_TEXT_CHARS = 64 * 1024
 _MAX_JSON_CHARS = 1024 * 1024
 _MAX_COMPONENT_CHARS = 256
@@ -544,6 +545,13 @@ def _outbox_row(record: Any, bindings: list[dict[str, Any]]) -> tuple[dict[str, 
         return None, [_diagnostic("contradictory_outbox_text")]
     if state in {"accepted", "swept"} and not body.startswith("[team report from"):
         return None, [_diagnostic("unconfirmed_outbox_state")]
+    history = record.get("history")
+    if not isinstance(history, list) or not history:
+        return None, [_diagnostic("malformed_outbox_record")]
+    for entry in history:
+        if (not isinstance(entry, dict) or entry.get("state") not in _OUTBOX_HISTORY_STATES
+                or _timestamp(entry.get("at")) is None):
+            return None, [_diagnostic("malformed_outbox_record")]
     created = _timestamp(record.get("created_at"))
     updated = _timestamp(record.get("updated_at"))
     target = _nonblank(record.get("target"))
