@@ -90,6 +90,26 @@ def _composer_text(text: str, kind: str, *, allow_full_devin: bool = False) -> s
     return None
 
 
+def _codex_placeholder_only(text: str) -> bool:
+    """True when the Codex composer is one unindented placeholder row.
+
+    The row must sit alone between a blank line and the status line, so a
+    multiline draft that merely ends in placeholder-looking text never counts.
+    """
+    lines = text.rstrip().splitlines()
+    status = next((index for index in range(len(lines) - 1, -1, -1)
+                   if _CODEX_STATUS_LINE.search(lines[index])), None)
+    if status is None:
+        return False
+    rows = [index for index in range(status) if lines[index].strip()]
+    if not rows:
+        return False
+    row = rows[-1]
+    if lines[row].rstrip() not in {"› " + p for p in _COMPOSER_PLACEHOLDERS["codex"]}:
+        return False
+    return row == 0 or not lines[row - 1].strip()
+
+
 def _below_codex_status(text: str) -> str:
     """The first non-empty line under the Codex status line, or "".
 

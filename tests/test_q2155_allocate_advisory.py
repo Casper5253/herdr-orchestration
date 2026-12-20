@@ -354,3 +354,15 @@ def test_idle_placeholder_composer_counts_as_empty_for_allocate(hc, tmp_path):
     assert allocate_cli() == 0
     assert hc.transport == [("dev-sol2", "ALLOCATE opencode pod2")]
     assert hc.keys == []
+
+
+@pytest.mark.parametrize("view", [
+    f"› Please keep my unfinished draft\n › Ask Codex to do anything\n\n{STATUS}\n",
+    f"› Please keep my unfinished draft\n› Ask Codex to do anything\n\n{STATUS}\n",
+    f"  › Ask Codex to do anything\n\n{STATUS}\n",
+])
+def test_draft_ending_in_placeholder_text_gets_no_allocate_transport(hc, tmp_path, view):
+    hc.views["dev-sol2"] = view
+    assert allocate_cli() == 1
+    assert hc.transport == []
+    assert hc.keys == []
