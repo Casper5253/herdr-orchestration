@@ -45,6 +45,8 @@ def event(tmp_path, event_id="e1", event_type="brief_intended", **overrides):
         "payload": {},
     }
     base.update(overrides)
+    if event_type == "active_verified" and "actor" not in overrides:
+        base["actor"] = "dev-sol2"
     return base
 
 
@@ -207,7 +209,7 @@ def test_active_requires_exact_positive_task_and_session_evidence(tmp_path):
     wrong_task = event(tmp_path, "e3", "active_verified", payload={"proof": proof(tmp_path, task_id="other")})
     with pytest.raises(InvalidEvent):
         store.record_event(wrong_task)
-    negative = event(tmp_path, "e4", "active_verified", payload={"proof": proof(tmp_path, positive=False)})
+    negative = event(tmp_path, "e15", "active_verified", payload={"proof": proof(tmp_path, positive=False)})
     with pytest.raises(InvalidEvent):
         store.record_event(negative)
 
@@ -234,11 +236,17 @@ def test_replacement_binding_does_not_inherit_active_proof(tmp_path):
 def test_report_is_not_completion_and_terminal_regression_rejected(tmp_path):
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
-    report = store.record_event(event(tmp_path, "e2", "report_accepted", evidence_refs={"report": "r1"}))
+    report = store.record_event(event(
+        tmp_path, "e2", "report_accepted", actor="dev-sol2",
+        evidence_refs={"report": "r1"}, payload={"task_id": "Q-2206"},
+    ))
     assert report["execution_state"] == "reported"
     assert store.project(report)["closed"] is False
 
-    closed = store.record_event(event(tmp_path, "e3", "assignment_closed", evidence_refs={"ledger": "rev-7"}))
+    closed = store.record_event(event(
+        tmp_path, "e3", "assignment_closed", evidence_refs={"ledger": "rev-7"},
+        payload={"task_id": "Q-2206"},
+    ))
     assert closed["execution_state"] == "closed"
     assert closed["closed_at"] is not None
     assert store.project(closed)["closed"] is True
@@ -274,7 +282,7 @@ def test_deterministic_projection_for_same_event_sequence(tmp_path):
         event(tmp_path),
         event(tmp_path, "e2", "brief_delivered", evidence_refs={"outbox": "out-1"}),
         event(tmp_path, "e3", "active_verified", payload={"proof": proof(tmp_path)}),
-        event(tmp_path, "e4", "report_accepted", evidence_refs={"report": "r1"}),
+        event(tmp_path, "e4", "report_accepted", actor="dev-sol2", evidence_refs={"report": "r1"}, payload={"task_id": "Q-2206"}),
     ]
     for item in events:
         left.record_event(copy.deepcopy(item))
@@ -318,6 +326,49 @@ def test_active_proof_cannot_create_a_record(tmp_path):
         store.record_event(active)
     assert store.get("dev", "wr_test") is None
 
+
+
+@pytest.mark.parametrize(
+    ("event_type", "state"),
+    [
+        ("active_released", "released"),
+        ("assignment_failed", "failed"),
+        ("assignment_released", "released"),
+        ("assignment_cancelled", "cancelled"),
+    ],
+)
+def test_terminal_transitions_close_with_matching_evidence(tmp_path, event_type, state):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    closed = store.record_event(event(
+        tmp_path, "e10", event_type, evidence_refs={"ledger": "rev-1"},
+        payload={"task_id": "Q-2206"},
+    ))
+    assert closed["execution_state"] == state
+    assert closed["closed_at"] is not None
+    assert store.project(closed)["closed"] is True
+
+    with pytest.raises(TerminalRegression):
+        store.record_event(event(
+            tmp_path, "e11", event_type, evidence_refs={"ledger": "rev-1"},
+            payload={"task_id": "Q-2206"},
+        ))
+
+
+def test_held_queued_delivery_and_binding_loss_transitions_remain_consistent(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    held = store.record_event(event(tmp_path, "e12", "brief_held"))
+    assert held["dispatch_state"] == "held"
+    queued = store.record_event(event(tmp_path, "e13", "brief_queued"))
+    assert queued["dispatch_state"] == "queued"
+    delivered = store.record_event(event(tmp_path, "e14", "brief_delivered"))
+    assert delivered["dispatch_state"] == "delivered"
+    active = store.record_event(event(tmp_path, "e4", "active_verified", payload={"proof": proof(tmp_path)}))
+    assert active["execution_state"] == "active_verified"
+    lost = store.record_event(event(tmp_path, "e16", "binding_lost"))
+    assert lost["execution_state"] == "unknown"
+    assert store.project(lost)["active"] is False
 
 def test_q2207_refused_delivery_cannot_become_active_and_stale_hold_cannot_regress(tmp_path):
     store = WorkRecordStore(tmp_path / "records")
@@ -376,6 +427,13 @@ def test_q2207_cross_target_proof_cannot_create_foreign_active_binding(tmp_path)
     )
     with pytest.raises(InvalidEvent):
         store.record_event(foreign)
+    wrong_actor = event(
+        tmp_path, "e4", "active_verified", actor="dev-other",
+        payload={"proof": proof(tmp_path)},
+    )
+    with pytest.raises(InvalidEvent):
+        store.record_event(wrong_actor)
+
     record = store.get("dev", "wr_test")
     assert record["execution_binding"] is None
     assert store.project(record)["active"] is False
@@ -426,7 +484,7 @@ def test_q2207_duplicate_json_keys_and_unknown_transition_are_corruption(tmp_pat
     create(store, tmp_path)
     path = tmp_path / "records" / "dev" / "wr_test.json"
     text = path.read_text(encoding="utf-8")
-    path.write_text(text.replace('"version": 1,', '"version": 1, "version": 1,', 1), encoding="utf-8")
+    path.write_text(text.replace("{", '{"version": 1, "version": 1,', 1), encoding="utf-8")
     with pytest.raises(CorruptRecord):
         store.get("dev", "wr_test")
 
@@ -477,6 +535,21 @@ def test_q2207_cross_team_path_identity_and_symlinks_fail_closed(tmp_path):
             symlinked = WorkRecordStore(team_root)
             with pytest.raises((InvalidEvent, CorruptRecord)):
                 symlinked.get("dev", "wr_test")
+
+        record_root = tmp_path / "record-link-root"
+        linked_store = WorkRecordStore(record_root)
+        create(linked_store, tmp_path)
+        record_path = record_root / "dev" / "wr_test.json"
+        outside_record = tmp_path / "outside-record.json"
+        outside_record.write_bytes(record_path.read_bytes())
+        try:
+            record_path.unlink()
+            os.symlink(outside_record, record_path)
+        except (OSError, NotImplementedError):
+            pass
+        else:
+            with pytest.raises(CorruptRecord):
+                linked_store.get("dev", "wr_test")
 
 
 def test_q2207_duplicate_assignment_scope_is_rejected_and_new_generation_allowed(tmp_path):
@@ -532,3 +605,5 @@ def test_q2207_conflicting_evidence_cannot_project_verified_active(tmp_path):
     assert changed["execution_state"] != "active_verified"
     assert store.project(changed)["active"] is False
     assert changed["conflicts"]
+    with pytest.raises(InvalidEvent):
+        store.record_event(event(tmp_path, "e4", "active_verified", payload={"proof": proof(tmp_path)}))
