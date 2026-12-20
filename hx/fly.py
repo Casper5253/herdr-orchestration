@@ -25,6 +25,25 @@ for _kind in _NOTICE_KINDS:
         f"{_kind}-notice-uncertain",
     })
 
+_ATTEMPT_ACTION = "allocate-transport-attempt"
+_RECEIPT_ACTION = "allocate-transport-receipt"
+_ACTIONS.update({_ATTEMPT_ACTION, _RECEIPT_ACTION})
+_RECEIPT_AUTHORITY = "hc-conditional-codex-advisory-v1"
+_RECEIPT_TRANSPORT = "hc.send_checked"
+_RECEIPT_PROOF_SCHEMA = "hx-fly-notice-receipt-ref/1"
+_RECEIPT_REFERENCE = re.compile(r"notice-receipt:([a-f0-9]{32})")
+_RECEIPT_KEYS = frozenset({
+    "at", "action", "id", "lifecycle", "notice", "team", "target", "text",
+    "sender_team", "sender_name", "sender_role", "sender_address", "sender_session",
+    "sender_created_ms", "sender_pid",
+    "recipient_team", "recipient_name", "recipient_role", "recipient_kind",
+    "recipient_address", "recipient_session", "recipient_created_ms", "recipient_pid",
+    "recipient_turn_before", "recipient_turn_after",
+    "recipient_status_before", "recipient_status_after",
+    "authority", "transport", "attempt",
+})
+_ATTEMPT_KEYS = _RECEIPT_KEYS - {"recipient_turn_after", "recipient_status_after", "attempt"}
+
 # These are the host's explicit before-transport refusals.  A bare "pending" or
 # an unknown reason is not enough: only these reasons prove no keys were sent.
 _POSITIVE_UNSENT_REASONS = frozenset({
@@ -184,7 +203,9 @@ def _notice_intent(kind: str, lifecycle: str, sender: dict, target: str, text: s
         "action": f"{kind}-notice-intent",
         "id": uuid4().hex,
         "lifecycle": lifecycle,
+        "team": sender["team"],
         "by": sender["name"],
+        "by_role": sender.get("role"),
         "by_terminal": sender.get("address"),
         "by_session": sender.get("session_id"),
         "by_created_ms": sender.get("created_ms"),
@@ -256,25 +277,46 @@ def _send_notice(path: Path, intent: dict, notifier, *, locked: bool = False) ->
     )
 
 
+def _receipt_reference_proof(proof):
+    if isinstance(proof, str):
+        match = _RECEIPT_REFERENCE.fullmatch(proof)
+        if match is None:
+            return None
+        return {"schema": _RECEIPT_PROOF_SCHEMA, "notice": match.group(1)}
+    if isinstance(proof, dict) and proof.get("schema") == _RECEIPT_PROOF_SCHEMA:
+        return proof
+    return None
+
+
+def _valid_receipt_id(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{32}", value) is not None
+
+
 def _proof_verdict(proof, intent: dict | None, verifier=None) -> tuple[bool, str | None]:
     """Verify proof through the shared authority; never trust bare claims.
 
-    The verifier is deliberately external: Q-2018 owns provider evidence.  It
-    receives the bound proof and intent and must return True or a mapping with
-    ``verified=True``.  A bare notice id or self-asserted delivered state is
-    only an identifier or claim, never delivery proof.
+    A typed ``notice-receipt:<notice-id>`` reference only names durable evidence;
+    the authority must reread and validate that evidence.  A bare notice id or
+    self-asserted delivered state is only an identifier or claim, never proof.
     """
     if isinstance(proof, str):
-        return False, "bare notice id is not verified delivery proof; proof capability unavailable"
+        referenced = _receipt_reference_proof(proof)
+        if referenced is None:
+            return False, "bare notice id is not verified delivery proof; use typed notice-receipt proof"
+        proof = referenced
     if intent is None or proof is None or not isinstance(proof, dict):
         return False, None
-    notice = proof.get("notice") or proof.get("notice_id")
-    lifecycle = proof.get("lifecycle") or proof.get("lifecycle_id")
-    bound = notice == intent["id"] and lifecycle == intent["lifecycle"]
-    if proof.get("target") is not None and proof.get("target") != intent.get("target"):
-        bound = False
-    if proof.get("text") is not None and proof.get("text") != intent.get("text"):
-        bound = False
+    referenced = _receipt_reference_proof(proof)
+    if referenced is not None:
+        bound = set(proof) == {"schema", "notice"} and _valid_receipt_id(proof.get("notice"))
+    else:
+        notice = proof.get("notice") or proof.get("notice_id")
+        lifecycle = proof.get("lifecycle") or proof.get("lifecycle_id")
+        bound = notice == intent["id"] and lifecycle == intent["lifecycle"]
+        if proof.get("target") is not None and proof.get("target") != intent.get("target"):
+            bound = False
+        if proof.get("text") is not None and proof.get("text") != intent.get("text"):
+            bound = False
     if not bound:
         return False, None
     if verifier is None:
@@ -286,12 +328,222 @@ def _proof_verdict(proof, intent: dict | None, verifier=None) -> tuple[bool, str
     except (OSError, ValueError, TypeError, RuntimeError) as exc:
         return False, f"proof capability unavailable: {exc}"
     matched = verified is True or (isinstance(verified, dict) and verified.get("verified") is True)
-    return matched, None if matched else "verified proof authority rejected the receipt"
+    if matched:
+        return True, None
+    reason = verified.get("reason") if isinstance(verified, dict) else None
+    if isinstance(reason, str) and reason.strip():
+        return False, reason
+    return False, "verified proof authority rejected the receipt"
 
 
 def _proof_matches(proof, intent: dict | None, verifier=None) -> bool:
     matched, _error = _proof_verdict(proof, intent, verifier)
     return matched
+
+
+def _receipt_reject(reason: str) -> dict:
+    return {"verified": False, "reason": reason}
+
+
+def _valid_iso_timestamp(value) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None
+
+
+def _positive_receipt_identity(row: dict, prefix: str) -> bool:
+    address = row.get(f"{prefix}_address")
+    session = row.get(f"{prefix}_session")
+    created = row.get(f"{prefix}_created_ms")
+    pid = row.get(f"{prefix}_pid")
+    return bool(
+        isinstance(address, str) and address.strip()
+        and isinstance(session, str) and session.strip()
+        and type(created) is int and created > 0
+        and type(pid) is int and pid > 0
+    )
+
+
+def _same_receipt_identity(first: dict, second: dict, prefix: str) -> bool:
+    fields = (
+        "team", "name", "role", "address", "session", "created_ms", "pid",
+    )
+    return all(
+        first.get(f"{prefix}_{field}") == second.get(f"{prefix}_{field}")
+        for field in fields
+    )
+
+
+def _verify_notice_receipt(proof, intent: dict | None):
+    """Verify one durable allocate receipt against the current lifecycle log.
+
+    The proof is only a typed reference.  This function rereads the authoritative
+    lifecycle log, requires exactly one structurally valid receipt, and rejects
+    stale, duplicated, contradictory, or self-asserted evidence.  Allocation
+    callers invoke it while holding that lifecycle's lock.
+    """
+    if (not isinstance(proof, dict) or set(proof) != {"schema", "notice"}
+            or proof.get("schema") != _RECEIPT_PROOF_SCHEMA
+            or not _valid_receipt_id(proof.get("notice"))):
+        return _receipt_reject("unsupported notice receipt proof")
+    if not isinstance(intent, dict) or intent.get("action") != "allocate-notice-intent":
+        return _receipt_reject("notice receipt authority only supports current allocate notices")
+    team = intent.get("team")
+    if not isinstance(team, str) or not host.HC_LABEL.fullmatch(team):
+        return _receipt_reject("cannot establish exact team for the notice lifecycle")
+    try:
+        events = _events(_location(team))
+    except (OSError, ValueError) as exc:
+        return _receipt_reject(f"cannot establish delivered proof because the lifecycle log is unreadable or corrupt: {exc}")
+
+    notice = proof["notice"]
+    intent_positions = [(index, row) for index, row in enumerate(events)
+                        if row["action"] == "allocate-notice-intent" and row.get("id") == notice]
+    if len(intent_positions) != 1 or intent_positions[0][1] != intent:
+        return _receipt_reject("notice lifecycle changed or conflicting intents make the receipt ambiguous")
+    intent_index, recorded_intent = intent_positions[0]
+    lifecycle = recorded_intent.get("lifecycle")
+    if not _valid_receipt_id(lifecycle):
+        return _receipt_reject("cannot establish the current notice lifecycle generation")
+
+    allocation_positions = [(index, row) for index, row in enumerate(events)
+                            if row["action"] == "allocate" and row.get("id") == lifecycle]
+    if len(allocation_positions) != 1:
+        return _receipt_reject("cannot establish the allocation lifecycle for the notice receipt")
+    allocation_index, allocation = allocation_positions[0]
+    latest_allocation = _latest(events, "allocate")
+    if latest_allocation is None or latest_allocation.get("id") != lifecycle:
+        return _receipt_reject("notice receipt is stale because the allocation lifecycle was replaced")
+    for event in events[allocation_index + 1:]:
+        if event["action"] in {"allocate", "claim", "release"}:
+            return _receipt_reject("notice receipt is stale after claim, release, or reallocation")
+
+    pod = str(allocation.get("pod") or "")
+    expected_target = f"sol{pod[-1]}" if pod in {"pod1", "pod2"} else ""
+    expected_text = f"ALLOCATE opencode {pod}"
+    if (recorded_intent.get("target") != expected_target
+            or recorded_intent.get("text") != expected_text):
+        return _receipt_reject("notice receipt target or text does not match its allocation lifecycle")
+    if (recorded_intent.get("team") != team
+            or recorded_intent.get("by") != allocation.get("by")
+            or recorded_intent.get("by_role") != allocation.get("by_role")
+            or recorded_intent.get("by_terminal") != allocation.get("by_terminal")
+            or recorded_intent.get("by_session") != allocation.get("by_session")
+            or recorded_intent.get("by_created_ms") != allocation.get("by_created_ms")
+            or recorded_intent.get("by_pid") != allocation.get("by_pid")):
+        return _receipt_reject("notice allocator identity does not match its allocation lifecycle")
+
+    candidates = [(index, row) for index, row in enumerate(events)
+                  if row["action"] == _RECEIPT_ACTION and row.get("notice") == notice]
+    if not candidates:
+        return _receipt_reject(
+            "cannot establish target generation, transport attempt, or delivered proof: "
+            "no authoritative receipt for the current notice"
+        )
+    if len(candidates) != 1:
+        return _receipt_reject("duplicated or ambiguous notice receipts make delivery unproven")
+    receipt_index, receipt = candidates[0]
+    outcome_actions = {"allocate-notice-delivered", "allocate-notice-uncertain"}
+    if any(event["action"] in outcome_actions
+           and event.get("lifecycle") == lifecycle and event.get("notice") == notice
+           for event in events):
+        return _receipt_reject("notice receipt conflicts with existing outcome evidence")
+    if receipt_index <= intent_index:
+        return _receipt_reject("notice receipt ordering contradicts the lifecycle log")
+    if set(receipt) != _RECEIPT_KEYS:
+        return _receipt_reject("authoritative notice receipt is malformed")
+    if (not _valid_iso_timestamp(receipt.get("at"))
+            or not _valid_receipt_id(receipt.get("id"))
+            or not _valid_receipt_id(receipt.get("lifecycle"))
+            or not _valid_receipt_id(receipt.get("notice"))):
+        return _receipt_reject("authoritative notice receipt has invalid identity or timestamp evidence")
+    if sum(1 for row in events if row["action"] == _RECEIPT_ACTION and row.get("id") == receipt.get("id")) != 1:
+        return _receipt_reject("notice receipt identity is duplicated")
+    if (receipt.get("lifecycle") != lifecycle or receipt.get("notice") != recorded_intent.get("id")
+            or receipt.get("team") != team
+            or receipt.get("target") != recorded_intent.get("target")
+            or receipt.get("text") != recorded_intent.get("text")):
+        return _receipt_reject("notice receipt does not match the current notice lifecycle, target, or text")
+
+    if (receipt.get("sender_team") != team
+            or receipt.get("sender_name") != recorded_intent.get("by")
+            or receipt.get("sender_role") != recorded_intent.get("by_role")
+            or receipt.get("sender_address") != recorded_intent.get("by_terminal")
+            or receipt.get("sender_session") != recorded_intent.get("by_session")
+            or receipt.get("sender_created_ms") != recorded_intent.get("by_created_ms")
+            or receipt.get("sender_pid") != recorded_intent.get("by_pid")
+            or not isinstance(receipt.get("sender_name"), str) or not receipt.get("sender_name", "").strip()
+            or not isinstance(receipt.get("sender_role"), str) or not receipt.get("sender_role", "").strip()
+            or not _positive_receipt_identity(receipt, "sender")):
+        return _receipt_reject("notice receipt sender identity, generation, session, or PID does not match")
+
+    attempt_id = receipt.get("attempt")
+    if not _valid_receipt_id(attempt_id):
+        return _receipt_reject("notice receipt does not identify its exact transport attempt")
+    attempt_rows = [(index, row) for index, row in enumerate(events)
+                    if row["action"] == _ATTEMPT_ACTION and row.get("id") == attempt_id]
+    if len(attempt_rows) != 1:
+        return _receipt_reject("notice receipt transport attempt is missing or ambiguous")
+    attempt_index, attempt = attempt_rows[0]
+    if not intent_index < attempt_index < receipt_index:
+        return _receipt_reject("notice attempt and receipt ordering contradicts the lifecycle log")
+    if any(index > attempt_index and event["action"] == "allocate-notice-unsent"
+           and event.get("lifecycle") == lifecycle and event.get("notice") == notice
+           for index, event in enumerate(events)):
+        return _receipt_reject("notice receipt conflicts with a later no-transport outcome")
+    if set(attempt) != _ATTEMPT_KEYS:
+        return _receipt_reject("authoritative notice transport attempt is malformed")
+    if (not _valid_iso_timestamp(attempt.get("at"))
+            or not _valid_receipt_id(attempt.get("lifecycle"))
+            or not _valid_receipt_id(attempt.get("notice"))
+            or attempt.get("lifecycle") != lifecycle
+            or attempt.get("notice") != notice
+            or attempt.get("team") != team
+            or attempt.get("target") != recorded_intent.get("target")
+            or attempt.get("text") != recorded_intent.get("text")
+            or attempt.get("authority") != _RECEIPT_AUTHORITY
+            or attempt.get("transport") != _RECEIPT_TRANSPORT):
+        return _receipt_reject("notice transport attempt does not match the current lifecycle or authority")
+    if not _same_receipt_identity(attempt, receipt, "sender") or not _same_receipt_identity(attempt, receipt, "recipient"):
+        return _receipt_reject("notice receipt sender or recipient binding does not match its transport attempt")
+    if (attempt.get("recipient_turn_before") != receipt.get("recipient_turn_before")
+            or attempt.get("recipient_status_before") != receipt.get("recipient_status_before")):
+        return _receipt_reject("notice receipt receiver turn or status does not match its transport attempt")
+    if (attempt.get("sender_name") != recorded_intent.get("by")
+            or attempt.get("sender_role") != recorded_intent.get("by_role")
+            or attempt.get("sender_address") != recorded_intent.get("by_terminal")
+            or attempt.get("sender_session") != recorded_intent.get("by_session")
+            or attempt.get("sender_created_ms") != recorded_intent.get("by_created_ms")
+            or attempt.get("sender_pid") != recorded_intent.get("by_pid")):
+        return _receipt_reject("notice transport attempt sender does not match the notice lifecycle")
+
+    expected_recipient = f"{team}-{expected_target}"
+    if (receipt.get("recipient_team") != team
+            or receipt.get("recipient_name") != expected_recipient
+            or receipt.get("recipient_role") != expected_target
+            or receipt.get("recipient_kind") != "codex"
+            or attempt.get("recipient_team") != team
+            or attempt.get("recipient_name") != expected_recipient
+            or attempt.get("recipient_role") != expected_target
+            or attempt.get("recipient_kind") != "codex"
+            or not _positive_receipt_identity(receipt, "recipient")
+            or not _positive_receipt_identity(attempt, "recipient")
+            or not _positive_receipt_identity(attempt, "sender")):
+        return _receipt_reject("notice receipt recipient identity, generation, session, or PID does not match")
+    turn_before = receipt.get("recipient_turn_before")
+    turn_after = receipt.get("recipient_turn_after")
+    if (type(turn_before) is not int or type(turn_after) is not int
+            or turn_before < 0 or turn_after <= turn_before
+            or receipt.get("recipient_status_before") not in {"idle", "done"}
+            or receipt.get("recipient_status_after") not in host.STATUSES
+            or receipt.get("authority") != _RECEIPT_AUTHORITY
+            or receipt.get("transport") != _RECEIPT_TRANSPORT):
+        return _receipt_reject("notice receipt lacks exact conditional transport and receiver-turn evidence")
+    return {"verified": True, "receipt": receipt["id"]}
 
 
 def _recorded_sender(sender: dict, event: dict, prefix: str) -> bool:
@@ -305,6 +557,9 @@ def _recorded_sender(sender: dict, event: dict, prefix: str) -> bool:
         return False
     if session is None:
         return False
+    role = event.get(f"{prefix}_role")
+    if role is not None and role != sender.get("role"):
+        return False
     return terminal == sender.get("address")
 
 
@@ -312,10 +567,31 @@ def _same_allocator(sender: dict, allocation: dict) -> bool:
     return _recorded_sender(sender, allocation, "by")
 
 
+def _same_allocator_generation(sender: dict, allocation: dict) -> bool:
+    created = allocation.get("by_created_ms")
+    pid = allocation.get("by_pid")
+    if created is None and pid is None:
+        return True
+    current_created = sender.get("created_ms")
+    current_pid = sender.get("pid")
+    return bool(
+        type(created) is int and created > 0
+        and type(pid) is int and pid > 0
+        and type(current_created) is int and type(current_pid) is int
+        and current_created == created and current_pid == pid
+    )
+
+
 def _allocation_closed(events: list[dict]) -> bool:
     allocation = _latest_index(events, "allocate")
     release = _latest_index(events, "release")
     return allocation is not None and release is not None and release > allocation
+
+
+def _append_allocate_delivery(path: Path, lifecycle: str, notice: str) -> None:
+    _append(path, {"at": _now(), "action": "allocate-notice-delivered",
+                   "lifecycle": lifecycle, "notice": notice,
+                   "reason": "matched proof"})
 
 
 def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=None, proof=None,
@@ -347,7 +623,7 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
                 # Q-2013 appended an allocation only after its notifier returned
                 # delivered, so the lifecycle record itself is positive proof.
                 return held
-            if not _same_allocator(sender, active):
+            if not _same_allocator(sender, active) or not _same_allocator_generation(sender, active):
                 raise ValueError(
                     f"flying-seat allocation is owned by {active.get('by')} at {active.get('by_terminal')}; "
                     "that verified allocator must reconcile it"
@@ -355,16 +631,32 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
             if state == "uncertain":
                 proof_matched, proof_error = _proof_verdict(proof, open_intent, proof_verifier)
                 if proof_matched:
-                    _append(path, {"at": _now(), "action": "allocate-notice-delivered",
-                                   "lifecycle": lifecycle, "notice": open_intent["id"],
-                                   "reason": "matched proof"})
+                    _append_allocate_delivery(path, lifecycle, open_intent["id"])
                     return held
                 if proof_error:
                     raise ValueError(proof_error)
                 notice = open_intent["id"] if open_intent else lifecycle
+                if proof is None:
+                    raise ValueError(
+                        f"allocation notice is uncertain; reconcile notice {notice} "
+                        f"with matched proof before retrying: --notice-proof notice-receipt:{notice}. "
+                        "If no authoritative receipt exists, cannot establish target generation, "
+                        "transport attempt, or delivered proof"
+                    )
                 raise ValueError(
                     f"allocation notice is uncertain; reconcile notice {notice} "
                     "with matched proof before retrying"
+                )
+            if state == "retryable" and proof is not None:
+                proof_matched, proof_error = _proof_verdict(proof, open_intent, proof_verifier)
+                if proof_matched:
+                    _append_allocate_delivery(path, lifecycle, open_intent["id"])
+                    return held
+                if proof_error:
+                    raise ValueError(proof_error)
+                raise ValueError(
+                    "notice proof did not match the retryable allocation notice; "
+                    "refusing transport replay"
                 )
             # `needed` means no intent exists, so no transport can have started
             # in this lifecycle. `retryable` is positive before-transport proof.
@@ -751,8 +1043,8 @@ def _allocate_participants(team: str, allocation: dict, target: str):
     return detected, sender, destination, None
 
 
-def _same_allocate_participants(detected: host.HcHost, team: str, sender: dict,
-                                destination: dict, target: str) -> bool:
+def _current_allocate_participants(detected: host.HcHost, team: str, sender: dict,
+                                   destination: dict, target: str):
     from hx import say
 
     try:
@@ -760,9 +1052,76 @@ def _same_allocate_participants(detected: host.HcHost, team: str, sender: dict,
         roster = detected.team(team + "-")
         _name, after_destination = say.resolve(after_sender, target, roster)
     except Exception:
-        return False
-    return (host._same_bound_member(sender, after_sender)
-            and host._same_bound_member(destination, after_destination))
+        return None, None
+    if not (host._same_bound_member(sender, after_sender)
+            and host._same_bound_member(destination, after_destination)):
+        return None, None
+    return after_sender, copy.deepcopy(after_destination)
+
+
+def _same_allocate_participants(detected: host.HcHost, team: str, sender: dict,
+                                destination: dict, target: str) -> bool:
+    _after_sender, after_destination = _current_allocate_participants(
+        detected, team, sender, destination, target)
+    return after_destination is not None
+
+
+def _transport_evidence(action: str, intent: dict, sender: dict, destination: dict) -> dict:
+    return {
+        "at": _now(),
+        "action": action,
+        "id": uuid4().hex,
+        "lifecycle": intent["lifecycle"],
+        "notice": intent["id"],
+        "team": intent["team"],
+        "target": intent["target"],
+        "text": intent["text"],
+        "sender_team": sender["team"],
+        "sender_name": sender["name"],
+        "sender_role": sender["role"],
+        "sender_address": sender["address"],
+        "sender_session": sender["session_id"],
+        "sender_created_ms": sender["created_ms"],
+        "sender_pid": sender["pid"],
+        "recipient_team": destination["team"],
+        "recipient_name": destination["name"],
+        "recipient_role": destination["role"],
+        "recipient_kind": destination["kind"],
+        "recipient_address": destination["address"],
+        "recipient_session": destination["session_id"],
+        "recipient_created_ms": destination["created_ms"],
+        "recipient_pid": destination["pid"],
+        "recipient_turn_before": destination.get("turn"),
+        "recipient_status_before": destination.get("status"),
+        "authority": _RECEIPT_AUTHORITY,
+        "transport": _RECEIPT_TRANSPORT,
+    }
+
+
+def _transport_attempt(intent: dict, sender: dict, destination: dict) -> dict:
+    return _transport_evidence(_ATTEMPT_ACTION, intent, sender, destination)
+
+
+def _transport_receipt(intent: dict, sender: dict, destination: dict, after_destination: dict, attempt: dict) -> dict:
+    receipt = _transport_evidence(_RECEIPT_ACTION, intent, sender, destination)
+    receipt.update({
+        "recipient_turn_after": after_destination.get("turn"),
+        "recipient_status_after": after_destination.get("status"),
+        "attempt": attempt["id"],
+    })
+    return receipt
+
+
+def _receipt_evidence_complete(receipt: dict) -> bool:
+    before = receipt.get("recipient_turn_before")
+    after = receipt.get("recipient_turn_after")
+    return bool(
+        _positive_receipt_identity(receipt, "sender")
+        and _positive_receipt_identity(receipt, "recipient")
+        and type(before) is int and type(after) is int and before >= 0 and after > before
+        and receipt.get("recipient_status_before") in {"idle", "done"}
+        and receipt.get("recipient_status_after") in host.STATUSES
+    )
 
 
 def _notify_allocate_advisory(team: str, initial_destination: dict):
@@ -783,6 +1142,10 @@ def _notify_allocate_advisory(team: str, initial_destination: dict):
                 or initial_destination.get("turn") != destination.get("turn")
                 or initial_destination.get("status") != destination.get("status")):
             return "not-attempted", "allocation recipient changed after CLI roster resolution"
+        attempt = _transport_attempt(intent, sender, destination)
+        if not _positive_receipt_identity(attempt, "sender") or not _positive_receipt_identity(attempt, "recipient"):
+            return "not-attempted", "allocation attempt participant binding is incomplete"
+        _append(path, attempt)
         state, reason = say.notify_advisory(
             target, text, detected=detected, sender_member=sender,
             expected_destination=destination,
@@ -793,8 +1156,14 @@ def _notify_allocate_advisory(team: str, initial_destination: dict):
             path, target, text, locked=True)
         same_lifecycle = (after_error is None and after_intent is not None
                           and after_intent.get("id") == intent.get("id"))
-        same_participants = _same_allocate_participants(detected, team, sender, destination, target)
+        _after_sender, after_destination = _current_allocate_participants(
+            detected, team, sender, destination, target)
+        same_participants = after_destination is not None
         if state == "delivered" and same_lifecycle and same_participants:
+            receipt = _transport_receipt(intent, sender, destination, after_destination, attempt)
+            if not _receipt_evidence_complete(receipt):
+                return "uncertain", "allocation receipt evidence was incomplete after transport"
+            _append(path, receipt)
             return "delivered", None
         if state == "delivered":
             return "uncertain", "allocation lifecycle or participant identity changed after transport"

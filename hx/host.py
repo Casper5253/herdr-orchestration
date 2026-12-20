@@ -443,6 +443,18 @@ def _same_bound_member(before: Member, after: Member | None) -> bool:
     )
 
 
+def verify_notice_receipt(proof: dict, intent: dict) -> dict:
+    """Validate a durable flying-seat notice receipt through its owning log.
+
+    The receipt log schema and lifecycle fencing belong to ``hx.fly``; this
+    host-facing authority is a narrow lazy adapter so callers do not trust a
+    user-supplied receipt object or bare notice identifier.
+    """
+    from hx import fly
+
+    return fly._verify_notice_receipt(proof, intent)
+
+
 class SendResult(TypedDict):
 
     started: bool | None

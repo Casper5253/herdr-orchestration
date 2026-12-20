@@ -54,7 +54,7 @@ def test_naked_notice_id_is_not_delivery_proof(seats):
         fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead", notifier=uncertain)
     intent = next(event for event in log_events() if event["action"] == "allocate-notice-intent")
 
-    with pytest.raises(ValueError, match="proof capability|verified proof|missing capability"):
+    with pytest.raises(ValueError, match="proof capability|verified proof|missing capability|bare notice id"):
         fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
                      notifier=lambda target, text: (_ for _ in ()).throw(AssertionError("replay")),
                      proof=intent["id"])

@@ -415,8 +415,10 @@ def test_q2255_normal_cli_receipt_recovers_exactly_once_without_transport_or_key
     assert hc.transport == transport_before
     assert hc.keys == []
 
+    assert actions(tmp_path).count("claim") == 0
     hc.own_role = "sol2"
     assert main(["fly", "claim", "Q-2255"]) == 0
+    assert actions(tmp_path).count("claim") == 1
     assert hc.transport == transport_before
     assert hc.keys == []
 
@@ -433,13 +435,18 @@ def test_q2255_normal_cli_receipt_recovers_exactly_once_without_transport_or_key
     ("sender_session", "session-replaced"),
     ("sender_created_ms", 9999),
     ("sender_pid", 9999),
+    ("sender_team", "ops"),
     ("recipient_name", "dev-sol1"),
+    ("recipient_team", "ops"),
+    ("recipient_kind", "opencode"),
     ("recipient_address", "t999"),
     ("recipient_session", "session-replaced"),
     ("recipient_created_ms", 9999),
     ("recipient_pid", 9999),
     ("recipient_turn_after", 4),
     ("authority", "forged-advisory"),
+    ("transport", "forged-transport"),
+    ("attempt", "2" * 32),
 ])
 def test_q2255_receipt_binding_mismatch_rejects_without_mutation_or_replay(hc, tmp_path, field, value):
     intent, _receipt = production_uncertain_receipt(hc, tmp_path)
@@ -581,6 +588,117 @@ def test_q2255_concurrent_reconciliation_appends_one_delivered_without_replay(hc
     second.join(2.0)
     assert not first.is_alive() and not second.is_alive()
     assert len(results) == 2
+    assert results == [0, 0]
     assert actions(tmp_path).count("allocate-notice-delivered") == 1
     assert len(hc.transport) == 1
+    assert hc.keys == []
+
+
+def test_q2255_receipt_conflicts_with_terminal_uncertain_outcome_and_is_rejected(hc, tmp_path):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    rows.append({
+        "at": "synthetic", "action": "allocate-notice-uncertain",
+        "lifecycle": intent["lifecycle"], "notice": intent["id"], "reason": "contradictory outcome",
+    })
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+    assert actions(tmp_path).count("allocate-notice-delivered") == 0
+
+
+def test_q2255_prior_refused_attempt_does_not_invalidate_later_crash_receipt(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    hc.members["dev-sol2"]["status"] = "idle"
+    assert allocate_cli() == 0
+    rows = events(tmp_path)
+    assert len(hc.transport) == 1
+    assert actions(tmp_path).count("allocate-notice-unsent") == 1
+    assert actions(tmp_path).count("allocate-transport-attempt") == 2
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    write_events(tmp_path, [row for row in rows if row["action"] != "allocate-notice-delivered"])
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 0
+    assert actions(tmp_path).count("allocate-notice-delivered") == 1
+    assert len(hc.transport) == 1
+    assert events_path(tmp_path).read_bytes() != before
+
+
+@pytest.mark.parametrize("field", ["created_ms", "pid"])
+def test_q2255_replacement_allocator_generation_cannot_reconcile_valid_receipt(hc, tmp_path, field):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    hc.members["dev-lead"][field] += 1
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+
+
+def test_q2255_replacement_allocator_role_cannot_reconcile_valid_receipt(hc, tmp_path):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    hc.members["dev-lead"]["role"] = "astra"
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+
+
+def test_q2255_receipt_with_missing_or_binding_mismatched_attempt_is_rejected(hc, tmp_path):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    receipt = next(row for row in rows if row["action"] == "allocate-transport-receipt")
+    attempt = next(row for row in rows if row["action"] == "allocate-transport-attempt"
+                   and row["id"] == receipt["attempt"])
+    attempt["recipient_pid"] += 1
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+
+    rows = [row for row in rows if row["action"] != "allocate-transport-attempt"]
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == 1
+
+
+def test_q2255_state_change_during_reconciliation_reread_is_fail_closed(hc, tmp_path, monkeypatch):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    original = host.verify_notice_receipt
+
+    def race_lifecycle(proof, open_intent):
+        append_lifecycle_event(tmp_path, "claim")
+        return original(proof, open_intent)
+
+    monkeypatch.setattr(host, "verify_notice_receipt", race_lifecycle)
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert actions(tmp_path).count("allocate-notice-delivered") == 0
+    assert len(hc.transport) == 1
+    assert actions(tmp_path).count("claim") == 1
+
+
+def test_q2255_pending_before_transport_has_no_receipt_authority(hc, tmp_path, capsys):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    assert not any(row["action"] == "allocate-transport-receipt" for row in rows)
+    before = events_path(tmp_path).read_bytes()
+    capsys.readouterr()
+
+    assert allocate_cli_proof(intent["id"]) == 1
+    err = capsys.readouterr().err
+    assert "cannot establish" in err and "delivered proof" in err
+    assert events_path(tmp_path).read_bytes() == before
+    assert hc.transport == []
     assert hc.keys == []
