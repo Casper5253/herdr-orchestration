@@ -1,0 +1,434 @@
+"""Q-2269 generated allocation-notice transition oracle.
+
+The oracle in this file is deliberately small and declarative.  It reasons over
+the durable action sequence and does not call the production reducer.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import random
+from pathlib import Path
+
+import pytest
+
+from hx import fly, host
+from hx.__main__ import main
+
+from test_q2155_allocate_advisory import (
+    AllocateHc,
+    allocate_cli,
+    allocate_cli_proof,
+    assert_allocate_holds_same_and_cross,
+    events,
+    events_path,
+    first_refused_rows,
+    member,
+    mutate_field,
+    other_hex,
+    production_uncertain_receipt,
+    receipt_for_attempt,
+    write_events,
+    TERMINALS,
+)
+
+
+def write_rows(tmp_path: Path, rows: list[dict]) -> None:
+    events_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    write_events(tmp_path, rows)
+
+
+@pytest.fixture
+def hc(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AllocateHc:
+    monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setenv("HX_LEDGER_PATH", str(tmp_path / ".hx" / "ledger.json"))
+    monkeypatch.setenv("HX_LEASES_PATH", str(tmp_path / "leases.json"))
+    monkeypatch.setenv("HX_LEASES_LOCK_PATH", str(tmp_path / "leases.lock"))
+    monkeypatch.setenv("HX_LOCK_PATH", str(tmp_path / ".hx" / "ledger.lock"))
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
+    fake = AllocateHc()
+    fake.tmp_path = tmp_path
+    monkeypatch.setattr(host, "detect", lambda: fake)
+    return fake
+
+
+def test_q2269_unsent_between_receipt_attempt_and_receipt_invalidates_terminal_done(hc, tmp_path):
+    intent, receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    receipt_index = next(index for index, row in enumerate(rows) if row["action"] == "allocate-transport-receipt")
+    unsent = {
+        "at": "synthetic", "action": "allocate-notice-unsent",
+        "lifecycle": intent["lifecycle"], "notice": intent["id"],
+        "reason": "positive no-transport outcome after the receipt attempt",
+    }
+    rows.insert(receipt_index, unsent)
+    rows.append(dict(unsent, action="allocate-notice-delivered", reason="forged terminal outcome"))
+    write_rows(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 1)
+    assert allocate_cli_proof(intent["id"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize("mode", ["absent", "null", "wrong"])
+def test_q2269_intent_only_with_bad_lifecycle_is_not_legacy_unnotified(hc, tmp_path, mode):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = [row for row in events(tmp_path) if row["action"] != "allocate-notice-unsent"]
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    mutate_field(intent, "lifecycle", mode)
+    write_rows(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 0)
+
+
+@pytest.mark.parametrize("mode", ["absent", "null", "wrong"])
+def test_q2269_intent_and_transport_with_bad_lifecycle_are_not_legacy_unnotified(hc, tmp_path, mode):
+    intent, _receipt = production_uncertain_receipt(hc, tmp_path)
+    rows = events(tmp_path)
+    mutate_field(intent, "lifecycle", mode)
+    for row in rows:
+        if row["action"] in {"allocate-transport-attempt", "allocate-transport-receipt"}:
+            mutate_field(row, "lifecycle", mode)
+    write_rows(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 1)
+
+
+def test_q2269_modern_allocation_missing_id_is_not_q2013_positive_history(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    allocation = next(row for row in rows if row["action"] == "allocate")
+    allocation.pop("id", None)
+    # A modern allocation carries modern session/generation fields, so a missing
+    # lifecycle id is malformed modern evidence rather than Q-2013 history.
+    assert "by_created_ms" in allocation and "by_session" in allocation
+    write_rows(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 0)
+
+
+def test_q2269_q2013_no_id_allocation_positive_control(hc, tmp_path):
+    allocation = {
+        "at": "synthetic", "action": "allocate", "by": "dev-lead",
+        "by_terminal": TERMINALS["lead"], "pod": "pod2",
+    }
+    write_rows(tmp_path, [allocation])
+    assert allocate_cli() == 0
+    assert hc.transport == []
+    assert events(tmp_path) == [allocation]
+
+
+@pytest.mark.parametrize("lifecycle", ["not-hex", "", None])
+def test_q2269_invalid_modern_allocation_id_is_controlled_uncertainty(hc, tmp_path, lifecycle):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    allocation = next(row for row in rows if row["action"] == "allocate")
+    if lifecycle is None:
+        allocation.pop("id", None)
+    else:
+        allocation["id"] = lifecycle
+    write_rows(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 0)
+
+
+def test_q2269_authority_has_one_typed_result_shape(hc, tmp_path):
+    production_uncertain_receipt(hc, tmp_path)
+    lifecycle = next(row for row in events(tmp_path) if row["action"] == "allocate")["id"]
+    authority = fly._allocate_notice_authority(events(tmp_path), lifecycle)
+    assert hasattr(authority, "state")
+    assert hasattr(authority, "error")
+    assert hasattr(authority, "intent")
+    assert hasattr(authority, "rows")
+
+
+def test_q2269_seeded_receipt_proof_paths_cover_exact_stale_malformed_conflicting_and_absent(hc, tmp_path):
+    modes = ["exact", "absent", "stale", "malformed", "conflicting", "wrong-notice"]
+    counts = {mode: 0 for mode in modes}
+    for seed in range(226910, 226912):
+        shuffled = list(modes)
+        random.Random(seed).shuffle(shuffled)
+        for mode in shuffled:
+            write_rows(tmp_path, [])
+            reset_host(hc)
+            intent, receipt = production_uncertain_receipt(hc, tmp_path)
+            rows = events(tmp_path)
+            proof_notice = intent["id"]
+            if mode == "absent":
+                rows = [row for row in rows if row["action"] != "allocate-transport-receipt"]
+            elif mode == "stale":
+                rows.append({"at": "synthetic", "action": "claim", "id": "f" * 32,
+                             "by": "dev-sol2", "holder": "dev-sol2", "task": "Q-2269",
+                             "terminal": TERMINALS["sol2"], "session": "session-sol2"})
+            elif mode == "malformed":
+                next(row for row in rows if row["action"] == "allocate-transport-receipt").pop("sender_pid")
+            elif mode == "conflicting":
+                rows.append({"at": "synthetic", "action": "allocate-notice-uncertain",
+                             "lifecycle": intent["lifecycle"], "notice": intent["id"],
+                             "reason": "terminal conflict"})
+            elif mode == "wrong-notice":
+                proof_notice = other_hex(intent["id"])
+            write_rows(tmp_path, rows)
+            before = events_path(tmp_path).read_bytes()
+            transport_before = list(hc.transport)
+            rc = allocate_cli_proof(proof_notice)
+            if mode == "exact":
+                assert rc == 0
+                assert actions_count(tmp_path, "allocate-notice-delivered") == 1
+                assert events_path(tmp_path).read_bytes() != before
+            else:
+                assert rc == 1, (seed, mode)
+                assert events_path(tmp_path).read_bytes() == before
+                assert actions_count(tmp_path, "allocate-notice-delivered") == 0
+            assert hc.transport == transport_before
+            assert hc.keys == []
+            counts[mode] += 1
+    assert counts == {mode: 2 for mode in modes}
+
+
+def actions_count(tmp_path: Path, action: str) -> int:
+    return sum(row["action"] == action for row in events(tmp_path))
+
+
+# ---- Independent declarative oracle and seeded sequence coverage ----
+
+ORACLE_TRANSITIONS = {
+    "intended": {"attempt": "attempted", "unsent": "retryable", "delivered": "done", "uncertain": "hold"},
+    "retryable": {"attempt": "attempted", "unsent": "retryable", "delivered": "done", "uncertain": "hold"},
+    "attempted": {"receipt": "received", "unsent": "retryable", "uncertain": "hold"},
+    "received": {"delivered": "done", "uncertain": "hold"},
+}
+EVIDENCE = {
+    "allocate-transport-attempt": "attempt",
+    "allocate-transport-receipt": "receipt",
+    "allocate-notice-unsent": "unsent",
+    "allocate-notice-delivered": "delivered",
+    "allocate-notice-uncertain": "uncertain",
+}
+
+
+def oracle_state(rows: list[dict]) -> str:
+    """Small independent sequence oracle: start after one validated allocation.
+
+    It intentionally uses only action order and exact lifecycle/notice equality.
+    Foreign rows with two positive foreign bindings are ignored as unrelated;
+    one-sided or missing bindings are contradictions.
+    """
+    allocations = [row for row in rows if row["action"] == "allocate"]
+    if len(allocations) != 1 or not isinstance(allocations[0].get("id"), str) or len(allocations[0]["id"]) != 32:
+        return "hold"
+    lifecycle = allocations[0]["id"]
+    intents = [row for row in rows if row["action"] == "allocate-notice-intent"]
+    exact = [row for row in intents if row.get("lifecycle") == lifecycle]
+    if len(exact) != 1:
+        return "hold" if intents or any(row["action"] in EVIDENCE for row in rows) else "unnotified"
+    intent = exact[0]
+    notice = intent.get("id")
+    if rows.index(intent) < rows.index(allocations[0]) or len(intents) != 1:
+        return "hold"
+    state = "intended"
+    attempts = 0
+    for row in rows[rows.index(intent) + 1:]:
+        action = row["action"]
+        if action not in EVIDENCE:
+            continue
+        row_lifecycle = row.get("lifecycle")
+        row_notice = row.get("notice")
+        foreign = (isinstance(row_lifecycle, str) and len(row_lifecycle) == 32
+                   and row_lifecycle != lifecycle and isinstance(row_notice, str)
+                   and len(row_notice) == 32 and row_notice != notice)
+        if foreign:
+            continue
+        if row_lifecycle != lifecycle or (row_notice != notice and not (action == "allocate-notice-unsent" and row_notice is None and attempts == 0)):
+            return "hold"
+        kind = EVIDENCE[action]
+        if kind == "attempt":
+            attempts += 1
+        if kind == "delivered" and attempts and state != "received":
+            return "hold"
+        state = ORACLE_TRANSITIONS.get(state, {}).get(kind, "hold")
+        if state == "hold":
+            return "hold"
+    return {"intended": "hold", "attempted": "hold", "received": "proof"}.get(state, state)
+
+
+def reset_host(hc: AllocateHc) -> None:
+    hc.transport.clear()
+    hc.keys.clear()
+    hc.mode = "success"
+    receiver = hc.members["dev-sol2"]
+    receiver.update(status="idle", turn=4)
+
+
+def rows_for_shape(hc, tmp_path: Path, shape: str) -> list[dict]:
+    write_rows(tmp_path, [])
+    reset_host(hc)
+    if shape == "unnotified":
+        hc.members["dev-sol2"]["status"] = "working"
+        assert allocate_cli() == 1
+        rows = [row for row in events(tmp_path) if row["action"] == "allocate"]
+    elif shape == "refused-noattempt":
+        hc.members["dev-sol2"]["status"] = "working"
+        assert allocate_cli() == 1
+        rows = events(tmp_path)
+    elif shape == "refused-attempt":
+        rows, _intent, _attempt, _unsent = first_refused_rows(hc, tmp_path)
+    elif shape == "receipt-crash":
+        production_uncertain_receipt(hc, tmp_path)
+        rows = events(tmp_path)
+    elif shape == "delivered":
+        assert allocate_cli() == 0
+        rows = events(tmp_path)
+    elif shape == "uncertain":
+        hc.mode = "ambiguous"
+        assert allocate_cli() == 1
+        rows = events(tmp_path)
+    elif shape == "legacy-delivered":
+        hc.members["dev-sol2"]["status"] = "working"
+        assert allocate_cli() == 1
+        rows = [row for row in events(tmp_path) if row["action"] != "allocate-notice-unsent"]
+        intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+        rows.append({"at": "synthetic", "action": "allocate-notice-delivered",
+                     "lifecycle": intent["lifecycle"], "notice": intent["id"], "reason": "legacy delivered"})
+    elif shape == "foreign-unrelated":
+        rows, intent, attempt, _unsent = first_refused_rows(hc, tmp_path)
+        foreign = copy.deepcopy(attempt)
+        foreign["id"] = other_hex(attempt["id"])
+        mutate_field(foreign, "lifecycle", "wrong")
+        mutate_field(foreign, "notice", "wrong")
+        rows.extend([foreign, receipt_for_attempt(foreign, receipt_id="e" * 32)])
+    else:
+        raise AssertionError(shape)
+    return copy.deepcopy(rows)
+
+
+def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
+    rows = copy.deepcopy(rows)
+    intent = next((row for row in rows if row["action"] == "allocate-notice-intent"), None)
+    attempts = [row for row in rows if row["action"] == "allocate-transport-attempt"]
+    receipts = [row for row in rows if row["action"] == "allocate-transport-receipt"]
+    outcomes = [row for row in rows if row["action"].startswith("allocate-notice-") and row["action"] != "allocate-notice-intent"]
+    if mutation == "duplicate-allocation":
+        index = next(index for index, row in enumerate(rows) if row["action"] == "allocate")
+        rows.insert(index + 1, copy.deepcopy(rows[index]))
+    elif mutation == "duplicate-intent" and intent:
+        rows.insert(rows.index(intent) + 1, dict(intent, id=other_hex(intent["id"])))
+    elif mutation == "reverse-allocation-intent" and intent:
+        first = next(index for index, row in enumerate(rows) if row["action"] == "allocate")
+        second = rows.index(intent)
+        rows[first], rows[second] = rows[second], rows[first]
+    elif mutation == "delete-intent":
+        rows = [row for row in rows if row["action"] != "allocate-notice-intent"]
+    elif mutation == "attempt-before-intent" and intent and attempts:
+        rows.remove(attempts[0])
+        rows.insert(rows.index(intent), attempts[0])
+    elif mutation == "missing-unsent-notice" and outcomes:
+        next(row for row in rows if row["action"] == "allocate-notice-unsent").pop("notice", None)
+    elif mutation == "wrong-attempt-notice" and attempts:
+        attempts[-1]["notice"] = other_hex(attempts[-1]["notice"])
+    elif mutation == "missing-receipt-lifecycle" and receipts:
+        receipts[-1].pop("lifecycle", None)
+    elif mutation == "wrong-intent-lifecycle" and intent:
+        mutate_field(intent, "lifecycle", "wrong")
+    elif mutation == "reused-attempt-id" and len(attempts) >= 1:
+        rows.append(copy.deepcopy(attempts[-1]))
+    elif mutation == "outcome-after-terminal" and intent:
+        rows.append({"at": "synthetic", "action": "allocate-notice-uncertain",
+                     "lifecycle": intent["lifecycle"], "notice": intent["id"], "reason": "late conflict"})
+    elif mutation == "unsent-before-receipt" and intent and receipts:
+        receipt_index = rows.index(receipts[-1])
+        rows.insert(receipt_index, {"at": "synthetic", "action": "allocate-notice-unsent",
+                                    "lifecycle": intent["lifecycle"], "notice": intent["id"],
+                                    "reason": "contradictory no transport"})
+    elif mutation == "delete-receipt":
+        rows = [row for row in rows if row["action"] != "allocate-transport-receipt"]
+    else:
+        raise AssertionError(f"bad case mutation {mutation}")
+    return rows
+
+
+VALID_SHAPES = [
+    "unnotified", "refused-noattempt", "refused-attempt", "receipt-crash",
+    "delivered", "uncertain", "legacy-delivered", "foreign-unrelated",
+]
+INVALID_CASES = [
+    ("refused-attempt", "duplicate-allocation"),
+    ("refused-attempt", "duplicate-intent"),
+    ("refused-attempt", "reverse-allocation-intent"),
+    ("refused-attempt", "delete-intent"),
+    ("refused-attempt", "attempt-before-intent"),
+    ("refused-attempt", "missing-unsent-notice"),
+    ("refused-attempt", "wrong-attempt-notice"),
+    ("receipt-crash", "missing-receipt-lifecycle"),
+    ("receipt-crash", "wrong-intent-lifecycle"),
+    ("receipt-crash", "reused-attempt-id"),
+    ("delivered", "outcome-after-terminal"),
+    ("receipt-crash", "unsent-before-receipt"),
+    ("delivered", "delete-receipt"),
+]
+
+
+def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_path):
+    valid_runs = 0
+    invalid_runs = 0
+    covered_shapes = set()
+    covered_mutations = set()
+    for seed in range(226900, 226904):
+        shapes = list(VALID_SHAPES)
+        random.Random(seed).shuffle(shapes)
+        for shape in shapes:
+            rows = rows_for_shape(hc, tmp_path, shape)
+            expected = oracle_state(rows)
+            write_rows(tmp_path, rows)
+            before = events_path(tmp_path).read_bytes()
+            reset_host(hc)
+            rc = allocate_cli()
+            after = events_path(tmp_path).read_bytes()
+            if expected in {"unnotified", "retryable"}:
+                assert rc == 0, (seed, shape, expected, rows)
+                assert len(hc.transport) == 1
+                assert after != before
+            elif expected == "done":
+                assert rc == 0, (seed, shape, expected, rows)
+                assert hc.transport == []
+                assert after == before
+            else:
+                assert rc == 1, (seed, shape, expected, rows)
+                assert hc.transport == []
+                assert after == before
+            valid_runs += 1
+            covered_shapes.add(shape)
+
+        cases = list(INVALID_CASES)
+        random.Random(seed + 17).shuffle(cases)
+        for shape, mutation in cases:
+            rows = mutate_sequence(rows_for_shape(hc, tmp_path, shape), mutation)
+            assert oracle_state(rows) == "hold", (seed, shape, mutation)
+            write_rows(tmp_path, rows)
+            before = events_path(tmp_path).read_bytes()
+            reset_host(hc)
+            assert allocate_cli() == 1, (seed, shape, mutation)
+            assert events_path(tmp_path).read_bytes() == before
+            assert hc.transport == []
+            assert main(["fly", "allocate", "pod1"]) == 1
+            assert events_path(tmp_path).read_bytes() == before
+            assert hc.transport == []
+            invalid_runs += 1
+            covered_mutations.add(mutation)
+
+    assert valid_runs == 32
+    assert invalid_runs == 52
+    assert covered_shapes == set(VALID_SHAPES)
+    assert covered_mutations == {mutation for _shape, mutation in INVALID_CASES}
