@@ -6,7 +6,7 @@ import re
 import sys
 from pathlib import Path
 
-from hx import context, host, paths, say_intent, say_outbox, say_receipts, say_routing
+from hx import context, host, paths, say_intent, say_outbox, say_routing
 
 
 def _expire_record_under_claim(
@@ -189,13 +189,6 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
                     print(f"Expired {message_id} -> {target}: {expiry_reason}")
                     continue
             if state == "uncertain":
-                if not list_only and say_receipts.exact_rollout_delivery_proof(record, sender_member):
-                    say_outbox._write_state(
-                        path, "delivered",
-                        note="exact provider-bound rollout proof reconciled; no extra transport")
-                    print(f"{message_id} -> {target}: delivered "
-                          f"(exact provider proof; no extra transport)")
-                    continue
                 kept_uncertain.append((message_id, target, record))
                 unresolved += 1
             else:

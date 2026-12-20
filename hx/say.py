@@ -1218,11 +1218,24 @@ def _deliver(
         idle_codex = hc_codex and status_before in {"idle", "done"}
         idle_report = idle_codex and lead_seat and body.startswith("[team report")
         initial_recipient = _host_member(detected, name) if hc_codex else None
-        if initial_recipient is not None:
-            initial_recipient = initial_recipient.copy()
-            if (not _same_codex_terminal(destination, initial_recipient)
-                    or initial_recipient["status"] != status_before):
-                initial_recipient = None
+        binding_refusal = None
+        if hc_codex:
+            if initial_recipient is None:
+                binding_refusal = "Codex receiver not readable; transport refused"
+            else:
+                initial_recipient = initial_recipient.copy()
+                if initial_recipient["status"] != status_before:
+                    binding_refusal = "Codex receiver status conflicted before transport; transport refused"
+                elif not all(destination.get(field) == initial_recipient.get(field)
+                             for field in ("name", "team", "role", "kind", "address",
+                                           "created_ms", "session_id", "pid")):
+                    # A conflicting receiver is never a fallback unfenced send.
+                    binding_refusal = "Codex receiver identity conflicted before transport; transport refused"
+                elif not _same_codex_terminal(destination, initial_recipient):
+                    # Same member, but without positive generation proof: the one
+                    # initial transport may still happen unfenced, while no recovery
+                    # key or delivery can ever be earned from it.
+                    initial_recipient = None
         cloud_seat = (policy.get("team_v1") or {}).get(destination.get("role"), {})
         cloud_parent = (isinstance(detected, host.HcHost) and cloud_seat.get("slot")
                         and sender_member.get("role") == cloud_seat.get("parent")
@@ -1251,6 +1264,8 @@ def _deliver(
                 state, note = transition
                 _write_state(path, state, note=note)
                 return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
+        if binding_refusal is not None:
+            return _record_outcome(path, where, "pending", binding_refusal)
         sent_ms = int(time.time() * 1000)
         transport_started = True
         fence = {"expected_member": initial_recipient} if initial_recipient is not None else {}

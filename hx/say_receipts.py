@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 import time
 from collections.abc import Callable
 
-from hx import host, usage
+from hx import host
 
 _SAME_TURN_COMPOSERS = frozenset({"opencode", "devin"})
 SUBMIT_POLL_SECONDS = 10.0  # a busy receiver's turn advances at its next provider turn
@@ -262,72 +261,6 @@ def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
     return (draft is not None and sender is not None
             and draft in _exact_envelopes(text, sender)
             and _codex_followups(after) == queue[:-1])
-
-
-def exact_rollout_delivery_proof(record: dict, sender_member: host.Member) -> bool:
-    """One exact, independently bound provider proof for an uncertain delivery.
-
-    A rollout file counts only when its own first ``session_meta`` binds it
-    to the recipient session recorded at send time, and it carries a user
-    input event byte-identical to the full sender-bound Herdr envelope:
-    either an ``event_msg`` ``user_message`` or a ``response_item`` user
-    message ``input_text``. No whitespace normalization, no substring or
-    foreign-sender matching, no extra transport or keys. Anything weaker —
-    an absent or mismatched session binding, edited spacing, a partial echo —
-    leaves the record uncertain.
-    """
-    text = record.get("text")
-    session_id = record.get("session_id")
-    if (not isinstance(text, str) or not text
-            or not isinstance(session_id, str) or not session_id):
-        return False
-    envelopes = _exact_envelopes(text, sender_member)
-    if not envelopes:
-        return False
-    sessions = usage.default_codex_sessions_dir()
-    try:
-        candidates = sorted(sessions.rglob(f"*{session_id}*.jsonl"))
-    except OSError:
-        return False
-    for path in candidates:
-        try:
-            bound = False
-            with path.open(encoding="utf-8") as stream:
-                for line in stream:
-                    try:
-                        event = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(event, dict):
-                        continue
-                    payload = event.get("payload")
-                    if not isinstance(payload, dict):
-                        continue
-                    etype = event.get("type")
-                    if etype == "session_meta":
-                        # Only the file's own first meta binds it; a meta for
-                        # another session means every line here is unbound.
-                        if not bound and payload.get("id") != session_id:
-                            break
-                        if payload.get("id") == session_id:
-                            bound = True
-                        continue
-                    if not bound:
-                        continue
-                    if (etype == "event_msg" and payload.get("type") == "user_message"
-                            and payload.get("message") in envelopes):
-                        return True
-                    if (etype == "response_item" and payload.get("type") == "message"
-                            and payload.get("role") == "user"):
-                        content = payload.get("content")
-                        if isinstance(content, list) and any(
-                                isinstance(part, dict) and part.get("type") == "input_text"
-                                and part.get("text") in envelopes
-                                for part in content):
-                            return True
-        except OSError:
-            continue
-    return False
 
 
 def _wrapped_rows_match(rows: list[str], expected: str) -> bool:
