@@ -75,11 +75,11 @@ _COMMAND_LINE = re.compile(
     r"^\s*(?:[$>]\s+)?(?:git|npm|npx|pytest|python(?:3(?:\.\d+)?)?|pip|cd|ls|cat|echo|rm|cp|mv|sudo|bash|sh|powershell)(?:\s+\S.*)?$",
 )
 _CODE_LINE = re.compile(
-    r"^\s*(?:def|class|function|const|let|var|import|return\s+\S|from\s+\w+\s+import|"
+    r"^\s*(?:(?:def|class|function|const|let|var|import)\b|return\s+\S|from\s+\w+\s+import\b|"
     r"if\s*\(.*\)\s*\{|for\s*\(|(?:if|for|while)\s+.*:\s*$|print\s*\(|console\.log\s*\().*"
 )
 _INDENTED_CODE = re.compile(r"^(?:\s{4,}|\t)\S")
-_INLINE_COMMAND = re.compile(r"`[^`\n]*(?:git|npm|pytest|python|shell|command)[^`\n]*`", re.IGNORECASE)
+_INLINE_CODE = re.compile(r"`[^`\n]+`")
 
 
 def _copy(value: Any) -> Any:
@@ -137,6 +137,13 @@ def _timestamp(value: Any) -> str | None:
     return parsed.astimezone(_dt.timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
+def _safe_component(value: Any) -> str | None:
+    raw = _nonblank(value)
+    if raw is None or len(raw) > _MAX_COMPONENT_CHARS or any(char.isspace() or char in "/\\" for char in raw):
+        return None
+    return raw
+
+
 def _validate_binding(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError("identity binding must be an object")
@@ -176,7 +183,7 @@ def _sanitize_prose(text: str) -> tuple[str | None, str, list[str], str | None]:
     if _PRIVATE_PATH.search(text):
         return None, "complete", [], "private_like_content"
 
-    if text.count("```") % 2:
+    if text.count("```") % 2 or re.search(r"^ {0,3}~~~", text, re.MULTILINE):
         return None, "complete", [], "ambiguous_mixed_content"
     warnings: list[str] = []
     partial = False
@@ -207,11 +214,11 @@ def _sanitize_prose(text: str) -> tuple[str | None, str, list[str], str | None]:
         output.append(line)
 
     cleaned = "\n".join(output)
-    if _INLINE_COMMAND.search(cleaned):
+    if _INLINE_CODE.search(cleaned):
         partial = True
         if "code_removed" not in warnings:
             warnings.append("code_removed")
-        cleaned = _INLINE_COMMAND.sub("[code omitted]", cleaned)
+        cleaned = _INLINE_CODE.sub("[code omitted]", cleaned)
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
     if not cleaned:
         return None, "complete", [], "no_visible_prose"
@@ -483,13 +490,6 @@ def _direct_row(record: Any, bindings: dict[tuple[str, str, str], dict[str, Any]
     return row, []
 
 
-def _safe_component(value: Any) -> str | None:
-    raw = _nonblank(value)
-    if raw is None or len(raw) > _MAX_COMPONENT_CHARS or any(char.isspace() or char in "/\\" for char in raw):
-        return None
-    return raw
-
-
 def _validate_outbox_id(value: Any) -> str | None:
     raw = _nonblank(value)
     if raw is None or len(raw) > _MAX_COMPONENT_CHARS or not _SAFE_ID.fullmatch(raw):
@@ -573,7 +573,7 @@ def _outbox_row(record: Any, bindings: list[dict[str, Any]]) -> tuple[dict[str, 
         "text": clean,
         "sender_session_binding": "unproven",
         "completeness": completeness,
-        "source": {"path": "hx-outbox", "locator": record_id},
+        "source": {"path": "hx-outbox", "locator": f"{sender_key}:{record_id}"},
         "warnings": warnings,
         "_source_content_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         "provenance": {
@@ -605,9 +605,16 @@ def _content_shape(row: dict[str, Any]) -> str:
     return json.dumps(shaped, sort_keys=True, separators=(",", ":"))
 
 
-def _delivery_strength(row: dict[str, Any]) -> int:
-    delivery = (row.get("provenance") or {}).get("delivery")
-    return {"accepted_report": 1, "swept_report": 2, "delivered": 3}.get(delivery, 0)
+def _progressed_delivery(existing: dict[str, Any], row: dict[str, Any]) -> dict[str, Any] | None:
+    first = (existing.get("provenance") or {}).get("delivery")
+    second = (row.get("provenance") or {}).get("delivery")
+    pair = {first, second}
+    if "accepted_report" not in pair or len(pair) != 2:
+        return None
+    terminal = "delivered" if "delivered" in pair else "swept_report" if "swept_report" in pair else None
+    if terminal is None:
+        return None
+    return row if second == terminal else existing
 
 
 def _statement_shape(row: dict[str, Any]) -> str:
@@ -635,10 +642,11 @@ def _merge_rows(candidates: list[dict[str, Any]]) -> tuple[list[dict[str, Any]],
                 continue
             if (existing.get("kind") == row.get("kind") == "delivery_statement"
                     and _statement_shape(existing) == _statement_shape(row)):
-                if _delivery_strength(row) > _delivery_strength(existing):
-                    by_event[event_id] = row
-                    by_locator[locator] = row
-                continue
+                progressed = _progressed_delivery(existing, row)
+                if progressed is not None:
+                    by_event[event_id] = progressed
+                    by_locator[locator] = progressed
+                    continue
             conflict_events.add(event_id)
         prior = by_locator.get(locator)
         if (prior is not None and
