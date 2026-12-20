@@ -95,6 +95,10 @@ def _codex_placeholder_only(text: str) -> bool:
 
     The row must sit alone between a blank line and the status line, so a
     multiline draft that merely ends in placeholder-looking text never counts.
+    Accepted ambiguity (Opus, 20 Dec, after three review rounds): a draft whose
+    own blank line is followed by the exact placeholder text renders like chat
+    history above an empty composer, and counts as empty. The cost is one short
+    advisory beside such a draft; holding instead made every allocate fail.
     """
     lines = text.rstrip().splitlines()
     status = next((index for index in range(len(lines) - 1, -1, -1)

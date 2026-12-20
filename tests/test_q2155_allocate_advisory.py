@@ -366,3 +366,11 @@ def test_draft_ending_in_placeholder_text_gets_no_allocate_transport(hc, tmp_pat
     assert allocate_cli() == 1
     assert hc.transport == []
     assert hc.keys == []
+
+
+def test_accepted_ambiguity_history_above_placeholder_counts_as_empty(hc, tmp_path):
+    # Indistinguishable from a draft with a blank line ending in the placeholder
+    # text; accepted on 20 Dec (see host._codex_placeholder_only).
+    hc.views["dev-sol2"] = f"› earlier message in history\n\n› Ask Codex to do anything\n\n{STATUS}\n"
+    assert allocate_cli() == 0
+    assert hc.transport == [("dev-sol2", "ALLOCATE opencode pod2")]
