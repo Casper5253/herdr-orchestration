@@ -1424,7 +1424,8 @@ def test_q2245_wrapping_preserves_visible_characters_and_sender():
 
 
 @pytest.mark.parametrize("status", ["working", "idle", "done"])
-def test_q2245_b46e_busy_steer_can_settle_with_our_wrapped_draft(lead_steering, status, capsys):
+@pytest.mark.parametrize("delayed", [False, True])
+def test_q2245_b46e_busy_steer_can_settle_with_our_wrapped_draft(lead_steering, status, delayed, capsys):
     hc = lead_steering
     hc.advance = False
     recipient = hc.members["dev-worker"]
@@ -1432,10 +1433,15 @@ def test_q2245_b46e_busy_steer_can_settle_with_our_wrapped_draft(lead_steering, 
     body = "Follow up on herdr-orchestration."
     frame = ('› <hc from="t24 dev-lead">[team from dev-lead] Follow up on herdr-\n'
              '  orchestration.</hc>')
+    hint = "  tab to queue message\n" if status == "working" else ""
+    frames = iter([_CODEX_IDLE_EMPTY + hint] if delayed else [])
 
     def stage(name):
         recipient["status"] = status
-        hc.views[name] = frame + _Q2245_FOOTER
+        hc.views[name] = frame + _Q2245_FOOTER + hint
+
+    def read(name, lines):
+        return next(frames, hc.views[name]) if hc.sent else _CODEX_IDLE_EMPTY
 
     def press(member, *keys):
         hc.keys.append(keys)
@@ -1446,15 +1452,41 @@ def test_q2245_b46e_busy_steer_can_settle_with_our_wrapped_draft(lead_steering, 
             hc.views[member["name"]] = _CODEX_IDLE_EMPTY
         return True
 
-    hc.on_send, hc.press = stage, press
+    hc.on_send, hc.press, hc.read = stage, press, read
     assert say.say("worker", body, now=True, control=True) == 0
     assert len(hc.sent) == 1
     assert hc.checked == [{"if_status": "working"}]
     assert hc.keys == [("enter",)]
-    assert capsys.readouterr().out.endswith(("steered\n", "submitted\n"))
+    assert capsys.readouterr().out.endswith("steered\n" if status == "working" else "submitted\n")
 
 
-@pytest.mark.parametrize("case", ["bare", "foreign", "space", "edited", "popup", "session", "turn", "lost"])
+@pytest.mark.parametrize("status", ["idle", "working"])
+def test_q2245_auto_submit_during_claim_needs_no_key(lead_steering, status, capsys):
+    hc = lead_steering
+    hc.advance = False
+    recipient = hc.members["dev-worker"]
+    recipient.update(status=status, session_id="q2245", created_ms=47, pid=301)
+    frame = '› <hc from="t24">[team from dev-lead] Already accepted.</hc>'
+    reads = 0
+
+    def read(name, lines):
+        nonlocal reads
+        if not hc.sent:
+            return _CODEX_IDLE_EMPTY
+        reads += 1
+        if reads == 1:
+            return frame + _Q2245_FOOTER
+        if status == "idle":
+            recipient.update(status="working", turn=5)
+        return frame + "\n\n" + _CODEX_IDLE_EMPTY
+
+    hc.read = read
+    assert say.say("worker", "Already accepted.", now=True, control=True) == 0
+    assert len(hc.sent) == 1 and hc.keys == []
+    assert capsys.readouterr().out.endswith("steered\n" if status == "working" else "submitted\n")
+
+
+@pytest.mark.parametrize("case", ["bare", "foreign", "space", "edited", "popup", "session", "turn", "lost", "stuck"])
 def test_q2245_busy_guard_never_submits_a_replacement_or_retries(lead_steering, case):
     hc = lead_steering
     hc.advance = False
@@ -1481,12 +1513,40 @@ def test_q2245_busy_guard_never_submits_a_replacement_or_retries(lead_steering, 
 
     def press(member, *keys):
         hc.keys.append(keys)
-        return False
+        return case == "stuck"
 
     hc.read, hc.press = read, press
     assert say.say("worker", body, now=True, control=True) == 1
     assert len(hc.sent) == 1
-    assert hc.keys == ([("enter",)] if case == "lost" else [])
+    assert hc.keys == ([("enter",)] if case in {"lost", "stuck"} else [])
+
+
+@pytest.mark.parametrize("case", ["exact", "foreign", "edited", "replaced"])
+def test_q2245_busy_queue_requires_our_envelope_before_and_after_pop(lead_steering, case):
+    hc = lead_steering
+    hc.advance = False
+    hc.members["dev-worker"].update(session_id="same-session", created_ms=47, pid=301)
+    body = "Keep my exact words."
+    envelope = f'<hc from="t24">[team from dev-lead] {body}</hc>'
+    queued = {"foreign": envelope.replace("t24", "t3"), "edited": envelope.replace("my ", "my  ")}.get(case, envelope)
+
+    def stage(name):
+        hc.views[name] = (f"• Queued follow-up inputs\n  ↳ {queued}\n"
+                          "    shift+← edit last queued message\n\n" + _CODEX_IDLE_EMPTY)
+
+    def press(member, *keys):
+        hc.keys.append(keys)
+        if keys == ("shift+left",):
+            staged = envelope.replace("t24", "t3") if case == "replaced" else queued
+            hc.views[member["name"]] = "› " + staged + _Q2245_FOOTER
+        else:
+            hc.views[member["name"]] = "› " + envelope + "\n\n" + _CODEX_IDLE_EMPTY
+        return True
+
+    hc.on_send, hc.press = stage, press
+    assert say.say("worker", body, now=True, control=True) == int(case != "exact")
+    assert len(hc.sent) == 1
+    assert hc.keys == {"exact": [("shift+left",), ("enter",)], "replaced": [("shift+left",)]}.get(case, [])
 
 
 def test_now_steers_same_turn_and_receipts_exact_new_input(lead_steering, capsys):

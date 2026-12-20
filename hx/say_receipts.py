@@ -211,14 +211,18 @@ def _codex_transcript_inputs(screen: str) -> list[str]:
     return [_codex_input_key(prompt) for prompt in prompts[:-1]]
 
 
-def _codex_followups(screen: str) -> list[str]:
+def _codex_followup_rows(screen: str) -> list[str]:
     queue = screen.rpartition("Queued follow-up inputs")[2].partition("edit last queued message")
     if not queue[1]:
         return []
-    rows = re.split(r"(?m)^\s*\u21b3\s*", queue[0])[1:]
+    rows = re.split(r"(?m)^[ \t]*\u21b3 ?", queue[0])[1:]
     if rows:
         rows[-1] = rows[-1].rsplit("\n", 1)[0]
-    return [_codex_input_key(row) for row in rows]
+    return rows
+
+
+def _codex_followups(screen: str) -> list[str]:
+    return [_codex_input_key(row) for row in _codex_followup_rows(screen)]
 
 
 def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
@@ -228,7 +232,8 @@ def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
             or not host._composer_empty(staged, "codex")):
         return False
     live = _host_member(detected, name)
-    if not live or live["address"] != member["address"] or live["status"] != "working":
+    if (not _same_codex_terminal(member, live) or live["status"] != "working"
+            or live.get("turn") != member.get("turn")):
         return False
     if not detected.press(live, "shift+left"):
         return False
@@ -236,42 +241,62 @@ def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
     return draft is not None and _codex_input_key(draft) == key and _codex_followups(after) == queue[:-1]
 
 
-def _steering_receipt(detected: host.Host, member: host.Member, name: str,
-                      text: str, before: str) -> tuple[str, str | None]:
-    key = _codex_input_key(text)
-    previous = _codex_transcript_inputs(before).count(key)
-    already_queued = key in _codex_followups(before)
-    deadline = time.monotonic() + SUBMIT_POLL_SECONDS
-    entered = False
-    while True:
-        screen, staged = _read_composer(detected, name, "codex")
-        live = _host_member(detected, name)
-        if not live or live["address"] != member["address"]:
-            return "uncertain", "receiver changed during steer"
-        if _codex_transcript_inputs(screen).count(key) > previous:
-            return "steered", None
-        if not entered and live["status"] == "working":
-            exact_draft = staged is not None and _codex_input_key(staged) == key
-            if exact_draft or (not already_queued
-                               and _codex_pop_followup(detected, live, name, screen, staged, key)):
-                entered = True
-                if not detected.press(live, "enter"):
-                    return "uncertain", "steer Enter press failed"
-        if time.monotonic() >= deadline:
-            return "uncertain", "no same-turn submission evidence"
-        time.sleep(POLL_INTERVAL_SECONDS)
+def _wrapped_rows_match(rows: list[str], expected: str) -> bool:
+    """A wrap can hide one separating space or split a token without hiding anything."""
+    offset = 0
+    for index, row in enumerate(rows):
+        # Every row contains a non-space, so the two alignments are disjoint.
+        if not expected.startswith(row, offset):
+            if not index or not expected.startswith(" " + row, offset):
+                return False
+            offset += 1
+        offset += len(row)
+    return offset == len(expected)
 
 
-def _exact_codex_draft(screen: str, text: str, sender: host.Member) -> bool:
-    """Match the full Herdr envelope, preserving spaces within each visible row."""
-    if not text or "\n" in text or "Queued follow-up inputs" in screen or host._below_codex_status(screen):
+def _codex_envelope_matches(rows: list[str], text: str, sender: host.Member) -> bool:
+    if not text or "\n" in text or "\r" in text or not all(row.strip() for row in rows):
         return False
+    address = str(sender["address"])
+    return bool(address and any(
+        _wrapped_rows_match(rows, f'<hc from="{origin}">{text}</hc>')
+        for origin in (address, f'{address} {sender["name"]}')
+    ))
+
+
+def _only_codex_followup(screen: str, text: str, sender: host.Member) -> bool:
+    messages = _codex_followup_rows(screen)
+    if len(messages) != 1:
+        return False
+    rows = messages[0].splitlines()
+    # The queue prefix is "  ↳ " and continuation rows align with its body.
+    if not rows or any(not row.startswith("    ") for row in rows[1:]):
+        return False
+    return _codex_envelope_matches([rows[0], *(row[4:] for row in rows[1:])], text, sender)
+
+
+def _codex_composer_status(screen: str, working: bool) -> int | None:
+    """Keep the busy queue shortcut distinct from prompts which own Enter."""
     lines = screen.splitlines()
     status = next((i for i in reversed(range(len(lines))) if host._CODEX_STATUS_LINE.search(lines[i])), None)
     if status is None:
+        return None
+    for line in lines[status + 1:]:
+        if line.strip() and not host._CODEX_FOOTER_HINT.search(line):
+            if not working or line.strip() != "tab to queue message":
+                return None
+    return status
+
+
+def _exact_codex_draft(screen: str, text: str, sender: host.Member, *, working: bool = False) -> bool:
+    """Match the full Herdr envelope, preserving spaces within each visible row."""
+    if _queue_visible(screen, "codex"):
+        return False
+    status = _codex_composer_status(screen, working)
+    if status is None:
         return False
     rows = []
-    for line in reversed(lines[:status]):
+    for line in reversed(screen.splitlines()[:status]):
         if not line.strip() and not rows:
             continue
         if line.startswith("\u203a "):
@@ -282,21 +307,17 @@ def _exact_codex_draft(screen: str, text: str, sender: host.Member) -> bool:
         rows.append(line[2:])
     else:
         return False
-    composed = " ".join(reversed(rows))
-    address = str(sender["address"])
-    return bool(address and composed in {
-        f'<hc from="{address}">{text}</hc>',
-        f'<hc from="{address} {sender["name"]}">{text}</hc>',
-    })
+    rows.reverse()
+    return _codex_envelope_matches(rows, text, sender)
 
 
 def _same_codex_terminal(before: host.Member, after: host.Member | None) -> bool:
     return bool(after and after["kind"] == "codex"
                 and all(before.get(field) == after.get(field)
-                        for field in ("address", "created_ms", "session_id")))
+                        for field in ("name", "team", "role", "address", "created_ms", "session_id", "pid")))
 
 
-def _idle_codex_receipt(
+def _codex_receipt(
     detected: host.HcHost,
     name: str,
     before: host.Member | None,
@@ -305,52 +326,84 @@ def _idle_codex_receipt(
     previous_screen: str,
     result: host.SendResult,
     claim_enter: Callable[[], None] | None,
+    *,
+    steer: bool = False,
+    advisory: bool = False,
 ) -> tuple[str, str | None]:
-    if not before or before["status"] not in {"idle", "done"}:
-        return "uncertain", "unverified idle receiver"
-    screen, staged = _read_composer(detected, name, "codex")
-    live = _host_member(detected, name)
-    if (_same_codex_terminal(before, live) and _turn_advanced(live, before.get("turn"))
-            and staged is not None and host._composer_empty(staged, "codex")):
-        return "submitted", None
-    if not claim_enter or not before.get("session_id") or staged is None or not _exact_codex_draft(screen, text, sender):
-        return "uncertain", "no exact idle draft submission evidence"
-    if (not _same_codex_terminal(before, live) or live["status"] != before["status"]
-            or type(before.get("turn")) is not int or live.get("turn") != before["turn"]
-            or result["turn"] != before["turn"]):
-        return "uncertain", "idle receiver changed before Enter"
-    # Keep the delivery and record claims through the single attempt. Store its
-    # intent first so a crash or ambiguous transport response cannot replay it.
-    claim_enter()
-    screen, staged = _read_composer(detected, name, "codex")
-    confirmed = _host_member(detected, name)
-    if (staged is None or not _exact_codex_draft(screen, text, sender)
-            or not _same_codex_terminal(before, confirmed) or confirmed["status"] != before["status"]
-            or confirmed.get("turn") != before["turn"]):
-        return "uncertain", "idle draft changed before Enter"
-    try:
-        if not detected.press(confirmed, "enter"):
-            return "uncertain", "idle draft Enter could not be confirmed"
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return "uncertain", "idle draft Enter could not be confirmed"
-
+    """Recover only our staged envelope. After the one claimed key, observe only."""
+    if not before or before["status"] not in {"idle", "done", "working"}:
+        return "uncertain", "unverified Codex receiver"
+    same_terminal = host._same_bound_member if advisory else _same_codex_terminal
     key = _codex_input_key(text)
     previous = _codex_transcript_inputs(previous_screen).count(key)
+    already_queued = key in _codex_followups(previous_screen)
+    missing = "no same-turn submission evidence" if steer else "no exact idle draft submission evidence"
     deadline = time.monotonic() + SUBMIT_POLL_SECONDS
+    claimed_status = None
+    pressed = False
+    popped = False
     while True:
-        screen, staged = _read_composer(detected, name, "codex")
-        observed = _host_member(detected, name)
-        if not _same_codex_terminal(before, observed):
-            break
-        if staged is not None and host._composer_empty(staged, "codex") and (
-            _turn_advanced(observed, before["turn"])
-            or _codex_transcript_inputs(screen).count(key) > previous
-        ):
+        screen, staged = _read_composer(detected, name, "codex", require_complete=advisory)
+        live = _host_member(detected, name)
+        if not same_terminal(before, live):
+            return "uncertain", "receiver changed during Codex submission"
+        working = live["status"] == "working"
+        empty = staged is not None and host._composer_empty(staged, "codex")
+        new_input = _codex_transcript_inputs(screen).count(key) > previous
+        if (empty and _turn_advanced(live, before.get("turn")) and (not steer or claimed_status)
+                and (not advisory or not host._below_codex_status(screen))):
             return "submitted", None
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(POLL_INTERVAL_SECONDS)
-    return "uncertain", "no submission evidence after idle draft Enter"
+        if not advisory and new_input and (steer or (pressed and empty)):
+            return ("steered" if steer else "submitted"), None
+        if (before["status"] == "working" and not steer and not already_queued and empty
+                and _only_codex_followup(screen, text, sender)):
+            return "queued", None
+        if pressed:
+            if time.monotonic() >= deadline:
+                return "uncertain", "no submission evidence after Codex draft key"
+            time.sleep(POLL_INTERVAL_SECONDS)
+            continue
+
+        # A busy steer can settle on the same turn before the first read.
+        if (not claim_enter or not before.get("session_id") or staged is None or new_input
+                or type(before.get("turn")) is not int or type(result["turn"]) is not int
+                or result["turn"] != before["turn"] or live.get("turn") != before["turn"]
+                or (live["status"] != before["status"] and not (steer and live["status"] in {"idle", "done"}))):
+            return "uncertain", missing
+        if claimed_status and (empty or live["status"] != claimed_status):
+            return "uncertain", "Codex draft changed before submission"
+        if empty:
+            # Wait out a delayed paste only on a clear composer. A queue entry
+            # must become an exact, sender-bound draft before it can earn Enter.
+            if _codex_composer_status(screen, working) is None:
+                return "uncertain", missing
+            if _queue_visible(screen, "codex"):
+                if (not steer or not working or already_queued or popped
+                        or not _only_codex_followup(screen, text, sender)
+                        or not _codex_pop_followup(detected, live, name, screen, staged, key)):
+                    return "uncertain", missing
+                popped = True
+                continue
+            if time.monotonic() >= deadline:
+                return "uncertain", missing
+            time.sleep(POLL_INTERVAL_SECONDS)
+            continue
+        if not _exact_codex_draft(screen, text, sender, working=working):
+            return "uncertain", missing
+        if claimed_status is None:
+            # Claim durably, then read the draft, identity, status and turn again.
+            # An automatic submission in between needs evidence only, never a key.
+            claimed_status = live["status"]
+            claim_enter()
+            continue
+        submit = host._submit_key(screen, "codex")[0] if working and not steer else "enter"
+        try:
+            pressed = detected.press(live, submit)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pressed = False
+        if not pressed:
+            return "uncertain", f"Codex draft {submit} could not be confirmed"
+        deadline = time.monotonic() + SUBMIT_POLL_SECONDS
 
 
 def _submission_evidence(
@@ -362,7 +415,6 @@ def _submission_evidence(
     status_before: str,
     evidence: dict[str, object],
     before_screen: str = "",
-    steer: bool = False,
     observe_only: bool = False,
 ) -> tuple[str, str | None]:
     member = _host_member(detected, name)
@@ -376,8 +428,6 @@ def _submission_evidence(
             return "uncertain", "no submission evidence"
         return ("queued" if result["status"] == "working" else "submitted"), None
     same_turn = kind in _SAME_TURN_COMPOSERS
-    if steer:
-        return _steering_receipt(detected, member, name, text, before_screen)
     queued_before = (status_before if status_before != "unknown" else result["status"]) == "working"
     deadline = time.monotonic() + SUBMIT_POLL_SECONDS
     while True:

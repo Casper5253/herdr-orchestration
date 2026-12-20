@@ -296,31 +296,12 @@ def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
         detected, member, name, screen, staged, key)
 
 
-def _steering_receipt(detected: host.Host, member: host.Member, name: str,
-                      text: str, before: str) -> tuple[str, str | None]:
-    return say_receipts._steering_receipt(detected, member, name, text, before)
-
-
 def _exact_codex_draft(screen: str, text: str, sender: host.Member) -> bool:
     return say_receipts._exact_codex_draft(screen, text, sender)
 
 
 def _same_codex_terminal(before: host.Member, after: host.Member | None) -> bool:
     return say_receipts._same_codex_terminal(before, after)
-
-
-def _idle_codex_receipt(
-    detected: host.HcHost,
-    name: str,
-    before: host.Member | None,
-    sender: host.Member,
-    text: str,
-    previous_screen: str,
-    result: host.SendResult,
-    claim_enter: Callable[[], None] | None,
-) -> tuple[str, str | None]:
-    return say_receipts._idle_codex_receipt(
-        detected, name, before, sender, text, previous_screen, result, claim_enter)
 
 
 def _submission_evidence(
@@ -332,12 +313,11 @@ def _submission_evidence(
     status_before: str,
     evidence: dict[str, object],
     before_screen: str = "",
-    steer: bool = False,
     observe_only: bool = False,
 ) -> tuple[str, str | None]:
     return say_receipts._submission_evidence(
         detected, name, result, text, sent_ms, status_before, evidence,
-        before_screen, steer, observe_only)
+        before_screen, observe_only)
 
 
 def _resume_uncertain(
@@ -1232,12 +1212,15 @@ def _deliver(
             before_screen, before_staged = _read_composer(detected, name, "codex")
             if before_staged is None or not host._composer_empty(before_staged, "codex"):
                 return _record_outcome(path, where, "pending", "composer not empty after supersession")
-        idle_codex = (isinstance(detected, host.HcHost) and composer_kind == "codex"
-                      and status_before in {"idle", "done"})
+        hc_codex = isinstance(detected, host.HcHost) and composer_kind == "codex"
+        idle_codex = hc_codex and status_before in {"idle", "done"}
         idle_report = idle_codex and lead_seat and body.startswith("[team report")
-        initial_recipient = _host_member(detected, name) if idle_codex else None
+        initial_recipient = _host_member(detected, name) if hc_codex else None
         if initial_recipient is not None:
             initial_recipient = initial_recipient.copy()
+            if (not _same_codex_terminal(destination, initial_recipient)
+                    or initial_recipient["status"] != status_before):
+                initial_recipient = None
         cloud_seat = (policy.get("team_v1") or {}).get(destination.get("role"), {})
         cloud_parent = (isinstance(detected, host.HcHost) and cloud_seat.get("slot")
                         and sender_member.get("role") == cloud_seat.get("parent")
@@ -1293,23 +1276,22 @@ def _deliver(
         receipt_evidence: dict[str, object] = {
             "sent_turn": result.get("turn"), "session_id": destination.get("session_id"), "samples": []}
         check = None
-        if idle_codex and state != "pending":
-            if initial_recipient and initial_recipient["address"] != destination["address"]:
-                initial_recipient = None
+        if hc_codex and state != "pending":
             def claim_enter() -> None:
                 _write_state(path, "accepted" if idle_report or lead_report_intent else "uncertain",
-                             note="idle draft Enter attempted; do not retry", idle_enter_attempted=True)
+                             note="Codex draft submission attempted; do not retry", idle_enter_attempted=True)
 
-            outcome, reason = _idle_codex_receipt(
+            outcome, reason = say_receipts._codex_receipt(
                 detected, name, initial_recipient, sender_member, text, before_screen,
-                result, claim_enter if admitted and not marker else None,
+                result, claim_enter if admitted and not marker else None, steer=steer_busy,
             )
-            if not idle_report and reason == "no exact idle draft submission evidence" and state == "delivered":
+            if (idle_codex and not idle_report and reason == "no exact idle draft submission evidence"
+                    and state == "delivered"):
                 outcome, reason = _submission_evidence(
                     detected, name, result, text, sent_ms, status_before, receipt_evidence, before_screen,
                     observe_only=True,
                 )
-            state = "delivered" if outcome == "submitted" else "uncertain"
+            state = "delivered" if outcome in {"submitted", "steered", "queued"} else "uncertain"
         if (idle_report and initial_recipient and initial_recipient["status"] in {"idle", "done"}
                 and state == "uncertain"):
             source_role = sender_member.get("role")
@@ -1325,12 +1307,12 @@ def _deliver(
                            else str(policy.get("lead_role", "lead")),
             }
             state, outcome, reason = "accepted", "kept", reason or "checking for a new turn, do not retry"
-        elif state == "delivered" and not idle_codex:
+        elif state == "delivered" and not hc_codex:
             # The standalone CLI reports the provider response inline.
             if not isinstance(detected, host.HerdrHost):
                 outcome, receipt_reason = _submission_evidence(
                     detected, name, result, text, sent_ms, status_before,
-                    receipt_evidence, before_screen, steer=steer_busy)
+                    receipt_evidence, before_screen)
                 if outcome == "pending":
                     state = "pending"
                     reason = receipt_reason or "paste still staged"
@@ -1338,7 +1320,7 @@ def _deliver(
                     state = "uncertain"
                     reason = receipt_reason or "sent; no submission evidence"
         note = reason
-        if state == "uncertain" and not steering and not idle_codex and not isinstance(detected, host.HerdrHost):
+        if state == "uncertain" and not steering and not hc_codex and not isinstance(detected, host.HerdrHost):
             resumed = _resume_uncertain(
                 detected, where, name, result["turn"],
                 _resubmit_wait_seconds(policy), receipt_evidence)
@@ -1487,7 +1469,8 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str, tex
         if use_advisory and isinstance(detected, host.HcHost) and destination["kind"] == "codex":
             if not admitted:
                 return "pending", reason or "advisory held without delivery admission"
-            return _notify_handoff_advisory(detected, name, destination, text, before_send=before_advisory_send)
+            return _notify_handoff_advisory(detected, name, destination, sender_member, text,
+                                             claim_enter=claim_enter, before_send=before_advisory_send)
         return _delivery_state(detected.send_checked(name, text))
     finally:
         if admitted:
@@ -1495,19 +1478,21 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str, tex
 
 
 def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host.Member,
-                             text: str, *, before_send: Callable[[], bool] | None = None) -> tuple[str, str | None]:
+                             sender: host.Member, text: str, *, claim_enter: Callable[[], None] | None,
+                             before_send: Callable[[], bool] | None = None) -> tuple[str, str | None]:
     """Send the one-shot handoff advisory only through conditional idle transport.
 
     The advisory is allowed zero automatic transport attempts when the receiver
     is busy, its composer cannot be proven empty, or seat evidence is stale.
-    Unlike an ordinary report receipt, there is no rendered-draft Enter repair:
-    that key cannot be made race-safe for a nonessential notice.
+    Only the handoff observer supplies a durable Enter claim. Other advisories
+    remain strictly keyless.
     """
     initial = _host_member(detected, name)
     if (not host._same_bound_member(destination, initial)
             or initial.get("turn") != destination.get("turn")
             or initial.get("status") != destination.get("status")):
         return "pending", "receiver identity, status or turn changed before the advisory; held without transport"
+    initial = initial.copy()
     screen, staged = _read_composer(detected, name, "codex", require_complete=True)
     live = _host_member(detected, name)
     if (not host._same_bound_member(initial, live)
@@ -1540,12 +1525,9 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
     if state == "pending":
         return "pending", f"advisory not sent: {reason or 'conditional status mismatch'}"
     if state == "delivered" and type(result["turn"]) is int:
-        after_screen, after_staged = _read_composer(detected, name, "codex", require_complete=True)
-        confirmed = _host_member(detected, name)
-        if (host._same_bound_member(initial, confirmed)
-                and _turn_advanced(confirmed, initial["turn"])
-                and after_staged is not None and host._composer_empty(after_staged, "codex")
-                and not host._below_codex_status(after_screen)):
+        outcome, _ = say_receipts._codex_receipt(
+            detected, name, initial, sender, text, screen, result, claim_enter, advisory=True)
+        if outcome == "submitted":
             return "delivered", None
     if state == "delivered":
         return "uncertain", "advisory transport lacked observed receiver turn and empty composer evidence"
