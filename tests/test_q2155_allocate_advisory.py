@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import random
 import threading
 import time
 from pathlib import Path
@@ -404,6 +405,68 @@ def write_raw_events(tmp_path: Path, rows: list[dict | str]) -> None:
     for row in rows:
         lines.append(row if isinstance(row, str) else json.dumps(row))
     events_path(tmp_path).write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+def other_hex(value: str) -> str:
+    return "0" * 32 if value != "0" * 32 else "1" * 32
+
+
+def mutate_field(row: dict, field: str, mode: str) -> None:
+    if mode == "absent":
+        row.pop(field, None)
+    elif mode == "null":
+        row[field] = None
+    else:
+        row[field] = other_hex(str(row.get(field) or ""))
+
+
+def second_attempt_crash_rows(hc, tmp_path: Path) -> tuple[list[dict], dict]:
+    hc.mode = "race-status-in-send"
+    assert allocate_cli() == 1
+    hc.members["dev-sol2"]["status"] = "idle"
+    assert allocate_cli() == 0
+    rows = events(tmp_path)
+    assert actions(tmp_path).count("allocate-transport-attempt") == 2
+    write_events(tmp_path, [row for row in rows if row["action"] not in {
+        "allocate-notice-delivered", "allocate-transport-receipt",
+    }])
+    rows = events(tmp_path)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    return rows, intent
+
+
+def first_refused_rows(hc, tmp_path: Path) -> tuple[list[dict], dict, dict, dict]:
+    hc.mode = "race-status-in-send"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    attempt = next(row for row in rows if row["action"] == "allocate-transport-attempt")
+    unsent = next(row for row in rows if row["action"] == "allocate-notice-unsent")
+    assert hc.transport == []
+    return rows, intent, attempt, unsent
+
+
+def receipt_for_attempt(attempt: dict, receipt_id: str = "b" * 32) -> dict:
+    receipt = copy.deepcopy(attempt)
+    receipt.update({
+        "action": "allocate-transport-receipt",
+        "id": receipt_id,
+        "recipient_turn_after": attempt["recipient_turn_before"] + 1,
+        "recipient_status_after": "working",
+        "attempt": attempt["id"],
+    })
+    return receipt
+
+
+def assert_allocate_holds_same_and_cross(hc, tmp_path: Path, before: bytes, transport_count: int) -> None:
+    assert allocate_cli() == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == transport_count
+    assert hc.keys == []
+    assert main(["fly", "allocate", "pod1"]) == 1
+    assert events_path(tmp_path).read_bytes() == before
+    assert len(hc.transport) == transport_count
+    assert hc.keys == []
 
 
 def test_q2255_normal_cli_receipt_recovers_exactly_once_without_transport_or_keys(hc, tmp_path):
@@ -977,3 +1040,197 @@ def test_q2262_clean_legacy_nested_intent_metadata_does_not_block_valid_receipt(
     assert actions(tmp_path).count("allocate-notice-delivered") == 1
     assert len(hc.transport) == 1
     assert hc.keys == []
+
+
+@pytest.mark.parametrize("position", ["latest", "intervening"])
+@pytest.mark.parametrize("mode", ["absent", "null", "wrong"])
+def test_q2263_unsent_outcome_requires_exact_notice_binding(hc, tmp_path, position, mode):
+    rows, _intent = second_attempt_crash_rows(hc, tmp_path)
+    original_unsent = copy.deepcopy(next(row for row in rows if row["action"] == "allocate-notice-unsent"))
+    if position == "intervening":
+        first_unsent = next(row for row in rows if row["action"] == "allocate-notice-unsent")
+        mutate_field(first_unsent, "notice", mode)
+        rows.append(original_unsent)
+    else:
+        latest_unsent = copy.deepcopy(original_unsent)
+        mutate_field(latest_unsent, "notice", mode)
+        rows.append(latest_unsent)
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 1)
+
+
+@pytest.mark.parametrize(("shape", "target", "mode"), [
+    ("attempt", "attempt", "absent"),
+    ("attempt", "attempt", "null"),
+    ("attempt", "attempt", "wrong"),
+    ("pair", "attempt", "absent"),
+    ("pair", "receipt", "absent"),
+    ("pair", "both", "absent"),
+    ("pair", "attempt", "null"),
+    ("pair", "receipt", "null"),
+    ("pair", "both", "null"),
+    ("pair", "attempt", "wrong"),
+    ("pair", "receipt", "wrong"),
+    ("pair", "both", "wrong"),
+])
+def test_q2263_related_transport_requires_exact_lifecycle_binding(hc, tmp_path, shape, target, mode):
+    rows, intent, attempt, _unsent = first_refused_rows(hc, tmp_path)
+    second_attempt = copy.deepcopy(attempt)
+    second_attempt["id"] = other_hex(attempt["id"])
+    second_attempt["notice"] = intent["id"]
+    receipt = receipt_for_attempt(second_attempt)
+    if target in {"attempt", "both"}:
+        mutate_field(second_attempt, "lifecycle", mode)
+    if target in {"receipt", "both"}:
+        mutate_field(receipt, "lifecycle", mode)
+    rows.append(second_attempt)
+    if shape == "pair":
+        rows.append(receipt)
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 0)
+
+
+def test_q2263_forged_positive_outcome_does_not_hide_malformed_related_transport(hc, tmp_path):
+    rows, intent, attempt, unsent = first_refused_rows(hc, tmp_path)
+    second_attempt = copy.deepcopy(attempt)
+    second_attempt["id"] = other_hex(attempt["id"])
+    second_attempt["notice"] = intent["id"]
+    mutate_field(second_attempt, "lifecycle", "wrong")
+    forged_delivered = dict(unsent, action="allocate-notice-delivered", reason="forged positive outcome")
+    rows.extend([second_attempt, forged_delivered])
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 0)
+
+
+def test_q2263_truly_unrelated_transport_history_does_not_block_exact_retry(hc, tmp_path):
+    rows, _intent, attempt, _unsent = first_refused_rows(hc, tmp_path)
+    foreign_attempt = copy.deepcopy(attempt)
+    foreign_attempt["id"] = other_hex(attempt["id"])
+    mutate_field(foreign_attempt, "lifecycle", "wrong")
+    mutate_field(foreign_attempt, "notice", "wrong")
+    foreign_receipt = receipt_for_attempt(foreign_attempt, receipt_id="c" * 32)
+    rows.extend([foreign_attempt, foreign_receipt])
+    write_events(tmp_path, rows)
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert allocate_cli() == 0
+    assert len(hc.transport) == 1
+    assert hc.keys == []
+    assert actions(tmp_path).count("allocate-notice-delivered") == 1
+
+
+def test_q2263_legacy_no_attempt_unsent_without_notice_remains_retryable(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    unsent = next(row for row in rows if row["action"] == "allocate-notice-unsent")
+    unsent.pop("notice", None)
+    write_events(tmp_path, rows)
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert allocate_cli() == 0
+    assert len(hc.transport) == 1
+    assert hc.keys == []
+    assert actions(tmp_path).count("allocate-notice-delivered") == 1
+
+
+def test_q2263_reversed_allocation_intent_no_proof_holds_same_and_cross(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    allocation_index = next(index for index, row in enumerate(rows) if row["action"] == "allocate")
+    intent_index = next(index for index, row in enumerate(rows) if row["action"] == "allocate-notice-intent")
+    rows[allocation_index], rows[intent_index] = rows[intent_index], rows[allocation_index]
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 0)
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_q2263_duplicate_or_conflicting_allocation_no_proof_holds(hc, tmp_path, conflicting):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    allocation_index = next(index for index, row in enumerate(rows) if row["action"] == "allocate")
+    duplicate = copy.deepcopy(rows[allocation_index])
+    if conflicting:
+        duplicate["at"] = duplicate["at"] + "-conflict"
+    rows.insert(allocation_index + 1, duplicate)
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 0)
+
+
+def apply_q2263_seeded_mutation(rows: list[dict], mutation: str) -> list[dict]:
+    rows = copy.deepcopy(rows)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    unsent = next(row for row in rows if row["action"] == "allocate-notice-unsent")
+    attempts = [row for row in rows if row["action"] == "allocate-transport-attempt"]
+    if mutation == "duplicate-intent":
+        rows.insert(2, dict(intent, id=other_hex(intent["id"])))
+    elif mutation == "duplicate-allocation":
+        allocation_index = next(index for index, row in enumerate(rows) if row["action"] == "allocate")
+        rows.insert(allocation_index + 1, copy.deepcopy(rows[allocation_index]))
+    elif mutation == "reverse-allocation-intent":
+        allocation_index = next(index for index, row in enumerate(rows) if row["action"] == "allocate")
+        intent_index = next(index for index, row in enumerate(rows) if row["action"] == "allocate-notice-intent")
+        rows[allocation_index], rows[intent_index] = rows[intent_index], rows[allocation_index]
+    elif mutation == "latest-unsent-absent-notice":
+        extra = copy.deepcopy(unsent)
+        extra.pop("notice", None)
+        rows.append(extra)
+    elif mutation == "latest-unsent-null-notice":
+        rows.append(dict(unsent, notice=None))
+    elif mutation == "intervening-unsent-null":
+        unsent["notice"] = None
+        rows.append(copy.deepcopy(unsent | {"notice": intent["id"]}))
+    elif mutation == "wrong-notice-attempt":
+        extra = copy.deepcopy(attempts[-1])
+        extra["id"] = other_hex(extra["id"])
+        mutate_field(extra, "notice", "wrong")
+        rows.append(extra)
+    elif mutation == "wrong-lifecycle-attempt":
+        extra = copy.deepcopy(attempts[-1])
+        extra["id"] = other_hex(extra["id"])
+        mutate_field(extra, "lifecycle", "wrong")
+        rows.append(extra)
+    elif mutation == "wrong-lifecycle-receipt":
+        receipt = receipt_for_attempt(attempts[-1], receipt_id="d" * 32)
+        mutate_field(receipt, "lifecycle", "wrong")
+        rows.append(receipt)
+    elif mutation == "move-unsent-after-second-attempt":
+        rows = [row for row in rows if row["action"] != "allocate-notice-unsent"]
+        rows.append(unsent)
+    else:
+        raise AssertionError(f"unknown mutation {mutation}")
+    return rows
+
+
+def test_q2263_seeded_contradictory_mutations_hold_without_writes_or_transport(hc, tmp_path):
+    base_rows, _intent = second_attempt_crash_rows(hc, tmp_path)
+    mutations = [
+        "duplicate-intent", "duplicate-allocation", "reverse-allocation-intent",
+        "latest-unsent-absent-notice", "latest-unsent-null-notice",
+        "intervening-unsent-null", "wrong-notice-attempt", "wrong-lifecycle-attempt",
+        "wrong-lifecycle-receipt", "move-unsent-after-second-attempt",
+    ]
+    random.Random(2263).shuffle(mutations)
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    for mutation in mutations:
+        rows = apply_q2263_seeded_mutation(base_rows, mutation)
+        write_events(tmp_path, rows)
+        before = events_path(tmp_path).read_bytes()
+        assert_allocate_holds_same_and_cross(hc, tmp_path, before, 1)
