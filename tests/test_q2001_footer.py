@@ -339,6 +339,7 @@ def test_ambiguous_free_billing_footer_is_refused(tmp_path, monkeypatch, capsys,
     "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)                                     Alt+Enter for multiline prompts",
     "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)                                  ctrl+v to paste image in clipboard\nUpdate v3000.17.20 available!",
     "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)                                     ctrl+o details \N{MIDDLE DOT} alt+t thinking",
+    "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)                      Press alt+m to switch between available models\nUpdate v3000.17.20 available!",
 ])
 def test_current_real_free_footer_variants_attach(tmp_path, monkeypatch, capsys, footer):
     registry, reservation, state = _reserved_pane(tmp_path, monkeypatch, capsys, [footer])
