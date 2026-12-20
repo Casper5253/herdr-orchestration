@@ -233,12 +233,13 @@ def oracle_state(rows: list[dict]) -> str:
     intents = [row for row in rows if row["action"] == "allocate-notice-intent"]
     exact = [row for row in intents if row.get("lifecycle") == lifecycle]
     if len(exact) != 1:
-        return "hold" if intents or any(row["action"] in EVIDENCE for row in rows) else "unnotified"
+        return "hold" if intents or any(row["action"] in EVIDENCE or row["action"] in {"claim", "release"} for row in rows) else "unnotified"
     intent = exact[0]
     notice = intent.get("id")
     if rows.index(intent) < rows.index(allocations[0]) or len(intents) != 1:
         return "hold"
-    if any(row["action"] in EVIDENCE for row in rows[rows.index(allocations[0]) + 1:rows.index(intent)]):
+    if any(row["action"] in EVIDENCE or row["action"] in {"allocate", "claim", "release"}
+           for row in rows[rows.index(allocations[0]) + 1:rows.index(intent)]):
         return "hold"
     allocation = allocations[0]
     pod = str(allocation.get("pod") or "")
@@ -267,6 +268,10 @@ def oracle_state(rows: list[dict]) -> str:
     last_attempt = None
     for row in rows[rows.index(intent) + 1:]:
         action = row["action"]
+        if action in {"allocate", "claim", "release"}:
+            if state != "done":
+                return "hold"
+            continue
         if action not in EVIDENCE:
             continue
         row_lifecycle = row.get("lifecycle")
@@ -440,6 +445,16 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
         mutate_field(next(row for row in rows if row["action"] == "allocate-notice-unsent"), "lifecycle", "wrong")
     elif mutation == "reused-attempt-after-unsent" and attempts:
         rows.append(copy.deepcopy(attempts[-1]))
+    elif mutation == "claim-without-notice-evidence":
+        rows.append({"at": "synthetic", "action": "claim", "id": "f" * 32,
+                     "by": "dev-sol2", "holder": "dev-sol2", "task": "Q-2269",
+                     "terminal": TERMINALS["sol2"], "session": "session-sol2"})
+    elif mutation == "delete-unsent":
+        rows = [row for row in rows if row["action"] != "allocate-notice-unsent"]
+    elif mutation == "unsent-before-attempt" and attempts and outcomes:
+        unsent = next(row for row in rows if row["action"] == "allocate-notice-unsent")
+        rows.remove(unsent)
+        rows.insert(rows.index(attempts[0]), unsent)
     else:
         raise AssertionError(f"bad case mutation {mutation}")
     return rows
@@ -477,6 +492,9 @@ INVALID_CASES = [
     ("refused-attempt", "wrong-unsent-lifecycle"),
     ("refused-attempt", "reused-attempt-after-unsent"),
     ("receipt-crash", "wrong-intent-team"),
+    ("unnotified", "claim-without-notice-evidence"),
+    ("refused-attempt", "delete-unsent"),
+    ("refused-attempt", "unsent-before-attempt"),
 ]
 
 
@@ -529,6 +547,6 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
             covered_mutations.add(mutation)
 
     assert valid_runs == 32
-    assert invalid_runs == 108
+    assert invalid_runs == 120
     assert covered_shapes == set(VALID_SHAPES)
     assert covered_mutations == {mutation for _shape, mutation in INVALID_CASES}
