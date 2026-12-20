@@ -87,7 +87,7 @@ def test_concurrent_duplicate_event_is_idempotent(tmp_path):
     assert not errors
     assert len(results) == 8
     assert {item["generation"] for item in results} == {1}
-    assert len((tmp_path / "records" / "dev").glob("*.json")) == 1
+    assert len(list((tmp_path / "records" / "dev").glob("*.json"))) == 1
     assert len(results[0]["transitions"]) == 1
 
 
@@ -298,3 +298,21 @@ def test_invalid_stored_schema_is_corruption_not_silent_replacement(tmp_path):
         store.get("dev", "wr_test")
     with pytest.raises(CorruptRecord):
         store.record_event(event(tmp_path, "e2", "brief_delivered"))
+
+
+def test_immutable_evidence_reference_conflict_is_rejected(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    conflicting = event(tmp_path, "e2", "brief_delivered", evidence_refs={"outbox": "different"})
+    with pytest.raises(InvalidEvent):
+        store.record_event(conflicting)
+    assert store.get("dev", "wr_test")["evidence"]["outbox"] == "out-1"
+    assert store.get("dev", "wr_test")["generation"] == 1
+
+
+def test_active_proof_cannot_create_a_record(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    active = event(tmp_path, "e1", "active_verified", payload={"proof": proof(tmp_path)})
+    with pytest.raises(InvalidEvent):
+        store.record_event(active)
+    assert store.get("dev", "wr_test") is None
