@@ -603,3 +603,52 @@ def test_replay_order_permutation_is_deterministic():
     assert forward["rows"] == reverse["rows"]
     assert forward["duplicates"] == reverse["duplicates"] == 1
     assert [row["kind"] for row in forward["rows"]] == ["delivery_statement", "assistant_text", "assistant_text"]
+
+
+def test_inline_code_spans_are_removed_conservatively_and_tilde_fences_fail_closed():
+    inline = "The result is ready. `print('synthetic')` This sentence remains."
+    result = extract_seat_feed([source_record(claude_text(inline))], [identity()])
+    assert len(result["rows"]) == 1
+    assert "print(" not in result["rows"][0]["text"]
+    assert "[code omitted]" in result["rows"][0]["text"]
+    assert result["rows"][0]["completeness"] == "partial"
+
+    tilde = "Before.\n~~~python\nprint('synthetic')\n~~~\nAfter."
+    omitted = extract_seat_feed([source_record(claude_text(tilde))], [identity()])
+    assert omitted["rows"] == []
+    assert omitted["diagnostics"][0]["code"] == "ambiguous_mixed_content"
+
+
+def test_prose_words_with_code_keyword_prefixes_are_not_removed():
+    text = "Important details are complete.\nFunctional behavior is described.\nThis prose remains."
+    result = extract_seat_feed([source_record(claude_text(text))], [identity()])
+    assert len(result["rows"]) == 1
+    assert result["rows"][0]["text"] == text
+    assert result["rows"][0]["completeness"] == "complete"
+
+
+def test_outbox_swept_and_delivered_terminal_states_conflict_instead_of_ranking_one():
+    swept = outbox_record(
+        "terminal-conflict", state="swept",
+        body="[team report from dev-sol1] STATUS: conflicting terminal state",
+    )
+    delivered = copy.deepcopy(swept)
+    delivered.update({"state": "delivered", "delivered": True, "delivered_at": delivered["updated_at"]})
+    for ordered in ((swept, delivered), (delivered, swept)):
+        result = extract_seat_feed([], [identity()], outbox_records=list(ordered))
+        assert result["rows"] == []
+        assert any(item["code"] == "conflicting_source_content" for item in result["diagnostics"])
+
+
+def test_same_outbox_id_in_different_sender_directories_is_not_a_locator_conflict():
+    first_identity = identity()
+    second_identity = identity(session="s2", seat="dev-sol2", role="sol2")
+    first = outbox_record("same-id")
+    second = outbox_record(
+        "same-id", sender="dev-sol2", sender_key="dev__sol2", body="STATUS: other",
+    )
+    result = extract_seat_feed([], [first_identity, second_identity], outbox_records=[first, second])
+    assert len(result["rows"]) == 2
+    assert {row["seat"] for row in result["rows"]} == {"dev-sol1", "dev-sol2"}
+    assert len({row["event_id"] for row in result["rows"]}) == 2
+    assert not any(item["code"] == "conflicting_source_content" for item in result["diagnostics"])
