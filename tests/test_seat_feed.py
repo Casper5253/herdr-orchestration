@@ -662,3 +662,12 @@ def test_outbox_malformed_history_is_rejected():
     result = extract_seat_feed([], [identity()], outbox_records=[record])
     assert result["rows"] == []
     assert result["diagnostics"][0]["code"] == "malformed_outbox_record"
+
+
+def test_diagnostics_have_deterministic_order_independent_of_input_order():
+    unknown = source_record({"type": "mystery", "timestamp": AT}, sequence=5)
+    bad_time = source_record({"type": "assistant", "timestamp": "bad", "message": {"content": []}}, sequence=2)
+    forward = extract_seat_feed([unknown, bad_time], [identity()])
+    reverse = extract_seat_feed([bad_time, unknown], [identity()])
+    assert forward["diagnostics"] == reverse["diagnostics"]
+    assert len(forward["diagnostics"]) == 2
