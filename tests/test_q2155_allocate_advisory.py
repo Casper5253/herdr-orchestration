@@ -1218,6 +1218,29 @@ def apply_q2263_seeded_mutation(rows: list[dict], mutation: str) -> list[dict]:
     return rows
 
 
+@pytest.mark.parametrize(("field", "value"), [
+    ("target", "sol1"),
+    ("text", "ALLOCATE opencode pod1"),
+    ("by", "dev-astra"),
+    ("by_role", "astra"),
+    ("by_terminal", "t999"),
+    ("by_session", "session-replaced"),
+    ("by_created_ms", 9999),
+    ("by_pid", 9999),
+])
+def test_q2263_intent_allocation_identity_mismatch_holds_before_notifier(hc, tmp_path, field, value):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    intent[field] = value
+    write_events(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 0)
+
+
 @pytest.mark.parametrize("mode", ["absent", "null", "wrong"])
 def test_q2263_explicit_proof_rejects_related_transport_lifecycle_mismatch(hc, tmp_path, mode):
     intent, receipt = production_uncertain_receipt(hc, tmp_path)

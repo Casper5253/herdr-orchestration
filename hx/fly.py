@@ -264,7 +264,7 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str):
                             if event["action"] == "allocate" and event.get("id") == lifecycle]
     if len(allocation_positions) != 1:
         return None, None, None, None, "allocation lifecycle is missing or ambiguous"
-    allocation_index, _allocation = allocation_positions[0]
+    allocation_index, allocation = allocation_positions[0]
     latest_allocation = _latest(events, "allocate")
     if latest_allocation is None or latest_allocation.get("id") != lifecycle:
         return None, None, None, None, "allocation lifecycle was replaced"
@@ -279,6 +279,17 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str):
         return None, None, None, None, "allocation notice identity is invalid"
     if not allocation_index < intent_index:
         return None, None, None, None, "allocation notice causal ordering is invalid"
+    pod = str(allocation.get("pod") or "")
+    expected_target = f"sol{pod[-1]}" if pod in {"pod1", "pod2"} else ""
+    if (intent.get("target") != expected_target
+            or intent.get("text") != f"ALLOCATE opencode {pod}"):
+        return None, None, None, None, "allocation notice target or text conflicts with its lifecycle"
+    allocator_fields = ("by", "by_terminal", "by_session", "by_created_ms", "by_pid")
+    if any(intent.get(field) != allocation.get(field) for field in allocator_fields):
+        return None, None, None, None, "allocation notice allocator conflicts with its lifecycle"
+    if (intent.get("by_role") is not None
+            and intent.get("by_role") != allocation.get("by_role")):
+        return None, None, None, None, "allocation notice allocator role conflicts with its lifecycle"
 
     rows = _allocate_related_rows(events, lifecycle, notice)
     related_intents = [row for row in rows if row["action"] == "allocate-notice-intent"]
