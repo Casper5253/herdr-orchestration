@@ -233,6 +233,8 @@ def oracle_state(rows: list[dict]) -> str:
     Foreign rows with two positive foreign bindings are ignored as unrelated;
     one-sided or missing bindings are contradictions.
     """
+    if not rows:
+        return "empty"
     allocations = [row for row in rows if row["action"] == "allocate"]
     if len(allocations) != 1 or not isinstance(allocations[0].get("id"), str) or len(allocations[0]["id"]) != 32:
         return "hold"
@@ -352,7 +354,9 @@ def reset_host(hc: AllocateHc) -> None:
 def rows_for_shape(hc, tmp_path: Path, shape: str) -> list[dict]:
     write_rows(tmp_path, [])
     reset_host(hc)
-    if shape == "unnotified":
+    if shape == "empty":
+        rows = []
+    elif shape == "unnotified":
         hc.members["dev-sol2"]["status"] = "working"
         assert allocate_cli() == 1
         rows = [row for row in events(tmp_path) if row["action"] == "allocate"]
@@ -485,7 +489,7 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
 
 
 VALID_SHAPES = [
-    "unnotified", "refused-noattempt", "refused-attempt", "receipt-crash",
+    "empty", "unnotified", "refused-noattempt", "refused-attempt", "receipt-crash",
     "delivered", "uncertain", "legacy-delivered", "foreign-unrelated",
 ]
 INVALID_CASES = [
@@ -540,7 +544,7 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
             reset_host(hc)
             rc = allocate_cli()
             after = events_path(tmp_path).read_bytes()
-            if expected in {"unnotified", "retryable"}:
+            if expected in {"empty", "unnotified", "retryable"}:
                 assert rc == 0, (seed, shape, expected, rows)
                 assert len(hc.transport) == 1
                 assert after != before
@@ -563,7 +567,7 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
             reset_host(hc)
             cross_rc = main(["fly", "allocate", "pod1"])
             after = events_path(tmp_path).read_bytes()
-            if expected in {"unnotified", "retryable", "done"}:
+            if expected in {"empty", "unnotified", "retryable", "done"}:
                 assert cross_rc == 0, (seed, shape, expected, "cross", rows)
                 assert len(hc.transport) == 1
                 assert hc.transport[0][0] == "dev-sol1"
@@ -599,7 +603,7 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
             invalid_runs += 1
             covered_mutations.add(mutation)
 
-    assert valid_runs == 64
+    assert valid_runs == 72
     assert invalid_runs == 128
     assert covered_shapes == set(VALID_SHAPES)
     assert covered_mutations == {mutation for _shape, mutation in INVALID_CASES}
