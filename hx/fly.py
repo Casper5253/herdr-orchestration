@@ -467,7 +467,7 @@ def _verify_notice_receipt(proof, intent: dict | None):
         return _receipt_reject("notice receipt conflicts with a later transport attempt")
     outcome_actions = {"allocate-notice-delivered", "allocate-notice-uncertain"}
     if any(event["action"] in outcome_actions
-           and event.get("lifecycle") == lifecycle and event.get("notice") == notice
+           and (event.get("lifecycle") == lifecycle or event.get("notice") == notice)
            for event in events):
         return _receipt_reject("notice receipt conflicts with existing outcome evidence")
     if receipt_index <= intent_index:
@@ -510,7 +510,7 @@ def _verify_notice_receipt(proof, intent: dict | None):
     if not intent_index < attempt_index < receipt_index:
         return _receipt_reject("notice attempt and receipt ordering contradicts the lifecycle log")
     if any(index > attempt_index and event["action"] == "allocate-notice-unsent"
-           and event.get("lifecycle") == lifecycle and event.get("notice") == notice
+           and (event.get("lifecycle") == lifecycle or event.get("notice") == notice)
            for index, event in enumerate(events)):
         return _receipt_reject("notice receipt conflicts with a later no-transport outcome")
     attempt_positions = [index for index, event in enumerate(events)
