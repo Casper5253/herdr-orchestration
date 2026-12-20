@@ -337,6 +337,36 @@ def oracle_state(rows: list[dict]) -> str:
         return all(first.get(f"{prefix}_{field}") == second.get(f"{prefix}_{field}")
                    for field in ("team", "name", "role", "address", "session", "created_ms", "pid"))
 
+    def hex32(value) -> bool:
+        return isinstance(value, str) and len(value) == 32
+
+    def local_transport_wellformed(row: dict, receipt: bool) -> bool:
+        if not hex32(row.get("id")) or not hex32(row.get("lifecycle")) or not hex32(row.get("notice")):
+            return False
+        if type(row.get("recipient_turn_before")) is not int or row.get("recipient_turn_before") < 0:
+            return False
+        if type(row.get("recipient_status_before")) is not str or row.get("recipient_status_before") not in {"idle", "done"}:
+            return False
+        if receipt:
+            if type(row.get("recipient_turn_after")) is not int or row.get("recipient_turn_after") <= row.get("recipient_turn_before"):
+                return False
+            if type(row.get("recipient_status_after")) is not str or not row.get("recipient_status_after"):
+                return False
+            if not hex32(row.get("attempt")):
+                return False
+        return True
+
+    def highlevel_foreign(row: dict) -> bool:
+        return (hex32(row.get("lifecycle")) and row.get("lifecycle") != lifecycle
+                and hex32(row.get("notice")) and row.get("notice") != notice)
+
+    linked_attempt_ids = set()
+    for row in rows:
+        if row["action"] == "allocate-transport-attempt":
+            strictly_foreign = highlevel_foreign(row) and local_transport_wellformed(row, receipt=False)
+            if not strictly_foreign and hex32(row.get("id")):
+                linked_attempt_ids.add(row.get("id"))
+
     state = "intended"
     attempts = 0
     attempt_ids = set()
@@ -358,9 +388,10 @@ def oracle_state(rows: list[dict]) -> str:
             continue
         row_lifecycle = row.get("lifecycle")
         row_notice = row.get("notice")
-        foreign = (isinstance(row_lifecycle, str) and len(row_lifecycle) == 32
-                   and row_lifecycle != lifecycle and isinstance(row_notice, str)
-                   and len(row_notice) == 32 and row_notice != notice)
+        foreign = highlevel_foreign(row) and local_transport_wellformed(
+            row, receipt=action == "allocate-transport-receipt")
+        if foreign and action == "allocate-transport-receipt" and row.get("attempt") in linked_attempt_ids:
+            foreign = False
         if foreign:
             continue
         if row_lifecycle != lifecycle or (row_notice != notice and not (action == "allocate-notice-unsent" and row_notice is None and attempts == 0)):
@@ -556,6 +587,34 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
         mutate_field(foreign, "lifecycle", "wrong")
         mutate_field(foreign, "notice", "wrong")
         rows.append(foreign)
+    elif mutation in {
+        "foreign-receipt-current-attempt-before-unsent",
+        "foreign-receipt-current-attempt-after-unsent",
+        "foreign-receipt-current-attempt-before-attempt",
+    } and attempts:
+        foreign_receipt = receipt_for_attempt(attempts[-1], receipt_id="c" * 32)
+        mutate_field(foreign_receipt, "lifecycle", "wrong")
+        mutate_field(foreign_receipt, "notice", "wrong")
+        if mutation.endswith("before-attempt"):
+            rows.insert(rows.index(attempts[-1]), foreign_receipt)
+        else:
+            unsent = next((row for row in rows if row["action"] == "allocate-notice-unsent"), None)
+            if unsent is None:
+                raise AssertionError("no unsent")
+            offset = 0 if mutation.endswith("before-unsent") else 1
+            rows.insert(rows.index(unsent) + offset, foreign_receipt)
+    elif mutation == "foreign-receipt-malformed-attempt-type" and attempts:
+        foreign_receipt = receipt_for_attempt(attempts[-1], receipt_id="c" * 32)
+        mutate_field(foreign_receipt, "lifecycle", "wrong")
+        mutate_field(foreign_receipt, "notice", "wrong")
+        foreign_receipt["attempt"] = []
+        rows.append(foreign_receipt)
+    elif mutation == "foreign-receipt-malformed-status-type" and attempts:
+        foreign_receipt = receipt_for_attempt(attempts[-1], receipt_id="c" * 32)
+        mutate_field(foreign_receipt, "lifecycle", "wrong")
+        mutate_field(foreign_receipt, "notice", "wrong")
+        foreign_receipt["recipient_status_before"] = []
+        rows.append(foreign_receipt)
     elif mutation == "receipt-id-reuses-attempt-id" and attempts and receipts:
         receipts[-1]["id"] = attempts[-1]["id"]
     elif mutation == "duplicate-unsent" and outcomes:
@@ -610,6 +669,11 @@ INVALID_CASES = [
     ("refused-attempt", "delete-unsent"),
     ("refused-attempt", "unsent-before-attempt"),
     ("refused-attempt", "foreign-reused-attempt-id"),
+    ("refused-attempt", "foreign-receipt-current-attempt-before-unsent"),
+    ("refused-attempt", "foreign-receipt-current-attempt-after-unsent"),
+    ("refused-attempt", "foreign-receipt-current-attempt-before-attempt"),
+    ("refused-attempt", "foreign-receipt-malformed-attempt-type"),
+    ("refused-attempt", "foreign-receipt-malformed-status-type"),
     ("delivered", "receipt-id-reuses-attempt-id"),
 ]
 
@@ -690,7 +754,7 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
             covered_mutations.add(mutation)
 
     assert valid_runs == 72
-    assert invalid_runs == 128
+    assert invalid_runs == 148
     assert covered_shapes == set(VALID_SHAPES)
     assert covered_mutations == {mutation for _shape, mutation in INVALID_CASES}
 
