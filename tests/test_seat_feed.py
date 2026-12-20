@@ -1,4 +1,5 @@
 import copy
+import json
 
 import pytest
 
@@ -414,3 +415,45 @@ def test_outbox_delivery_progression_is_one_statement_and_not_a_conflict():
     reverse = extract_seat_feed([], [identity()], outbox_records=[delivered, accepted])
     assert len(reverse["rows"]) == 1
     assert reverse["rows"][0]["provenance"]["delivery"] == "delivered"
+
+
+def test_opencode_sqlite_json_data_strings_are_structured_rows_not_unparsed_text():
+    payload = opencode_part("OpenCode database sentence.", sequence=8)
+    payload["message"]["data"] = json.dumps(payload["message"]["data"])
+    payload["part"]["data"] = json.dumps(payload["part"]["data"])
+    result = extract_seat_feed(
+        [source_record(payload, provider="opencode", sequence=8, seat="dev-deep1", role="deep1")],
+        [identity(provider="opencode", seat="dev-deep1", role="deep1")],
+    )
+    assert [row["text"] for row in result["rows"]] == ["OpenCode database sentence."]
+    assert result["rows"][0]["event_id"] == "opencode:dev:s1:m8:p8"
+
+
+def test_same_locator_whitespace_only_rewrite_is_conflict_not_silent_dedupe():
+    first = source_record(claude_text("visible "), sequence=1)
+    rewritten = source_record(claude_text("visible"), sequence=1)
+    result = extract_seat_feed([first, rewritten], [identity()])
+    assert result["rows"] == []
+    assert any(item["code"] == "conflicting_source_content" for item in result["diagnostics"])
+
+
+def test_unfenced_print_and_patch_markers_do_not_become_prose():
+    printed = "I inspected it.\nprint('synthetic')\nThe prose remains."
+    result = extract_seat_feed([source_record(claude_text(printed))], [identity()])
+    assert len(result["rows"]) == 1
+    assert "print(" not in result["rows"][0]["text"]
+    assert result["rows"][0]["completeness"] == "partial"
+
+    patch = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new"
+    omitted = extract_seat_feed([source_record(claude_text(patch))], [identity()])
+    assert omitted["rows"] == []
+    assert omitted["diagnostics"][0]["code"] == "ambiguous_mixed_content"
+
+
+def test_valid_plain_prose_sentence_is_not_blanket_omitted():
+    text = "The implementation is complete and ready for review."
+    result = extract_seat_feed([source_record(claude_text(text))], [identity()])
+    assert len(result["rows"]) == 1
+    assert result["rows"][0]["text"] == text
+    assert result["rows"][0]["completeness"] == "complete"
+    assert result["rows"][0]["warnings"] == []
