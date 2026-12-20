@@ -206,6 +206,12 @@ _NOTICE_BOUNDARY_ACTIONS = {"allocate", "claim", "release"}
 # before delivery is contradictory and fails closed.  The reducer never treats
 # malformed modern rows as legacy merely because an exact row is absent.
 #
+# Foreign transport is excluded only when it is locally well formed, carries
+# positive foreign lifecycle and notice identities, and every receipt reference
+# resolves to a demonstrably foreign attempt.  A reference to any attempt that
+# may belong to the current lifecycle is authority evidence even when its row's
+# own lifecycle and notice claims are foreign.
+#
 # Documented legacy compatibility is narrow: a Q-2013 allocation has no id and
 # no modern created/PID generation fields; a pre-receipt-schema intent may omit
 # team and allocator role only together; and a no-attempt positive unsent may
