@@ -416,3 +416,11 @@ def test_outbox_delivered_flag_must_be_exact_boolean_consistent_with_state():
     result = extract_seat_feed([], [ident()], outbox_records=[missing, truthy])
     assert result["rows"] == []
     assert [item["code"] for item in result["diagnostics"]] == ["contradictory_outbox_state"] * 2
+
+
+def test_outbox_non_delivered_state_must_not_have_delivery_timestamp():
+    record = outbox("bad-delivery-time", state="accepted", body="[team report from dev-sol1] STATUS: x")
+    record["delivered_at"] = T0
+    result = extract_seat_feed([], [ident()], outbox_records=[record])
+    assert result["rows"] == []
+    assert result["diagnostics"][0]["code"] == "contradictory_outbox_state"
