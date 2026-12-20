@@ -461,6 +461,7 @@ def test_valid_plain_prose_sentence_is_not_blanket_omitted():
     assert result["rows"][0]["text"] == text
     assert result["rows"][0]["completeness"] == "complete"
     assert result["rows"][0]["warnings"] == []
+    assert all(not key.startswith("_") for key in result["rows"][0])
 
 
 def test_opencode_same_native_part_id_duplicate_counts_once_across_replay_positions():
@@ -620,7 +621,7 @@ def test_inline_code_spans_are_removed_conservatively_and_tilde_fences_fail_clos
 
 
 def test_prose_words_with_code_keyword_prefixes_are_not_removed():
-    text = "Important details are complete.\nFunctional behavior is described.\nThis prose remains."
+    text = "important details are complete.\nfunctional behavior is described.\nThis prose remains."
     result = extract_seat_feed([source_record(claude_text(text))], [identity()])
     assert len(result["rows"]) == 1
     assert result["rows"][0]["text"] == text
