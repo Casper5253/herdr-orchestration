@@ -551,3 +551,35 @@ def test_codex_unexpected_content_metadata_fails_closed():
     result = extract_seat_feed([source_record(payload, provider="codex")], [identity(provider="codex")])
     assert result["rows"] == []
     assert result["diagnostics"][0]["code"] == "mixed_or_nonvisible_content"
+
+
+def test_same_locator_with_changed_sequence_is_source_generation_conflict():
+    first = source_record(claude_text("same"), sequence=1, locator="line:stable")
+    rewritten = source_record(claude_text("same"), sequence=2, locator="line:stable")
+    result = extract_seat_feed([first, rewritten], [identity()])
+    assert result["rows"] == []
+    assert any(item["code"] == "conflicting_source_content" for item in result["diagnostics"])
+
+
+def test_outbox_swept_report_has_distinct_durable_provenance():
+    swept = outbox_record(
+        "swept-1", state="swept",
+        body="[team report from dev-sol1] STATUS: swept report",
+    )
+    result = extract_seat_feed([], [identity()], outbox_records=[swept])
+    assert len(result["rows"]) == 1
+    assert result["rows"][0]["provenance"]["delivery"] == "swept_report"
+    assert result["rows"][0]["sender_session_binding"] == "unproven"
+
+
+def test_corrupt_outbox_state_and_timestamp_metadata_fail_closed():
+    missing_updated = outbox_record("corrupt-1")
+    missing_updated.pop("updated_at")
+    missing_delivered_at = outbox_record("corrupt-2")
+    missing_delivered_at["delivered_at"] = None
+    contradictory = outbox_record("corrupt-3", state="accepted", body="[team report from dev-sol1] STATUS: x")
+    contradictory["delivered"] = True
+    result = extract_seat_feed([], [identity()], outbox_records=[missing_updated, missing_delivered_at, contradictory])
+    assert result["rows"] == []
+    assert len(result["diagnostics"]) == 3
+    assert {item["code"] for item in result["diagnostics"]} == {"malformed_outbox_record", "contradictory_outbox_state"}
