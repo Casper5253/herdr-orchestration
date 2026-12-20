@@ -612,14 +612,14 @@ def test_q2255_receipt_conflicts_with_terminal_uncertain_outcome_and_is_rejected
 
 
 def test_q2255_prior_refused_attempt_does_not_invalidate_later_crash_receipt(hc, tmp_path):
-    hc.members["dev-sol2"]["status"] = "working"
+    hc.mode = "race-status-in-send"
     assert allocate_cli() == 1
     hc.members["dev-sol2"]["status"] = "idle"
     assert allocate_cli() == 0
     rows = events(tmp_path)
     assert len(hc.transport) == 1
     assert actions(tmp_path).count("allocate-notice-unsent") == 1
-    assert actions(tmp_path).count("allocate-transport-attempt") == 1
+    assert actions(tmp_path).count("allocate-transport-attempt") == 2
     intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
     write_events(tmp_path, [row for row in rows if row["action"] != "allocate-notice-delivered"])
     before = events_path(tmp_path).read_bytes()
