@@ -970,6 +970,7 @@ def test_q2244_public_project_shape_remains_exact_and_internal_shape_is_explicit
     assert_internal_shape(details)
     for key in public_projection_keys():
         assert details[key] == public[key]
+    assert store.internal_projection(store.get("dev", "wr_test")) == details
 
 
 def test_q2244_internal_projection_separates_binding_delivery_and_active_proof_times(tmp_path):
@@ -1096,6 +1097,36 @@ def test_q2244_conflict_loss_report_and_terminal_states_have_no_current_active_p
     ))
     assert reported["execution_state"] == "reported"
     assert store.internal_projection(reported)["active_proof"] is None
+    reproved = prove_active(
+        store, tmp_path, record_id="wr_report", generation=3,
+        event_id="e5", verified_at=T5, at=T5,
+    )
+    assert store.internal_projection(reproved)["active_proof"] == {
+        "event_id": "e5", "seq": 5, "verified_at": T5,
+    }
+
+    store.record_event(scoped_event(tmp_path, "wr_lost_reproof", 5, event_id="e1"))
+    deliver_with_binding(store, tmp_path, record_id="wr_lost_reproof", generation=5)
+    prove_active(store, tmp_path, record_id="wr_lost_reproof", generation=5)
+    store.record_event(scoped_event(
+        tmp_path, "wr_lost_reproof", 5, event_id="e4", event_type="binding_lost", at=T4,
+    ))
+    reproved_lost = prove_active(
+        store, tmp_path, record_id="wr_lost_reproof", generation=5,
+        event_id="e5", verified_at=T5, at=T5,
+    )
+    assert store.internal_projection(reproved_lost)["active_proof"] == {
+        "event_id": "e5", "seq": 5, "verified_at": T5,
+    }
+
+    store.record_event(scoped_event(tmp_path, "wr_released", 6, event_id="e1"))
+    deliver_with_binding(store, tmp_path, record_id="wr_released", generation=6)
+    prove_active(store, tmp_path, record_id="wr_released", generation=6)
+    released = store.record_event(close_event_for(
+        tmp_path, "wr_released", 6, event_id="e9", event_type="assignment_released",
+    ))
+    assert released["execution_state"] == "released"
+    assert store.internal_projection(released)["active_proof"] is None
 
     store.record_event(scoped_event(tmp_path, "wr_closed", 4, event_id="e1"))
     deliver_with_binding(store, tmp_path, record_id="wr_closed", generation=4)
@@ -1163,9 +1194,9 @@ def test_q2244_tolerant_inventory_reports_corruption_and_keeps_independent_valid
         {"team": "dev", "record_id": "wr_c_invalid", "coverage": "unknown", "reason": "corrupt_record"},
         {"team": "dev", "record_id": "wr_d_malformed", "coverage": "unknown", "reason": "corrupt_record"},
     ]
-    encoded = json.dumps(inventory)
-    assert str(tmp_path) not in encoded
-    assert "{not json" not in encoded
+    encoded_diagnostics = json.dumps(inventory["diagnostics"])
+    assert str(tmp_path) not in encoded_diagnostics
+    assert "{not json" not in json.dumps(inventory)
     assert "ops" not in {row["team"] for row in inventory["records"]}
 
     with pytest.raises(CorruptRecord):
@@ -1176,19 +1207,26 @@ def test_q2244_tolerant_inventory_reports_corruption_and_keeps_independent_valid
 
 
 def test_q2244_inventory_distinguishes_empty_partial_and_all_unknown_coverage(tmp_path):
-    store = WorkRecordStore(tmp_path / "records")
-    empty = store.internal_projection_inventory("dev")
+    unknown_store = WorkRecordStore(tmp_path / "unknown-records")
+    empty = unknown_store.internal_projection_inventory("dev")
     assert empty == {"team": "dev", "repo_root": None, "coverage": "empty", "records": [], "diagnostics": []}
 
-    write_raw_record(tmp_path, "wr_bad", "{not json")
-    unknown = store.internal_projection_inventory("dev")
+    bad_dir = tmp_path / "unknown-records" / "dev"
+    bad_dir.mkdir(parents=True)
+    (bad_dir / "wr_bad.json").write_text("{not json", encoding="utf-8")
+    unknown = unknown_store.internal_projection_inventory("dev")
     assert unknown["coverage"] == "unknown"
     assert unknown["records"] == []
     assert unknown["diagnostics"] == [
         {"team": "dev", "record_id": "wr_bad", "coverage": "unknown", "reason": "corrupt_record"},
     ]
 
+    store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
+    complete = store.internal_projection_inventory("dev")
+    assert complete["coverage"] == "complete"
+    assert complete["diagnostics"] == []
+    write_raw_record(tmp_path, "wr_bad", "{not json")
     partial = store.internal_projection_inventory("dev")
     assert partial["coverage"] == "partial_unknown"
     assert [row["record_id"] for row in partial["records"]] == ["wr_test"]
@@ -1238,20 +1276,52 @@ def test_q2244_inventory_scope_failures_and_record_symlink_behavior(tmp_path):
         store.internal_projection_inventory("ops")
 
 
+def test_q2244_inventory_unreadable_scope_and_invalid_record_filename_fail_closed(tmp_path):
+    team_root = tmp_path / "team-unreadable"
+    team_dir = team_root / "dev"
+    team_dir.mkdir(parents=True)
+    store = WorkRecordStore(team_root)
+    team_dir.chmod(0)
+    try:
+        with pytest.raises(InvalidEvent, match="unreadable"):
+            store.internal_projection_inventory("dev")
+    finally:
+        team_dir.chmod(0o700)
+
+    root = tmp_path / "root-unreadable"
+    root_team = root / "dev"
+    root_team.mkdir(parents=True)
+    root_store = WorkRecordStore(root)
+    root.chmod(0)
+    try:
+        with pytest.raises(InvalidEvent, match="unreadable"):
+            root_store.internal_projection_inventory("dev")
+    finally:
+        root.chmod(0o700)
+
+    named = WorkRecordStore(tmp_path / "named-records")
+    named_dir = tmp_path / "named-records" / "dev"
+    named_dir.mkdir(parents=True)
+    (named_dir / "notes.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(CorruptRecord, match="filename"):
+        named.internal_projection_inventory("dev")
+
+
 def test_q2244_inventory_disappearing_record_is_unknown_not_empty(tmp_path, monkeypatch):
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
     victim = tmp_path / "records" / "dev" / "wr_test.json"
     team_dir = tmp_path / "records" / "dev"
-    real_glob = type(team_dir).glob
+    real_listdir = os.listdir
 
-    def disappearing_glob(self, pattern):
-        paths = list(real_glob(self, pattern))
-        if self == team_dir and victim in paths:
+    def disappearing_listdir(path):
+        names = real_listdir(path)
+        if type(team_dir)(path) == team_dir and victim.exists():
             victim.unlink()
-        return iter(paths)
+        return names
 
-    monkeypatch.setattr(type(team_dir), "glob", disappearing_glob)
+    import hx.work_record as work_record_mod
+    monkeypatch.setattr(work_record_mod.os, "listdir", disappearing_listdir)
     inventory = store.internal_projection_inventory("dev")
     assert inventory["coverage"] == "unknown"
     assert inventory["records"] == []

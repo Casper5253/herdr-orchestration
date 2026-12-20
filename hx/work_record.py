@@ -616,6 +616,109 @@ def _check_record_file(path: Path) -> None:
             raise CorruptRecord(path, "record path must not traverse links")
 
 
+def _public_projection(record: dict[str, Any]) -> dict[str, Any]:
+    binding = record.get("execution_binding") or {}
+    verified_active = record["execution_state"] == "active_verified" and record["health_state"] == "ok"
+    return {
+        "record_id": record["record_id"],
+        "team": record["team"],
+        "repo_root": record["repo_root"],
+        "task_id": record["task_id"],
+        "assignment_generation": record["assignment_generation"],
+        "owner": (record.get("owner") or {}).get("name"),
+        "transport_target": (record.get("transport_target") or {}).get("name"),
+        "dispatch_state": record["dispatch_state"],
+        "execution_state": record["execution_state"],
+        "health_state": record["health_state"],
+        "active": verified_active,
+        "closed": record["execution_state"] in TERMINAL_EXECUTION_STATES,
+        "binding_generation": record["binding_generation"],
+        "session_id": binding.get("session_id"),
+        "generation": record["generation"],
+        "updated_at": record["updated_at"],
+        "conflict_count": len(record.get("conflicts", [])),
+    }
+
+
+def _accepted_active_proof(record: dict[str, Any]) -> dict[str, Any] | None:
+    """Derive the latest accepted active proof for the current binding generation.
+
+    Transition sequence is the ordering authority.  Wall-clock values inside
+    proofs are evidence timestamps only; no freshness or liveness is inferred.
+    """
+    current_tuple: tuple[Any, ...] | None = None
+    generation = 0
+    latest: dict[str, Any] | None = None
+    for transition in record["transitions"]:
+        event_type = transition["type"]
+        payload = transition.get("payload") or {}
+        if event_type == "brief_delivered":
+            binding = payload.get("binding")
+            if isinstance(binding, dict) and current_tuple is None:
+                current_tuple = _binding_tuple(binding)
+                generation = 1
+        elif event_type == "active_verified":
+            proof = payload.get("proof")
+            if not isinstance(proof, dict):
+                continue
+            proof_tuple = _binding_tuple(proof)
+            if current_tuple is None:
+                current_tuple = proof_tuple
+                generation = 1
+            if proof_tuple == current_tuple:
+                latest = {
+                    "event_id": transition["event_id"],
+                    "seq": transition["seq"],
+                    "verified_at": proof["verified_at"],
+                    "binding_generation": generation,
+                    "tuple": proof_tuple,
+                }
+        elif event_type == "binding_replaced":
+            proof = payload.get("proof")
+            if not isinstance(proof, dict):
+                continue
+            proof_tuple = _binding_tuple(proof)
+            if current_tuple is None or proof_tuple != current_tuple:
+                generation += 1
+                current_tuple = proof_tuple
+                latest = None
+
+    if record["execution_state"] != "active_verified" or record["health_state"] != "ok":
+        return None
+    binding = record.get("execution_binding")
+    if not isinstance(binding, dict) or latest is None:
+        return None
+    if latest["binding_generation"] != record["binding_generation"]:
+        return None
+    if latest["tuple"] != _binding_tuple(binding):
+        return None
+    return {
+        "event_id": latest["event_id"],
+        "seq": latest["seq"],
+        "verified_at": latest["verified_at"],
+    }
+
+
+def _internal_projection(record: dict[str, Any]) -> dict[str, Any]:
+    projection = _public_projection(record)
+    binding = record.get("execution_binding")
+    if binding is None:
+        current_binding = None
+        binding_verified_at = None
+    else:
+        current_binding = {
+            key: binding[key]
+            for key in ("provider", "address", "pid", "terminal_created_ms", "session_id")
+        }
+        binding_verified_at = binding["verified_at"]
+    projection.update({
+        "current_binding": current_binding,
+        "current_binding_verified_at": binding_verified_at,
+        "active_proof": _accepted_active_proof(record),
+    })
+    return projection
+
+
 class WorkRecordStore:
     """Store and mutate authoritative assignment records below an explicit ``root``."""
 
@@ -971,24 +1074,91 @@ class WorkRecordStore:
     def project(self, record: dict[str, Any]) -> dict[str, Any]:
         """Return the deterministic consumer projection for one validated record."""
         record = _validate_stored(record, Path("<projection>"))
-        binding = record.get("execution_binding") or {}
-        verified_active = record["execution_state"] == "active_verified" and record["health_state"] == "ok"
+        return _public_projection(record)
+
+    def internal_projection(self, record: dict[str, Any]) -> dict[str, Any]:
+        """Return internal binding/proof inputs for a future freshness join.
+
+        This is not public board JSON and is not a live-active decision.  The
+        current binding tuple is stored evidence; ``active_proof`` is only the
+        latest accepted proof transition applicable to that binding generation.
+        A caller must supply independent fresh positive evidence before making
+        any current-liveness claim.  The result is detached from ``record``.
+        """
+        record = _validate_stored(record, Path("<projection>"))
+        return _internal_projection(record)
+
+    def internal_projection_inventory(self, team: str, *, repo_root: str | None = None) -> dict[str, Any]:
+        """Read one exact team scope tolerantly for future consumer projection.
+
+        Valid rows use the same strict path identity and replay validation as
+        ``get``.  Corrupt record files become bounded unknown-coverage
+        diagnostics keyed only by their safe path-derived team/record names;
+        independent valid records still enumerate deterministically.  Team,
+        root, link, unreadable-scope, or unsafe record-filename failures raise
+        instead of masquerading as empty inventory.
+        This method never mutates, quarantines, repairs, or bypasses writer
+        uniqueness checks.
+        """
+        self._check_root()
+        team = _safe_token(team, "team")
+        canonical_repo = _canonical_repo_root(repo_root) if repo_root is not None else None
+        base = self.root / team
+        try:
+            _check_team_directory(base)
+        except OSError as exc:
+            raise InvalidEvent("team record inventory is unreadable") from exc
+        try:
+            names = sorted(os.listdir(base))
+        except FileNotFoundError:
+            names = []
+        except OSError as exc:
+            raise InvalidEvent("team record inventory is unreadable") from exc
+        try:
+            _check_team_directory(base)
+        except OSError as exc:
+            raise InvalidEvent("team record inventory is unreadable") from exc
+        paths = []
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            record_file = base / name
+            if not _RECORD_ID.fullmatch(name[:-5]):
+                raise CorruptRecord(record_file, "record filename is not a safe work-record identity")
+            paths.append(record_file)
+
+        records: list[dict[str, Any]] = []
+        diagnostics: list[dict[str, Any]] = []
+        for path in paths:
+            record_id = path.name[:-5]
+            try:
+                record = self._read_path(path, team, record_id)
+            except CorruptRecord:
+                record = None
+            if record is None:
+                diagnostics.append({
+                    "team": team,
+                    "record_id": record_id,
+                    "coverage": "unknown",
+                    "reason": "corrupt_record",
+                })
+                continue
+            if canonical_repo is not None and record["repo_root"] != canonical_repo:
+                continue
+            records.append(_internal_projection(record))
+
+        if records and diagnostics:
+            coverage = "partial_unknown"
+        elif records:
+            coverage = "complete"
+        elif diagnostics:
+            coverage = "unknown"
+        else:
+            coverage = "empty"
         return {
-            "record_id": record["record_id"],
-            "team": record["team"],
-            "repo_root": record["repo_root"],
-            "task_id": record["task_id"],
-            "assignment_generation": record["assignment_generation"],
-            "owner": (record.get("owner") or {}).get("name"),
-            "transport_target": (record.get("transport_target") or {}).get("name"),
-            "dispatch_state": record["dispatch_state"],
-            "execution_state": record["execution_state"],
-            "health_state": record["health_state"],
-            "active": verified_active,
-            "closed": record["execution_state"] in TERMINAL_EXECUTION_STATES,
-            "binding_generation": record["binding_generation"],
-            "session_id": binding.get("session_id"),
-            "generation": record["generation"],
-            "updated_at": record["updated_at"],
-            "conflict_count": len(record.get("conflicts", [])),
+            "team": team,
+            "repo_root": canonical_repo,
+            "coverage": coverage,
+            "records": records,
+            "diagnostics": diagnostics,
         }
