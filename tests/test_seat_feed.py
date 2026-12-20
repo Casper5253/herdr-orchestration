@@ -1,5 +1,6 @@
 import copy
 import json
+from collections import Counter
 
 import pytest
 
@@ -437,3 +438,140 @@ def test_iso_schema_providers_reject_epoch_numeric_timestamps():
     ], [ident(), ident(provider="devin")])
     assert result["rows"] == []
     assert [item["code"] for item in result["diagnostics"]] == ["invalid_timestamp"] * 2
+
+
+
+def test_q2222_unhashable_discriminators_and_boundary_timestamp_do_not_abort_adjacent_rows():
+    bad_claude = {"type": [], "timestamp": T0, "message": {"role": "assistant", "content": []}}
+    bad_codex = codex()
+    bad_codex["payload"]["type"] = {}
+    bad_opencode = opencode(number=9)
+    bad_opencode_data = json.loads(bad_opencode["part"]["data"])
+    bad_opencode_data["type"] = []
+    bad_opencode["part"]["data"] = json.dumps(bad_opencode_data)
+    bad_devin = devin()
+    bad_devin["source"] = {}
+    boundary = claude("bad clock", when="0001-01-01T00:00:00+01:00")
+    bad_outbox = outbox("bad-state", state="accepted", body="[team report from dev-sol1] STATUS: x")
+    bad_outbox["state"] = {}
+
+    result = extract_seat_feed([
+        direct(claude("healthy adjacent prose")),
+        direct(bad_claude, sequence=2),
+        direct(bad_codex, provider="codex", sequence=3),
+        direct(bad_opencode, provider="opencode", sequence=4),
+        direct(bad_devin, provider="devin", sequence=5),
+        direct(boundary, sequence=6),
+    ], [ident(), ident(provider="codex"), ident(provider="opencode"), ident(provider="devin")], outbox_records=[bad_outbox])
+
+    assert [row["text"] for row in result["rows"]] == ["healthy adjacent prose"]
+    counts = Counter(item["code"] for item in result["diagnostics"])
+    assert counts["malformed_event"] == 4
+    assert counts["invalid_timestamp"] == 1
+    assert counts["malformed_outbox"] == 1
+
+
+def test_q2222_opencode_layered_identity_and_native_message_ids_are_corroborated():
+    def rejected(mutate):
+        payload = opencode(number=11)
+        mutate(payload)
+        result = extract_seat_feed([direct(payload, provider="opencode")], [ident(provider="opencode")])
+        assert result["rows"] == []
+        assert result["diagnostics"][0]["code"] == "contradictory_metadata"
+
+    def nested_message_id(payload):
+        data = json.loads(payload["part"]["data"])
+        data["messageID"] = "other-message"
+        payload["part"]["data"] = json.dumps(data)
+
+    def nested_message_id_camel(payload):
+        data = json.loads(payload["part"]["data"])
+        data["messageId"] = "other-message"
+        payload["part"]["data"] = json.dumps(data)
+
+    def message_data_id(payload):
+        payload["message"]["data"] = json.dumps({"role": "assistant", "id": "other-message"})
+
+    def event_team(payload):
+        payload["team"] = "other"
+
+    def message_seat(payload):
+        payload["message"]["seat"] = "other-seat"
+
+    def part_provider(payload):
+        payload["part"]["provider"] = "codex"
+
+    def identity_role(payload):
+        payload.update({"team": "dev", "seat": "dev-sol1", "provider": "opencode", "role": "other"})
+
+    for mutate in (nested_message_id, nested_message_id_camel, message_data_id,
+                   event_team, message_seat, part_provider, identity_role):
+        rejected(mutate)
+
+    valid = opencode(number=12)
+    valid_data = json.loads(valid["part"]["data"])
+    valid_data["messageID"] = "msg-12"
+    valid["part"]["data"] = json.dumps(valid_data)
+    valid["message"]["data"] = json.dumps({"role": "assistant", "id": "msg-12"})
+    positive = extract_seat_feed([direct(valid, provider="opencode")], [ident(provider="opencode")])
+    assert len(positive["rows"]) == 1
+    assert positive["diagnostics"] == []
+
+
+def test_q2222_native_replay_representative_is_permutation_stable():
+    payload = opencode(number=21)
+    first = direct(payload, provider="opencode", sequence=2)
+    replay = direct(copy.deepcopy(payload), provider="opencode", sequence=8)
+    forward = extract_seat_feed([first, replay], [ident(provider="opencode")])
+    reverse = extract_seat_feed([replay, first], [ident(provider="opencode")])
+    assert len(forward["rows"]) == len(reverse["rows"]) == 1
+    assert forward["rows"] == reverse["rows"]
+    assert forward["duplicates"] == reverse["duplicates"] == 1
+
+
+def test_q2222_same_immutable_locator_with_changed_sequence_is_rewrite_conflict():
+    payload = opencode(number=22)
+    first = direct(payload, provider="opencode", sequence=2)
+    rewritten = direct(copy.deepcopy(payload), provider="opencode", sequence=8)
+    rewritten["source"] = copy.deepcopy(first["source"])
+    result = extract_seat_feed([first, rewritten], [ident(provider="opencode")])
+    assert result["rows"] == []
+    assert any(item["code"] == "source_conflict" for item in result["diagnostics"])
+
+
+def test_q2222_hostile_source_labels_are_rejected_without_echo():
+    hostile_values = [
+        "api_key=abc123secret",
+        "ordinal:1\nnext-line",
+        "ordinal:1\x7fcontrol",
+    ]
+    for index, hostile in enumerate(hostile_values, 1):
+        record = direct(claude(), sequence=index, source={"path": "synthetic/provider-stream", "locator": hostile})
+        result = extract_seat_feed([record], [ident()])
+        assert result["rows"] == []
+        assert result["diagnostics"][0]["code"] == "malformed_event"
+        assert hostile not in str(result)
+
+
+def test_q2222_outbox_history_follows_durable_writer_transitions():
+    accepted = outbox("positive-accepted", state="accepted", body="[team report from dev-sol1] STATUS: kept")
+    swept = outbox("positive-swept", state="swept", body="[team report from dev-sol1] STATUS: swept")
+    delivered = outbox("positive-delivered")
+    delivered["history"].append({"state": "acknowledged", "at": T0})
+    positive = extract_seat_feed([], [ident()], outbox_records=[accepted, swept, delivered])
+    assert len(positive["rows"]) == 3
+    assert positive["diagnostics"] == []
+
+    bad_accepted = outbox("bad-accepted", state="accepted", body="[team report from dev-sol1] STATUS: x")
+    bad_accepted["history"].append({"state": "cancelled", "at": T0})
+    bad_delivered = outbox("bad-delivered")
+    bad_delivered["history"].append({"state": "cancelled", "at": T0})
+    bad_order = outbox("bad-order", state="swept", body="[team report from dev-sol1] STATUS: x")
+    bad_order["history"] = [
+        {"state": "held", "at": T0},
+        {"state": "submitted", "at": T0},
+        {"state": "accepted", "at": T0},
+    ]
+    negative = extract_seat_feed([], [ident()], outbox_records=[bad_accepted, bad_delivered, bad_order])
+    assert negative["rows"] == []
+    assert [item["code"] for item in negative["diagnostics"]] == ["contradictory_outbox_state"] * 3
