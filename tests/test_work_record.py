@@ -65,6 +65,13 @@ def proof(tmp_path, session="s1", **overrides):
     return value
 
 
+def binding(tmp_path, session="s1", **overrides):
+    value = proof(tmp_path, session=session, **overrides)
+    value.pop("positive")
+    value.pop("task_id")
+    return value
+
+
 def create(store, tmp_path):
     return store.record_event(event(tmp_path))
 
@@ -200,6 +207,7 @@ def test_refused_and_uncertain_are_not_active(tmp_path):
 def test_active_requires_exact_positive_task_and_session_evidence(tmp_path):
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
+    store.record_event(event(tmp_path, "e1d", "brief_delivered"))
     active = event(tmp_path, "e2", "active_verified", payload={"proof": proof(tmp_path)})
     changed = store.record_event(active)
     assert changed["execution_state"] == "active_verified"
@@ -217,6 +225,7 @@ def test_active_requires_exact_positive_task_and_session_evidence(tmp_path):
 def test_replacement_binding_does_not_inherit_active_proof(tmp_path):
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
+    store.record_event(event(tmp_path, "e1d", "brief_delivered"))
     store.record_event(event(tmp_path, "e2", "active_verified", payload={"proof": proof(tmp_path)}))
 
     replacement = event(tmp_path, "e3", "binding_replaced", payload={"proof": proof(tmp_path, session="s2")})
@@ -326,6 +335,96 @@ def test_active_proof_cannot_create_a_record(tmp_path):
         store.record_event(active)
     assert store.get("dev", "wr_test") is None
 
+
+
+def test_q2213_target_bound_delivery_is_durable_and_replays(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    delivered_event = event(
+        tmp_path, "e2", "brief_delivered",
+        payload={"binding": binding(tmp_path)},
+    )
+    delivered = store.record_event(delivered_event)
+    assert delivered["dispatch_state"] == "delivered"
+    assert delivered["execution_state"] == "delivered_unverified"
+    assert delivered["execution_binding"]["session_id"] == "s1"
+    assert delivered["binding_generation"] == 1
+    assert store.get("dev", "wr_test") == delivered
+
+    verified = store.record_event(event(
+        tmp_path, "e3", "active_verified", payload={"proof": proof(tmp_path)},
+    ))
+    assert verified["execution_state"] == "active_verified"
+    assert verified["execution_binding"]["session_id"] == "s1"
+    assert store.get("dev", "wr_test") == verified
+    assert store.project(store.get("dev", "wr_test"))["active"] is True
+
+
+def test_q2213_mismatched_delivery_binding_is_refused_without_mutation(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    mismatched = event(
+        tmp_path, "e2", "brief_delivered",
+        payload={"binding": binding(tmp_path, session="foreign-session", address="t999")},
+    )
+    with pytest.raises(InvalidEvent):
+        store.record_event(mismatched)
+    record = store.get("dev", "wr_test")
+    assert record["dispatch_state"] == "intended"
+    assert record["execution_binding"] is None
+
+
+@pytest.mark.parametrize(
+    "intermediate",
+    [None, "brief_held", "brief_queued", "delivery_uncertain", "brief_refused"],
+)
+def test_q2213_active_proof_requires_positive_delivery(tmp_path, intermediate):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    if intermediate is not None:
+        store.record_event(event(tmp_path, "e2", intermediate))
+    active = event(tmp_path, "e3", "active_verified", payload={"proof": proof(tmp_path)})
+    with pytest.raises(InvalidEvent):
+        store.record_event(active)
+    assert store.project(store.get("dev", "wr_test"))["active"] is False
+
+
+def test_q2213_replay_rejects_active_transition_without_delivery(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    path = tmp_path / "records" / "dev" / "wr_test.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["transitions"].append({
+        "seq": 2,
+        "event_id": "e2",
+        "type": "active_verified",
+        "at": AT,
+        "actor": "dev-sol2",
+        "owner": data["owner"],
+        "transport_target": data["transport_target"],
+        "evidence_refs": {},
+        "payload": {"proof": proof(tmp_path)},
+    })
+    data["execution_state"] = "active_verified"
+    data["execution_binding"] = binding(tmp_path)
+    data["binding_generation"] = 1
+    data["generation"] = 2
+    data["updated_at"] = AT
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    with pytest.raises(CorruptRecord):
+        store.get("dev", "wr_test")
+    with pytest.raises(CorruptRecord):
+        store.project(data)
+
+
+def test_q2213_uncertain_cannot_regress_positive_delivery(tmp_path):
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    store.record_event(event(tmp_path, "e2", "brief_delivered"))
+    with pytest.raises(InvalidEvent):
+        store.record_event(event(tmp_path, "e3", "delivery_uncertain"))
+    assert store.get("dev", "wr_test")["dispatch_state"] == "delivered"
 
 
 @pytest.mark.parametrize(
