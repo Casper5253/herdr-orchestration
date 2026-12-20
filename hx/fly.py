@@ -454,6 +454,13 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
         if reducible_error is None:
             reducible_error = message
 
+    def transport_id_is_unique(row: dict) -> bool:
+        return sum(
+            1 for event in events
+            if event["action"] in {_ATTEMPT_ACTION, _RECEIPT_ACTION}
+            and event.get("id") == row.get("id")
+        ) == 1
+
     for row in rows:
         action = row["action"]
         if action in _NOTICE_BOUNDARY_ACTIONS:
@@ -502,7 +509,7 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
             shape_error = _expect_transport_shape(row, intent, allocation, receipt=False)
             if shape_error is not None:
                 fail(shape_error)
-            elif row["id"] in attempt_ids:
+            elif row["id"] in attempt_ids or not transport_id_is_unique(row):
                 fail("allocation transport attempt identity is reused")
             else:
                 attempt_ids.add(row["id"])
@@ -512,6 +519,8 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
         elif kind == "receipt":
             if latest_attempt is None or row.get("attempt") != latest_attempt.get("id"):
                 fail("allocation receipt is not tied to the open transport attempt")
+            if not transport_id_is_unique(row):
+                fail("allocation receipt identity is reused")
             shape_error = _expect_transport_shape(row, intent, allocation, receipt=True)
             if shape_error is not None:
                 fail(shape_error)

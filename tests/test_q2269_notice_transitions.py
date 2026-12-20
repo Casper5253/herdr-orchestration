@@ -266,6 +266,13 @@ def oracle_state(rows: list[dict]) -> str:
     attempts = 0
     attempt_ids = set()
     last_attempt = None
+    attempt_id_counts = {}
+    receipt_id_counts = {}
+    for row in rows:
+        if row["action"] == "allocate-transport-attempt":
+            attempt_id_counts[row.get("id")] = attempt_id_counts.get(row.get("id"), 0) + 1
+        elif row["action"] == "allocate-transport-receipt":
+            receipt_id_counts[row.get("id")] = receipt_id_counts.get(row.get("id"), 0) + 1
     for row in rows[rows.index(intent) + 1:]:
         action = row["action"]
         if action in {"allocate", "claim", "release"}:
@@ -307,11 +314,14 @@ def oracle_state(rows: list[dict]) -> str:
                 return "hold"
         if kind == "attempt":
             attempts += 1
-            if row.get("id") in attempt_ids:
+            if (row.get("id") in attempt_ids or attempt_id_counts.get(row.get("id")) != 1
+                    or receipt_id_counts.get(row.get("id"), 0)):
                 return "hold"
             attempt_ids.add(row.get("id"))
             last_attempt = row
         if kind == "receipt":
+            if receipt_id_counts.get(row.get("id")) != 1 or attempt_id_counts.get(row.get("id"), 0):
+                return "hold"
             if (last_attempt is None or row.get("attempt") != last_attempt.get("id")
                     or not same_identity(last_attempt, row, "sender")
                     or not same_identity(last_attempt, row, "recipient")):
@@ -328,8 +338,8 @@ def reset_host(hc: AllocateHc) -> None:
     hc.transport.clear()
     hc.keys.clear()
     hc.mode = "success"
-    receiver = hc.members["dev-sol2"]
-    receiver.update(status="idle", turn=4)
+    for name in ("dev-sol1", "dev-sol2"):
+        hc.members[name].update(status="idle", turn=4)
 
 
 def rows_for_shape(hc, tmp_path: Path, shape: str) -> list[dict]:
@@ -455,6 +465,13 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
         unsent = next(row for row in rows if row["action"] == "allocate-notice-unsent")
         rows.remove(unsent)
         rows.insert(rows.index(attempts[0]), unsent)
+    elif mutation == "foreign-reused-attempt-id" and attempts:
+        foreign = copy.deepcopy(attempts[-1])
+        mutate_field(foreign, "lifecycle", "wrong")
+        mutate_field(foreign, "notice", "wrong")
+        rows.append(foreign)
+    elif mutation == "receipt-id-reuses-attempt-id" and attempts and receipts:
+        receipts[-1]["id"] = attempts[-1]["id"]
     else:
         raise AssertionError(f"bad case mutation {mutation}")
     return rows
@@ -495,6 +512,8 @@ INVALID_CASES = [
     ("unnotified", "claim-without-notice-evidence"),
     ("refused-attempt", "delete-unsent"),
     ("refused-attempt", "unsent-before-attempt"),
+    ("refused-attempt", "foreign-reused-attempt-id"),
+    ("delivered", "receipt-id-reuses-attempt-id"),
 ]
 
 
@@ -527,6 +546,26 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
                 assert hc.transport == []
                 assert after == before
             valid_runs += 1
+
+            # Exercise the independent cross-pod no-proof entry point against
+            # the same original sequence.  Positive delivered/unnotified or
+            # positive no-transport authority may support reallocation; open or
+            # contradictory states must hold byte-for-byte.
+            write_rows(tmp_path, rows)
+            before = events_path(tmp_path).read_bytes()
+            reset_host(hc)
+            cross_rc = main(["fly", "allocate", "pod1"])
+            after = events_path(tmp_path).read_bytes()
+            if expected in {"unnotified", "retryable", "done"}:
+                assert cross_rc == 0, (seed, shape, expected, "cross", rows)
+                assert len(hc.transport) == 1
+                assert hc.transport[0][0] == "dev-sol1"
+                assert after != before
+            else:
+                assert cross_rc == 1, (seed, shape, expected, "cross", rows)
+                assert hc.transport == []
+                assert after == before
+            valid_runs += 1
             covered_shapes.add(shape)
 
         cases = list(INVALID_CASES)
@@ -546,7 +585,7 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
             invalid_runs += 1
             covered_mutations.add(mutation)
 
-    assert valid_runs == 32
-    assert invalid_runs == 120
+    assert valid_runs == 64
+    assert invalid_runs == 128
     assert covered_shapes == set(VALID_SHAPES)
     assert covered_mutations == {mutation for _shape, mutation in INVALID_CASES}
