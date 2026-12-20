@@ -209,6 +209,72 @@ def actions_count(tmp_path: Path, action: str) -> int:
     return sum(row["action"] == action for row in events(tmp_path))
 
 
+def test_q2269_legacy_intent_without_team_can_use_positive_no_transport_retry(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    intent.pop("team", None)
+    intent.pop("by_role", None)
+    next(row for row in rows if row["action"] == "allocate-notice-unsent").pop("notice", None)
+    write_rows(tmp_path, rows)
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert allocate_cli() == 0
+    assert len(hc.transport) == 1
+    assert actions_count(tmp_path, "allocate-notice-delivered") == 1
+
+
+def test_q2269_null_intent_team_is_malformed_modern_and_holds(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    intent["team"] = None
+    write_rows(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 0)
+
+
+def test_q2269_legacy_intent_retry_receipt_crash_recovers_with_exact_team_context(hc, tmp_path):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    intent.pop("team", None)
+    intent.pop("by_role", None)
+    next(row for row in rows if row["action"] == "allocate-notice-unsent").pop("notice", None)
+    write_rows(tmp_path, rows)
+    hc.members["dev-sol2"]["status"] = "idle"
+    assert allocate_cli() == 0
+    rows = events(tmp_path)
+    write_rows(tmp_path, [row for row in rows if row["action"] != "allocate-notice-delivered"])
+    before = events_path(tmp_path).read_bytes()
+    transport_before = list(hc.transport)
+
+    assert allocate_cli_proof(intent["id"]) == 0
+    assert actions_count(tmp_path, "allocate-notice-delivered") == 1
+    assert hc.transport == transport_before
+    assert hc.keys == []
+    assert events_path(tmp_path).read_bytes() != before
+
+
+@pytest.mark.parametrize("field", ["team", "by_role"])
+def test_q2269_asymmetric_missing_legacy_identity_schema_holds(hc, tmp_path, field):
+    hc.members["dev-sol2"]["status"] = "working"
+    assert allocate_cli() == 1
+    rows = events(tmp_path)
+    intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    intent.pop(field, None)
+    write_rows(tmp_path, rows)
+    before = events_path(tmp_path).read_bytes()
+    hc.members["dev-sol2"]["status"] = "idle"
+
+    assert_allocate_holds_same_and_cross(hc, tmp_path, before, 0)
+
+
 # ---- Independent declarative oracle and seeded sequence coverage ----
 
 ORACLE_TRANSITIONS = {

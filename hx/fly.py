@@ -278,15 +278,18 @@ def _transport_row_relevant(row: dict, lifecycle: str, notice: str) -> bool:
     return not _positive_foreign_transport(row, lifecycle, notice)
 
 
-def _expect_transport_shape(row: dict, intent: dict, allocation: dict, *, receipt: bool) -> str | None:
+def _expect_transport_shape(row: dict, intent: dict, allocation: dict, *, receipt: bool,
+                            team: str | None = None) -> str | None:
     expected_keys = _RECEIPT_KEYS if receipt else _ATTEMPT_KEYS
     if set(row) != expected_keys:
         return "authoritative notice transport evidence is malformed"
+    authoritative_team = intent["team"] if "team" in intent else team
+    authoritative_role = intent["by_role"] if "by_role" in intent else allocation.get("by_role")
     if (not _valid_iso_timestamp(row.get("at"))
             or not _valid_receipt_id(row.get("id"))
             or row.get("lifecycle") != intent.get("lifecycle")
             or row.get("notice") != intent.get("id")
-            or row.get("team") != intent.get("team")
+            or row.get("team") != authoritative_team
             or row.get("target") != intent.get("target")
             or row.get("text") != intent.get("text")
             or row.get("authority") != _RECEIPT_AUTHORITY
@@ -294,15 +297,15 @@ def _expect_transport_shape(row: dict, intent: dict, allocation: dict, *, receip
         return "notice transport evidence does not match the current lifecycle or authority"
     pod = str(allocation.get("pod") or "")
     expected_target = f"sol{pod[-1]}" if pod in {"pod1", "pod2"} else ""
-    expected_recipient = f"{intent.get('team')}-{expected_target}"
-    if (row.get("sender_team") != intent.get("team")
+    expected_recipient = f"{authoritative_team}-{expected_target}"
+    if (row.get("sender_team") != authoritative_team
             or row.get("sender_name") != intent.get("by")
-            or row.get("sender_role") != intent.get("by_role")
+            or row.get("sender_role") != authoritative_role
             or row.get("sender_address") != intent.get("by_terminal")
             or row.get("sender_session") != intent.get("by_session")
             or row.get("sender_created_ms") != intent.get("by_created_ms")
             or row.get("sender_pid") != intent.get("by_pid")
-            or row.get("recipient_team") != intent.get("team")
+            or row.get("recipient_team") != authoritative_team
             or row.get("recipient_name") != expected_recipient
             or row.get("recipient_role") != expected_target
             or row.get("recipient_kind") != "codex"
@@ -328,7 +331,11 @@ def _validate_allocation_intent(intent: dict, allocation: dict, team: str | None
     if (intent.get("target") != expected_target
             or intent.get("text") != f"ALLOCATE opencode {pod}"):
         return "allocation notice target or text conflicts with its lifecycle"
-    if team is not None and intent.get("team") != team:
+    team_missing = "team" not in intent
+    role_missing = "by_role" not in intent
+    if team_missing != role_missing:
+        return "allocation notice legacy team and allocator-role schema is inconsistent"
+    if team is not None and not team_missing and intent.get("team") != team:
         return "allocation notice team conflicts with its lifecycle log"
     allocator_fields = ("by", "by_terminal", "by_session", "by_created_ms", "by_pid")
     if any(intent.get(field) != allocation.get(field) for field in allocator_fields):
@@ -517,7 +524,7 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
         if next_phase is None:
             fail(f"allocation {kind} evidence is not a legal next transition")
         elif kind == "attempt":
-            shape_error = _expect_transport_shape(row, intent, allocation, receipt=False)
+            shape_error = _expect_transport_shape(row, intent, allocation, receipt=False, team=team)
             if shape_error is not None:
                 fail(shape_error)
             elif row["id"] in attempt_ids or not transport_id_is_unique(row):
@@ -532,7 +539,7 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
                 fail("allocation receipt is not tied to the open transport attempt")
             if not transport_id_is_unique(row):
                 fail("allocation receipt identity is reused")
-            shape_error = _expect_transport_shape(row, intent, allocation, receipt=True)
+            shape_error = _expect_transport_shape(row, intent, allocation, receipt=True, team=team)
             if shape_error is not None:
                 fail(shape_error)
             elif not _same_receipt_identity(latest_attempt, row, "sender") or not _same_receipt_identity(latest_attempt, row, "recipient"):
@@ -843,7 +850,7 @@ def _verify_notice_receipt(proof, intent: dict | None):
     notice = proof["notice"]
     intent_positions = [(index, row) for index, row in enumerate(events)
                         if row["action"] == "allocate-notice-intent" and row.get("id") == notice]
-    if len(intent_positions) != 1 or intent_positions[0][1] != intent:
+    if len(intent_positions) != 1:
         return _receipt_reject("notice lifecycle changed or conflicting intents make the receipt ambiguous")
     intent_index, recorded_intent = intent_positions[0]
     lifecycle = recorded_intent.get("lifecycle")
@@ -854,6 +861,12 @@ def _verify_notice_receipt(proof, intent: dict | None):
         return _receipt_reject(f"cannot establish exact notice lifecycle authority: {authority.error}")
     if authority.intent is not recorded_intent or authority.intent_index != intent_index:
         return _receipt_reject("notice receipt does not belong to the unique current notice authority")
+    expected_intent = dict(recorded_intent)
+    if "team" not in recorded_intent and "by_role" not in recorded_intent:
+        expected_intent["team"] = team
+        expected_intent["by_role"] = authority.allocation.get("by_role")
+    if intent != expected_intent:
+        return _receipt_reject("notice lifecycle changed or conflicting intents make the receipt ambiguous")
     if not authority.receipt_open:
         return _receipt_reject(
             "cannot establish delivered proof from target generation, transport attempt, "
@@ -913,6 +926,16 @@ def _append_allocate_delivery(path: Path, lifecycle: str, notice: str) -> None:
                    "reason": "matched proof"})
 
 
+def _canonical_legacy_allocate_intent(intent: dict | None, allocation: dict, team: str) -> dict | None:
+    """Add only the two Q-2255-era fields absent from unambiguous legacy intents."""
+    if intent is None or "team" in intent or "by_role" in intent:
+        return intent
+    canonical = dict(intent)
+    canonical["team"] = team
+    canonical["by_role"] = allocation.get("by_role")
+    return canonical
+
+
 def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=None, proof=None,
              proof_verifier=None, serialize_notice: bool = False) -> dict:
     if sender["role"] not in {lead_role, "astra"}:
@@ -946,6 +969,7 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
             authority = _allocate_notice_authority(events, lifecycle, sender["team"])
             state = authority.state
             open_intent = authority.intent
+            proof_intent = _canonical_legacy_allocate_intent(open_intent, active, sender["team"])
             if state == "done":
                 return held
             if not _same_allocator(sender, active) or not _same_allocator_generation(sender, active):
@@ -954,7 +978,7 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
                     "that verified allocator must reconcile it"
                 )
             if state == "uncertain":
-                proof_matched, proof_error = _proof_verdict(proof, open_intent, proof_verifier)
+                proof_matched, proof_error = _proof_verdict(proof, proof_intent, proof_verifier)
                 if proof_matched:
                     _append_allocate_delivery(path, lifecycle, open_intent["id"])
                     return held
@@ -973,7 +997,7 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
                     "with matched proof before retrying"
                 )
             if state == "retryable" and proof is not None:
-                proof_matched, proof_error = _proof_verdict(proof, open_intent, proof_verifier)
+                proof_matched, proof_error = _proof_verdict(proof, proof_intent, proof_verifier)
                 if proof_matched:
                     _append_allocate_delivery(path, lifecycle, open_intent["id"])
                     return held
@@ -1324,7 +1348,12 @@ def _allocate_notice_proof(path: Path, target: str, text: str, *, locked: bool =
         return None, None, "allocation notice does not have open transport authority"
     if require_transport_transition and authority.phase not in {"intended", "retryable"}:
         return None, None, "allocation notice state does not permit a next transport attempt"
-    return intent, authority.allocation, None
+    canonical_intent = intent
+    if "team" not in intent or "by_role" not in intent:
+        canonical_intent = dict(intent)
+        canonical_intent.setdefault("team", path_team)
+        canonical_intent.setdefault("by_role", authority.allocation.get("by_role"))
+    return canonical_intent, authority.allocation, None
 
 
 def _allocate_participants(team: str, allocation: dict, target: str):
