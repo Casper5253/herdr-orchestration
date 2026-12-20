@@ -502,6 +502,7 @@ def test_q2255_unknown_or_pending_transport_has_no_receipt_authority(hc, tmp_pat
     assert allocate_cli() == 1
     rows = events(tmp_path)
     intent = next(row for row in rows if row["action"] == "allocate-notice-intent")
+    assert any(row["action"] == "allocate-transport-attempt" for row in rows)
     assert not any(row["action"] == "allocate-transport-receipt" for row in rows)
     before = events_path(tmp_path).read_bytes()
     capsys.readouterr()

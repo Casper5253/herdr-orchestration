@@ -441,8 +441,8 @@ def _verify_notice_receipt(proof, intent: dict | None):
                   if row["action"] == _RECEIPT_ACTION and row.get("notice") == notice]
     if not candidates:
         return _receipt_reject(
-            "cannot establish target generation, transport attempt, or delivered proof: "
-            "no authoritative receipt for the current notice"
+            "cannot establish delivered proof from target generation, transport attempt, "
+            "and receipt evidence: no authoritative receipt for the current notice"
         )
     if len(candidates) != 1:
         return _receipt_reject("duplicated or ambiguous notice receipts make delivery unproven")
