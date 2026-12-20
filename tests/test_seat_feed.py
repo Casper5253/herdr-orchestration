@@ -90,6 +90,7 @@ def outbox_record(message_id="out-1", state="delivered", sender="dev-sol1", send
         "text": (body if body.startswith("[team") else f"[team from {sender}] {body}") if text is None else text,
         "created_at": created,
         "updated_at": created,
+        "history": [{"state": "held", "at": created}],
         "state": state,
         "delivered": state == "delivered",
         "delivered_at": created if state == "delivered" else None,
@@ -653,3 +654,11 @@ def test_same_outbox_id_in_different_sender_directories_is_not_a_locator_conflic
     assert {row["seat"] for row in result["rows"]} == {"dev-sol1", "dev-sol2"}
     assert len({row["event_id"] for row in result["rows"]}) == 2
     assert not any(item["code"] == "conflicting_source_content" for item in result["diagnostics"])
+
+
+def test_outbox_malformed_history_is_rejected():
+    record = outbox_record("bad-history")
+    record["history"] = [{"state": "invented", "at": AT}]
+    result = extract_seat_feed([], [identity()], outbox_records=[record])
+    assert result["rows"] == []
+    assert result["diagnostics"][0]["code"] == "malformed_outbox_record"
