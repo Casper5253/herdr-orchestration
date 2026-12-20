@@ -311,6 +311,34 @@ def test_outbox_replacement_sessions_and_terminal_conflict_behavior():
     assert any(item["code"] == "source_conflict" for item in conflict["diagnostics"])
 
 
+def test_q2236_contradictory_terminal_variants_at_one_locator_are_permutation_invariant():
+    import itertools
+
+    accepted = outbox("transition", state="accepted", body="[team report from dev-sol1] STATUS: progress")
+    delivered = copy.deepcopy(accepted)
+    delivered.update({"state": "delivered", "delivered": True, "delivered_at": T0})
+    delivered["history"].append({"state": "submitted", "at": T0})
+    swept = copy.deepcopy(accepted)
+    swept["state"] = "swept"
+    swept["history"].extend([{"state": "submitted", "at": T0}, {"state": "acknowledged", "at": T0}])
+
+    expected = None
+    for permutation in itertools.permutations((accepted, delivered, swept)):
+        result = extract_seat_feed([], [ident()], outbox_records=[copy.deepcopy(row) for row in permutation])
+        assert result["rows"] == []
+        assert result["coverage"] == []
+        assert result["duplicates"] == 0
+        assert len(result["diagnostics"]) == 2
+        assert [item["code"] for item in result["diagnostics"]] == ["source_conflict"] * 2
+        locator_reports = [item for item in result["diagnostics"] if "source" in item]
+        assert len(locator_reports) == 1
+        assert locator_reports[0]["source"] == {"path": "hx-outbox", "locator": "dev__sol1:transition"}
+        if expected is None:
+            expected = result
+        else:
+            assert result == expected
+
+
 def test_same_outbox_id_in_different_sender_directories_is_distinct():
     second_ident = ident(session="s-two", seat="dev-sol2", role="sol2")
     first = outbox("same")
