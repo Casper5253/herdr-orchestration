@@ -2,6 +2,7 @@
 
 import copy
 import datetime as dt
+from dataclasses import dataclass
 import json
 import os
 import re
@@ -177,184 +178,402 @@ def _legacy_release_rows(events: list[dict]) -> list[dict]:
     return [event for event in events if event["action"] in names]
 
 
-def _allocate_unsent_is_retryable(rows: list[dict], unsent_index: int, notice: str) -> bool:
-    conflicting = {
-        _RECEIPT_ACTION, "allocate-notice-delivered", "allocate-notice-uncertain",
-    }
-    if any(row["action"] in conflicting for row in rows[:unsent_index]):
-        return False
-    transport_rows = [row for row in rows[:unsent_index]
-                      if row["action"] in {_ATTEMPT_ACTION, _RECEIPT_ACTION}]
-    if any(row.get("notice") != notice for row in transport_rows):
-        return False
-    attempts = [index for index, row in enumerate(rows[:unsent_index])
-                if row["action"] == _ATTEMPT_ACTION]
-    if not attempts:
+_NOTICE_EVIDENCE_ACTIONS = {
+    _ATTEMPT_ACTION, _RECEIPT_ACTION,
+    "allocate-notice-unsent", "allocate-notice-delivered", "allocate-notice-uncertain",
+}
+_NOTICE_TIMELINE_ACTIONS = _NOTICE_EVIDENCE_ACTIONS | {"allocate-notice-intent"}
+_NOTICE_BOUNDARY_ACTIONS = {"allocate", "claim", "release"}
+
+# Q-2269 allocation notice transition table.  This is the single authority for
+# classification, pretransport admission, and receipt reconciliation:
+#
+#   intended  --attempt-->  attempted
+#   intended  --unsent--->  retryable      (positive before-transport refusal)
+#   intended  --delivered>  delivered      (legacy no-transport-evidence history)
+#   retryable --attempt-->  attempted
+#   retryable --unsent--->  retryable      (repeated positive pretransport refusal)
+#   retryable --delivered>  delivered      (legacy/no-attempt history only)
+#   attempted --receipt-->  received       (exactly tied to the open attempt)
+#   attempted --unsent--->  retryable      (positive no-transport for that attempt)
+#   received  --delivered>  delivered      (modern receipt-backed outcome)
+#   any open  --uncertain>  uncertain      (terminal hold)
+#
+# Every other ordering, duplicate, missing/extra binding, transport row after a
+# terminal outcome, attempt without an intervening positive unsent, or boundary
+# before delivery is contradictory and fails closed.  The reducer never treats
+# malformed modern rows as legacy merely because an exact row is absent.
+_ALLOCATE_NOTICE_TRANSITIONS = {
+    "intended": {
+        "attempt": "attempted", "unsent": "retryable",
+        "delivered": "delivered", "uncertain": "uncertain",
+    },
+    "retryable": {
+        "attempt": "attempted", "unsent": "retryable",
+        "delivered": "delivered", "uncertain": "uncertain",
+    },
+    "attempted": {
+        "receipt": "received", "unsent": "retryable", "uncertain": "uncertain",
+    },
+    "received": {"delivered": "delivered", "uncertain": "uncertain"},
+}
+
+
+@dataclass(frozen=True)
+class AllocateNoticeAuthority:
+    """Typed fixed-shape result of the allocation-notice transition reducer."""
+
+    state: str
+    phase: str
+    rows: tuple[dict, ...]
+    intent: dict | None
+    allocation: dict | None
+    allocation_index: int | None
+    intent_index: int | None
+    error: str | None
+    legacy: bool = False
+    receipt_open: bool = False
+
+
+def _authority(state: str, phase: str, rows: list[dict] | tuple[dict, ...] = (), *,
+               intent: dict | None = None, allocation: dict | None = None,
+               allocation_index: int | None = None, intent_index: int | None = None,
+               error: str | None = None, legacy: bool = False,
+               receipt_open: bool = False) -> AllocateNoticeAuthority:
+    return AllocateNoticeAuthority(
+        state=state, phase=phase, rows=tuple(rows), intent=intent,
+        allocation=allocation, allocation_index=allocation_index,
+        intent_index=intent_index, error=error, legacy=legacy,
+        receipt_open=receipt_open,
+    )
+
+
+def _notice_action_kind(action: str) -> str | None:
+    if action == _ATTEMPT_ACTION:
+        return "attempt"
+    if action == _RECEIPT_ACTION:
+        return "receipt"
+    if action == "allocate-notice-unsent":
+        return "unsent"
+    if action == "allocate-notice-delivered":
+        return "delivered"
+    if action == "allocate-notice-uncertain":
+        return "uncertain"
+    return None
+
+
+def _positive_foreign_transport(row: dict, lifecycle: str, notice: str) -> bool:
+    """Whether both positive bindings demonstrably belong to another notice."""
+    row_lifecycle = row.get("lifecycle")
+    row_notice = row.get("notice")
+    return bool(
+        _valid_receipt_id(row_lifecycle) and row_lifecycle != lifecycle
+        and _valid_receipt_id(row_notice) and row_notice != notice
+    )
+
+
+def _transport_row_relevant(row: dict, lifecycle: str, notice: str) -> bool:
+    if row.get("lifecycle") == lifecycle or row.get("notice") == notice:
         return True
-    unsent_positions = [index for index, row in enumerate(rows[:unsent_index + 1])
-                        if row["action"] == "allocate-notice-unsent"
-                        and row.get("notice") == notice]
-    for position, attempt_index in enumerate(attempts):
-        next_attempt = (attempts[position + 1] if position + 1 < len(attempts)
-                        else unsent_index + 1)
-        if not any(attempt_index < unsent < next_attempt for unsent in unsent_positions):
-            return False
-    return True
+    return not _positive_foreign_transport(row, lifecycle, notice)
 
 
-def _allocate_related_rows(events: list[dict], lifecycle: str, notice: str) -> list[dict]:
-    actions = {
-        _ATTEMPT_ACTION, _RECEIPT_ACTION,
-        "allocate-notice-intent", "allocate-notice-unsent",
-        "allocate-notice-delivered", "allocate-notice-uncertain",
-    }
-    return [event for event in events
-            if event["action"] in actions
-            and (event.get("lifecycle") == lifecycle
-                 or event.get("notice") == notice
-                 or (event["action"] == "allocate-notice-intent" and event.get("id") == notice))]
+def _expect_transport_shape(row: dict, intent: dict, allocation: dict, *, receipt: bool) -> str | None:
+    expected_keys = _RECEIPT_KEYS if receipt else _ATTEMPT_KEYS
+    if set(row) != expected_keys:
+        return "authoritative notice transport evidence is malformed"
+    if (not _valid_iso_timestamp(row.get("at"))
+            or not _valid_receipt_id(row.get("id"))
+            or row.get("lifecycle") != intent.get("lifecycle")
+            or row.get("notice") != intent.get("id")
+            or row.get("team") != intent.get("team")
+            or row.get("target") != intent.get("target")
+            or row.get("text") != intent.get("text")
+            or row.get("authority") != _RECEIPT_AUTHORITY
+            or row.get("transport") != _RECEIPT_TRANSPORT):
+        return "notice transport evidence does not match the current lifecycle or authority"
+    pod = str(allocation.get("pod") or "")
+    expected_target = f"sol{pod[-1]}" if pod in {"pod1", "pod2"} else ""
+    expected_recipient = f"{intent.get('team')}-{expected_target}"
+    if (row.get("sender_team") != intent.get("team")
+            or row.get("sender_name") != intent.get("by")
+            or row.get("sender_role") != intent.get("by_role")
+            or row.get("sender_address") != intent.get("by_terminal")
+            or row.get("sender_session") != intent.get("by_session")
+            or row.get("sender_created_ms") != intent.get("by_created_ms")
+            or row.get("sender_pid") != intent.get("by_pid")
+            or row.get("recipient_team") != intent.get("team")
+            or row.get("recipient_name") != expected_recipient
+            or row.get("recipient_role") != expected_target
+            or row.get("recipient_kind") != "codex"
+            or not _positive_receipt_identity(row, "sender")
+            or not _positive_receipt_identity(row, "recipient")):
+        return "notice transport evidence sender or recipient binding does not match its lifecycle"
+    turn_before = row.get("recipient_turn_before")
+    if (type(turn_before) is not int or turn_before < 0
+            or row.get("recipient_status_before") not in {"idle", "done"}):
+        return "notice transport evidence lacks exact receiver turn and status evidence"
+    if receipt:
+        turn_after = row.get("recipient_turn_after")
+        if (type(turn_after) is not int or turn_after <= turn_before
+                or row.get("recipient_status_after") not in host.STATUSES
+                or not _valid_receipt_id(row.get("attempt"))):
+            return "notice receipt lacks exact receiver-turn advancement or attempt identity"
+    return None
 
 
-def _allocate_transport_chronology_valid(rows: list[dict], notice: str) -> bool:
-    attempt_positions = [index for index, row in enumerate(rows)
-                         if row["action"] == _ATTEMPT_ACTION]
-    receipt_positions = [index for index, row in enumerate(rows)
-                         if row["action"] == _RECEIPT_ACTION]
-    attempt_ids = [rows[index].get("id") for index in attempt_positions]
-    if not all(_valid_receipt_id(value) for value in attempt_ids):
-        return False
-    if len(attempt_ids) != len(set(attempt_ids)):
-        return False
-    if len(receipt_positions) > 1:
-        return False
-    unsent_positions = [index for index, row in enumerate(rows)
-                        if row["action"] == "allocate-notice-unsent"
-                        and row.get("notice") == notice]
-    for position, attempt_index in enumerate(attempt_positions[:-1]):
-        next_attempt = attempt_positions[position + 1]
-        if not any(attempt_index < unsent < next_attempt for unsent in unsent_positions):
-            return False
-    transport_positions = set(attempt_positions + receipt_positions)
-    for index, row in enumerate(rows):
-        if (row["action"] in {"allocate-notice-delivered", "allocate-notice-uncertain"}
-                and any(position > index for position in transport_positions)):
-            return False
-    if not receipt_positions:
-        return True
-    receipt_index = receipt_positions[0]
-    receipt = rows[receipt_index]
-    if any(unsent > receipt_index for unsent in unsent_positions):
-        return False
-    if any(attempt > receipt_index for attempt in attempt_positions):
-        return False
-    attempt_id = receipt.get("attempt")
-    matching = [index for index in attempt_positions if rows[index].get("id") == attempt_id]
-    if len(matching) != 1:
-        return False
-    attempt_index = matching[0]
-    prior_attempts = [index for index in attempt_positions if index < receipt_index]
-    return bool(prior_attempts and prior_attempts[-1] == attempt_index)
-
-
-def _allocate_allocation_authority(events: list[dict], lifecycle: str):
-    if not _valid_receipt_id(lifecycle):
-        return None, None, None, "allocation notice lifecycle is invalid"
-    allocation_positions = [(index, event) for index, event in enumerate(events)
-                            if event["action"] == "allocate" and event.get("id") == lifecycle]
-    if len(allocation_positions) != 1:
-        return None, None, None, "allocation lifecycle is missing or ambiguous"
-    allocation_index, allocation = allocation_positions[0]
-    latest_allocation = _latest(events, "allocate")
-    if latest_allocation is None or latest_allocation.get("id") != lifecycle:
-        return None, None, None, "allocation lifecycle was replaced"
-    return allocation_index, allocation, None
-
-
-def _allocate_notice_authority(events: list[dict], lifecycle: str):
-    """Validate allocation/intent authority and return exactly related evidence."""
-    allocation_index, allocation, allocation_error = _allocate_allocation_authority(events, lifecycle)
-    if allocation_error is not None:
-        return None, None, None, None, allocation_error
-    exact_intents = [(index, event) for index, event in enumerate(events)
-                     if event["action"] == "allocate-notice-intent"
-                     and event.get("lifecycle") == lifecycle]
-    if len(exact_intents) != 1:
-        return None, None, None, None, "allocation notice intent is missing or ambiguous"
-    intent_index, intent = exact_intents[0]
-    notice = intent.get("id")
-    if not _valid_receipt_id(notice):
-        return None, None, None, None, "allocation notice identity is invalid"
-    if not allocation_index < intent_index:
-        return None, None, None, None, "allocation notice causal ordering is invalid"
+def _validate_allocation_intent(intent: dict, allocation: dict) -> str | None:
     pod = str(allocation.get("pod") or "")
     expected_target = f"sol{pod[-1]}" if pod in {"pod1", "pod2"} else ""
     if (intent.get("target") != expected_target
             or intent.get("text") != f"ALLOCATE opencode {pod}"):
-        return None, None, None, None, "allocation notice target or text conflicts with its lifecycle"
+        return "allocation notice target or text conflicts with its lifecycle"
     allocator_fields = ("by", "by_terminal", "by_session", "by_created_ms", "by_pid")
     if any(intent.get(field) != allocation.get(field) for field in allocator_fields):
-        return None, None, None, None, "allocation notice allocator conflicts with its lifecycle"
+        return "allocation notice allocator conflicts with its lifecycle"
     if (intent.get("by_role") is not None
             and intent.get("by_role") != allocation.get("by_role")):
-        return None, None, None, None, "allocation notice allocator role conflicts with its lifecycle"
+        return "allocation notice allocator role conflicts with its lifecycle"
+    return None
 
-    rows = _allocate_related_rows(events, lifecycle, notice)
-    related_intents = [row for row in rows if row["action"] == "allocate-notice-intent"]
-    if len(related_intents) != 1 or related_intents[0] is not intent:
-        return None, None, None, None, "allocation notice intent is conflicting or ambiguous"
-    intent_row_index = next(index for index, row in enumerate(rows) if row is intent)
-    if any(row["action"] != "allocate-notice-intent" for row in rows[:intent_row_index]):
-        return None, None, None, None, "allocation evidence precedes its notice intent"
-    first_transport_index = next((index for index, row in enumerate(rows)
-                                  if row["action"] in {_ATTEMPT_ACTION, _RECEIPT_ACTION}), None)
-    for row_index, row in enumerate(rows):
+
+def _allocation_validation(events: list[dict], lifecycle: str) -> tuple[int | None, dict | None, str | None]:
+    if not _valid_receipt_id(lifecycle):
+        return None, None, "allocation notice lifecycle is invalid"
+    positions = [(index, event) for index, event in enumerate(events)
+                 if event["action"] == "allocate" and event.get("id") == lifecycle]
+    if len(positions) != 1:
+        return None, None, "allocation lifecycle is missing or ambiguous"
+    index, allocation = positions[0]
+    latest_allocation = _latest(events, "allocate")
+    if latest_allocation is None or latest_allocation.get("id") != lifecycle:
+        return None, None, "allocation lifecycle was replaced"
+    return index, allocation, None
+
+
+def _allocate_notice_authority(events: list[dict], lifecycle: str) -> AllocateNoticeAuthority:
+    """Reduce the current allocation notice through the explicit transition table.
+
+    Evidence after the unique current allocation is never discarded merely for
+    carrying a bad lifecycle.  A transport row is ignored as unrelated only when
+    both its lifecycle and notice are positive, valid, different identities.
+    """
+    allocation_index, allocation, error = _allocation_validation(events, lifecycle)
+    if error is not None:
+        return _authority("uncertain", "contradictory", error=error)
+
+    exact_intents = [(index, event) for index, event in enumerate(events)
+                     if event["action"] == "allocate-notice-intent"
+                     and event.get("lifecycle") == lifecycle]
+    if len(exact_intents) > 1:
+        return _authority("uncertain", "contradictory", allocation=allocation,
+                          allocation_index=allocation_index,
+                          error="allocation notice intent is missing or ambiguous")
+
+    # An intent cannot exist before transport in another lifecycle when it is
+    # physically inside this allocation's exclusive lifetime.  Missing or wrong
+    # lifecycle on such modern evidence is therefore contradictory rather than
+    # proof that the lifecycle was never notified.
+    window = events[allocation_index + 1:]
+    if not exact_intents:
+        related = []
+        for row in window:
+            action = row["action"]
+            if action in {"claim", "release", "allocate"}:
+                related.append(row)
+            elif action == "allocate-notice-intent":
+                related.append(row)
+            elif action in _NOTICE_EVIDENCE_ACTIONS:
+                if row.get("lifecycle") == lifecycle or not (
+                        _valid_receipt_id(row.get("lifecycle"))
+                        and row.get("lifecycle") != lifecycle
+                        and _valid_receipt_id(row.get("notice"))):
+                    related.append(row)
+        if not related:
+            return _authority("needed", "allocated", allocation=allocation,
+                              allocation_index=allocation_index)
+        return _authority("uncertain", "contradictory", related, allocation=allocation,
+                          allocation_index=allocation_index,
+                          error="allocation notice intent is missing or ambiguous")
+
+    intent_index, intent = exact_intents[0]
+    notice = intent.get("id")
+    if not _valid_receipt_id(notice):
+        return _authority("uncertain", "contradictory", allocation=allocation,
+                          allocation_index=allocation_index, intent=intent,
+                          intent_index=intent_index,
+                          error="allocation notice identity is invalid")
+    if not allocation_index < intent_index:
+        return _authority("uncertain", "contradictory", allocation=allocation,
+                          allocation_index=allocation_index, intent=intent,
+                          intent_index=intent_index,
+                          error="allocation notice causal ordering is invalid")
+    intent_error = _validate_allocation_intent(intent, allocation)
+    if intent_error is not None:
+        return _authority("uncertain", "contradictory", allocation=allocation,
+                          allocation_index=allocation_index, intent=intent,
+                          intent_index=intent_index, error=intent_error)
+
+    rows: list[dict] = []
+    for index in range(allocation_index + 1, len(events)):
+        row = events[index]
         action = row["action"]
-        if action == "allocate-notice-intent":
+        if index == intent_index or action in _NOTICE_BOUNDARY_ACTIONS:
+            rows.append(row)
+        elif action in _NOTICE_EVIDENCE_ACTIONS and _transport_row_relevant(row, lifecycle, notice):
+            rows.append(row)
+        elif action == "allocate-notice-intent":
+            rows.append(row)
+
+    # Identity collisions before this allocation cannot be dismissed as history
+    # when they reuse the exact lifecycle or notice now under authority.
+    for row in events[:allocation_index]:
+        if row["action"] in _NOTICE_TIMELINE_ACTIONS and (
+                row.get("lifecycle") == lifecycle or row.get("notice") == notice
+                or (row["action"] == "allocate-notice-intent" and row.get("id") == notice)):
+            return _authority("uncertain", "contradictory", rows, intent=intent,
+                              allocation=allocation, allocation_index=allocation_index,
+                              intent_index=intent_index,
+                              error="allocation notice identity conflicts with prior history")
+
+    phase = "intended"
+    reduced: list[dict] = []
+    seen_intent = False
+    terminal = False
+    lifecycle_closed = False
+    transport_seen = False
+    latest_attempt: dict | None = None
+    receipt: dict | None = None
+    attempt_ids: set[str] = set()
+    reducible_error = None
+
+    def fail(message: str) -> None:
+        nonlocal reducible_error
+        if reducible_error is None:
+            reducible_error = message
+
+    for row in rows:
+        action = row["action"]
+        if action in _NOTICE_BOUNDARY_ACTIONS:
+            if action == "allocate":
+                fail("allocation lifecycle is missing or ambiguous")
+            elif phase != "delivered":
+                fail("allocation notice is stale after claim, release, or reallocation")
+            else:
+                lifecycle_closed = True
             continue
+        if row is intent:
+            if seen_intent or terminal or lifecycle_closed or reduced:
+                fail("allocation notice intent is conflicting or ambiguous")
+            seen_intent = True
+            reduced.append(row)
+            continue
+        kind = _notice_action_kind(action)
+        if kind is None:
+            if action == "allocate-notice-intent":
+                fail("allocation notice intent is conflicting or ambiguous")
+            continue
+        if not seen_intent:
+            fail("allocation evidence precedes its notice intent")
+        if terminal:
+            fail("allocation terminal outcome conflicts with later evidence")
+        if lifecycle_closed:
+            fail("allocation notice evidence is stale after claim, release, or reallocation")
         if row.get("lifecycle") != lifecycle:
-            return None, None, None, None, "related allocation evidence has conflicting lifecycle binding"
+            fail("related allocation evidence has conflicting lifecycle binding")
         if action in {_ATTEMPT_ACTION, _RECEIPT_ACTION}:
             if row.get("notice") != notice:
-                return None, None, None, None, "related allocation transport has conflicting notice binding"
-        elif "notice" not in row:
-            if (first_transport_index is not None and row_index > first_transport_index):
-                return None, None, None, None, "transport-era allocation outcome lacks exact notice binding"
-        elif row.get("notice") != notice:
-            return None, None, None, None, "related allocation outcome has conflicting notice binding"
-    if not _allocate_transport_chronology_valid(rows, notice):
-        return None, None, None, None, "related allocation transport chronology is conflicting or ambiguous"
-    return rows, intent, allocation_index, intent_index, None
+                fail("related allocation transport has conflicting notice binding")
+        elif "notice" in row:
+            if row.get("notice") != notice:
+                fail("related allocation outcome has conflicting notice binding")
+        elif not (kind == "unsent" and not transport_seen):
+            fail("transport-era allocation outcome lacks exact notice binding")
+        if reducible_error is not None:
+            reduced.append(row)
+            continue
+
+        next_phase = _ALLOCATE_NOTICE_TRANSITIONS.get(phase, {}).get(kind)
+        if next_phase is None:
+            fail(f"allocation {kind} evidence is not a legal next transition")
+        elif kind == "attempt":
+            shape_error = _expect_transport_shape(row, intent, allocation, receipt=False)
+            if shape_error is not None:
+                fail(shape_error)
+            elif row["id"] in attempt_ids:
+                fail("allocation transport attempt identity is reused")
+            else:
+                attempt_ids.add(row["id"])
+                latest_attempt = row
+                transport_seen = True
+                phase = next_phase
+        elif kind == "receipt":
+            if latest_attempt is None or row.get("attempt") != latest_attempt.get("id"):
+                fail("allocation receipt is not tied to the open transport attempt")
+            shape_error = _expect_transport_shape(row, intent, allocation, receipt=True)
+            if shape_error is not None:
+                fail(shape_error)
+            elif not _same_receipt_identity(latest_attempt, row, "sender") or not _same_receipt_identity(latest_attempt, row, "recipient"):
+                fail("notice receipt sender or recipient binding does not match its transport attempt")
+            elif (latest_attempt.get("recipient_turn_before") != row.get("recipient_turn_before")
+                    or latest_attempt.get("recipient_status_before") != row.get("recipient_status_before")):
+                fail("notice receipt receiver turn or status does not match its transport attempt")
+            else:
+                receipt = row
+                transport_seen = True
+                phase = next_phase
+        elif kind == "unsent":
+            phase = next_phase
+        elif kind == "uncertain":
+            phase = next_phase
+            terminal = True
+        elif kind == "delivered":
+            if phase == "received" or not transport_seen:
+                # Pre-receipt schema history: the implementation only appended
+                # this outcome after its notifier returned delivered.  It is
+                # legacy authority, not proof evidence for a modern receipt.
+                phase = next_phase
+                terminal = True
+            else:
+                fail("allocation delivered outcome is not a legal next transition")
+        reduced.append(row)
+
+    if reducible_error is not None:
+        return _authority("uncertain", "contradictory", reduced, intent=intent,
+                          allocation=allocation, allocation_index=allocation_index,
+                          intent_index=intent_index, error=reducible_error)
+    if phase == "retryable":
+        state = "retryable"
+    elif phase == "delivered":
+        state = "done"
+    elif phase in {"intended", "attempted", "uncertain"}:
+        state = "uncertain"
+    elif phase == "received":
+        state = "uncertain"
+    else:
+        state = "uncertain"
+    return _authority(state, phase, reduced, intent=intent, allocation=allocation,
+                      allocation_index=allocation_index, intent_index=intent_index,
+                      legacy=not transport_seen, receipt_open=phase == "received" and receipt is not None)
+
+
+def _legacy_positive_allocation(events: list[dict], allocation_index: int) -> bool:
+    """True only for the unambiguous Q-2013 no-id positive allocation shape."""
+    allocation = events[allocation_index]
+    if "id" in allocation:
+        return False
+    modern_fields = {"by_role", "by_session", "by_created_ms", "by_pid"}
+    if any(field in allocation for field in modern_fields):
+        return False
+    return not any(event["action"] in _NOTICE_TIMELINE_ACTIONS
+                   for event in events[allocation_index + 1:])
 
 
 def _notice_state(events: list[dict], kind: str, lifecycle: str | None) -> str:
     if kind == "allocate":
-        if not lifecycle:
+        if lifecycle is None:
             return "needed"
-        _checked_index, _checked_allocation, allocation_error = _allocate_allocation_authority(events, lifecycle)
-        if allocation_error is not None:
-            return "uncertain"
-        if not any(event["action"] == "allocate-notice-intent" and event.get("lifecycle") == lifecycle
-                   for event in events):
-            evidence_actions = {
-                _ATTEMPT_ACTION, _RECEIPT_ACTION,
-                "allocate-notice-unsent", "allocate-notice-delivered", "allocate-notice-uncertain",
-            }
-            if not any(event["action"] in evidence_actions and event.get("lifecycle") == lifecycle
-                       for event in events):
-                return "needed"
-        rows, _intent, _allocation_index, _intent_index, error = _allocate_notice_authority(events, lifecycle)
-        if error is not None:
-            return "uncertain"
-        notice = _intent["id"]
-        for index in range(len(rows) - 1, -1, -1):
-            latest = rows[index]["action"]
-            if latest == "allocate-notice-delivered":
-                return "done"
-            if latest == "allocate-notice-unsent":
-                return ("retryable" if _allocate_unsent_is_retryable(rows, index, notice)
-                        else "uncertain")
-            return "uncertain"
-        return "needed"
+        return _allocate_notice_authority(events, lifecycle).state
     rows = _notice_rows(events, kind, lifecycle)
     if rows:
         if any(event["action"] == f"{kind}-notice-delivered" for event in rows):
@@ -597,14 +816,18 @@ def _verify_notice_receipt(proof, intent: dict | None):
     lifecycle = recorded_intent.get("lifecycle")
     if not _valid_receipt_id(lifecycle):
         return _receipt_reject("cannot establish the current notice lifecycle generation")
-    _authority_rows, authority_intent, allocation_index, authority_intent_index, authority_error = (
-        _allocate_notice_authority(events, lifecycle)
-    )
-    if authority_error is not None:
-        return _receipt_reject(f"cannot establish exact notice lifecycle authority: {authority_error}")
-    if authority_intent is not recorded_intent or authority_intent_index != intent_index:
+    authority = _allocate_notice_authority(events, lifecycle)
+    if authority.error is not None:
+        return _receipt_reject(f"cannot establish exact notice lifecycle authority: {authority.error}")
+    if authority.intent is not recorded_intent or authority.intent_index != intent_index:
         return _receipt_reject("notice receipt does not belong to the unique current notice authority")
-    allocation = events[allocation_index]
+    if not authority.receipt_open:
+        return _receipt_reject(
+            "cannot establish delivered proof from target generation, transport attempt, "
+            "and receipt evidence: no authoritative receipt for the current notice"
+        )
+    allocation_index = authority.allocation_index
+    allocation = authority.allocation
     for event in events[allocation_index + 1:]:
         if event["action"] in {"allocate", "claim", "release"}:
             return _receipt_reject("notice receipt is stale after claim, release, or reallocation")
@@ -824,15 +1047,18 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
             raise ValueError(f"flying seat held by {held['holder']}; release it before reallocating")
 
         if active is not None and active.get("pod") == pod:
+            if "id" not in active:
+                allocation_index = _latest_index(events, "allocate")
+                if allocation_index is not None and _legacy_positive_allocation(events, allocation_index):
+                    # Q-2013 appended an allocation only after its notifier returned
+                    # delivered, so that exact historical record itself is positive proof.
+                    return held
+                raise ValueError("allocation notice is uncertain: malformed modern allocation lifecycle")
             lifecycle = str(active.get("id") or "")
-            state = _notice_state(events, "allocate", lifecycle)
-            rows = _notice_rows(events, "allocate", lifecycle)
-            open_intent = _open_intent(rows, "allocate")
+            authority = _allocate_notice_authority(events, lifecycle)
+            state = authority.state
+            open_intent = authority.intent
             if state == "done":
-                return held
-            if not lifecycle:
-                # Q-2013 appended an allocation only after its notifier returned
-                # delivered, so the lifecycle record itself is positive proof.
                 return held
             if not _same_allocator(sender, active) or not _same_allocator_generation(sender, active):
                 raise ValueError(
@@ -885,7 +1111,13 @@ def allocate(sender: dict, seat: dict, pod: str, lead_role: str, *, notifier=Non
                 _append(path, intent)
         else:
             if active is not None:
-                old_state = _notice_state(events, "allocate", str(active.get("id") or ""))
+                if "id" not in active:
+                    allocation_index = _latest_index(events, "allocate")
+                    old_state = ("done" if allocation_index is not None
+                                 and _legacy_positive_allocation(events, allocation_index)
+                                 else "uncertain")
+                else:
+                    old_state = _notice_state(events, "allocate", str(active.get("id") or ""))
                 if old_state == "uncertain":
                     raise ValueError("prior allocation notice is uncertain; reconcile it before reallocating")
             lifecycle = uuid4().hex
@@ -1176,7 +1408,8 @@ def _positive_bound_member(member: dict | None) -> bool:
     return bool(member) and host._same_bound_member(member, copy.deepcopy(member))
 
 
-def _allocate_notice_proof(path: Path, target: str, text: str, *, locked: bool = False) -> tuple[dict | None, dict | None, str | None]:
+def _allocate_notice_proof(path: Path, target: str, text: str, *, locked: bool = False,
+                           require_transport_transition: bool = False) -> tuple[dict | None, dict | None, str | None]:
     """Return the one open allocate intent only while its lifecycle is current."""
     if locked:
         events = _events(path)
@@ -1193,13 +1426,14 @@ def _allocate_notice_proof(path: Path, target: str, text: str, *, locked: bool =
     lifecycle = str(intent.get("lifecycle") or "")
     if not lifecycle:
         return None, None, "allocation notice lifecycle is empty"
-    _rows, authority_intent, allocation_index, authority_intent_index, authority_error = (
-        _allocate_notice_authority(events, lifecycle)
-    )
-    if authority_error is not None:
-        return None, None, authority_error
-    if authority_intent is not intent or authority_intent_index != intent_index:
+    authority = _allocate_notice_authority(events, lifecycle)
+    if authority.error is not None:
+        return None, None, authority.error
+    if authority.intent is not intent or authority.intent_index != intent_index:
         return None, None, "allocation notice intent is not the unique current authority"
+    if require_transport_transition and authority.phase not in {"intended", "retryable"}:
+        return None, None, "allocation notice state does not permit a next transport attempt"
+    allocation_index = authority.allocation_index
     for event in events[intent_index + 1:]:
         if (event["action"].startswith("allocate-notice-")
                 and event.get("lifecycle") == lifecycle
@@ -1341,7 +1575,8 @@ def _notify_allocate_advisory(team: str, initial_destination: dict):
         from hx import say
 
         # The allocate CLI holds the lifecycle lock through durable outcome.
-        intent, allocation, error = _allocate_notice_proof(path, target, text, locked=True)
+        intent, allocation, error = _allocate_notice_proof(
+            path, target, text, locked=True, require_transport_transition=True)
         if error is not None:
             return "not-attempted", error
         detected, sender, destination, error = _allocate_participants(team, allocation, target)

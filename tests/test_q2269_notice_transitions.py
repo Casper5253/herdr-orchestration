@@ -238,6 +238,8 @@ def oracle_state(rows: list[dict]) -> str:
     notice = intent.get("id")
     if rows.index(intent) < rows.index(allocations[0]) or len(intents) != 1:
         return "hold"
+    if any(row["action"] in EVIDENCE for row in rows[rows.index(allocations[0]) + 1:rows.index(intent)]):
+        return "hold"
     state = "intended"
     attempts = 0
     for row in rows[rows.index(intent) + 1:]:
