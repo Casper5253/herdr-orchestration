@@ -1270,3 +1270,125 @@ def test_q2403_explicit_flat_on_v1_roster_keeps_legacy_behavior(stage):
     names = {line.split("--name ", 1)[1].split(" ", 1)[0] for line in runs}
     assert "dev-codex" in names and "dev-devin" in names
     assert "hc label t1 team=dev role=lead" in lines
+
+
+# --- Q-2404: Windows-gate correction findings on the watcher-only path --------
+
+PAID_MODELS = {"families": [{"variants": [
+    {"model_uid": "swe-2-1-xhigh", "cost_tier": "Paid"}]}]}
+
+
+def test_q2404_watcher_only_does_not_require_flat_devin_model_offer(stage):
+    """Exact Windows-gate finding 1: full clean existing v1 team, missing
+    watcher, confirmed lead — a Paid flat Devin offer must not block the
+    watcher-only path, which launches no Devin worker at all."""
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+    stage.set_watcher_lock(False)
+    stage.models.write_text(json.dumps(PAID_MODELS))
+
+    proc, calls = stage.run(_v1_full_roster(stage), structure=None, dry=False)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    runs = [c for c in calls if c[0] == "run"]
+    assert len(runs) == 1
+    watcher = runs[0]
+    assert "service=muse" in watcher
+    assert watcher[watcher.index("--parent") + 1] == "t1"
+    gets = [["get", a, "--json"] for a in ("t1", "t7", "t8", "t9", "t10", "t11", "t12")]
+    assert calls == [["ls", "--json"], ["ls"], *gets, watcher]
+    assert not [c for c in calls if c[0] in {"label", "do"}]
+
+
+def test_q2404_missing_team_labels_on_v1_workers_refused_before_mutation(stage):
+    """Exact Windows-gate finding 2: v1-shaped workers whose labels lost team
+    ownership are incomplete conflicting evidence, never a cold launch — the
+    omitted-Structure + Muse path must refuse before any mutation."""
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+    stage.set_watcher_lock(False)
+    roster = _v1_full_roster(stage)
+    for terminal in roster["terminals"][1:6]:
+        terminal["labels"].pop("team")
+
+    proc, calls = stage.run(roster, structure=None, dry=False)
+
+    assert proc.returncode != 0, proc.stdout
+    assert not [c for c in calls if c[0] in {"run", "label", "do"}]
+    lines = proc.stdout.splitlines()
+    assert not [line for line in lines if line.startswith(
+        ("hc run ", "hc label ", "herdr-app do ", "hx cloud worker"))]
+
+
+def test_q2404_name_only_v1_hint_refused_before_mutation(stage):
+    """An unlabelled terminal merely named like a v1 worker indicates ambiguity
+    but never proves ownership: refuse rather than fall through as cold."""
+    stage.set_watcher_lock(False)
+    roster = _hc_ls()
+    roster["terminals"].append({
+        "address": "t20", "name": "dev-astra", "state": "live", "agent": "codex",
+        "cwd": str(stage.project), "labels": {}, "argv": ["powershell"],
+    })
+
+    proc, calls = stage.run(roster, structure=None, dry=False)
+
+    assert proc.returncode != 0, proc.stdout
+    assert not [c for c in calls if c[0] in {"run", "label", "do"}]
+
+
+def test_q2404_teamless_v1_role_hint_alone_refused(stage):
+    """A single teamless v1-shaped role label is already incomplete evidence."""
+    stage.set_watcher_lock(False)
+    roster = _hc_ls()
+    roster["terminals"].append({
+        "address": "t20", "name": None, "state": "live", "agent": "codex",
+        "cwd": str(stage.project), "labels": {"role": "sol1"},
+        "status": {"app": "codex", "state": "done"}, "argv": ["powershell"],
+    })
+
+    proc, calls = stage.run(roster, structure=None, dry=False)
+
+    assert proc.returncode != 0, proc.stdout
+    assert not [c for c in calls if c[0] in {"run", "label", "do"}]
+
+
+def test_q2404_foreign_team_members_do_not_block_cold_default(stage):
+    """Legitimately unrelated foreign teams stay out of the topology decision:
+    an ops-team astra neither proves nor blocks anything."""
+    roster = _hc_ls()
+    roster["terminals"].append({
+        "address": "t20", "name": "ops-astra", "state": "live", "agent": "codex",
+        "cwd": str(stage.project), "labels": {"team": "ops", "role": "astra"},
+        "status": {"app": "codex", "state": "done"}, "argv": ["powershell"],
+    })
+
+    proc, calls = stage.run(roster, structure=None)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    runs = [line for line in lines if line.startswith("hc run ")]
+    assert len(runs) == 3
+
+
+def test_q2404_cold_omitted_paid_model_still_refused(stage):
+    """Free-check control: the cold omitted-Structure path still refuses a Paid
+    Devin offer before any mutation — the pricing gate is intact where workers
+    actually launch."""
+    stage.models.write_text(json.dumps(PAID_MODELS))
+
+    proc, calls = stage.run(_hc_ls(), structure=None)
+
+    assert proc.returncode != 0, proc.stdout
+    assert "not Free" in proc.stdout or "unavailable" in proc.stdout
+    assert not [c for c in calls if c[0] in {"run", "label", "do"}]
+    lines = proc.stdout.splitlines()
+    assert not [line for line in lines if line.startswith(("hc run ", "hc label "))]
+
+
+def test_q2404_explicit_flat_paid_model_still_refused(stage):
+    stage.models.write_text(json.dumps(PAID_MODELS))
+
+    proc, calls = stage.run(_hc_ls(), structure="flat")
+
+    assert proc.returncode != 0, proc.stdout
+    assert not [c for c in calls if c[0] in {"run", "label", "do"}]
