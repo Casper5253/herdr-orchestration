@@ -876,3 +876,72 @@ def test_windows_case_variant_report_filename_is_not_accepted(monkeypatch, tmp_p
     rows = snapshot(root, ["Q-123"], 0)
     assert ".artifacts/Q-123/REPORT.md" not in rows
     assert rows[".hx/outbox/dev__sol1/00000000000000000000000000000000.json"] == "pending"
+
+
+@pytest.mark.parametrize("redirected", [".artifacts", ".hx", ".hx/outbox"])
+def test_windows_redirected_containment_root_is_rejected(monkeypatch, tmp_path, redirected):
+    install_windows_capability_shape(monkeypatch)
+    root = tmp_path.resolve()
+    windows_fixture(root)
+    outside = tmp_path.parent / ("q2297-outside-" + redirected.replace("/", "-").replace(".", ""))
+    original = root / redirected
+    moved = root / (redirected + "-real")
+    original.rename(moved)
+    if redirected == ".artifacts":
+        (outside / "Q-123").mkdir(parents=True)
+        (outside / "Q-123/REPORT.md").write_text("OUTSIDE-PRIVATE")
+    else:
+        (outside / "outbox/dev__sol1").mkdir(parents=True)
+        nested = outside / "outbox"
+        if redirected == ".hx/outbox":
+            target = nested
+        else:
+            target = outside
+        key = "0" * 32
+        (nested / "dev__sol1" / (key + ".json")).write_text(receipt_json(key, body="OUTSIDE-PRIVATE"))
+    if redirected == ".artifacts":
+        target = outside
+    symlink_or_skip(original, target)
+    rows = snapshot(root, ["Q-123"], 0)
+    if redirected == ".artifacts":
+        assert ".artifacts/Q-123/REPORT.md" not in rows
+    else:
+        assert ".hx/outbox/dev__sol1/00000000000000000000000000000000.json" not in rows
+
+
+def test_windows_broken_or_cyclic_link_is_not_followed(monkeypatch, tmp_path):
+    install_windows_capability_shape(monkeypatch)
+    root = tmp_path.resolve()
+    windows_fixture(root)
+    report = root / ".artifacts/Q-123/REPORT.md"
+    report.unlink()
+    symlink_or_skip(report, root / ".artifacts/Q-123/missing-target")
+    rows = snapshot(root, ["Q-123"], 0)
+    assert ".artifacts/Q-123/REPORT.md" not in rows
+    report.unlink()
+    link_a = root / ".artifacts/Q-123/link-a"
+    symlink_or_skip(report, link_a)
+    symlink_or_skip(link_a, report)
+    rows = snapshot(root, ["Q-123"], 0)
+    assert ".artifacts/Q-123/REPORT.md" not in rows
+
+
+def test_windows_transient_unreadable_receipt_recovers_quietly(monkeypatch, tmp_path):
+    install_windows_capability_shape(monkeypatch)
+    root = tmp_path.resolve()
+    key = "0" * 32
+    windows_fixture(root)
+    previous = {}
+    first = _watch_pass(root, ["Q-123"], 1, 1_000_000.0, previous)
+    assert f"pending .hx/outbox/dev__sol1/{key}.json" in first
+    real_open = lead_inbox.os.open
+
+    def deny_once(path, flags, mode=0o777, *, dir_fd=None):
+        if str(path).endswith(key + ".json"):
+            raise PermissionError("transient")
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(lead_inbox.os, "open", deny_once)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    monkeypatch.setattr(lead_inbox.os, "open", real_open)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == []
