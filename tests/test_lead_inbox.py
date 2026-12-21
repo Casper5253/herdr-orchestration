@@ -375,3 +375,178 @@ def test_cli_rejects_bad_task_and_uses_single_pass_contract(tmp_path):
     assert result.stdout.decode().count("REPORT.md") == 1
     assert subprocess.run(cmd + ["Q-123", "../escape"], cwd=root, capture_output=True).returncode == 2
     assert subprocess.run(cmd + ["Q-123", "--hours", "0"], cwd=root, capture_output=True).returncode == 2
+
+
+def test_watch_resolved_or_unrelated_receipt_drops_memory_and_reappearance_is_new(tmp_path):
+    root = tmp_path.resolve()
+    key = "0" * 32
+    rel = f".hx/outbox/dev__sol1/{key}.json"
+    write_receipt(root, key=key, state="pending")
+    previous, lines = initial_lines(root)
+    assert lines == ["pending " + rel]
+    write_receipt(root, key=key, state="delivered")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    assert previous == {}
+    write_receipt(root, key=key, state="pending")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == ["pending " + rel]
+
+
+def test_watch_root_scan_failure_is_transient_for_reports_and_receipts(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    write_report(root, data="steady")
+    key = "1" * 32
+    write_receipt(root, key=key, state="pending")
+    previous, lines = initial_lines(root)
+    assert len(lines) == 2
+    real_open = lead_inbox.os.open
+
+    def deny_root(path, flags, mode=0o777, *, dir_fd=None):
+        if Path(path) == root and dir_fd is None:
+            raise PermissionError("root unavailable")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(lead_inbox.os, "open", deny_root)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    monkeypatch.setattr(lead_inbox.os, "open", real_open)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == []
+
+
+def test_deeply_nested_json_is_skipped_without_uncaught_recursion(tmp_path):
+    root = tmp_path.resolve()
+    depth = 2000
+    raw = '{"id":"' + "2" * 32 + '","sender":"dev-sol1","target":"dev-lead","state":"pending","nested":' + "[" * depth + "0" + "]" * depth + "}"
+    write_receipt(root, key="2" * 32, raw=raw)
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+
+def test_outbox_directory_symlink_is_skipped(tmp_path):
+    root = tmp_path.resolve()
+    outside = tmp_path.parent / "outside-outbox-dir-q2291"
+    folder = outside / "dev__sol1"
+    folder.mkdir(parents=True)
+    key = "3" * 32
+    (folder / (key + ".json")).write_text(receipt_json(key))
+    (root / ".hx").mkdir(parents=True)
+    symlink_or_skip(root / ".hx/outbox", outside)
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+
+def test_unreadable_report_is_transient_and_unchanged_recovery_is_quiet(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    write_report(root, data="steady")
+    previous, lines = initial_lines(root)
+    assert lines == [fingerprint("steady")[:12] + " .artifacts/Q-123/REPORT.md"]
+    real_open = lead_inbox.os.open
+
+    def deny_report(path, flags, mode=0o777, *, dir_fd=None):
+        if path == "REPORT.md" and dir_fd is not None:
+            raise PermissionError("denied")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(lead_inbox.os, "open", deny_report)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    monkeypatch.setattr(lead_inbox.os, "open", real_open)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == []
+
+
+def test_report_actual_disappearance_and_replacement_surfaces_again(tmp_path):
+    root = tmp_path.resolve()
+    report = write_report(root, data="same")
+    line = fingerprint("same")[:12] + " .artifacts/Q-123/REPORT.md"
+    previous, lines = initial_lines(root)
+    assert lines == [line]
+    report.unlink()
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    assert previous == {}
+    write_report(root, data="same")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == [line]
+
+
+def test_main_watch_uses_ten_second_sleep_and_fake_clock_without_real_wait(tmp_path, monkeypatch, capsys):
+    root = tmp_path.resolve()
+    (root / ".hx").mkdir()
+    write_report(root, data="clock")
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sys, "argv", ["lead_inbox.py", "Q-123", "--watch"])
+    times = iter([1_000_000.0, 1_000_010.0, 1_000_020.0])
+    monkeypatch.setattr(lead_inbox.time, "time", lambda: next(times))
+    sleeps = []
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 2:
+            raise RuntimeError("finite scripted watch complete")
+
+    monkeypatch.setattr(lead_inbox.time, "sleep", fake_sleep)
+    with pytest.raises(RuntimeError, match="finite scripted"):
+        lead_inbox.main()
+    assert sleeps == [10, 10]
+    out = capsys.readouterr().out
+    assert out.count("REPORT.md") == 1
+
+
+def test_canonical_root_symlink_resolves_and_scans_only_inside_target(tmp_path):
+    root = tmp_path.resolve() / "actual"
+    root.mkdir()
+    (root / ".hx/outbox").mkdir(parents=True)
+    write_report(root, data="canonical")
+    link = tmp_path / "link-root"
+    symlink_or_skip(link, root)
+    rows = snapshot(link, ["Q-123"], 0)
+    assert rows[".artifacts/Q-123/REPORT.md"] == fingerprint("canonical")
+
+
+@pytest.mark.parametrize("since", [None, "0", True, float("nan"), float("inf")])
+def test_snapshot_rejects_non_finite_or_wrong_typed_since(tmp_path, since):
+    with pytest.raises(ValueError):
+        snapshot(tmp_path, ["Q-123"], since)
+
+
+def test_ineligible_receipt_replacement_drops_memory_and_valid_replacement_surfaces(tmp_path):
+    root = tmp_path.resolve()
+    key = "4" * 32
+    receipt = write_receipt(root, key=key, state="pending")
+    rel = f".hx/outbox/dev__sol1/{key}.json"
+    previous, lines = initial_lines(root)
+    assert lines == ["pending " + rel]
+    receipt.unlink()
+    replacement = receipt.with_suffix("")
+    replacement.mkdir()
+    os.replace(replacement, receipt)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    assert previous == {}
+    receipt.rmdir()
+    write_receipt(root, key=key, state="pending")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == ["pending " + rel]
+
+
+def test_symlink_receipt_replacement_drops_memory_and_valid_replacement_surfaces(tmp_path):
+    root = tmp_path.resolve()
+    key = "5" * 32
+    receipt = write_receipt(root, key=key, state="pending")
+    rel = f".hx/outbox/dev__sol1/{key}.json"
+    previous, lines = initial_lines(root)
+    assert lines == ["pending " + rel]
+    outside = tmp_path.parent / "outside-linked-receipt-q2291"
+    outside.write_text(receipt_json(key))
+    receipt.unlink()
+    symlink_or_skip(receipt, outside)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    assert previous == {}
+    receipt.unlink()
+    write_receipt(root, key=key, state="pending")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == ["pending " + rel]
+
+
+def test_transient_memory_is_pruned_after_positive_lookback(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    key = "6" * 32
+    receipt = write_receipt(root, key=key, state="pending")
+    rel = f".hx/outbox/dev__sol1/{key}.json"
+    previous, lines = initial_lines(root)
+    assert lines == ["pending " + rel]
+    receipt.write_text("{")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    assert rel in previous
+    assert _watch_pass(root, ["Q-123"], 1, 1_001_000.0 + 3601, previous) == []
+    assert previous == {}

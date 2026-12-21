@@ -1,42 +1,264 @@
-﻿"""Read-only fallback when a Codex lead cannot receive a terminal handoff."""
+"""Read-only fallback when a Codex lead cannot receive a terminal handoff."""
 import argparse
+import errno
 import hashlib
 import json
+import math
+import os
 from pathlib import Path
 import re
+import stat
 import time
+
+_TASK_RE = re.compile(r"Q-[0-9]+")
+_RECEIPT_NAME_RE = re.compile(r"[a-f0-9]{32}\.json")
+_ROLES = ("sol1", "sol2", "astra-deep")
+_TARGETS = ("dev-lead", "dev-astra")
+_STATES = ("pending", "uncertain", "failed", "queued-busy")
+_DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+_FILE_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+               | getattr(os, "O_NONBLOCK", 0))
+
+
+def _validate_tasks(tasks):
+    if isinstance(tasks, (str, bytes)):
+        raise ValueError("task IDs must be a sequence of Q-numbers")
+    try:
+        values = tuple(tasks)
+    except TypeError as exc:
+        raise ValueError("task IDs must be a sequence of Q-numbers") from exc
+    for task in values:
+        if not isinstance(task, str) or not _TASK_RE.fullmatch(task):
+            raise ValueError("task IDs must be Q-numbers")
+    return values
+
+
+def _canonical_root(root):
+    try:
+        resolved = Path(root).resolve(strict=True)
+    except (TypeError, OSError, RuntimeError) as exc:
+        raise ValueError("root must resolve to a canonical directory") from exc
+    if not resolved.is_dir():
+        raise ValueError("root must resolve to a canonical directory")
+    return resolved
+
+
+def _validate_since(since):
+    if isinstance(since, bool) or not isinstance(since, (int, float)) or not math.isfinite(since):
+        raise ValueError("lookback boundary must be a finite timestamp")
+    return float(since)
+
+
+def _validate_hours(hours):
+    if isinstance(hours, bool) or not isinstance(hours, int) or hours < 1:
+        raise ValueError("lookback must be a positive integer number of hours")
+    return hours
+
+
+class _IneligibleFile(Exception):
+    """Path exists but is not an approved regular file object."""
+
+
+def _open_dir_at(dirfd, parts):
+    fd = os.dup(dirfd)
+    try:
+        for part in parts:
+            next_fd = os.open(part, _DIR_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        return fd
+    except OSError as exc:
+        os.close(fd)
+        if exc.errno == errno.ELOOP:
+            raise _IneligibleFile() from exc
+        raise
+    except Exception:
+        os.close(fd)
+        raise
+
+
+def _read_regular_at(dirfd, name):
+    try:
+        fd = os.open(name, _FILE_FLAGS, dir_fd=dirfd)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise _IneligibleFile() from exc
+        raise
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise _IneligibleFile()
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read()
+        return data, info
+    finally:
+        os.close(fd)
+
+
+def _read_regular_path(rootfd, parts):
+    dirfd = _open_dir_at(rootfd, parts[:-1])
+    try:
+        return _read_regular_at(dirfd, parts[-1])
+    finally:
+        os.close(dirfd)
+
+
+def _strict_json(data):
+    text = data.decode("utf-8-sig")
+
+    def object_without_duplicates(pairs):
+        result = {}
+        for key, value in pairs:
+            if not isinstance(key, str) or key in result:
+                raise ValueError("duplicate object key")
+            result[key] = value
+        return result
+
+    return json.loads(text, object_pairs_hook=object_without_duplicates)
+
+
+def _accepted_receipt(data, key, role):
+    if not isinstance(data, dict):
+        return None
+    if data.get("sender") != "dev-" + role or data.get("target") not in _TARGETS:
+        return None
+    if data.get("id") != key:
+        return None
+    state = data.get("state")
+    return state if state in _STATES else None
+
+
+class _Scan:
+    def __init__(self):
+        self.rows = {}
+        self.transient = set()
+        self.opaque_dirs = set()
+
+
+def _scan(rootfd, tasks, since):
+    result = _Scan()
+    for task in tasks:
+        for name in ("REPORT.md", "PROGRESS.md"):
+            relative = f".artifacts/{task}/{name}"
+            try:
+                data, _info = _read_regular_path(rootfd, (".artifacts", task, name))
+            except (FileNotFoundError, NotADirectoryError, _IneligibleFile):
+                continue
+            except OSError:
+                result.transient.add(relative)
+                continue
+            result.rows[relative] = hashlib.sha256(data).hexdigest()
+
+    for role in _ROLES:
+        folder_relative = f".hx/outbox/dev__{role}"
+        try:
+            folderfd = _open_dir_at(rootfd, (".hx", "outbox", "dev__" + role))
+        except (FileNotFoundError, NotADirectoryError, _IneligibleFile):
+            continue
+        except OSError:
+            result.opaque_dirs.add(folder_relative)
+            continue
+        try:
+            try:
+                names = sorted(os.listdir(folderfd))
+            except OSError:
+                result.opaque_dirs.add(folder_relative)
+                continue
+            for name in names:
+                if not _RECEIPT_NAME_RE.fullmatch(name):
+                    continue
+                key = name[:-5]
+                relative = f"{folder_relative}/{name}"
+                try:
+                    data, info = _read_regular_at(folderfd, name)
+                except (FileNotFoundError, _IneligibleFile):
+                    continue
+                except OSError:
+                    result.transient.add(relative)
+                    continue
+                if info.st_mtime < since:
+                    continue
+                try:
+                    state = _accepted_receipt(_strict_json(data), key, role)
+                except (OSError, ValueError, UnicodeError, RecursionError):
+                    result.transient.add(relative)
+                    continue
+                if state is not None:
+                    result.rows[relative] = state
+        finally:
+            os.close(folderfd)
+    return result
 
 
 def snapshot(root, tasks, since):
-    rows = {}
-    for task in tasks:
-        for name in ("REPORT.md", "PROGRESS.md"):
-            path = root / ".artifacts" / task / name
-            try:
-                if path.resolve() != path or not path.is_file():
-                    continue
-                rows[path.relative_to(root).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
-            except OSError:
-                continue
-    for role in ("sol1", "sol2", "astra-deep"):
-        folder = root / ".hx" / "outbox" / ("dev__" + role)
-        for path in folder.glob("*.json"):
-            try:
-                if path.stat().st_mtime < since or path.resolve() != path:
-                    continue
-                if not re.fullmatch(r"[a-f0-9]{32}", path.stem):
-                    continue
-                data = json.loads(path.read_text(encoding="utf-8-sig"))
-            except (OSError, ValueError):
-                continue
-            if not isinstance(data, dict) or data.get("sender") != "dev-" + role:
-                continue
-            if data.get("target") not in ("dev-lead", "dev-astra") or data.get("id") != path.stem:
-                continue
-            state = data.get("state")
-            if state in ("pending", "uncertain", "failed", "queued-busy"):
-                rows[path.relative_to(root).as_posix()] = state
-    return rows
+    """Return permitted report/progress fingerprints and unresolved receipt states."""
+    root = _canonical_root(root)
+    tasks = _validate_tasks(tasks)
+    since = _validate_since(since)
+    try:
+        rootfd = os.open(root, _DIR_FLAGS)
+    except OSError:
+        return {}
+    try:
+        return dict(_scan(rootfd, tasks, since).rows)
+    finally:
+        os.close(rootfd)
+
+
+def _under_directory(path, directory):
+    return path == directory or path.startswith(directory + "/")
+
+
+def _watch_pass(root, tasks, hours, now, previous):
+    """One polling pass.
+
+    Dedup keeps the last accepted value only for paths still eligible or whose
+    current observation is transient (for example a partly written or
+    unreadable replacement).  Actual disappearance, expiry, resolution, or an
+    unrelated valid receipt drops the remembered path, so a later reappearance
+    is reported as new.  Memory therefore stays tied to currently eligible or
+    transiently obscured items for at most the positive lookback window rather than accumulating history.
+    """
+    hours = _validate_hours(hours)
+    if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+        raise ValueError("clock value must be a finite timestamp")
+    root = _canonical_root(root)
+    tasks = _validate_tasks(tasks)
+    since = float(now) - hours * 3600
+    try:
+        rootfd = os.open(root, _DIR_FLAGS)
+    except OSError:
+        scan = _Scan()
+        scan.opaque_dirs.update((".artifacts", ".hx/outbox"))
+    else:
+        try:
+            scan = _scan(rootfd, tasks, since)
+        finally:
+            os.close(rootfd)
+
+    lines = []
+    for path, value in scan.rows.items():
+        remembered = previous.get(path)
+        remembered_value = remembered[0] if isinstance(remembered, tuple) else remembered
+        if remembered_value != value:
+            lines.append(f"{value[:12]} {path}")
+    for path, value in scan.rows.items():
+        previous[path] = (value, float(now))
+    for path in list(previous):
+        if path in scan.rows:
+            continue
+        remembered = previous.get(path)
+        remembered_at = remembered[1] if isinstance(remembered, tuple) else None
+        if (not isinstance(remembered_at, (int, float))
+                or float(now) - float(remembered_at) > hours * 3600):
+            previous.pop(path, None)
+            continue
+        if path in scan.transient:
+            continue
+        if any(_under_directory(path, directory) for directory in scan.opaque_dirs):
+            continue
+        previous.pop(path, None)
+    return lines
 
 
 def main():
@@ -45,21 +267,17 @@ def main():
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--hours", type=int, default=12)
     args = parser.parse_args()
-    if args.hours < 1 or any(not re.fullmatch(r"Q-[0-9]+", t) for t in args.tasks):
+    if args.hours < 1 or any(not _TASK_RE.fullmatch(t) for t in args.tasks):
         parser.error("Use Q-number task IDs and a positive lookback")
     root = Path.cwd().resolve()
     if not (root / ".hx").is_dir():
         parser.error("Run from the team checkout containing .hx")
-    since = time.time() - 3600 * args.hours
     previous = {}
     while True:
-        current = snapshot(root, args.tasks, since)
-        for path, value in current.items():
-            if previous.get(path) != value:
-                print(value[:12], path, flush=True)
+        for line in _watch_pass(root, args.tasks, args.hours, time.time(), previous):
+            print(line, flush=True)
         if not args.watch:
             break
-        previous = current
         time.sleep(10)
 
 
