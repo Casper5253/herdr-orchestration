@@ -1511,8 +1511,32 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
     screen, staged = _read_composer(detected, name, "codex", require_complete=True)
     live = _host_member(detected, name)
     if (not host._same_bound_member(initial, live)
-            or live["status"] != initial["status"] or live.get("turn") != initial.get("turn")):
+            or live.get("turn") != initial.get("turn")):
         return "pending", "receiver changed while the advisory composer was checked; held without transport"
+    if live["status"] != initial["status"]:
+        allocation_envelope = (
+            before_send is not None
+            and re.fullmatch(r"ALLOCATE opencode pod[12](?: file-only release)?", text or "") is not None)
+        if (not allocation_envelope
+                or initial["status"] != "done" or live["status"] != "idle"):
+            return "pending", "receiver changed while the advisory composer was checked; held without transport"
+        # The one benign settling: an allocation receiver reported done and the
+        # composer read observes the exact same incarnation idle with the same
+        # turn. The settling read itself must already prove a clean composer,
+        # then a fresh read against the settled idle binding must prove it
+        # again before transport is considered.
+        if staged is None:
+            return "pending", "composer could not be read completely; advisory held without transport"
+        if staged != "" and not (host._composer_empty(staged, "codex") and host._codex_placeholder_only(screen)):
+            return "pending", "composer is occupied; advisory held without transport"
+        if host._below_codex_status(screen):
+            return "pending", "popup or footer content owns the composer; advisory held without transport"
+        screen, staged = _read_composer(detected, name, "codex", require_complete=True)
+        live = _host_member(detected, name)
+        if (not host._same_bound_member(initial, live)
+                or live.get("turn") != initial.get("turn")
+                or live["status"] != "idle"):
+            return "pending", "receiver changed while the advisory composer was checked; held without transport"
     if live["status"] not in {"idle", "done"}:
         return "pending", f"receiver {live['status']}; advisory held without transport"
     if not live.get("session_id"):
