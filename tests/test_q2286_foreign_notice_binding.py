@@ -93,7 +93,7 @@ def assert_contradiction_holds(hc, tmp_path, rows: list[dict], capsys=None) -> N
     "recipient-address", "recipient-session", "recipient-created", "recipient-pid",
     "recipient-turn-before", "recipient-status-before",
 ])
-def test_q2286_foreign_receipt_binding_must_match_its_unique_attempt(hc, tmp_path, conflict):
+def test_q2286_foreign_receipt_binding_must_match_its_unique_attempt(hc, tmp_path, conflict, capsys):
     rows, _intent, foreign_attempt, foreign_receipt = foreign_rows(hc, tmp_path)
     if conflict == "both-ids":
         foreign_receipt["lifecycle"] = fresh_hex({foreign_attempt["lifecycle"]}, 4)
@@ -129,11 +129,11 @@ def test_q2286_foreign_receipt_binding_must_match_its_unique_attempt(hc, tmp_pat
         value = foreign_receipt[field]
         foreign_receipt[field] = value + 1 if isinstance(value, int) else f"{value} changed"
 
-    assert_contradiction_holds(hc, tmp_path, rows)
+    assert_contradiction_holds(hc, tmp_path, rows, capsys)
 
 
 @pytest.mark.parametrize("order", ["receipt-before-attempt", "duplicate-before", "duplicate-after"])
-def test_q2286_foreign_pair_requires_causal_unique_attempt_order(hc, tmp_path, order):
+def test_q2286_foreign_pair_requires_causal_unique_attempt_order(hc, tmp_path, order, capsys):
     rows, _intent, foreign_attempt, foreign_receipt = foreign_rows(hc, tmp_path)
     rows.remove(foreign_attempt)
     rows.remove(foreign_receipt)
@@ -144,11 +144,11 @@ def test_q2286_foreign_pair_requires_causal_unique_attempt_order(hc, tmp_path, o
     else:
         rows.extend([foreign_attempt, foreign_receipt, copy.deepcopy(foreign_attempt)])
 
-    assert_contradiction_holds(hc, tmp_path, rows)
+    assert_contradiction_holds(hc, tmp_path, rows, capsys)
 
 
 @pytest.mark.parametrize("duplication", ["second-receipt", "same-receipt-id", "receipt-id-is-attempt-id"])
-def test_q2286_duplicate_foreign_receipt_reference_or_identity_holds(hc, tmp_path, duplication):
+def test_q2286_duplicate_foreign_receipt_reference_or_identity_holds(hc, tmp_path, duplication, capsys):
     rows, _intent, foreign_attempt, foreign_receipt = foreign_rows(hc, tmp_path)
     if duplication == "second-receipt":
         second = copy.deepcopy(foreign_receipt)
@@ -159,7 +159,7 @@ def test_q2286_duplicate_foreign_receipt_reference_or_identity_holds(hc, tmp_pat
     else:
         foreign_receipt["id"] = foreign_attempt["id"]
 
-    assert_contradiction_holds(hc, tmp_path, rows)
+    assert_contradiction_holds(hc, tmp_path, rows, capsys)
 
 
 @pytest.mark.parametrize("which", ["attempt-row", "receipt-row"])
@@ -168,7 +168,7 @@ def test_q2286_duplicate_foreign_receipt_reference_or_identity_holds(hc, tmp_pat
     ("notice", "missing"), ("notice", "null"), ("notice", "malformed"),
     ("attempt", "missing"), ("attempt", "null"), ("attempt", "malformed"),
 ])
-def test_q2286_missing_null_or_malformed_foreign_binding_holds(hc, tmp_path, which, field, mode):
+def test_q2286_missing_null_or_malformed_foreign_binding_holds(hc, tmp_path, which, field, mode, capsys):
     rows, _intent, foreign_attempt, foreign_receipt = foreign_rows(hc, tmp_path)
     row = foreign_attempt if which == "attempt-row" and field != "attempt" else foreign_receipt
     if mode == "missing":
@@ -180,7 +180,7 @@ def test_q2286_missing_null_or_malformed_foreign_binding_holds(hc, tmp_path, whi
     else:
         row[field] = "not-lowercase-hex"
 
-    assert_contradiction_holds(hc, tmp_path, rows)
+    assert_contradiction_holds(hc, tmp_path, rows, capsys)
 
 
 @pytest.mark.parametrize("conflict", ["lifecycle", "participant", "forward", "duplicate-reference", "reused-id"])
@@ -217,13 +217,13 @@ def test_q2286_explicit_proof_uses_same_foreign_binding_authority(hc, tmp_path, 
 
 
 @pytest.mark.parametrize("advancement", ["same", "backward"])
-def test_q2286_foreign_receipt_requires_positive_turn_advancement(hc, tmp_path, advancement):
+def test_q2286_foreign_receipt_requires_positive_turn_advancement(hc, tmp_path, advancement, capsys):
     rows, _intent, _foreign_attempt, foreign_receipt = foreign_rows(hc, tmp_path)
     foreign_receipt["recipient_turn_after"] = (
         foreign_receipt["recipient_turn_before"] if advancement == "same"
         else foreign_receipt["recipient_turn_before"] - 1
     )
-    assert_contradiction_holds(hc, tmp_path, rows)
+    assert_contradiction_holds(hc, tmp_path, rows, capsys)
 
 
 def test_q2286_valid_foreign_pair_and_historical_pair_controls(hc, tmp_path):
