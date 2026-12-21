@@ -2,14 +2,17 @@
 
 Windows uses a verified lstat/open/fstat identity scanner because Python does
 not expose directory-fd traversal there.  It rejects links and reparse points
-before opening and refuses mismatched opened-file identity.  A parent may
-still be redirected for a moment between the path check and open; reliable
-device/file-index identity makes a one-way redirection mismatch and prevents
-the read; an attacker that redirects and restores a parent between the two
-verifications still cannot be fully excluded, and platforms with zero or
-unstable file indices cannot fully prove even the one-way race closed.  If Windows reparse metadata itself is unavailable the scanner
-raises UnsupportedLeadInboxPlatform rather than pretending the checkout is
-empty.  POSIX-capable hosts keep descriptor-anchored no-follow traversal."""
+before opening and refuses mismatched opened-file identity.  Before any payload
+read, the open handle itself is resolved with GetFinalPathNameByHandleW and
+compared with the exact authorized canonical parent and filename after
+explicit extended-DOS/UNC normalization.  This closes the redirect-and-restore
+parent race for volumes that return a stable drive or UNC final path.  Device
+namespaces, volume-GUID-only paths, relative or dotted handle paths, missing
+reparse metadata, and zero/unavailable file indices fail closed through
+UnsupportedLeadInboxPlatform or a skipped mismatched entry rather than an
+unverified read.  Subst-volume aliases and multiply hardlinked files may be
+conservatively skipped when Windows cannot return the opened spelling.
+POSIX-capable hosts keep descriptor-anchored no-follow traversal."""
 import argparse
 import errno
 import hashlib
