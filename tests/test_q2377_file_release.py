@@ -257,3 +257,26 @@ def test_valid_file_binding_and_legacy_normal_rows_remain_accepted(seats):
     }) + "\n", encoding="utf-8")
     held = fly.allocate(seats2["astra"], seats2["opencode"], "pod1", "lead", notifier=delivered)
     assert held["release_mode"] == "normal"
+
+
+def test_file_claim_cannot_bind_an_older_allocation_after_replacement(seats):
+    rows = rows_after_file_claim(seats)
+    allocation = next(row for row in rows if row["action"] == "allocate")
+    claim_index = next(index for index, row in enumerate(rows) if row["action"] == "claim")
+    replacement = dict(allocation, id="replacement-file-allocation")
+    rows.insert(claim_index, replacement)
+    path = write_rows(rows)
+    assert_fail_closed_without_write_or_transport(seats, path)
+
+
+def test_file_rows_require_their_own_nonempty_lifecycle_ids(seats):
+    valid_rows = rows_after_file_claim(seats)
+    for action in ("allocate", "claim"):
+        rows = json.loads(json.dumps(valid_rows))
+        row = next(item for item in rows if item["action"] == action)
+        row["id"] = ""
+        path = write_rows(rows)
+        before = path.read_bytes()
+        with pytest.raises(ValueError, match="binding|association"):
+            fly.status("dev", seats["opencode"])
+        assert path.read_bytes() == before
