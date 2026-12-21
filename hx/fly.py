@@ -554,13 +554,17 @@ def _release_notice_text(release: dict, outcome: str) -> str:
 
 
 def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, *, notifier,
-                        proof=None, proof_verifier=None) -> dict:
+                        proof=None, proof_verifier=None, inbox: bool = False) -> dict:
+    if inbox and proof is not None:
+        raise ValueError("inbox mode cannot reconcile a prior terminal notice")
     path = _location(sender["team"])
     intent = None
     with ledger.LeaseLock(path.with_suffix(".lock")):
         events = _events(path)
         held = _ownership(events, seat)
         release, state = _unresolved_release_for(events, sender)
+        if inbox and release is not None:
+            raise ValueError("reconcile the existing terminal notice before using the inbox")
         if release is not None:
             lifecycle = str(release.get("id") or "")
             if not lifecycle:
@@ -602,6 +606,15 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
             if not is_holder(sender, held) and sender["role"] != lead_role:
                 raise ValueError(f"only {held['holder']} or the team lead can release it")
             release = _release_event(sender, held)
+            if inbox:
+                if not is_holder(sender, held) or sender.get("role") not in {"sol1", "sol2"}:
+                    raise ValueError("only the current Sol holder can post an inbox release")
+                # The fsynced release itself carries the notice. A crash cannot
+                # leave a second terminal delivery waiting to be replayed.
+                release["inbox"] = _release_notice_text(release, outcome)
+                release["notice_required"] = False
+                _append(path, release)
+                return _status(path, seat)
             if (sender["role"] == lead_role and sender["name"] == held["holder"]
                     and sender["address"] == held.get("terminal")
                     and not held.get("claim_id") and not held.get("session")):
@@ -622,12 +635,23 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
 
 
 def command(action: str, task: str | None = None, *, for_seat: str | None = None,
-            outcome: str | None = None, proof: str | None = None) -> int:
+            outcome: str | None = None, proof: str | None = None, inbox: bool = False) -> int:
     detected = host.detect()
     sender = detected.own() if detected else None
     if not sender or not sender.get("team"):
         raise ValueError("hx fly needs a verified team terminal")
     team = sender["team"]
+    if action == "inbox":
+        if sender.get("role") not in {"lead", "astra"}:
+            raise ValueError("the release inbox is for team leads")
+        path = _location(team)
+        with ledger.LeaseLock(path.with_suffix(".lock")):
+            rows = _events(path)
+        for row in rows:
+            if (row["action"] == "release" and isinstance(row.get("inbox"), str)
+                    and _release_target(row) == sender["role"]):
+                print(json.dumps({key: row.get(key) for key in ("at", "id", "holder", "inbox")}))
+        return 0
     roster = detected.team(team + "-")
     policy = usage.load_policy()
     if not team_structure.v1_seats(policy, (m["role"] for m in roster.values())):
@@ -647,7 +671,7 @@ def command(action: str, task: str | None = None, *, for_seat: str | None = None
                         proof=proof, serialize_notice=True)
     elif action == "release":
         held = release_with_notice(sender, seat, outcome or "completed", lead_role,
-                                   notifier=_notify_release, proof=proof)
+                                   notifier=_notify_release, proof=proof, inbox=inbox)
     else:
         holder = None
         if for_seat is not None:
