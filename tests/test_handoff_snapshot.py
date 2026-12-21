@@ -1,4 +1,5 @@
 import copy
+import datetime as dt
 
 from tools.handoff_snapshot import build_snapshot
 from tools.handoff_status import evaluate_snapshot
@@ -507,3 +508,169 @@ def test_malformed_current_assignment_taints_same_worker_but_not_unrelated_valid
     assert not any(line.startswith("HANDOFF worker=dev-cloud1") for line in lines)
     assert any(line.startswith("UNKNOWN worker=dev-cloud1") for line in lines)
     assert any(line.startswith("HANDOFF worker=dev-cloud2") for line in lines)
+
+
+def q2346_seat(worker, owner, task, pane, generation, turn):
+    term = terminal(worker, pane, status="idle", turn=turn, created_ms=1000)
+    row = assignment(worker, owner, task=task, assignment_id="a-" + task, generation=generation, turn=turn, address=pane)
+    row["assigned_at"] = "2026-12-21T09:55:00+00:00"
+    comp = completion(worker, owner, task=task, assignment_id="a-" + task, generation=generation, turn=turn, address=pane)
+    return term, row, comp
+
+
+def q2346_two_seat_source():
+    t1, a1, c1 = q2346_seat("dev-cloud1", "dev-sol1", "Q-101", "pane-1", 3, 8)
+    t2, a2, c2 = q2346_seat("dev-cloud2", "dev-sol2", "Q-202", "pane-2", 5, 9)
+    return source(roster=[t1, t2], assignments=[a1, a2], completions=[c1, c2]), (t1, a1, c1), (t2, a2, c2)
+
+
+def assert_q2346_only_second_handoff(result):
+    lines = evaluate(result)
+    assert not any(line.startswith("HANDOFF worker=dev-cloud1") for line in lines)
+    assert any(line.startswith("HANDOFF worker=dev-cloud2 owner=dev-sol2") for line in lines)
+    assert result["rejections"]
+
+
+def test_q2346_good_two_seat_control_both_handoff():
+    src, _, _ = q2346_two_seat_source()
+    result = build(src)
+    assert result["rejections"] == []
+    lines = evaluate(result)
+    assert sum(line.startswith("HANDOFF") for line in lines) == 2
+
+
+def test_q2346_malformed_assignment_state_never_crashes_or_hides_second_handoff():
+    for bad_state in ([], {}, None, 1, True):
+        src, (_, row, _), _ = q2346_two_seat_source()
+        row["state"] = bad_state
+        result = build(src)
+        assert "malformed-assignment-record" in codes(result)
+        assert_q2346_only_second_handoff(result)
+
+
+def test_q2346_malformed_completion_state_never_crashes_or_hides_second_handoff():
+    for bad_state in ([], {}, None, 1, True):
+        src, (_, _, comp), _ = q2346_two_seat_source()
+        comp["state"] = bad_state
+        result = build(src)
+        assert codes(result)
+        assert_q2346_only_second_handoff(result)
+
+
+def test_q2346_malformed_completion_same_identity_cannot_be_filtered_away():
+    src, (_, _, comp), _ = q2346_two_seat_source()
+    malformed = copy.deepcopy(comp)
+    malformed["state"] = {}
+    src["completions"][0] = comp
+    src["completions"].insert(1, malformed)
+    result = build(src)
+    assert "conflicting-current-completions" in codes(result)
+    assert_q2346_only_second_handoff(result)
+
+
+def test_q2346_far_future_terminal_creation_rejected_even_when_all_bound_fields_match():
+    src, (term, row, comp), _ = q2346_two_seat_source()
+    future_ms = 9999999999999
+    term["created_ms"] = future_ms
+    row["terminal_created_ms"] = future_ms
+    comp["terminal_created_ms"] = future_ms
+    result = build(src)
+    assert "future-terminal-incarnation" in codes(result)
+    assert_q2346_only_second_handoff(result)
+
+
+def test_q2346_terminal_creation_must_precede_assignment_and_report():
+    src, (term, row, comp), _ = q2346_two_seat_source()
+    assigned_ms = int(dt.datetime.fromisoformat(row["assigned_at"]).timestamp() * 1000)
+    creation = assigned_ms + 1
+    term["created_ms"] = creation
+    row["terminal_created_ms"] = creation
+    comp["terminal_created_ms"] = creation
+    result = build(src)
+    assert "future-terminal-incarnation" in codes(result)
+    assert_q2346_only_second_handoff(result)
+
+
+def test_q2346_terminal_creation_exact_assignment_millisecond_boundary_is_valid():
+    src, (term, row, comp), _ = q2346_two_seat_source()
+    boundary = int(dt.datetime.fromisoformat(row["assigned_at"]).timestamp() * 1000)
+    term["created_ms"] = boundary
+    row["terminal_created_ms"] = boundary
+    comp["terminal_created_ms"] = boundary
+    result = build(src)
+    assert result["rejections"] == []
+    assert sum(line.startswith("HANDOFF") for line in evaluate(result)) == 2
+
+
+def test_q2346_dead_terminal_lifecycle_rejected_despite_idle_status():
+    for dead in ("dead", "closed", "exited", "missing"):
+        src, (term, _, _), _ = q2346_two_seat_source()
+        term["state"] = dead
+        result = build(src)
+        assert "invalid-terminal-lifecycle" in codes(result)
+        assert_q2346_only_second_handoff(result)
+
+
+def test_q2346_simultaneous_status_and_agent_status_disagreement_rejected():
+    src, (term, _, _), _ = q2346_two_seat_source()
+    term["status"] = "idle"
+    term["agent_status"] = "blocked"
+    result = build(src)
+    assert "terminal-status-contradiction" in codes(result)
+    assert_q2346_only_second_handoff(result)
+
+
+def test_q2346_equal_status_forms_and_live_idle_are_positive_controls():
+    src, (term, _, _), _ = q2346_two_seat_source()
+    term["agent_status"] = "idle"
+    term["state"] = "live"
+    result = build(src)
+    assert result["rejections"] == []
+    assert sum(line.startswith("HANDOFF") for line in evaluate(result)) == 2
+
+
+def test_q2346_malformed_status_and_lifecycle_values_rejected():
+    for key, value in (("status", "private malformed text"), ("agent_status", "private malformed text"), ("state", "unknown"), ("state", [])):
+        src, (term, _, _), _ = q2346_two_seat_source()
+        if key == "status":
+            term.pop("agent_status", None)
+        term[key] = value
+        result = build(src)
+        assert codes(result)
+        assert_q2346_only_second_handoff(result)
+        assert "private malformed text" not in repr(result)
+
+
+def test_q2346_equal_address_and_pane_id_positive_control():
+    src, (term, _, _), _ = q2346_two_seat_source()
+    term["pane_id"] = "pane-1"
+    result = build(src)
+    assert result["rejections"] == []
+    assert sum(line.startswith("HANDOFF") for line in evaluate(result)) == 2
+
+
+def test_q2346_contradictory_address_and_pane_id_rejected_without_affecting_independent_seat():
+    src, (term, _, _), _ = q2346_two_seat_source()
+    term["pane_id"] = "pane-other"
+    result = build(src)
+    assert "terminal-address-contradiction" in codes(result)
+    assert_q2346_only_second_handoff(result)
+
+
+def test_q2346_contradictory_alias_naming_other_terminal_taints_that_collision():
+    src, (term, _, _), _ = q2346_two_seat_source()
+    term["pane_id"] = "pane-2"
+    result = build(src)
+    assert "terminal-address-contradiction" in codes(result)
+    lines = evaluate(result)
+    assert not any(line.startswith("HANDOFF") for line in lines)
+    assert any(line.startswith("UNKNOWN worker=dev-cloud2") for line in lines)
+
+
+def test_q2346_valid_capture_times_may_differ_by_one_second():
+    src, (_, row, comp), _ = q2346_two_seat_source()
+    row["captured_at"] = "2026-12-21T09:59:49+00:00"
+    comp["captured_at"] = "2026-12-21T09:59:50+00:00"
+    result = build(src)
+    assert result["rejections"] == []
+    assert sum(line.startswith("HANDOFF") for line in evaluate(result)) == 2
