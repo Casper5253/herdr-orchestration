@@ -142,37 +142,81 @@ def _incarnation_extras_match(raw: dict[str, Any], terminal: dict[str, Any]) -> 
     return True
 
 
-def _normalize_roster_row(raw: Any) -> dict[str, Any] | None:
+def _valid_status(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    lowered = value.lower()
+    return lowered if lowered in {"idle", "working", "done", "blocked", "error", "unknown"} else None
+
+
+def _normalize_roster_row(raw: Any) -> tuple[dict[str, Any] | None, str | None]:
     if not isinstance(raw, dict):
-        return None
-    name, address = _terminal_parts(raw)
-    status = raw.get("status", raw.get("agent_status"))
-    turn = raw.get("turn")
-    if not (_token(name) and _token(address) and isinstance(status, str) and _int(turn)):
-        return None
-    status = status.lower()
-    if status not in {"idle", "working", "done", "blocked", "error", "unknown"}:
-        return None
+        return None, "malformed-roster-row"
+    name = raw.get("name")
+    address_present = "address" in raw
+    pane_present = "pane_id" in raw
+    address = raw.get("address")
+    pane_id = raw.get("pane_id")
+    if address_present and not _token(address):
+        return None, "malformed-roster-row"
+    if pane_present and not _token(pane_id):
+        return None, "malformed-roster-row"
+    if address_present and pane_present and address != pane_id:
+        return None, "terminal-address-contradiction"
+    address = address if address_present else pane_id
+    if not (_token(name) and _token(address) and _int(raw.get("turn"))):
+        return None, "malformed-roster-row"
+
+    status_forms = []
+    for key in ("status", "agent_status"):
+        if key in raw:
+            valid = _valid_status(raw.get(key))
+            if valid is None:
+                return None, "malformed-roster-row"
+            status_forms.append(valid)
+    if not status_forms:
+        return None, "malformed-roster-row"
+    if len(set(status_forms)) != 1:
+        return None, "terminal-status-contradiction"
+    status = status_forms[0]
+
+    lifecycle_forms = []
+    for key in ("state", "lifecycle"):
+        if key in raw:
+            lifecycle = raw.get(key)
+            if not isinstance(lifecycle, str) or not lifecycle or any(char.isspace() for char in lifecycle):
+                return None, "invalid-terminal-lifecycle"
+            lifecycle = lifecycle.lower()
+            if lifecycle in {"dead", "closed", "exited", "missing"}:
+                return None, "invalid-terminal-lifecycle"
+            if lifecycle not in {"live", "open", "active"}:
+                return None, "invalid-terminal-lifecycle"
+            lifecycle_forms.append(lifecycle)
+    if len(set(lifecycle_forms)) > 1:
+        return None, "terminal-lifecycle-contradiction"
+
     row: dict[str, Any] = {
         "name": name,
         "address": address,
         "status": status,
-        "turn": turn,
+        "turn": raw.get("turn"),
         "created_ms": raw.get("created_ms"),
     }
+    if lifecycle_forms:
+        row["lifecycle"] = lifecycle_forms[0]
     if row["created_ms"] is not None and not _positive_number(row["created_ms"]):
-        return None
+        return None, "malformed-roster-row"
     session = raw.get("session_id")
     if session is not None:
         if not _token(session):
-            return None
+            return None, "malformed-roster-row"
         row["session_id"] = session
     pid = raw.get("pid")
     if pid is not None:
         if type(pid) is not int or pid <= 0:
-            return None
+            return None, "malformed-roster-row"
         row["pid"] = pid
-    return row
+    return row, None
 
 
 def _identity_graph(rows: list[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], set[str], list[set[str]]]:
@@ -230,6 +274,10 @@ def _fresh(value: dt.datetime, clock: dt.datetime, freshness: float) -> bool:
     return 0 <= age <= freshness
 
 
+def _creation_after(created_ms: Any, moment: dt.datetime) -> bool:
+    return _positive_number(created_ms) and created_ms > moment.timestamp() * 1000
+
+
 def _validate_assignment(raw: Any, index: int, terminals: dict[str, dict[str, Any]], bad_aliases: set[str],
                          capture: dt.datetime, clock: dt.datetime, freshness: float,
                          rejections: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -237,7 +285,7 @@ def _validate_assignment(raw: Any, index: int, terminals: dict[str, dict[str, An
         _rejection(rejections, "malformed-assignment-record", "assignment", index=index)
         return None
     if (not all(_token(raw.get(key)) for key in ("task_id", "worker", "assignment_id", "terminal_name", "terminal_address"))
-            or not _int(raw.get("generation")) or raw.get("state") not in {"active", "completed", "parked"}
+            or not _int(raw.get("generation")) or not isinstance(raw.get("state"), str) or raw.get("state") not in {"active", "completed", "parked"}
             or not _int(raw.get("terminal_turn")) or not _positive_number(raw.get("terminal_created_ms"))
             or ("claimed" in raw and not isinstance(raw.get("claimed"), bool))):
         _rejection(rejections, "malformed-assignment-record", "assignment", index=index,
@@ -272,6 +320,10 @@ def _validate_assignment(raw: Any, index: int, terminals: dict[str, dict[str, An
     captured = _parse_time(raw.get("captured_at"))
     if assigned is None or captured is None:
         _rejection(rejections, "malformed-assignment-record", "assignment", index=index,
+                   worker=raw.get("worker"), task_id=raw.get("task_id"), assignment_id=raw.get("assignment_id"))
+        return None
+    if _creation_after(raw.get("terminal_created_ms"), assigned):
+        _rejection(rejections, "future-terminal-incarnation", "assignment", index=index,
                    worker=raw.get("worker"), task_id=raw.get("task_id"), assignment_id=raw.get("assignment_id"))
         return None
     if captured > clock:
@@ -376,6 +428,10 @@ def _validate_completion(raw: Any, index: int, terminals: dict[str, dict[str, An
         _rejection(rejections, "malformed-completion-record", "completion", index=index,
                    worker=raw.get("worker"), task_id=raw.get("task_id"), assignment_id=raw.get("assignment_id"))
         return None
+    if _creation_after(raw.get("terminal_created_ms"), reported):
+        _rejection(rejections, "future-terminal-incarnation", "completion", index=index,
+                   worker=raw.get("worker"), task_id=raw.get("task_id"), assignment_id=raw.get("assignment_id"))
+        return None
     if reported > clock or captured > clock:
         code = "future-completion"
     elif not _fresh(reported, clock, freshness):
@@ -392,7 +448,11 @@ def _validate_completion(raw: Any, index: int, terminals: dict[str, dict[str, An
         _rejection(rejections, code, "completion", index=index, worker=raw.get("worker"),
                    task_id=raw.get("task_id"), assignment_id=raw.get("assignment_id"))
         return None
-    if raw.get("state") not in {"confirmed", "success"}:
+    if "state" in raw and raw.get("state") is not None and not isinstance(raw.get("state"), str):
+        _rejection(rejections, "malformed-completion-record", "completion", index=index,
+                   worker=raw.get("worker"), task_id=raw.get("task_id"), assignment_id=raw.get("assignment_id"))
+        return None
+    if not isinstance(raw.get("state"), str) or raw.get("state") not in {"confirmed", "success"}:
         _rejection(rejections, "completion-not-confirmed-success", "completion", index=index,
                    worker=raw.get("worker"), task_id=raw.get("task_id"), assignment_id=raw.get("assignment_id"))
         return None
@@ -524,10 +584,42 @@ def _raw_completion_identity_key(raw: Any, assignment: dict[str, Any], terminals
     )
     key_data = {key: raw.get(key) for key in fields}
     key_data.pop("captured_at", None)
-    if key_data.get("state") in {"confirmed", "success"}:
+    if isinstance(key_data.get("state"), str) and key_data.get("state") in {"confirmed", "success"}:
         key_data["state"] = "confirmed"
     key_data["worker"] = worker
     return _canonical(key_data)
+
+
+def _fallback_terminal_projection(raw: Any) -> dict[str, Any] | None:
+    """Safe non-authoritative inventory for an identifiable rejected terminal row."""
+    if not isinstance(raw, dict) or not _token(raw.get("name")):
+        return None
+    row: dict[str, Any] = {"name": raw["name"]}
+    address_present = "address" in raw
+    pane_present = "pane_id" in raw
+    address = raw.get("address")
+    pane_id = raw.get("pane_id")
+    if address_present and pane_present:
+        if _token(address) and _token(pane_id) and address == pane_id:
+            row["address"] = address
+    elif address_present and _token(address):
+        row["address"] = address
+    elif pane_present and _token(pane_id):
+        row["address"] = pane_id
+
+    status_values = []
+    status_bad = False
+    for key in ("status", "agent_status"):
+        if key in raw:
+            valid = _valid_status(raw.get(key))
+            if valid is None:
+                status_bad = True
+            else:
+                status_values.append(valid)
+    row["status"] = status_values[0] if not status_bad and status_values and len(set(status_values)) == 1 else "unknown"
+    if _int(raw.get("turn")):
+        row["turn"] = raw["turn"]
+    return row
 
 
 def _empty(clock: dt.datetime | None) -> dict[str, Any]:
@@ -569,12 +661,18 @@ def build_snapshot(source: dict[str, Any], *, clock: Any, freshness_seconds: Any
         return result
 
     normalized_roster = []
+    fallback_terminal_rows = []
     malformed_roster_aliases = set()
     for index, raw in enumerate(roster_raw):
-        row = _normalize_roster_row(raw)
+        row, row_error = _normalize_roster_row(raw)
+        if row is not None and _creation_after(row.get("created_ms"), captured):
+            row, row_error = None, "future-terminal-incarnation"
         if row is None:
-            _rejection(rejections, "malformed-roster-row", "roster", index=index,
+            _rejection(rejections, row_error or "malformed-roster-row", "roster", index=index,
                        worker=raw.get("name") if isinstance(raw, dict) else None)
+            fallback = _fallback_terminal_projection(raw)
+            if fallback is not None:
+                fallback_terminal_rows.append(fallback)
             if isinstance(raw, dict):
                 for value in (raw.get("name"), raw.get("address"), raw.get("pane_id")):
                     if _token(value):
@@ -595,7 +693,12 @@ def build_snapshot(source: dict[str, Any], *, clock: Any, freshness_seconds: Any
         seen_terminal_keys.add(key)
         if row["name"] in bad_aliases or row["address"] in bad_aliases or row["name"] in terminals or row["address"] in terminals:
             terminal_projections.append({"name": row["name"], "address": row["address"], "status": row["status"], "turn": row["turn"]})
-    terminal_projections.sort(key=lambda row: (row["name"], row["address"], row["status"], row["turn"]))
+    terminal_projections.extend(fallback_terminal_rows)
+    deduped_projections = {}
+    for row in terminal_projections:
+        deduped_projections[_canonical(row)] = row
+    terminal_projections = list(deduped_projections.values())
+    terminal_projections.sort(key=lambda row: (row.get("name", ""), row.get("address", ""), row.get("status", ""), row.get("turn", -1)))
     result["terminals"] = terminal_projections
 
     valid_assignments = []

@@ -674,3 +674,31 @@ def test_q2346_valid_capture_times_may_differ_by_one_second():
     result = build(src)
     assert result["rejections"] == []
     assert sum(line.startswith("HANDOFF") for line in evaluate(result)) == 2
+
+
+def test_q2346_invalid_but_identifiable_terminal_remains_unknown_visible():
+    for mutate in (
+        lambda term: term.__setitem__("state", "dead"),
+        lambda term: term.__setitem__("agent_status", "blocked"),
+    ):
+        src, _, _ = q2346_two_seat_source()
+        mutate(src["roster"][0])
+        result = build(src)
+        lines = evaluate(result)
+        assert any(line.startswith("UNKNOWN worker=dev-cloud1") for line in lines)
+        assert_q2346_only_second_handoff(result)
+
+
+def test_q2346_explicit_null_or_malformed_alternate_fields_are_not_silently_preferred():
+    for key, value in (("address", None), ("pane_id", None), ("agent_status", None), ("status", None)):
+        src, (term, _, _), _ = q2346_two_seat_source()
+        if key in ("address", "pane_id"):
+            term["address"] = "pane-1"
+            term["pane_id"] = "pane-1"
+        else:
+            term["status"] = "idle"
+            term["agent_status"] = "idle"
+        term[key] = value
+        result = build(src)
+        assert codes(result)
+        assert_q2346_only_second_handoff(result)
