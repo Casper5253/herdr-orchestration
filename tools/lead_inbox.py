@@ -42,6 +42,10 @@ class _RaceMismatch(Exception):
     """Opened-file identity differed from the verified path identity."""
 
 
+class _OpenedPathMismatch(Exception):
+    """The opened handle resolved outside the authorized exact path."""
+
+
 def _descriptor_scanner_supported():
     return (os.open in getattr(os, "supports_dir_fd", set())
             and os.listdir in getattr(os, "supports_fd", set())
@@ -143,6 +147,101 @@ def _read_regular_path(rootfd, parts):
         os.close(dirfd)
 
 
+def _resolve_open_file_path(fd):
+    """Resolve the exact path of an open Windows handle, or None off Windows."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+    except ImportError as exc:
+        raise UnsupportedLeadInboxPlatform("Windows handle identity is unavailable") from exc
+
+    try:
+        os_handle = msvcrt.get_osfhandle(fd)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        final_path = kernel32.GetFinalPathNameByHandleW
+    except (AttributeError, OSError) as exc:
+        raise UnsupportedLeadInboxPlatform("Windows handle identity is unavailable") from exc
+
+    final_path.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    final_path.restype = wintypes.DWORD
+    size = 1024
+    while size <= 1024 * 1024:
+        buffer = ctypes.create_unicode_buffer(size)
+        needed = final_path(os_handle, buffer, size, 0)
+        if needed == 0:
+            raise UnsupportedLeadInboxPlatform("Windows handle identity lookup failed")
+        if needed < size:
+            return buffer.value
+        size = needed + 1
+    raise UnsupportedLeadInboxPlatform("Windows handle identity is too long")
+
+
+def _normalized_handle_identity(value):
+    """Return an unambiguous comparable absolute path identity.
+
+    Windows drive and UNC forms are compared case-insensitively after removing
+    only the standard extended-length prefix.  Device namespaces, volume GUIDs,
+    relative paths and dot components are rejected as uncertain identities.
+    POSIX-shaped paths are normalized syntactically for the Linux capability
+    injection tests; production Windows identity never depends on sys.platform.
+    """
+    text = str(value)
+    if not text or "\x00" in text:
+        raise ValueError("empty handle path")
+    unified = text.replace("/", "\\")
+    if unified.startswith("\\\\.\\"):
+        raise ValueError("unsupported device namespace")
+    if unified.startswith("\\\\?\\UNC\\"):
+        unified = "\\\\" + unified[8:]
+    elif unified.startswith("\\\\?\\"):
+        unified = unified[4:]
+
+    if unified.startswith("\\\\"):
+        pieces = unified[2:].split("\\")
+        pieces = [piece for piece in pieces if piece]
+        if len(pieces) < 3:
+            raise ValueError("incomplete UNC handle path")
+        server, share, tail = pieces[0], pieces[1], pieces[2:]
+        root = "\\\\" + server.lower() + "\\" + share.lower() + "\\"
+    elif len(unified) >= 3 and unified[1:3] == ":\\" and unified[0].isalpha():
+        pieces = unified[3:].split("\\")
+        tail = [piece for piece in pieces if piece]
+        root = unified[:3].lower()
+    elif text.startswith("/"):
+        normalized = os.path.normpath(text)
+        if normalized.startswith("/../") or normalized == "/..":
+            raise ValueError("uncertain POSIX handle path")
+        return normalized
+    else:
+        raise ValueError("relative or ambiguous handle path")
+
+    if any(piece in ("", ".", "..") for piece in tail):
+        raise ValueError("uncertain handle path component")
+    return root + "\\".join(piece.lower() for piece in tail)
+
+
+def _opened_handle_matches_expected(fd, path):
+    try:
+        resolved = _resolve_open_file_path(fd)
+    except UnsupportedLeadInboxPlatform:
+        raise
+    except (OSError, RuntimeError) as exc:
+        raise UnsupportedLeadInboxPlatform("Windows handle identity lookup failed") from exc
+    if resolved is None:
+        if os.name == "nt":
+            raise UnsupportedLeadInboxPlatform("Windows handle identity is unavailable")
+        return True
+    try:
+        expected = _normalized_handle_identity(path)
+        actual = _normalized_handle_identity(resolved)
+    except (OSError, TypeError, ValueError) as exc:
+        raise _OpenedPathMismatch() from exc
+    return actual == expected
+
+
 def _require_portable_metadata(info):
     if sys.platform == "win32" and not hasattr(info, "st_file_attributes"):
         raise UnsupportedLeadInboxPlatform("Windows reparse metadata is unavailable")
@@ -242,6 +341,11 @@ def _read_portable_file(root, parts, *, since=None):
                 and _same_file_identity(before, opened)
                 and _same_directory_chain(directory_chain, after_chain)):
             raise _RaceMismatch()
+        try:
+            if not _opened_handle_matches_expected(fd, path):
+                raise _OpenedPathMismatch()
+        except _OpenedPathMismatch as exc:
+            raise _RaceMismatch() from exc
         data = None
         if since is None or opened.st_mtime >= since:
             with os.fdopen(fd, "rb", closefd=False) as stream:
