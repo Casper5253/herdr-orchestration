@@ -367,14 +367,45 @@ def oracle_state(rows: list[dict]) -> str:
                 and hex32(row.get("notice")) and row.get("notice") != notice)
 
     linked_attempt_ids = set()
-    foreign_attempt_ids = set()
     for row in rows:
         if row["action"] == "allocate-transport-attempt":
             strictly_foreign = highlevel_foreign(row) and local_transport_wellformed(row, receipt=False)
-            if strictly_foreign and hex32(row.get("id")):
-                foreign_attempt_ids.add(row.get("id"))
-            elif hex32(row.get("id")):
+            if not strictly_foreign and hex32(row.get("id")):
                 linked_attempt_ids.add(row.get("id"))
+
+    transport_id_counts = {}
+    receipt_reference_counts = {}
+    for row in rows:
+        if row["action"] in {"allocate-transport-attempt", "allocate-transport-receipt"}:
+            transport_id_counts[row.get("id")] = transport_id_counts.get(row.get("id"), 0) + 1
+        if row["action"] == "allocate-transport-receipt":
+            reference = row.get("attempt")
+            receipt_reference_counts[reference] = receipt_reference_counts.get(reference, 0) + 1
+
+    def independent_foreign_pair(receipt: dict, receipt_index: int) -> bool:
+        """Declaratively decide whether a receipt has one exact earlier foreign attempt."""
+        if not (highlevel_foreign(receipt) and local_transport_wellformed(receipt, receipt=True)):
+            return False
+        reference = receipt.get("attempt")
+        matches = [(index, row) for index, row in enumerate(rows)
+                   if row["action"] == "allocate-transport-attempt" and row.get("id") == reference]
+        if len(matches) != 1 or receipt_reference_counts.get(reference) != 1:
+            return False
+        attempt_index, attempt = matches[0]
+        if not attempt_index < receipt_index:
+            return False
+        if not (highlevel_foreign(attempt) and local_transport_wellformed(attempt, receipt=False)):
+            return False
+        if transport_id_counts.get(reference) != 1 or transport_id_counts.get(receipt.get("id")) != 1:
+            return False
+        pair_fields = ("lifecycle", "notice", "team", "target", "text", "authority", "transport")
+        if any(attempt.get(field) != receipt.get(field) for field in pair_fields):
+            return False
+        if (attempt.get("recipient_turn_before") != receipt.get("recipient_turn_before")
+                or attempt.get("recipient_status_before") != receipt.get("recipient_status_before")):
+            return False
+        return (same_identity(attempt, receipt, "sender")
+                and same_identity(attempt, receipt, "recipient"))
 
     state = "intended"
     attempts = 0
@@ -387,7 +418,7 @@ def oracle_state(rows: list[dict]) -> str:
             attempt_id_counts[row.get("id")] = attempt_id_counts.get(row.get("id"), 0) + 1
         elif row["action"] == "allocate-transport-receipt":
             receipt_id_counts[row.get("id")] = receipt_id_counts.get(row.get("id"), 0) + 1
-    for row in rows[rows.index(intent) + 1:]:
+    for row_index, row in enumerate(rows[rows.index(intent) + 1:], start=rows.index(intent) + 1):
         action = row["action"]
         if action in {"allocate", "claim", "release"}:
             if state != "done":
@@ -400,7 +431,7 @@ def oracle_state(rows: list[dict]) -> str:
         foreign = highlevel_foreign(row) and local_transport_wellformed(
             row, receipt=action == "allocate-transport-receipt")
         if foreign and action == "allocate-transport-receipt":
-            if row.get("attempt") in linked_attempt_ids or row.get("attempt") not in foreign_attempt_ids:
+            if row.get("attempt") in linked_attempt_ids or not independent_foreign_pair(row, row_index):
                 foreign = False
         if foreign:
             continue
@@ -512,6 +543,15 @@ def rows_for_shape(hc, tmp_path: Path, shape: str) -> list[dict]:
     else:
         raise AssertionError(shape)
     return copy.deepcopy(rows)
+
+
+def generated_fresh_hex(excluded: set[str], start: int = 0) -> str:
+    alphabet = "abcdef0123456789"
+    for offset in range(len(alphabet)):
+        candidate = alphabet[(start + offset) % len(alphabet)] * 32
+        if candidate not in excluded:
+            return candidate
+    raise AssertionError("no fresh hex")
 
 
 def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
@@ -668,6 +708,33 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
         mutate_field(foreign, "lifecycle", "wrong")
         mutate_field(foreign, "notice", "wrong")
         rows.extend([foreign, receipt_for_attempt(foreign, receipt_id="a" * 32)])
+    elif mutation in {
+        "foreign-receipt-mismatched-lifecycle",
+        "foreign-receipt-conflicting-participant",
+        "foreign-receipt-forward-reference",
+        "foreign-duplicate-receipt-reference",
+    } and attempts:
+        foreign = copy.deepcopy(attempts[-1])
+        excluded = {foreign["id"], foreign["lifecycle"], foreign["notice"]}
+        foreign["id"] = generated_fresh_hex(excluded, 0)
+        excluded.add(foreign["id"])
+        foreign["lifecycle"] = generated_fresh_hex(excluded, 1)
+        excluded.add(foreign["lifecycle"])
+        foreign["notice"] = generated_fresh_hex(excluded, 2)
+        excluded.add(foreign["notice"])
+        foreign_receipt = receipt_for_attempt(foreign, receipt_id=generated_fresh_hex(excluded, 3))
+        if mutation == "foreign-receipt-mismatched-lifecycle":
+            foreign_receipt["lifecycle"] = generated_fresh_hex({foreign["lifecycle"]}, 4)
+        elif mutation == "foreign-receipt-conflicting-participant":
+            foreign_receipt["sender_pid"] += 1
+        if mutation == "foreign-receipt-forward-reference":
+            rows.extend([foreign_receipt, foreign])
+        else:
+            rows.extend([foreign, foreign_receipt])
+        if mutation == "foreign-duplicate-receipt-reference":
+            second = copy.deepcopy(foreign_receipt)
+            second["id"] = generated_fresh_hex({foreign_receipt["id"], foreign["id"]}, 5)
+            rows.append(second)
     else:
         raise AssertionError(f"bad case mutation {mutation}")
     return rows
@@ -714,6 +781,10 @@ INVALID_CASES = [
     ("refused-attempt", "foreign-receipt-current-attempt-before-attempt"),
     ("refused-attempt", "foreign-receipt-malformed-attempt-type"),
     ("refused-attempt", "foreign-receipt-unmatched-attempt"),
+    ("refused-attempt", "foreign-receipt-mismatched-lifecycle"),
+    ("refused-attempt", "foreign-receipt-conflicting-participant"),
+    ("refused-attempt", "foreign-receipt-forward-reference"),
+    ("refused-attempt", "foreign-duplicate-receipt-reference"),
     ("refused-attempt", "foreign-receipt-malformed-status-type"),
     ("refused-attempt", "list-attempt-status"),
     ("refused-attempt", "object-attempt-status"),
@@ -801,7 +872,7 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
             covered_mutations.add(mutation)
 
     assert valid_runs == 72
-    assert invalid_runs == 176
+    assert invalid_runs == 192
     assert covered_shapes == set(VALID_SHAPES)
     assert covered_mutations == {mutation for _shape, mutation in INVALID_CASES}
 
