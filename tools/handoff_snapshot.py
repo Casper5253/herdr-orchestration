@@ -569,14 +569,20 @@ def build_snapshot(source: dict[str, Any], *, clock: Any, freshness_seconds: Any
         return result
 
     normalized_roster = []
+    malformed_roster_aliases = set()
     for index, raw in enumerate(roster_raw):
         row = _normalize_roster_row(raw)
         if row is None:
             _rejection(rejections, "malformed-roster-row", "roster", index=index,
                        worker=raw.get("name") if isinstance(raw, dict) else None)
+            if isinstance(raw, dict):
+                for value in (raw.get("name"), raw.get("address"), raw.get("pane_id")):
+                    if _token(value):
+                        malformed_roster_aliases.add(value)
         else:
             normalized_roster.append(row)
-    terminals, bad_aliases, bad_components = _identity_graph(normalized_roster)
+    terminals, conflicting_aliases, bad_components = _identity_graph(normalized_roster)
+    bad_aliases = conflicting_aliases | malformed_roster_aliases
     for aliases in bad_components:
         _rejection(rejections, "conflicting-roster-identity", "roster", worker=sorted(aliases)[0])
 
@@ -593,13 +599,18 @@ def build_snapshot(source: dict[str, Any], *, clock: Any, freshness_seconds: Any
     result["terminals"] = terminal_projections
 
     valid_assignments = []
+    tainted_assignment_workers = set()
     for index, raw in enumerate(assignments_raw):
         item = _validate_assignment(raw, index, terminals, bad_aliases, captured, clock_time, freshness, rejections)
         if item is not None and item["key"] is not None:
             valid_assignments.append(item)
+        elif isinstance(raw, dict) and _token(raw.get("worker")):
+            resolved_taint = terminals.get(raw["worker"])
+            tainted_assignment_workers.add(resolved_taint["canonical"] if resolved_taint else raw["worker"])
     grouped: dict[str, dict[str, dict[str, Any]]] = {}
     for item in valid_assignments:
-        grouped.setdefault(item["worker"], {})[item["key"]] = item
+        if item["worker"] not in tainted_assignment_workers:
+            grouped.setdefault(item["worker"], {})[item["key"]] = item
     assignments: dict[str, dict[str, Any]] = {}
     for worker in sorted(grouped):
         unique = list(grouped[worker].values())
