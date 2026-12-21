@@ -147,6 +147,18 @@ def test_q2286_foreign_pair_requires_causal_unique_attempt_order(hc, tmp_path, o
     assert_contradiction_holds(hc, tmp_path, rows, capsys)
 
 
+@pytest.mark.parametrize("conflicting_position", ["first", "second"])
+def test_q2286_one_matching_one_conflicting_duplicate_attempt_holds(hc, tmp_path, conflicting_position, capsys):
+    rows, _intent, foreign_attempt, foreign_receipt = foreign_rows(hc, tmp_path)
+    rows.remove(foreign_attempt)
+    rows.remove(foreign_receipt)
+    conflicting = copy.deepcopy(foreign_attempt)
+    conflicting["lifecycle"] = fresh_hex({foreign_attempt["lifecycle"]}, 7)
+    pair = [conflicting, foreign_attempt] if conflicting_position == "first" else [foreign_attempt, conflicting]
+    rows.extend([pair[0], foreign_receipt, pair[1]])
+    assert_contradiction_holds(hc, tmp_path, rows, capsys)
+
+
 @pytest.mark.parametrize("duplication", ["second-receipt", "same-receipt-id", "receipt-id-is-attempt-id"])
 def test_q2286_duplicate_foreign_receipt_reference_or_identity_holds(hc, tmp_path, duplication, capsys):
     rows, _intent, foreign_attempt, foreign_receipt = foreign_rows(hc, tmp_path)

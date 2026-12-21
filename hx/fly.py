@@ -208,9 +208,13 @@ _NOTICE_BOUNDARY_ACTIONS = {"allocate", "claim", "release"}
 #
 # Foreign transport is excluded only when it is locally well formed, carries
 # positive foreign lifecycle and notice identities, and every receipt reference
-# resolves to a demonstrably foreign attempt.  A reference to any attempt that
-# may belong to the current lifecycle is authority evidence even when its row's
-# own lifecycle and notice claims are foreign.
+# resolves to exactly one earlier well-formed foreign attempt with the same
+# lifecycle, notice, team, authority, transport, target, text, complete sender
+# and recipient participant binding, and recipient before-turn/status.  The pair
+# must have valid advancement and causal log order with no duplicate reference
+# or reused receipt/attempt identity.  A forward, duplicate, conflicting or
+# possibly current reference is authority evidence even when the row's own
+# lifecycle and notice claims are foreign.
 #
 # Documented legacy compatibility is narrow: a Q-2013 allocation has no id and
 # no modern created/PID generation fields; a pre-receipt-schema intent may omit
