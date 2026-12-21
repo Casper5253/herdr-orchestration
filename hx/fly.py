@@ -44,7 +44,7 @@ def _explicit_release_mode(event: dict) -> str | None:
     if "release_mode" not in event:
         return None
     mode = event.get("release_mode")
-    if mode not in {"normal", "file"}:
+    if not isinstance(mode, str) or mode not in {"normal", "file"}:
         raise ValueError("invalid flying-seat release mode")
     return mode
 
@@ -65,51 +65,129 @@ def _identity_matches(event: dict, allocation: dict, pairs: tuple[tuple[str, str
 
 def _validate_record_bindings(rows: list[dict]) -> None:
     allocations = {}
+    allocation_positions = {}
     claims = {}
-    for event in rows:
+    claim_positions = {}
+    for index, event in enumerate(rows):
         if event["action"] == "allocate":
             allocation_id = event.get("id")
             if isinstance(allocation_id, str) and allocation_id:
                 if allocation_id in allocations:
                     raise ValueError("conflicting flying-seat allocation binding")
                 allocations[allocation_id] = event
+                allocation_positions[allocation_id] = index
         elif event["action"] == "claim":
             claim_id = event.get("id")
             if isinstance(claim_id, str) and claim_id:
                 if claim_id in claims:
                     raise ValueError("conflicting flying-seat claim binding")
                 claims[claim_id] = event
+                claim_positions[claim_id] = index
+
+    prior_allocations = []
+    latest_allocation = None
+    for event in rows:
+        prior_allocations.append(latest_allocation)
+        if event["action"] == "allocate":
+            latest_allocation = event
 
     allocator_pairs = (
         ("allocator", "by"), ("allocator_role", "by_role"),
         ("allocator_terminal", "by_terminal"), ("allocator_session", "by_session"),
     )
-    for event in rows:
-        if event["action"] not in {"claim", "release"}:
-            continue
-        allocation = None
+
+    def complete_identity(event: dict, allocation: dict) -> bool:
+        for event_key, allocation_key in allocator_pairs:
+            value = event.get(event_key)
+            expected = allocation.get(allocation_key)
+            if value is None or expected is None or value != expected:
+                return False
+        return True
+
+    def explicit_allocation(event: dict, index: int, kind: str) -> dict | None:
         allocation_id = event.get("allocation_id")
-        if allocation_id is not None:
-            if not isinstance(allocation_id, str) or allocation_id not in allocations:
-                raise ValueError("invalid flying-seat allocation binding")
-            allocation = allocations[allocation_id]
-            if not _identity_matches(event, allocation, allocator_pairs):
-                raise ValueError("invalid flying-seat allocation binding")
+        if allocation_id is None:
+            return None
+        if not isinstance(allocation_id, str) or not allocation_id or allocation_id not in allocations:
+            raise ValueError(f"invalid flying-seat {kind} allocation binding")
+        if allocation_positions[allocation_id] >= index:
+            raise ValueError(f"misplaced flying-seat {kind} allocation binding")
+        return allocations[allocation_id]
+
+    def require_file_allocation(event: dict, index: int, kind: str) -> dict:
+        allocation = explicit_allocation(event, index, kind)
+        if allocation is None:
+            raise ValueError(f"incomplete flying-seat file-release {kind} association")
+        if _explicit_release_mode(allocation) != "file" or _explicit_release_mode(event) != "file":
+            raise ValueError(f"conflicting flying-seat file-release {kind} binding")
+        if not complete_identity(event, allocation):
+            raise ValueError(f"invalid flying-seat file-release {kind} allocator binding")
+        return allocation
+
+    for index, event in enumerate(rows):
+        action = event["action"]
+        if action == "allocate":
+            if _explicit_release_mode(event) == "file" and not isinstance(event.get("id"), str):
+                raise ValueError("incomplete flying-seat file-release allocation association")
+            if _explicit_release_mode(event) == "file" and not event.get("id"):
+                raise ValueError("incomplete flying-seat file-release allocation association")
+        elif action == "claim":
+            if _explicit_release_mode(event) == "file" and (
+                    not isinstance(event.get("id"), str) or not event.get("id")):
+                raise ValueError("invalid flying-seat file-release claim binding")
+            allocation = explicit_allocation(event, index, "claim")
             mode = _explicit_release_mode(event)
-            if mode is not None and mode != _allocation_release_mode(allocation):
-                raise ValueError("conflicting flying-seat release-mode binding")
-        if event["action"] != "release":
-            continue
-        claim_id = event.get("claim_id")
-        if claim_id is not None:
-            if not isinstance(claim_id, str) or claim_id not in claims:
-                raise ValueError("invalid flying-seat claim binding")
-            claim = claims[claim_id]
-            if (allocation_id is not None and claim.get("allocation_id") is not None
-                    and claim.get("allocation_id") != allocation_id):
+            if allocation is not None:
+                if not _identity_matches(event, allocation, allocator_pairs):
+                    raise ValueError("invalid flying-seat allocation binding")
+                if mode is not None and mode != _allocation_release_mode(allocation):
+                    raise ValueError("conflicting flying-seat release-mode binding")
+            if mode == "file":
+                file_allocation = require_file_allocation(event, index, "claim")
+                if file_allocation is not prior_allocations[index]:
+                    raise ValueError("misplaced flying-seat file-release claim association")
+            elif (allocation is not None and _explicit_release_mode(allocation) == "file") or (
+                    prior_allocations[index] is not None
+                    and _explicit_release_mode(prior_allocations[index]) == "file"):
+                raise ValueError("incomplete flying-seat file-release claim association")
+
+            end = len(rows)
+            for later in range(index + 1, len(rows)):
+                if rows[later]["action"] in {"claim", "release"}:
+                    end = later
+                    break
+            if any(rows[later]["action"] == "allocate" for later in range(index + 1, end)):
                 raise ValueError("conflicting flying-seat allocation binding")
+        elif action == "release":
+            allocation = explicit_allocation(event, index, "release")
+            allocation_mode = _explicit_release_mode(allocation) if allocation is not None else None
             release_mode = _explicit_release_mode(event)
-            claim_mode = _explicit_release_mode(claim)
+            if allocation is not None:
+                if not _identity_matches(event, allocation, allocator_pairs):
+                    raise ValueError("invalid flying-seat allocation binding")
+            claim = None
+            claim_mode = None
+            claim_id = event.get("claim_id")
+            if claim_id is not None:
+                if not isinstance(claim_id, str) or not claim_id or claim_id not in claims:
+                    raise ValueError("invalid flying-seat claim binding")
+                if claim_positions[claim_id] >= index:
+                    raise ValueError("misplaced flying-seat release claim binding")
+                claim = claims[claim_id]
+                claim_mode = _explicit_release_mode(claim)
+                if (event.get("allocation_id") is not None and claim.get("allocation_id") is not None
+                        and claim.get("allocation_id") != event.get("allocation_id")):
+                    raise ValueError("conflicting flying-seat allocation binding")
+            if release_mode == "file":
+                if not isinstance(event.get("id"), str) or not event.get("id"):
+                    raise ValueError("invalid flying-seat file-release release binding")
+                file_allocation = require_file_allocation(event, index, "release")
+                if claim is None or claim_mode != "file" or claim.get("allocation_id") != event.get("allocation_id"):
+                    raise ValueError("incomplete flying-seat file-release release association")
+                if _explicit_release_mode(file_allocation) != "file":
+                    raise ValueError("conflicting flying-seat file-release release binding")
+            elif allocation_mode == "file" or claim_mode == "file":
+                raise ValueError("incomplete flying-seat file-release release association")
             if release_mode is not None and claim_mode is not None and release_mode != claim_mode:
                 raise ValueError("conflicting flying-seat release-mode binding")
 
@@ -664,6 +742,48 @@ def _file_only_release_guidance(held: dict) -> str:
             "terminal release is disabled for this claim")
 
 
+def _action_index_by_id(events: list[dict], action: str, row_id: str) -> int | None:
+    return next((index for index, event in enumerate(events)
+                 if event["action"] == action and event.get("id") == row_id), None)
+
+
+def _independent_file_inbox_release(events: list[dict], held: dict, prior_release: dict,
+                                    sender: dict, inbox) -> bool:
+    """True only when an old unresolved notice is provably outside this file lifecycle."""
+    if not isinstance(inbox, str) or not inbox or inbox != held.get("claim_id"):
+        return False
+    if held.get("release_mode") != "file" or not is_holder(sender, held):
+        return False
+    role = {"pod1": "sol1", "pod2": "sol2"}.get(held.get("allocation"))
+    if not role or sender.get("role") != role:
+        return False
+    claim_id = held.get("claim_id")
+    allocation_id = held.get("allocation_id")
+    old_claim = prior_release.get("claim_id")
+    old_allocation = prior_release.get("allocation_id")
+    ids = (claim_id, allocation_id, old_claim, old_allocation)
+    if not all(isinstance(value, str) and value for value in ids):
+        return False
+    if old_claim == claim_id or old_allocation == allocation_id:
+        return False
+    release_index = _action_index_by_id(events, "release", str(prior_release.get("id") or ""))
+    allocation_index = _action_index_by_id(events, "allocate", allocation_id)
+    claim_index = _action_index_by_id(events, "claim", claim_id)
+    return (release_index is not None and allocation_index is not None and claim_index is not None
+            and release_index < allocation_index < claim_index)
+
+
+def _duplicate_file_inbox_release(events: list[dict], sender: dict, inbox) -> bool:
+    if not isinstance(inbox, str) or not inbox:
+        return False
+    release = _latest(events, "release")
+    return bool(release and release.get("notice_required") is False
+                and release.get("release_mode") == "file"
+                and release.get("claim_id") == inbox
+                and isinstance(release.get("inbox"), str)
+                and _same_release_holder(sender, release))
+
+
 def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, *, notifier,
                         proof=None, proof_verifier=None, inbox: str | None = None) -> dict:
     if inbox is not None and proof is not None:
@@ -673,12 +793,27 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
     with ledger.LeaseLock(path.with_suffix(".lock")):
         events = _events(path)
         held = _ownership(events, seat)
-        if inbox is None and held.get("holder") and held.get("release_mode") == "file":
-            raise ValueError(_file_only_release_guidance(held))
+        file_claim = bool(inbox is None and held.get("holder") and held.get("release_mode") == "file")
+        prior_proof_only = False
+        if file_claim:
+            if proof is None:
+                raise ValueError(_file_only_release_guidance(held))
+            prior_proof_only = True
+        if (inbox is not None and not held["holder"]
+                and _duplicate_file_inbox_release(events, sender, inbox)):
+            return held
+        if inbox is not None and held["holder"] and (
+                not isinstance(inbox, str) or not inbox or inbox != held.get("claim_id")):
+            raise ValueError("inbox release requires the original claim ID")
         release, state = _unresolved_release_for(events, sender)
+        if prior_proof_only and (release is None or state != "uncertain"):
+            raise ValueError(_file_only_release_guidance(held))
+        independent_prior = False
         if inbox is not None and release is not None:
-            raise ValueError("reconcile the existing terminal notice before using the inbox")
-        if release is not None:
+            independent_prior = _independent_file_inbox_release(events, held, release, sender, inbox)
+            if not independent_prior:
+                raise ValueError("reconcile the existing terminal notice before using the inbox")
+        if release is not None and not independent_prior:
             lifecycle = str(release.get("id") or "")
             if not lifecycle:
                 raise ValueError("legacy flying-seat release needs reconciliation before reuse")
@@ -713,6 +848,8 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
             intent = _notice_intent("release", lifecycle, sender, target, text)
             _append(path, intent)
 
+        if prior_proof_only:
+            raise ValueError(_file_only_release_guidance(held))
         if intent is None:
             if not held["holder"]:
                 return held
