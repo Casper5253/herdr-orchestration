@@ -978,3 +978,25 @@ def test_windows_parent_replacement_before_leaf_check_is_not_read(monkeypatch, t
     rows = snapshot(root, ["Q-123"], 0)
     assert ".artifacts/Q-123/REPORT.md" not in rows
     assert rows[".hx/outbox/dev__sol1/00000000000000000000000000000000.json"] == "pending"
+
+
+def test_windows_zero_file_indices_are_explicitly_unsupported(monkeypatch, tmp_path):
+    install_windows_capability_shape(monkeypatch)
+    monkeypatch.setattr(lead_inbox.sys, "platform", "win32")
+    root = tmp_path.resolve()
+    windows_fixture(root)
+    real_lstat = lead_inbox.os.lstat
+
+    class ZeroInodeMetadata:
+        def __init__(self, wrapped):
+            self.st_mode = wrapped.st_mode
+            self.st_ino = 0
+            self.st_dev = wrapped.st_dev
+            self.st_size = wrapped.st_size
+            self.st_mtime = wrapped.st_mtime
+            self.st_mtime_ns = getattr(wrapped, "st_mtime_ns", int(wrapped.st_mtime * 1_000_000_000))
+            self.st_file_attributes = 0
+
+    monkeypatch.setattr(lead_inbox.os, "lstat", lambda path: ZeroInodeMetadata(real_lstat(path)))
+    with pytest.raises(lead_inbox.UnsupportedLeadInboxPlatform):
+        snapshot(root, ["Q-123"], 0)

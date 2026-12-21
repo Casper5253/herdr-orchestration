@@ -210,6 +210,8 @@ def _same_file_identity(first, second):
     second_ino = getattr(second, "st_ino", 0)
     if first_ino or second_ino:
         return first_ino == second_ino
+    if sys.platform == "win32":
+        raise UnsupportedLeadInboxPlatform("Windows file indices are unavailable")
     compare = ("st_mode", "st_size", "st_mtime_ns", "st_mtime")
     return all(getattr(first, name, None) == getattr(second, name, None) for name in compare)
 
