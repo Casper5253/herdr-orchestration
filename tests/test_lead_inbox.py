@@ -713,7 +713,9 @@ def test_windows_capability_shape_rejected_parent_symlink(monkeypatch, tmp_path)
     (outside / "Q-123/REPORT.md").write_text("OUTSIDE-PRIVATE")
     (root / ".artifacts/Q-123").rename(root / ".artifacts/Q-123-real")
     symlink_or_skip(root / ".artifacts/Q-123", outside / "Q-123")
-    assert ".artifacts/Q-123/REPORT.md" not in snapshot(root, ["Q-123"], 0)
+    rows = snapshot(root, ["Q-123"], 0)
+    assert ".artifacts/Q-123/REPORT.md" not in rows
+    assert rows[".hx/outbox/dev__sol1/00000000000000000000000000000000.json"] == "pending"
 
 
 def test_windows_capability_shape_replacement_race_is_not_read(monkeypatch, tmp_path):
@@ -905,8 +907,10 @@ def test_windows_redirected_containment_root_is_rejected(monkeypatch, tmp_path, 
     rows = snapshot(root, ["Q-123"], 0)
     if redirected == ".artifacts":
         assert ".artifacts/Q-123/REPORT.md" not in rows
+        assert rows[".hx/outbox/dev__sol1/00000000000000000000000000000000.json"] == "pending"
     else:
         assert ".hx/outbox/dev__sol1/00000000000000000000000000000000.json" not in rows
+        assert rows[".artifacts/Q-123/REPORT.md"] == fingerprint("fixture report")
 
 
 def test_windows_broken_or_cyclic_link_is_not_followed(monkeypatch, tmp_path):
@@ -918,12 +922,14 @@ def test_windows_broken_or_cyclic_link_is_not_followed(monkeypatch, tmp_path):
     symlink_or_skip(report, root / ".artifacts/Q-123/missing-target")
     rows = snapshot(root, ["Q-123"], 0)
     assert ".artifacts/Q-123/REPORT.md" not in rows
+    assert rows[".hx/outbox/dev__sol1/00000000000000000000000000000000.json"] == "pending"
     report.unlink()
     link_a = root / ".artifacts/Q-123/link-a"
     symlink_or_skip(report, link_a)
     symlink_or_skip(link_a, report)
     rows = snapshot(root, ["Q-123"], 0)
     assert ".artifacts/Q-123/REPORT.md" not in rows
+    assert rows[".hx/outbox/dev__sol1/00000000000000000000000000000000.json"] == "pending"
 
 
 def test_windows_transient_unreadable_receipt_recovers_quietly(monkeypatch, tmp_path):
@@ -945,3 +951,28 @@ def test_windows_transient_unreadable_receipt_recovers_quietly(monkeypatch, tmp_
     assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
     monkeypatch.setattr(lead_inbox.os, "open", real_open)
     assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == []
+
+
+def test_windows_parent_replacement_before_leaf_check_is_not_read(monkeypatch, tmp_path):
+    install_windows_capability_shape(monkeypatch)
+    root = tmp_path.resolve()
+    windows_fixture(root)
+    report_dir = root / ".artifacts/Q-123"
+    outside = tmp_path.parent / "q2297-parent-race-outside/Q-123"
+    outside.mkdir(parents=True)
+    (outside / "REPORT.md").write_text("PARENT-RACE-PRIVATE")
+    real_lstat = lead_inbox.os.lstat
+    armed = {"value": True}
+
+    def replacing_parent_lstat(path):
+        if armed["value"] and str(path).endswith("REPORT.md"):
+            armed["value"] = False
+            moved = root / ".artifacts/Q-123-original"
+            report_dir.rename(moved)
+            symlink_or_skip(report_dir, outside)
+        return real_lstat(path)
+
+    monkeypatch.setattr(lead_inbox.os, "lstat", replacing_parent_lstat)
+    rows = snapshot(root, ["Q-123"], 0)
+    assert ".artifacts/Q-123/REPORT.md" not in rows
+    assert rows[".hx/outbox/dev__sol1/00000000000000000000000000000000.json"] == "pending"

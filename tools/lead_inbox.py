@@ -4,9 +4,10 @@ Windows uses a verified lstat/open/fstat identity scanner because Python does
 not expose directory-fd traversal there.  It rejects links and reparse points
 before opening and refuses mismatched opened-file identity.  A parent may
 still be redirected for a moment between the path check and open; reliable
-device/file-index identity makes that opened file mismatch and prevents the
-read, but platforms with zero or unstable file indices cannot fully prove that
-race closed.  If Windows reparse metadata itself is unavailable the scanner
+device/file-index identity makes a one-way redirection mismatch and prevents
+the read; an attacker that redirects and restores a parent between the two
+verifications still cannot be fully excluded, and platforms with zero or
+unstable file indices cannot fully prove even the one-way race closed.  If Windows reparse metadata itself is unavailable the scanner
 raises UnsupportedLeadInboxPlatform rather than pretending the checkout is
 empty.  POSIX-capable hosts keep descriptor-anchored no-follow traversal."""
 import argparse
@@ -171,7 +172,7 @@ def _require_exact_entry(directory, name):
 
 
 def _verify_portable_dir(root, parts):
-    _verify_portable_root(root)
+    identities = list(_verify_portable_root(root))
     current = Path(root)
     for part in parts:
         _require_exact_entry(current, part)
@@ -179,10 +180,12 @@ def _verify_portable_dir(root, parts):
         info = _portable_lstat(current)
         if not stat.S_ISDIR(info.st_mode):
             raise NotADirectoryError()
-    return current
+        identities.append(info)
+    return current, tuple(identities)
 
 
 def _verify_portable_root(root):
+    identities = []
     current = Path(root.anchor)
     for part in root.parts[1:]:
         _require_exact_entry(current, part)
@@ -190,6 +193,8 @@ def _verify_portable_root(root):
         info = _portable_lstat(current)
         if not stat.S_ISDIR(info.st_mode):
             raise NotADirectoryError()
+        identities.append(info)
+    return tuple(identities)
 
 
 def _same_file_identity(first, second):
@@ -206,8 +211,13 @@ def _same_file_identity(first, second):
     return all(getattr(first, name, None) == getattr(second, name, None) for name in compare)
 
 
+def _same_directory_chain(first, second):
+    return (len(first) == len(second)
+            and all(_same_file_identity(before, after) for before, after in zip(first, second)))
+
+
 def _read_portable_file(root, parts, *, since=None):
-    directory = _verify_portable_dir(root, parts[:-1])
+    directory, directory_chain = _verify_portable_dir(root, parts[:-1])
     path = directory / parts[-1]
     _require_exact_entry(directory, parts[-1])
     before = _portable_lstat(path)
@@ -219,8 +229,13 @@ def _read_portable_file(root, parts, *, since=None):
         if _is_reparse_or_link(opened) or not stat.S_ISREG(opened.st_mode):
             raise _IneligibleFile()
         after = _portable_lstat(path)
+        try:
+            _after_directory, after_chain = _verify_portable_dir(root, parts[:-1])
+        except (FileNotFoundError, NotADirectoryError, OSError, _IneligibleFile) as exc:
+            raise _RaceMismatch() from exc
         if not (_same_file_identity(before, after)
-                and _same_file_identity(before, opened)):
+                and _same_file_identity(before, opened)
+                and _same_directory_chain(directory_chain, after_chain)):
             raise _RaceMismatch()
         data = None
         if since is None or opened.st_mtime >= since:
@@ -248,7 +263,7 @@ def _scan_portable(root, tasks, since):
     for role in _ROLES:
         folder_relative = f".hx/outbox/dev__{role}"
         try:
-            folder = _verify_portable_dir(root, (".hx", "outbox", "dev__" + role))
+            folder, _folder_chain = _verify_portable_dir(root, (".hx", "outbox", "dev__" + role))
         except (FileNotFoundError, NotADirectoryError, _IneligibleFile):
             continue
         except OSError:
