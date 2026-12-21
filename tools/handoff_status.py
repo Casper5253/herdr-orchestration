@@ -31,17 +31,26 @@ Assignment rows describe current facts only, at most one distinct row per
 worker.  `owner` is the accountable pod lead and `lead` is the optional
 overseeing lead.  Cloud1/Cloud2 ownership must be Sol1/Sol2 respectively;
 OpenCode active/completed rows require `claimed: true` as an explicit current
-claim.  `state` is `active`, `completed` or `parked`.
+claim.  `state` is `active`, `completed` or `parked`; a malformed state on an
+otherwise identifiable row is `UNKNOWN`, never a handoff.  Terminal rows for
+Cloud1, Cloud2 and OpenCode are in scope even when no assignment row exists:
+the checker reports missing current assignment evidence as `UNKNOWN` rather
+than a clean board.  Lead and pod-lead terminal rows are unrelated seats and
+are ignored.  Terminal identity prefers `name`, then `address`; exact duplicate
+terminal rows are deduplicated and conflicting identity rows are ambiguous.
 
-Completion evidence is current only when it is explicitly `confirmed`, exactly
-matches task/worker/assignment/generation and current terminal turn, and
-`reported_at` is within the staleness threshold of `snapshot_time`.  A successor
+Generation and turn markers must be exact nonnegative JSON integers.  Booleans,
+floats, null, lists, objects and negative values are malformed even when Python
+equality would otherwise collapse them to the valid integer.  Completion evidence
+is current only when it is explicitly `confirmed`, exactly matches task/worker/
+assignment/generation and current terminal turn, and `reported_at` is within
+the staleness threshold of `snapshot_time`.  A successor
 state of `queued` or `accepted` is an explicit current fact supplied by the
 caller.  Transport-like states (`sent`, `staged`, `pending`, `uncertain`,
 `unconfirmed`) are never pickup evidence.  Parked rows require
 `parked: {"current": true, ...}`; unclaimed OpenCode rows may omit owner/lead.
-Current parked evidence never overrides contradictory active or completion
-evidence.
+Current parked evidence on an active or completed row is contradictory and
+never overrides that task evidence; malformed parked evidence is `UNKNOWN`.
 
 Output is one uppercase status line per distinct worker, sorted by worker:
 `HANDOFF`, `SUCCESSOR`, `ACTIVE`, `PARKED` or `UNKNOWN`, followed only by
@@ -104,20 +113,26 @@ def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+def _exact_nonnegative_int(value: Any) -> bool:
+    return type(value) is int and value >= 0
+
+
 def _validate_row(row: Any, index: int) -> dict[str, Any]:
     if not isinstance(row, dict):
         raise InputError(f"assignments[{index}] must be an object")
-    state = row.get("state")
-    if state not in {"active", "completed", "parked"}:
-        raise InputError(f"assignments[{index}].state must be active, completed or parked")
+    row = dict(row)
     for key in ("task_id", "worker", "assignment_id"):
         _token(row.get(key), f"assignments[{index}].{key}")
-    owner_required = not (state == "parked" and row.get("owner") is None)
+    generation = row.get("generation")
+    if not _exact_nonnegative_int(generation):
+        raise InputError(f"assignments[{index}].generation must be a nonnegative integer")
+    state = row.get("state")
+    state_valid = isinstance(state, str) and state in {"active", "completed", "parked"}
+    if not state_valid:
+        row["_malformed_state"] = True
+    owner_required = state_valid and not (state == "parked" and row.get("owner") is None)
     _token(row.get("owner"), f"assignments[{index}].owner", required=owner_required)
     _token(row.get("lead"), f"assignments[{index}].lead", required=False)
-    generation = row.get("generation")
-    if isinstance(generation, bool) or not isinstance(generation, int) or generation < 0:
-        raise InputError(f"assignments[{index}].generation must be a nonnegative integer")
     if "claimed" in row and not isinstance(row["claimed"], bool):
         raise InputError(f"assignments[{index}].claimed must be boolean")
     return row
@@ -212,11 +227,13 @@ def _completion_problem(
         return "malformed-completion-evidence"
     if comp.get("state") != "confirmed":
         return "completion-unconfirmed"
-    identity_keys = ("task_id", "worker", "assignment_id", "generation")
+    identity_keys = ("task_id", "worker", "assignment_id")
     if any(comp.get(key) != row.get(key) for key in identity_keys):
         return "completion-identity-mismatch"
+    if not _exact_nonnegative_int(comp.get("generation")) or comp.get("generation") != row.get("generation"):
+        return "completion-identity-mismatch"
     terminal_turn = terminal.get("turn")
-    if isinstance(terminal_turn, bool) or not isinstance(terminal_turn, int):
+    if not _exact_nonnegative_int(terminal_turn) or not _exact_nonnegative_int(comp.get("turn")):
         return "completion-turn-mismatch"
     if comp.get("turn") != terminal_turn:
         return "completion-turn-mismatch"
@@ -252,6 +269,8 @@ def _successor_lines(row: dict[str, Any]) -> list[str]:
         return [_unknown(row, "invalid-successor-evidence")]
     if successor_task == row["task_id"]:
         return [_unknown(row, "invalid-successor-evidence")]
+    if not isinstance(successor_state, str):
+        return [_unknown(row, "invalid-successor-evidence")]
     detail = base + [("successor", successor_task)]
     if successor_state == "queued":
         return [_line("SUCCESSOR", row, row["worker"], detail + [("state", "queued"), ("action", "owner confirm and dispatch through the established tool")])]
@@ -262,15 +281,32 @@ def _successor_lines(row: dict[str, Any]) -> list[str]:
     return [_unknown(row, "invalid-successor-evidence")]
 
 
+def _parked_marker(row: dict[str, Any]) -> str:
+    parked = row.get("parked")
+    if parked is None:
+        return "none"
+    if not isinstance(parked, dict) or "current" not in parked or not isinstance(parked.get("current"), bool):
+        return "malformed"
+    return "current" if parked["current"] else "not-current"
+
+
 def _evaluate_row(
     row: dict[str, Any],
     terminals: list[dict[str, Any]],
     snapshot_time: dt.datetime,
     stale_seconds: float,
 ) -> list[str]:
+    if row.get("_malformed_state") is True:
+        return [_unknown(row, "malformed-assignment-state")]
     ownership = _ownership_problem(row)
     if ownership:
         return [_unknown(row, ownership)]
+    parked_marker = _parked_marker(row)
+    if row["state"] != "parked":
+        if parked_marker == "current":
+            return [_unknown(row, "parked-status-contradicted")]
+        if parked_marker == "malformed":
+            return [_unknown(row, "malformed-parked-evidence")]
     terminal, terminal_problem = _matching_terminal(terminals, row["worker"])
     if terminal_problem:
         return [_unknown(row, terminal_problem)]
@@ -303,6 +339,47 @@ def _evaluate_row(
     return _successor_lines(row)
 
 
+def _terminal_identity(terminal: dict[str, Any]) -> str | None:
+    for key in ("name", "address"):
+        value = terminal.get(key)
+        if isinstance(value, str) and value and not any(char.isspace() for char in value):
+            return value
+    return None
+
+
+def _in_scope_terminal_worker(identity: str) -> bool:
+    return _role(identity) in {"cloud1", "cloud2", "opencode", "deepseek"}
+
+
+def _inferred_owner(identity: str) -> str | None:
+    role = _role(identity)
+    if role == "cloud1":
+        return "dev-sol1"
+    if role == "cloud2":
+        return "dev-sol2"
+    return None
+
+
+def _terminal_groups(terminals: list[dict[str, Any]]) -> dict[str, dict[str, dict[str, Any]]]:
+    groups: dict[str, dict[str, dict[str, Any]]] = {}
+    for terminal in terminals:
+        identity = _terminal_identity(terminal)
+        if identity is None or not _in_scope_terminal_worker(identity):
+            continue
+        groups.setdefault(identity, {})[_canonical(terminal)] = terminal
+    return groups
+
+
+def _terminal_covered_by_row(terminal: dict[str, Any], worker: str) -> bool:
+    return terminal.get("name") == worker or terminal.get("address") == worker
+
+
+def _missing_assignment_line(worker: str, reason: str) -> str:
+    owner = _inferred_owner(worker)
+    row = {"owner": owner, "lead": None} if owner else None
+    return _line("UNKNOWN", row, worker, [("reason", reason)])
+
+
 def evaluate_snapshot(data: dict[str, Any], stale_seconds: float = 3600) -> list[str]:
     """Evaluate a synthetic offline snapshot and return deterministic plain lines."""
     if isinstance(stale_seconds, bool) or not isinstance(stale_seconds, (int, float)) or not math.isfinite(stale_seconds) or stale_seconds < 0:
@@ -312,14 +389,32 @@ def evaluate_snapshot(data: dict[str, Any], stale_seconds: float = 3600) -> list
     for row in rows:
         grouped.setdefault(row["worker"], {})[_canonical(row)] = row
 
+    terminal_groups = _terminal_groups(terminals)
+    covered_terminal_workers: set[str] = set()
+    for row in rows:
+        for worker, entries in terminal_groups.items():
+            if any(_terminal_covered_by_row(terminal, row["worker"]) for terminal in entries.values()):
+                covered_terminal_workers.add(worker)
+
+    missing_workers = {
+        worker: entries for worker, entries in terminal_groups.items()
+        if worker not in covered_terminal_workers
+    }
     lines: list[str] = []
-    for worker in sorted(grouped):
-        unique_rows = list(grouped[worker].values())
-        if len(unique_rows) > 1:
-            tasks = "+".join(sorted({row["task_id"] for row in unique_rows}))
-            lines.append(_line("UNKNOWN", None, worker, [("task", tasks), ("reason", "conflicting-current-records")]))
+    for worker in sorted(set(grouped) | set(missing_workers)):
+        if worker in grouped:
+            unique_rows = list(grouped[worker].values())
+            if len(unique_rows) > 1:
+                tasks = "+".join(sorted({row["task_id"] for row in unique_rows}))
+                lines.append(_line("UNKNOWN", None, worker, [("task", tasks), ("reason", "conflicting-current-records")]))
+                continue
+            lines.extend(_evaluate_row(unique_rows[0], terminals, snapshot_time, float(stale_seconds)))
             continue
-        lines.extend(_evaluate_row(unique_rows[0], terminals, snapshot_time, float(stale_seconds)))
+        entries = missing_workers[worker]
+        if len(entries) > 1:
+            lines.append(_missing_assignment_line(worker, "ambiguous-terminal-rows"))
+        else:
+            lines.append(_missing_assignment_line(worker, "missing-current-assignment-evidence"))
     return lines or ["OK no-actionable-handoffs"]
 
 
