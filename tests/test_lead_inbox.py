@@ -16,6 +16,12 @@ def _watch_pass(*args):
     return implementation(*args)
 
 
+def preserve_dirfd_capability(monkeypatch, wrapper):
+    supported = set(lead_inbox.os.supports_dir_fd)
+    supported.add(wrapper)
+    monkeypatch.setattr(lead_inbox.os, "supports_dir_fd", supported)
+
+
 def write_report(root, task="Q-123", name="REPORT.md", data="first"):
     path = root / ".artifacts" / task / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -279,6 +285,7 @@ def test_permission_error_during_scan_is_skipped_without_crash(tmp_path, monkeyp
         return real_open(path, flags, mode, dir_fd=dir_fd)
 
     monkeypatch.setattr(lead_inbox.os, "open", deny)
+    preserve_dirfd_capability(monkeypatch, deny)
     assert snapshot(root, ["Q-123"], 0) == {}
 
 
@@ -338,6 +345,7 @@ def test_watch_unreadable_transient_does_not_renotify_but_disappearance_does(tmp
         return real_open(path, flags, mode, dir_fd=dir_fd)
 
     monkeypatch.setattr(lead_inbox.os, "open", deny)
+    preserve_dirfd_capability(monkeypatch, deny)
     assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
     monkeypatch.setattr(lead_inbox.os, "open", real_open)
     assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == []
@@ -448,6 +456,7 @@ def test_unreadable_report_is_transient_and_unchanged_recovery_is_quiet(tmp_path
         return real_open(path, flags, mode, dir_fd=dir_fd)
 
     monkeypatch.setattr(lead_inbox.os, "open", deny_report)
+    preserve_dirfd_capability(monkeypatch, deny_report)
     assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
     monkeypatch.setattr(lead_inbox.os, "open", real_open)
     assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == []
@@ -772,3 +781,64 @@ def test_actual_windows_cli_positive_and_junction_controls(tmp_path):
         pytest.skip("Windows junction creation unavailable")
     rows = snapshot(root, ["Q-999"], 0)
     assert ".artifacts/Q-999/REPORT.md" not in rows
+
+
+def test_descriptor_capability_selection_uses_actual_platform_features(monkeypatch):
+    expected = (os.open in os.supports_dir_fd and os.listdir in os.supports_fd and hasattr(os, "O_DIRECTORY"))
+    assert lead_inbox._descriptor_scanner_supported() == expected
+    install_windows_capability_shape(monkeypatch)
+    assert lead_inbox._descriptor_scanner_supported() is False
+
+
+@pytest.mark.parametrize("reparse_target", ["parent", "leaf"])
+def test_windows_reparse_attribute_on_parent_or_leaf_is_rejected(monkeypatch, tmp_path, reparse_target):
+    install_windows_capability_shape(monkeypatch)
+    monkeypatch.setattr(lead_inbox.sys, "platform", "win32")
+    root = tmp_path.resolve()
+    key = "0" * 32
+    windows_fixture(root)
+    real_lstat = lead_inbox.os.lstat
+    reparse_bit = getattr(lead_inbox.stat, "FILE_ATTRIBUTE_REPARSE_POINT", 1024)
+
+    class WindowsMetadata:
+        def __init__(self, wrapped, attributes):
+            self.st_mode = wrapped.st_mode
+            self.st_ino = wrapped.st_ino
+            self.st_dev = wrapped.st_dev
+            self.st_size = wrapped.st_size
+            self.st_mtime = wrapped.st_mtime
+            self.st_mtime_ns = getattr(wrapped, "st_mtime_ns", int(wrapped.st_mtime * 1_000_000_000))
+            self.st_file_attributes = attributes
+
+    def fake_lstat(path):
+        wrapped = real_lstat(path)
+        name = Path(path).name
+        marked = name == "Q-123" if reparse_target == "parent" else name == "REPORT.md"
+        return WindowsMetadata(wrapped, reparse_bit if marked else 0)
+
+    monkeypatch.setattr(lead_inbox.os, "lstat", fake_lstat)
+    rows = snapshot(root, ["Q-123"], 0)
+    assert ".artifacts/Q-123/REPORT.md" not in rows
+    assert rows[f".hx/outbox/dev__sol1/{key}.json"] == "pending"
+
+
+def test_unsupported_windows_cli_error_is_nonzero_without_private_content(monkeypatch, tmp_path, capsys):
+    install_windows_capability_shape(monkeypatch)
+    monkeypatch.setattr(lead_inbox.sys, "platform", "win32")
+    root = tmp_path.resolve()
+    windows_fixture(root)
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sys, "argv", ["lead_inbox.py", "Q-123"])
+    real_lstat = lead_inbox.os.lstat
+
+    class NoReparseMetadata:
+        def __init__(self, wrapped):
+            self.st_mode = wrapped.st_mode
+
+    monkeypatch.setattr(lead_inbox.os, "lstat", lambda path: NoReparseMetadata(real_lstat(path)))
+    with pytest.raises(SystemExit) as exited:
+        lead_inbox.main()
+    assert exited.value.code == 2
+    captured = capsys.readouterr()
+    assert "SYNTHETIC" not in captured.out + captured.err
+    assert "00000000000000000000000000000000" not in captured.out + captured.err
