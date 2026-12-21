@@ -143,3 +143,11 @@ Before running a cloud worker's branch locally, Sol inspects its commit range (s
 ## Measurements kept for the experiment
 
 Every report keeps the herdr-team format. Pod leads add one line to their report: `METRICS: assigned=<iso> done=<iso> escalations=<n> handoffs=<n> rework_rounds=<n> cloud_runs=<n>`. Aggregation is a script, never Opus by hand.
+
+### Codex taking the lead
+
+Use `hx context decide <seat>` and the existing `hx compact <seat> --quick` at an idle manual boundary. Respect holds. Raw `hc keys` prompts even if it is part of a longer command. Keep those prompts protecting arbitrary terminal input.
+
+When the astra role is vacant, Sol reports can fail routing. Ask the Sol seats to save each report to `.artifacts/Q-N/REPORT.md` in the team checkout and use file pickup. Keep the required progress file alongside it. From that checkout run `python -I tools/lead_inbox.py Q-123 Q-124 --watch` with the active task IDs. Omit `--watch` for a single pass. If the tool is in a separate worktree, pass its absolute path.
+
+The inbox prints paths and change fingerprints for the requested files and unresolved lead-bound outbox paths from both Sol seats and Astra Deep in the last 12 hours. Read the report and verify its evidence. A failed or pending receipt may already have reached the recipient. Check its screen and turn before any retry. The inbox never presses keys, sends a draft, acknowledges a report or changes the outbox. User drafts stay under user control.
