@@ -2179,6 +2179,7 @@ def test_q2284_child_terminated_before_replace_original_bytes_complete(tmp_path)
     assert len(again["transitions"]) == 2
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot open a directory to fsync it, so the injected failure is never reached")
 def test_q2284_post_replace_fsync_error_repeat_event_complete_and_idempotent(tmp_path):
     """A failure after the replacement (directory fsync) means the write did
     land; repeating the exact event must be idempotent and the stored JSON
