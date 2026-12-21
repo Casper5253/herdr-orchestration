@@ -157,7 +157,7 @@ def _reads_staged_until_enter(fake, monkeypatch, staged: str, idle: str) -> None
         if argv[1] == "read":
             return _completed(json.dumps({
                 "how": "screen", "complete": True,
-                "text": staged if enters[0] < 1 else idle}))
+                "text": _CODEX_PLACEHOLDER if not fake.keys else (staged if enters[0] < 1 else idle)}))
         result = original(argv, **kwargs)
         if argv[1] == "keys" and argv[3] == "enter":
             enters[0] += 1
@@ -197,6 +197,7 @@ def test_send_slash_requires_a_slash_command(fake: FakeHc) -> None:
 
 
 def test_send_slash_reports_a_failed_key_call(fake: FakeHc) -> None:
+    fake.read_payload = {"how": "screen", "complete": True, "text": _CODEX_PLACEHOLDER}
     fake.keys_fail = True
     assert host.HcHost().send_slash("dev-codex", "/compact") is False
     assert len(fake.keys) == 1
@@ -275,8 +276,7 @@ def test_send_slash_never_enters_for_prompt_shaped_output_while_idle(
     """Round-2 review finding 1: an idle screen whose `> /compact` sits in
     output — not at the codex composer position above its model status line —
     means the typed keys staged nowhere Enter should confirm."""
-    fake.read_payload = {"how": "screen", "complete": True, "text": text}
-    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+    _reads_staged_until_enter(fake, monkeypatch, text, _CODEX_IDLE)
     with pytest.raises(host.SendNotAttempted, match="no Codex composer"):
         host.HcHost().send_slash("dev-codex", "/compact")
     enters = [run for run in fake.keys if run[3:] == ["enter"]]
@@ -301,8 +301,7 @@ def test_send_slash_retries_enter_for_the_codex_composer_position(
     fake: FakeHc, monkeypatch
 ) -> None:
     """`› /compact` directly above the codex model status line is the staged composer."""
-    fake.read_payload = {"how": "screen", "complete": True, "text": _CODEX_STAGED}
-    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+    _reads_staged_until_enter(fake, monkeypatch, _CODEX_STAGED, _CODEX_STAGED)
     assert host.HcHost().send_slash("dev-codex", "/compact") is False
     enters = [run for run in fake.keys if run[3:] == ["enter"]]
     assert len(enters) == 2
@@ -350,9 +349,7 @@ def test_send_slash_is_unverified_without_a_visible_composer(
     fake: FakeHc, monkeypatch
 ) -> None:
     """Review finding 2: no composer line means nothing proves what Enter accepts."""
-    fake.read_payload = {"how": "screen", "complete": True,
-                         "text": "No composer currently rendered"}
-    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+    _reads_staged_until_enter(fake, monkeypatch, "No composer currently rendered", _CODEX_IDLE)
     with pytest.raises(host.SendNotAttempted, match="no Codex composer"):
         host.HcHost().send_slash("dev-codex", "/compact")
     enters = [run for run in fake.keys if run[3:] == ["enter"]]
@@ -390,8 +387,7 @@ def test_send_slash_refuses_a_pending_offer_before_enter(
 ) -> None:
     """Q-911: the 22 Nov model switch — a pending offer owns Enter, so the
     typed /compact must never be followed by it. The refusal names what it saw."""
-    fake.read_payload = {"how": "screen", "complete": True, "text": text}
-    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+    _reads_staged_until_enter(fake, monkeypatch, text, _CODEX_IDLE)
     with pytest.raises(host.SendNotAttempted, match="pending prompt") as excinfo:
         host.HcHost().send_slash("dev-codex", "/compact")
     assert seen in str(excinfo.value)
@@ -454,9 +450,7 @@ def test_send_slash_refuses_enter_for_an_offer_below_the_composer(
 ) -> None:
     """Q-919 finding 1: the composer holding /compact is not enough — a prompt
     rendered under the Codex status line owns Enter just the same."""
-    fake.read_payload = {"how": "screen", "complete": True,
-                         "text": _CODEX_STAGED_OVER_OFFER}
-    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+    _reads_staged_until_enter(fake, monkeypatch, _CODEX_STAGED_OVER_OFFER, _CODEX_IDLE)
     with pytest.raises(host.SendNotAttempted, match="below"):
         host.HcHost().send_slash("dev-codex", "/compact")
     enters = [run for run in fake.keys if run[3:] == ["enter"]]
@@ -475,7 +469,8 @@ def test_send_slash_rechecks_the_screen_before_the_retry_enter(
         if argv[1] == "read":
             return _completed(json.dumps({
                 "how": "screen", "complete": True,
-                "text": _CODEX_STAGED if enters[0] < 1 else _CODEX_STAGED_OVER_OFFER}))
+                "text": _CODEX_PLACEHOLDER if not fake.keys else (
+                    _CODEX_STAGED if enters[0] < 1 else _CODEX_STAGED_OVER_OFFER)}))
         result = original(argv, **kwargs)
         if argv[1] == "keys" and argv[3] == "enter":
             enters[0] += 1
@@ -632,13 +627,17 @@ def test_wrapped_title_never_proves_enter(fake, monkeypatch, tail):
     _CODEX_OFFER_IN_COMPOSER,
     _CODEX_IDLE.replace("› ", "› unfinished user text"),
 ])
-def test_context_compaction_refuses_before_typing(fake, monkeypatch, screen):
+@pytest.mark.parametrize("route", ["context", "direct"])
+def test_context_compaction_refuses_before_typing(fake, monkeypatch, screen, route):
     from hx import context
     fake.read_payload = {"how": "screen", "complete": True, "text": screen}
     monkeypatch.setattr(context, "_detect", host.HcHost)
     monkeypatch.setattr(host.time, "sleep", lambda _: None)
     with pytest.raises(host.SendNotAttempted):
-        context._send_slash(host.HcHost().info("dev-codex"), "/compact")
+        if route == "context":
+            context._send_slash(host.HcHost().info("dev-codex"), "/compact")
+        else:
+            host.HcHost().send_slash("dev-codex", "/compact")
     assert fake.keys == []
 
 

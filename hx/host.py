@@ -1380,6 +1380,8 @@ class HcHost:
         if not address:
             raise SendNotAttempted("the member's terminal has no address")
         kind = str(resolved.get("kind") or "")
+        if kind == "codex" and command == "/compact":
+            self.check_compact_ready(resolved)
         if self._run("keys", address, *command, timeout=30).returncode != 0:
             return False
         if kind == "codex":

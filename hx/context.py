@@ -494,10 +494,7 @@ def _send_checked(name: str, text: str, *, wait: bool = False,
 
 
 def _send_slash(member: host.Member, command: str) -> bool:
-    detected = _detect()
-    if command == "/compact" and member.get("kind") == "codex" and isinstance(detected, host.HcHost):
-        detected.check_compact_ready(member)
-    return detected.send_slash(member, command)
+    return _detect().send_slash(member, command)
 
 
 def agent_info(name: str) -> host.Member:
