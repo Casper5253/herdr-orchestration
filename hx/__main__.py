@@ -353,6 +353,16 @@ def _build_parser() -> argparse.ArgumentParser:
         func=lambda args: cloud_worker.send_command(args.slot, args.prompt_file, args.task_id,
                                                      published_ref=args.published_ref, prepare=args.prepare)
     )
+    worker_publish = worker_commands.add_parser("publish", help="Publish one reviewed prepared cloud brief for your pod.")
+    worker_publish.add_argument("slot", metavar="SLOT")
+    worker_publish.add_argument("--repo", required=True, help="Canonical credential-free GitHub repository URL.")
+    worker_publish.add_argument("--task-id", required=True)
+    worker_publish.add_argument("--base-commit", required=True)
+    worker_publish.add_argument("--sha256", "--digest", dest="sha256", required=True)
+    worker_publish.set_defaults(
+        func=lambda args: cloud_worker.publish_command(
+            args.slot, args.repo, args.task_id, args.base_commit, args.sha256)
+    )
     environment = worker_commands.add_parser("verify-environment", help="Verify a cloud Python result's locked venv evidence.")
     environment.add_argument("--task-id", required=True)
     environment.add_argument("--brief-commit", required=True)

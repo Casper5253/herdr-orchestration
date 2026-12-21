@@ -25,8 +25,8 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def _commit(repo: Path, message: str) -> str:
-    _git(repo, "add", ".")
+def _commit(repo: Path, message: str, *paths: str) -> str:
+    _git(repo, "add", "--", *(paths or (".",)))
     _git(
         repo,
         "-c", "user.name=Synthetic Publisher",
@@ -38,10 +38,11 @@ def _commit(repo: Path, message: str) -> str:
 
 class FakeRemote:
     def __init__(self, *, push_url: str = CANONICAL_REPO, refs: dict[str, str] | None = None,
-                 lookup_rc: int = 2):
+                 lookup_rc: int = 2, rewrite: bool = False):
         self.push_url = push_url
         self.refs = dict(refs or {})
         self.lookup_rc = lookup_rc
+        self.rewrite = rewrite
         self.pushes: list[list[str]] = []
 
     def __call__(self, cwd: Path, args: list[str]):
@@ -49,6 +50,16 @@ class FakeRemote:
             push = "--push" in args
             value = self.push_url if push else CANONICAL_REPO
             return subprocess.CompletedProcess(["git", *args], 0, value + "\n", "")
+        if args[:2] == ["config", "--get-regexp"] and len(args) == 3:
+            if self.rewrite and "insteadof" in args[2]:
+                line = "url.https://git-manager.invalid/proxy/github.com/.insteadof https://github.com/\n"
+                return subprocess.CompletedProcess(["git", *args], 0, line, "")
+            return subprocess.CompletedProcess(["git", *args], 1, "", "")
+        if args[:2] == ["config", "--get"] and len(args) == 3:
+            if args[2] == "remote.origin.url":
+                return subprocess.CompletedProcess(["git", *args], 0, CANONICAL_REPO + "\n", "")
+            if args[2] == "remote.origin.pushurl":
+                return subprocess.CompletedProcess(["git", *args], 1, "", "")
         if args and args[0] == "ls-remote":
             ref = args[-1]
             if self.lookup_rc not in (0, 2):
@@ -62,6 +73,11 @@ class FakeRemote:
             source, target = refspec.split(":", 1)
             self.refs[target] = source
             return subprocess.CompletedProcess(["git", *args], 0, f" * [new branch]      {target} -> {target}\n", "")
+        if args and args[0] == "show":
+            return spawn.run(
+                ["git", *args], cwd=str(cwd), capture_output=True,
+                timeout=20, check=False,
+            )
         return spawn.run(
             ["git", *args], cwd=str(cwd), capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=20, check=False,
@@ -111,15 +127,16 @@ def _ownership(role: str = "sol2", *, task: str = TASK, allocation: str = "pod2"
 
 
 def _make_repo(tmp_path: Path, *, extra_file: bool = False, changed_parent: bool = False,
-               report_owner: str = "sol2") -> dict:
+               report_owner: str = "sol2", symlink: bool = False, dirty: bool = False) -> dict:
     repo = tmp_path / "repo"
-    repo.mkdir()
+    repo.mkdir(parents=True)
     _git(repo, "init")
     shutil.copy(Path(__file__).parents[1] / "requirements-test.txt", repo / "requirements-test.txt")
-    base = _commit(repo, "base")
+    (repo / ".gitignore").write_text(".hx/\n", encoding="utf-8")
+    base = _commit(repo, "base", "requirements-test.txt", ".gitignore")
     if changed_parent:
         (repo / "intermediate.txt").write_text("parent change\n", encoding="utf-8")
-        _commit(repo, "intermediate")
+        _commit(repo, "intermediate", "intermediate.txt")
     branch = REF[len("refs/heads/"):]
     _git(repo, "checkout", "-b", branch)
     source = repo / ".hx" / "briefs" / "q2402.md"
@@ -129,10 +146,18 @@ def _make_repo(tmp_path: Path, *, extra_file: bool = False, changed_parent: bool
         encoding="utf-8",
     )
     prepared = cloud_brief.prepare(source, TASK)
+    data = prepared.read_bytes()
+    if symlink:
+        prepared.unlink()
+        prepared.symlink_to("requirements-test.txt")
     if extra_file:
         (repo / "extra.txt").write_text("not part of the brief\n", encoding="utf-8")
-    tip = _commit(repo, "brief")
-    data = prepared.read_bytes()
+    commit_paths = [cloud_brief.brief_path(TASK)]
+    if extra_file:
+        commit_paths.append("extra.txt")
+    tip = _commit(repo, "brief", *commit_paths)
+    if dirty:
+        prepared.write_bytes(data + b"dirty working copy\n")
     return {
         "repo": repo,
         "base": base,
@@ -181,8 +206,12 @@ def test_valid_synthetic_publication_publishes_only_exact_brief_tip(tmp_path):
     assert "+" not in push[2]
     assert "--force" not in push and "--force-with-lease" not in push
     assert remote.refs == {REF: fixture["tip"]}
-    shown = _git(fixture["repo"], "show", f"{fixture['tip']}:{cloud_brief.brief_path(TASK)}")
-    assert hashlib.sha256(shown.encode("utf-8")).hexdigest() == fixture["digest"]
+    shown = subprocess.run(
+        ["git", "show", f"{fixture['tip']}:{cloud_brief.brief_path(TASK)}"],
+        cwd=fixture["repo"], check=True, capture_output=True,
+    ).stdout
+    assert hashlib.sha256(shown).hexdigest() == fixture["digest"]
+    assert shown == fixture["bytes"]
 
 
 def test_wrong_pod_and_lead_are_refused_before_push(tmp_path):
@@ -235,6 +264,19 @@ def test_additional_committed_files_are_refused_before_push(tmp_path):
     assert remote.refs == {}
 
 
+def test_symlink_or_dirty_tracked_brief_is_refused_before_push(tmp_path):
+    for kwargs, pattern in [
+        ({"symlink": True}, "regular|symlink"),
+        ({"dirty": True}, "clean|working"),
+    ]:
+        fixture = _make_repo(tmp_path / pattern.replace("|", "-"), **kwargs)
+        remote = FakeRemote()
+        with pytest.raises(ValueError, match=pattern):
+            _publish(fixture, remote)
+        assert remote.pushes == []
+        assert remote.refs == {}
+
+
 def test_changed_parent_is_refused_before_push(tmp_path):
     fixture = _make_repo(tmp_path, changed_parent=True)
     remote = FakeRemote()
@@ -270,6 +312,17 @@ def test_wrong_repository_and_mismatched_push_target_are_refused(tmp_path):
     assert mismatch.pushes == []
 
 
+def test_effective_url_rewrite_is_refused_before_push(tmp_path):
+    fixture = _make_repo(tmp_path)
+    remote = FakeRemote(rewrite=True)
+
+    with pytest.raises(ValueError, match="rewrite"):
+        _publish(fixture, remote)
+
+    assert remote.pushes == []
+    assert remote.refs == {}
+
+
 def test_malformed_task_and_missing_remote_evidence_are_refused(tmp_path):
     fixture = _make_repo(tmp_path)
     malformed = FakeRemote()
@@ -293,3 +346,23 @@ def test_foreign_report_owner_is_refused_before_push(tmp_path):
 
     assert remote.pushes == []
     assert remote.refs == {}
+
+
+def test_cli_parser_derives_no_caller_controlled_ref_or_remote(monkeypatch):
+    from hx.__main__ import main
+
+    calls = []
+
+    def fake_publish(slot, repo, task_id, base_commit, sha256):
+        calls.append((slot, repo, task_id, base_commit, sha256))
+        return 0
+
+    monkeypatch.setattr(cloud_worker, "publish_command", fake_publish)
+    digest = "a" * 64
+    base = "b" * 40
+    assert main([
+        "cloud", "worker", "publish", SLOT,
+        "--repo", CANONICAL_REPO, "--task-id", TASK,
+        "--base-commit", base, "--sha256", digest,
+    ]) == 0
+    assert calls == [(SLOT, CANONICAL_REPO, TASK, base, digest)]

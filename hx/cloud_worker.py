@@ -10,6 +10,7 @@ metered-session fallback.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -819,6 +820,296 @@ def list_command(as_json: bool = False) -> int:
         if entry["status"] in {"attaching", "attached"}:
             line += f" holder={entry['holder_name'] or '-'} holder_terminal={entry['holder_terminal'] or '-'}"
         print(line)
+    return 0
+
+
+PUBLISH_CREATION_RACE_LIMITATION = (
+    "Destination creation is checked immediately before publication, but git push without "
+    "force-with-lease has no compare-and-swap operation. A concurrent writer can still create "
+    "the destination at an ancestor after that check; the non-forced push may then fast-forward it. "
+    "The immutable validated commit and digest still prevent unintended bytes from being published, "
+    "but new-ref creation is not a transactional guarantee."
+)
+
+_PUBLISH_REPO_RE = re.compile(
+    r"(?:https://github\.com/|git@github\.com:)([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+?)(?:\.git)?$"
+)
+_PUBLISH_OID_RE = re.compile(r"[a-f0-9]{40}")
+_PUBLISH_SHA256_RE = re.compile(r"[a-f0-9]{64}")
+
+
+def _canonical_publish_repo(value: Any) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("brief publication requires an explicit credential-free GitHub repository")
+    match = _PUBLISH_REPO_RE.fullmatch(value.strip())
+    if not match or any(part in {".", ".."} for part in match.groups()):
+        raise ValueError("brief publication repository must be a credential-free GitHub URL")
+    return f"https://github.com/{match[1]}/{match[2]}.git"
+
+
+def _publish_git_result(cwd: Path, args: list[str], git_run=None) -> subprocess.CompletedProcess:
+    try:
+        if git_run is not None:
+            result = git_run(cwd, list(args))
+        else:
+            result = spawn.run(
+                ["git", *args], cwd=str(cwd), capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=30, check=False,
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"},
+            )
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"brief publication git command failed to start: {args[0]}") from exc
+    if not isinstance(result, subprocess.CompletedProcess):
+        raise ValueError("brief publication git runner returned invalid evidence")
+    return result
+
+
+def _publish_git_out(cwd: Path, args: list[str], git_run=None, *, what: str) -> str:
+    result = _publish_git_result(cwd, args, git_run)
+    if result.returncode != 0:
+        raise ValueError(f"brief publication could not verify {what}")
+    return str(result.stdout or "")
+
+
+def _publish_git_bytes(cwd: Path, args: list[str], git_run=None, *, what: str) -> bytes:
+    if git_run is not None:
+        result = _publish_git_result(cwd, args, git_run)
+    else:
+        try:
+            result = spawn.run(
+                ["git", *args], cwd=str(cwd), capture_output=True, timeout=30, check=False,
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"},
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise ValueError(f"brief publication git command failed to start: {args[0]}") from exc
+    if result.returncode != 0:
+        raise ValueError(f"brief publication could not verify {what}")
+    data = result.stdout
+    if isinstance(data, bytes):
+        return data
+    if isinstance(data, str):
+        # Synthetic runners are text-oriented; production uses binary stdout above.
+        return data.encode("utf-8")
+    raise ValueError(f"brief publication git runner returned no {what} bytes")
+
+
+def _single_line(output: str, what: str) -> str:
+    rows = output.splitlines()
+    if len(rows) != 1 or not rows[0].strip():
+        raise ValueError(f"brief publication could not verify unique {what}")
+    return rows[0].strip()
+
+
+def _verified_publish_origin(root: Path, explicit_repo: str, git_run=None) -> str:
+    canonical_explicit = _canonical_publish_repo(explicit_repo)
+    if explicit_repo != canonical_explicit:
+        raise ValueError("brief publication repository must use the canonical credential-free URL")
+    variants = [
+        ("effective fetch", ["remote", "get-url", "origin"]),
+        ("effective push", ["remote", "get-url", "--push", "origin"]),
+    ]
+    canonicals = []
+    for label, args in variants:
+        raw = _single_line(_publish_git_out(root, args, git_run, what=f"origin {label} URL"), f"origin {label} URL")
+        canonicals.append((label, _canonical_publish_repo(raw)))
+
+    raw_fetch_result = _publish_git_result(root, ["config", "--get", "remote.origin.url"], git_run)
+    if raw_fetch_result.returncode != 0:
+        raise ValueError("brief publication origin configuration is unavailable")
+    raw_fetch = _single_line(str(raw_fetch_result.stdout or ""), "origin fetch URL")
+    canonicals.append(("configured fetch", _canonical_publish_repo(raw_fetch)))
+
+    raw_push_result = _publish_git_result(root, ["config", "--get", "remote.origin.pushurl"], git_run)
+    if raw_push_result.returncode == 0:
+        raw_push = _single_line(str(raw_push_result.stdout or ""), "origin push URL")
+    elif raw_push_result.returncode == 1 and not str(raw_push_result.stdout or "").strip():
+        raw_push = raw_fetch
+    else:
+        raise ValueError("brief publication push URL configuration is unavailable")
+    canonicals.append(("configured push", _canonical_publish_repo(raw_push)))
+
+    if len({item for _, item in canonicals}) != 1 or canonicals[0][1] != canonical_explicit:
+        raise ValueError("brief publication origin or effective push target is ambiguous, rewritten, or mismatched")
+
+    rewrite_rules: list[str] = []
+    for pattern in (r"^url\..*\.insteadof$", r"^url\..*\.pushinsteadof$"):
+        matches = _publish_git_result(root, ["config", "--get-regexp", pattern], git_run)
+        if matches.returncode == 1 and not str(matches.stdout or "").strip():
+            continue
+        if matches.returncode != 0:
+            raise ValueError("brief publication URL rewrite configuration is unavailable")
+        for line in str(matches.stdout or "").splitlines():
+            _key, separator, value = line.partition(" ")
+            if separator and value and (raw_fetch.startswith(value) or canonical_explicit.startswith(value)):
+                rewrite_rules.append(line)
+    if rewrite_rules:
+        raise ValueError("brief publication rejects an effective URL rewrite")
+    return canonical_explicit
+
+
+def _verified_pod_binding(slot: str, task_id: str, attachment_team, fly_status) -> dict:
+    from hx import fly
+
+    detected, own, roster, policy = attachment_team()
+    if not isinstance(own, dict) or not own.get("team") or not own.get("role"):
+        raise ValueError("brief publication needs a verified team pod terminal")
+    seats = (policy.get("team_v1") or {}) if isinstance(policy, dict) else {}
+    matches = [(role, spec) for role, spec in seats.items()
+               if isinstance(spec, dict) and str(spec.get("slot", "")).casefold() == slot.casefold()]
+    if len(matches) != 1:
+        raise ValueError("brief publication slot binding is missing or ambiguous")
+    _cloud_role, spec = matches[0]
+    parent = spec.get("parent")
+    if parent not in {"sol1", "sol2"}:
+        raise ValueError("brief publication slot has no verified pod parent")
+    if own.get("role") != parent:
+        raise ValueError("only the current verified pod parent can publish this pod's brief")
+    seat = roster.get(f"{own['team']}-opencode") if isinstance(roster, dict) else None
+    if not isinstance(seat, dict):
+        raise ValueError("authoritative task-to-pod binding is unavailable")
+    ownership = fly_status(own["team"], seat)
+    expected_pod = "pod1" if parent == "sol1" else "pod2"
+    if not isinstance(ownership, dict) or ownership.get("task") != task_id:
+        raise ValueError("authoritative task-to-pod binding does not name this task")
+    if not all(ownership.get(key) for key in ("holder", "terminal", "session")):
+        raise ValueError("authoritative task-to-pod binding is incomplete")
+    if ownership.get("allocation") != expected_pod or not fly.is_holder(own, ownership):
+        raise ValueError("current task ownership does not bind this pod parent as holder")
+    return own
+
+
+def _validate_brief_owner(text: str, own: dict) -> None:
+    from hx import briefs
+
+    owners = [line.owner for line in briefs.scan_report_lines(text)]
+    owners.extend(briefs.scan_report_heading_owners(text))
+    accepted = {own.get("role"), f"{own.get('team')}-{own.get('role')}"}
+    if len(owners) != 1 or owners[0] not in accepted:
+        raise ValueError("prepared brief report owner does not exactly match the verified pod parent")
+
+
+def _remote_lookup(root: Path, ref: str, git_run=None) -> tuple[int, list[tuple[str, str]]]:
+    result = _publish_git_result(root, ["ls-remote", "--exit-code", "origin", ref], git_run)
+    rows: list[tuple[str, str]] = []
+    for line in str(result.stdout or "").splitlines():
+        parts = line.split("\t")
+        if len(parts) == 2:
+            rows.append((parts[0], parts[1]))
+    return result.returncode, rows
+
+
+def publish_brief(slot: str, repo: str, task_id: str, base_commit: str, sha256: str, *,
+                  cwd: str | Path = ".", attachment_team=None, fly_status=None, git_run=None) -> dict[str, Any]:
+    """Publish one reviewed prepared cloud brief, using only the validated immutable tip.
+
+    Creation race limitation: destination existence is checked before push, but a non-forced
+    git push has no new-ref compare-and-swap. A concurrent creation at an ancestor can therefore
+    turn the push into a fast-forward; the exact immutable commit/digest are still the only bytes
+    that can be published. This limitation is explicit and is not a new-ref transaction guarantee.
+    """
+    from hx import cloud_brief, team_structure, fly
+
+    path = cloud_brief.brief_path(task_id)
+    if not isinstance(base_commit, str) or not _PUBLISH_OID_RE.fullmatch(base_commit):
+        raise ValueError("brief publication requires the exact reviewed base commit")
+    if not isinstance(sha256, str) or not _PUBLISH_SHA256_RE.fullmatch(sha256):
+        raise ValueError("brief publication requires the exact reviewed SHA256 digest")
+    branch = f"cloud/brief-q{task_id[2:]}"
+    ref = cloud_brief.branch_ref(branch)
+
+    attachment_team = attachment_team or team_structure._attachment_team
+    fly_status = fly_status or fly.status
+    own = _verified_pod_binding(slot, task_id, attachment_team, fly_status)
+
+    start = Path(cwd)
+    root = Path(_single_line(
+        _publish_git_out(start, ["rev-parse", "--show-toplevel"], git_run, what="repository root"),
+        "repository root",
+    )).resolve()
+    canonical_repo = _verified_publish_origin(root, repo, git_run)
+
+    current_branch = _single_line(
+        _publish_git_out(root, ["rev-parse", "--abbrev-ref", "HEAD"], git_run, what="current branch"),
+        "current branch",
+    )
+    if current_branch != branch:
+        raise ValueError("brief publication requires the derived isolated brief branch")
+    tip = _single_line(_publish_git_out(root, ["rev-parse", "HEAD"], git_run, what="current tip"), "current tip")
+    if not _PUBLISH_OID_RE.fullmatch(tip):
+        raise ValueError("brief publication current tip is not an exact commit")
+    verified_base = _single_line(
+        _publish_git_out(root, ["rev-parse", "--verify", f"{base_commit}^{{commit}}"], git_run, what="reviewed base"),
+        "reviewed base",
+    )
+    if verified_base != base_commit:
+        raise ValueError("brief publication reviewed base commit is unavailable")
+    parents = _single_line(
+        _publish_git_out(root, ["rev-list", "--parents", "-n", "1", tip], git_run, what="tip parent"),
+        "tip parent",
+    ).split()
+    if parents != [tip, base_commit]:
+        raise ValueError("brief publication tip must have exactly the reviewed base as its sole parent")
+
+    status = _publish_git_out(
+        root, ["status", "--porcelain=v1", "--untracked-files=all"], git_run, what="working tree status",
+    )
+    if status.strip():
+        raise ValueError("brief publication requires a clean working tree and index")
+
+    diff = _publish_git_out(
+        root, ["diff-tree", "--no-commit-id", "--no-renames", "--name-status", "-r", tip],
+        git_run, what="brief commit diff",
+    )
+    if diff.splitlines() != [f"A\t{path}"]:
+        raise ValueError("brief publication requires exactly one added canonical brief file")
+    tree = _single_line(
+        _publish_git_out(root, ["ls-tree", tip, "--", path], git_run, what="brief file mode"),
+        "brief file mode",
+    )
+    if not re.fullmatch(rf"100644 blob [a-f0-9]{{40}}\t{re.escape(path)}", tree):
+        raise ValueError("published brief must be one regular non-symlink file")
+
+    text = cloud_brief.read_committed(cloud_brief.PublishedBrief(task_id, "", "", tip), root)
+    committed_bytes = _publish_git_bytes(root, ["show", f"{tip}:{path}"], git_run, what="committed brief")
+    if hashlib.sha256(committed_bytes).hexdigest() != sha256:
+        raise ValueError("reviewed SHA256 digest does not match the committed brief bytes")
+    _validate_brief_owner(text, own)
+    target = (root / path).resolve()
+    if not target.is_file() or target.is_symlink() or target.read_bytes() != committed_bytes:
+        raise ValueError("working brief bytes differ from the validated committed bytes")
+
+    rc, rows = _remote_lookup(root, ref, git_run)
+    if rc == 0 or rows:
+        raise ValueError("destination brief ref already exists or resolves ambiguously")
+    if rc != 2:
+        raise ValueError("destination remote lookup evidence is unavailable")
+
+    if _single_line(_publish_git_out(root, ["rev-parse", "HEAD"], git_run, what="current tip"), "current tip") != tip:
+        raise ValueError("brief branch changed before publication")
+    cloud_brief.read_committed(cloud_brief.PublishedBrief(task_id, "", "", tip), root)
+    recheck = _publish_git_bytes(root, ["show", f"{tip}:{path}"], git_run, what="committed brief")
+    if recheck != committed_bytes or hashlib.sha256(recheck).hexdigest() != sha256:
+        raise ValueError("brief digest changed before publication")
+
+    push = _publish_git_result(root, ["push", "origin", f"{tip}:{ref}"], git_run)
+    if push.returncode != 0:
+        raise ValueError("brief publication push failed without changing the validated source")
+    rc, rows = _remote_lookup(root, ref, git_run)
+    if rc != 0 or rows != [(tip, ref)]:
+        raise ValueError("published brief remote evidence does not exactly match the validated tip")
+    return {
+        "published": True,
+        "task": task_id,
+        "repo": canonical_repo,
+        "ref": ref,
+        "commit": tip,
+        "sha256": sha256,
+    }
+
+
+def publish_command(slot: str, repo: str, task_id: str, base_commit: str, sha256: str) -> int:
+    result = publish_brief(slot, repo, task_id, base_commit, sha256)
+    print(json.dumps(result, indent=2))
     return 0
 
 
