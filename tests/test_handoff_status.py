@@ -37,6 +37,9 @@ def completion(task="Q-100", worker="dev-cloud1", assignment="a-100", generation
     }
 
 
+_MISSING = object()
+
+
 def assignment(
     task="Q-100",
     worker="dev-cloud1",
@@ -46,13 +49,15 @@ def assignment(
     state="completed",
     assignment_id="a-100",
     generation=2,
-    comp=None,
+    comp=_MISSING,
     successor=None,
     parked=None,
     claimed=None,
 ):
-    if comp is None and state == "completed":
+    if comp is _MISSING and state == "completed":
         comp = completion(task, worker, assignment_id, generation)
+    if comp is _MISSING:
+        comp = None
     row = {
         "task_id": task,
         "worker": worker,
@@ -74,10 +79,10 @@ def snapshot(rows, terms):
     return {"snapshot_time": SNOW, "terminals": terms, "assignments": rows}
 
 
-def evaluate(data, *args):
+def evaluate(data, *args, **kwargs):
     from tools.handoff_status import evaluate_snapshot
 
-    return evaluate_snapshot(data, *args)
+    return evaluate_snapshot(data, *args, **kwargs)
 
 
 def run_cli(data=None, *, args=(), tmp_path=None, text=None):
@@ -102,8 +107,8 @@ def test_all_finished_no_successors_names_workers_owners_and_actions():
         [terminal("dev-cloud1", parent="dev-lead"), terminal("dev-cloud2", parent="dev-lead")],
     )
     assert evaluate(data) == [
-        "HANDOFF worker=dev-cloud1 owner=dev-sol1 lead=dev-astra completed=Q-100 action=assign-approved-next-or-owner-select",
-        "HANDOFF worker=dev-cloud2 owner=dev-sol2 lead=dev-astra completed=Q-200 action=assign-approved-next-or-owner-select",
+        "HANDOFF worker=dev-cloud1 owner=dev-sol1 lead=dev-astra completed=Q-100 action=assign next approved queued work or ask owner to select next unit",
+        "HANDOFF worker=dev-cloud2 owner=dev-sol2 lead=dev-astra completed=Q-200 action=assign next approved queued work or ask owner to select next unit",
     ]
 
 
@@ -127,7 +132,7 @@ def test_transport_state_is_not_confirmed_pickup_and_requires_receipt_inspection
     row = assignment(successor={"task_id": "Q-101", "state": state, "payload": "PRIVATE MESSAGE"})
     lines = evaluate(snapshot([row], [terminal("dev-cloud1")]))
     assert lines == [
-        "UNKNOWN worker=dev-cloud1 owner=dev-sol1 lead=dev-astra task=Q-100 reason=successor-transport-unconfirmed-inspect-receipt-before-retry"
+        "UNKNOWN worker=dev-cloud1 owner=dev-sol1 lead=dev-astra task=Q-100 reason=successor-transport-unconfirmed-inspect-receipt-recipient-before-retry"
     ]
     assert "PRIVATE MESSAGE" not in lines[0]
 
@@ -137,10 +142,10 @@ def test_queued_successor_is_named_for_owner_dispatch_and_accepted_is_not_unassi
     accepted = assignment(successor={"task_id": "Q-101", "state": "accepted"})
     terms = [terminal("dev-cloud1")]
     assert evaluate(snapshot([queued], terms)) == [
-        "SUCCESSOR worker=dev-cloud1 owner=dev-sol1 lead=dev-astra completed=Q-100 successor=Q-101 state=queued action=confirm-dispatch-through-established-tool"
+        "SUCCESSOR worker=dev-cloud1 owner=dev-sol1 lead=dev-astra completed=Q-100 successor=Q-101 state=queued action=owner confirm and dispatch through the established tool"
     ]
     assert evaluate(snapshot([accepted], terms)) == [
-        "SUCCESSOR worker=dev-cloud1 owner=dev-sol1 lead=dev-astra completed=Q-100 successor=Q-101 state=accepted action=await-pickup-or-current-work"
+        "SUCCESSOR worker=dev-cloud1 owner=dev-sol1 lead=dev-astra completed=Q-100 successor=Q-101 state=accepted action=await pickup or current work; do not treat as unassigned"
     ]
 
 
@@ -197,7 +202,7 @@ def test_parked_status_does_not_override_contradictory_active_evidence():
         claimed=True,
     )
     lines = evaluate(snapshot([parked, active], [terminal("dev-opencode")]))
-    assert lines == ["UNKNOWN worker=dev-opencode task=none+Q-300 reason=conflicting-current-records"]
+    assert lines == ["UNKNOWN worker=dev-opencode task=Q-300+none reason=conflicting-current-records"]
 
 
 def test_opencode_completed_work_requires_explicit_current_claim():
@@ -251,7 +256,7 @@ def test_cli_normal_entrypoint_plain_deterministic_output_and_no_writes(tmp_path
     assert first.returncode == 0, first.stderr
     assert first.stdout == second.stdout
     assert first.stderr == ""
-    assert first.stdout == "HANDOFF worker=dev-cloud1 owner=dev-sol1 lead=dev-astra completed=Q-100 action=assign-approved-next-or-owner-select\n"
+    assert first.stdout == "HANDOFF worker=dev-cloud1 owner=dev-sol1 lead=dev-astra completed=Q-100 action=assign next approved queued work or ask owner to select next unit\n"
     assert sorted(path.name for path in tmp_path.iterdir()) == ["snapshot.json"]
 
 
@@ -279,3 +284,38 @@ def test_cli_structurally_malformed_assignment_controlled_nonzero(tmp_path):
     assert result.returncode != 0
     assert result.stderr.startswith("error: ")
     assert "Traceback" not in result.stderr
+
+
+def test_malformed_successor_evidence_is_unknown_not_handoff():
+    row = assignment(successor={"state": "queued"})
+    lines = evaluate(snapshot([row], [terminal("dev-cloud1")]))
+    assert lines[0].endswith("reason=invalid-successor-evidence")
+
+
+def test_conflicting_terminal_rows_are_ambiguous_not_idle():
+    first = terminal("dev-cloud1", turn=7)
+    second = terminal("dev-cloud1", turn=8)
+    lines = evaluate(snapshot([assignment()], [first, second]))
+    assert lines[0].endswith("reason=ambiguous-terminal-rows")
+
+
+def test_confirmed_completion_contradicting_active_assignment_is_unknown():
+    row = assignment(state="active", comp=completion())
+    lines = evaluate(snapshot([row], [terminal("dev-cloud1", app_state="working")]))
+    assert lines[0].endswith("reason=contradictory-active-completion-evidence")
+
+
+def test_future_completion_report_is_stale_not_current():
+    comp = completion(reported="2026-12-21T10:00:01+00:00")
+    lines = evaluate(snapshot([assignment(comp=comp)], [terminal("dev-cloud1")]))
+    assert lines[0].endswith("reason=completion-stale")
+
+
+
+def test_malformed_completion_and_successor_values_are_unknown_not_crashes():
+    row = assignment(comp=[])
+    lines = evaluate(snapshot([row], [terminal("dev-cloud1")]))
+    assert lines[0].endswith("reason=malformed-completion-evidence")
+    row = assignment(successor=[])
+    lines = evaluate(snapshot([row], [terminal("dev-cloud1")]))
+    assert lines[0].endswith("reason=invalid-successor-evidence")
