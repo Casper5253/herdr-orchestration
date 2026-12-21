@@ -1,18 +1,57 @@
-﻿import json
+import hashlib
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
+from tools import lead_inbox
 from tools.lead_inbox import snapshot
+
+
+def _watch_pass(*args):
+    from tools.lead_inbox import _watch_pass as implementation
+    return implementation(*args)
+
+
+def write_report(root, task="Q-123", name="REPORT.md", data="first"):
+    path = root / ".artifacts" / task / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data)
+    return path
+
+
+def receipt_json(key, sender="dev-sol1", target="dev-lead", state="pending", body="PRIVATE"):
+    return json.dumps(dict(id=key, sender=sender, target=target, state=state, body=body))
+
+
+def write_receipt(root, role="sol1", key="0" * 32, state="pending", *, sender=None,
+                  target="dev-lead", mtime=None, raw=None):
+    folder = root / ".hx" / "outbox" / ("dev__" + role)
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (key + ".json")
+    if raw is None:
+        raw = receipt_json(key, sender or "dev-" + role, target, state)
+    if isinstance(raw, bytes):
+        path.write_bytes(raw)
+    else:
+        path.write_text(raw)
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+    return path
+
+
+def fingerprint(text):
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def test_inbox_only_surfaces_own_team_lead_receipts_and_requested_files(tmp_path):
     root = tmp_path.resolve()
     box = root / ".hx/outbox/dev__sol1"
     box.mkdir(parents=True)
-    report = root / ".artifacts/Q-123/REPORT.md"
-    report.parent.mkdir(parents=True)
-    report.write_text("first")
+    report = write_report(root)
     for n, (sender, target, state) in enumerate([
         ("dev-sol1", "dev-lead", "uncertain"),
         ("dev-sol1", "dev-astra", "pending"),
@@ -34,3 +73,305 @@ def test_inbox_only_surfaces_own_team_lead_receipts_and_requested_files(tmp_path
     result = subprocess.run(cmd + ["Q-123"], cwd=root, capture_output=True, check=True)
     assert b"REPORT.md" in result.stdout and b"PRIVATE" not in result.stdout
     assert subprocess.run(cmd + ["../Q-123"], cwd=root, capture_output=True).returncode == 2
+
+
+@pytest.mark.parametrize("task", ["../Q-123", "Q-123/../x", "/tmp/Q-1", "q-1", "Q-", "Q-1x", ""])
+def test_snapshot_rejects_non_q_number_task_ids_at_input_boundary(tmp_path, task):
+    with pytest.raises(ValueError):
+        snapshot(tmp_path, [task], 0)
+
+
+@pytest.mark.parametrize("tasks", ["Q-123", [None], [123], [b"Q-123"]])
+def test_snapshot_rejects_wrong_task_container_and_types(tmp_path, tasks):
+    with pytest.raises((TypeError, ValueError)):
+        snapshot(tmp_path, tasks, 0)
+
+
+def test_all_allowed_roles_targets_reports_and_progress_are_included(tmp_path):
+    root = tmp_path.resolve()
+    write_report(root, "Q-123", "REPORT.md", "report")
+    write_report(root, "Q-123", "PROGRESS.md", "progress")
+    keys = []
+    for index, role in enumerate(("sol1", "sol2", "astra-deep")):
+        for target_index, target in enumerate(("dev-lead", "dev-astra")):
+            key = f"{index * 2 + target_index:032x}"
+            keys.append(key)
+            write_receipt(root, role, key, "queued-busy", target=target)
+    rows = snapshot(root, ["Q-123"], 0)
+    assert rows[".artifacts/Q-123/REPORT.md"] == fingerprint("report")
+    assert rows[".artifacts/Q-123/PROGRESS.md"] == fingerprint("progress")
+    for key in keys:
+        assert rows[f".hx/outbox/dev__{'sol1' if key == keys[0] or key == keys[1] else 'sol2' if key in keys[2:4] else 'astra-deep'}/{key}.json"] == "queued-busy"
+
+
+@pytest.mark.parametrize("state", ["pending", "uncertain", "failed", "queued-busy"])
+def test_approved_unresolved_states_are_included(tmp_path, state):
+    root = tmp_path.resolve()
+    key = "1" * 32
+    write_receipt(root, key=key, state=state)
+    assert snapshot(root, ["Q-123"], 0)[f".hx/outbox/dev__sol1/{key}.json"] == state
+
+
+@pytest.mark.parametrize("state", ["delivered", "pending ", "unknown", "", None, True, []])
+def test_unapproved_or_wrong_typed_states_are_excluded(tmp_path, state):
+    root = tmp_path.resolve()
+    key = "2" * 32
+    write_receipt(root, key=key, state=state)
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+
+@pytest.mark.parametrize("field,value", [
+    ("sender", "dev-cloud1"), ("sender", None), ("target", "dev-cloud1"), ("target", None),
+    ("id", "9" * 32), ("id", None),
+])
+def test_wrong_or_ambiguous_receipt_identity_is_excluded(tmp_path, field, value):
+    root = tmp_path.resolve()
+    key = "3" * 32
+    data = dict(id=key, sender="dev-sol1", target="dev-lead", state="pending", body="PRIVATE")
+    data[field] = value
+    write_receipt(root, key=key, raw=json.dumps(data))
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+
+@pytest.mark.parametrize("raw", [
+    "{", b"\xff\xfe\x00", json.dumps([]), json.dumps("pending"),
+])
+def test_malformed_json_shape_and_encoding_are_skipped(tmp_path, raw):
+    root = tmp_path.resolve()
+    write_receipt(root, key="4" * 32, raw=raw)
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+
+def test_duplicate_json_keys_at_any_level_are_skipped(tmp_path):
+    root = tmp_path.resolve()
+    raw = '{"id":"' + "5" * 32 + '","id":"' + "5" * 32 + '","sender":"dev-sol1","target":"dev-lead","state":"pending","meta":{"x":1,"x":2}}'
+    write_receipt(root, key="5" * 32, raw=raw)
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+
+def test_stale_and_unrelated_receipts_are_excluded_without_private_output(tmp_path):
+    root = tmp_path.resolve()
+    stale = write_receipt(root, key="6" * 32, state="failed", mtime=100)
+    write_receipt(root, key="7" * 32, state="pending", target="dev-cloud1")
+    rows = snapshot(root, ["Q-123"], 200)
+    assert rows == {}
+    cmd = [sys.executable, "-I", str(Path(__file__).resolve().parents[1] / "tools/lead_inbox.py")]
+    result = subprocess.run(cmd + ["Q-123"], cwd=root, capture_output=True, check=True)
+    assert b"PRIVATE" not in result.stdout
+    assert str(stale).encode() not in result.stdout
+
+
+@pytest.mark.parametrize("name", [
+    "A" * 32 + ".json", "abc.json", "0" * 31 + ".json", "0" * 33 + ".json",
+    "0" * 32 + ".JSON", "0" * 32 + ".json.extra", "g" * 32 + ".json",
+])
+def test_only_exact_lowercase_hex_receipt_filenames_are_considered(tmp_path, name):
+    root = tmp_path.resolve()
+    folder = root / ".hx/outbox/dev__sol1"
+    folder.mkdir(parents=True)
+    key = name[:-5] if name.endswith(".json") else "8" * 32
+    (folder / name).write_text(receipt_json(key if len(key) == 32 else "8" * 32))
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+
+def test_directory_named_like_receipt_is_rejected(tmp_path):
+    root = tmp_path.resolve()
+    folder = root / ".hx/outbox/dev__sol1"
+    folder.mkdir(parents=True)
+    (folder / ("9" * 32 + ".json")).mkdir()
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+
+def test_special_file_named_like_receipt_is_not_read(tmp_path):
+    root = tmp_path.resolve()
+    folder = root / ".hx/outbox/dev__sol1"
+    folder.mkdir(parents=True)
+    fifo = folder / ("a" * 32 + ".json")
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("fifo unavailable")
+    os.mkfifo(fifo)
+    code = (
+        "import sys; sys.path.insert(0, " + repr(str(Path(__file__).resolve().parents[1])) + ");"
+        "from tools.lead_inbox import snapshot; print(snapshot(" + repr(str(root)) + ", ['Q-123'], 0))"
+    )
+    try:
+        result = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, timeout=2)
+    except subprocess.TimeoutExpired:
+        pytest.fail("special file scan blocked")
+    assert result.returncode == 0
+    assert result.stdout.strip() == b"{}"
+
+
+def symlink_or_skip(source, target):
+    try:
+        source.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+
+
+def test_report_symlink_and_symlinked_artifacts_directory_are_skipped(tmp_path):
+    root = tmp_path.resolve()
+    outside = tmp_path.parent / "outside-q2291"
+    outside.mkdir(exist_ok=True)
+    (outside / "REPORT.md").write_text("outside-private")
+    link_dir = root / ".artifacts"
+    link_dir.mkdir()
+    symlink_or_skip(link_dir / "Q-123", outside)
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+    artifact_root = tmp_path.parent / "outside-artifacts-q2291"
+    (artifact_root / "Q-123").mkdir(parents=True, exist_ok=True)
+    (artifact_root / "Q-123/REPORT.md").write_text("outside-private")
+    root2 = tmp_path / "second"
+    root2.mkdir()
+    symlink_or_skip(root2 / ".artifacts", artifact_root)
+    assert snapshot(root2, ["Q-123"], 0) == {}
+
+
+def test_outbox_sender_folder_and_individual_receipt_symlinks_are_skipped(tmp_path):
+    root = tmp_path.resolve()
+    outside = tmp_path.parent / "outside-outbox-q2291"
+    outside.mkdir(exist_ok=True)
+    key = "b" * 32
+    (outside / (key + ".json")).write_text(receipt_json(key))
+
+    outside_hx = tmp_path.parent / "outside-hx-q2291"
+    outside_folder = outside_hx / "outbox/dev__sol1"
+    outside_folder.mkdir(parents=True, exist_ok=True)
+    (outside_folder / (key + ".json")).write_text(receipt_json(key))
+    symlink_or_skip(root / ".hx", outside_hx)
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+    root2 = tmp_path / "second"
+    folder = root2 / ".hx/outbox/dev__sol1"
+    folder.mkdir(parents=True)
+    symlink_or_skip(folder / (key + ".json"), outside / (key + ".json"))
+    assert snapshot(root2, ["Q-123"], 0) == {}
+
+    root3 = tmp_path / "third"
+    (root3 / ".hx/outbox").mkdir(parents=True)
+    symlink_or_skip(root3 / ".hx/outbox/dev__sol1", outside)
+    assert snapshot(root3, ["Q-123"], 0) == {}
+
+
+def test_broken_and_cyclic_links_are_skipped(tmp_path):
+    root = tmp_path.resolve()
+    folder = root / ".hx/outbox/dev__sol1"
+    folder.mkdir(parents=True)
+    symlink_or_skip(folder / ("c" * 32 + ".json"), folder / "missing-target")
+    first = folder / ("a" * 32 + ".json")
+    second = folder / ("b" * 32 + ".json")
+    symlink_or_skip(first, second)
+    symlink_or_skip(second, first)
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+
+def test_permission_error_during_scan_is_skipped_without_crash(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    write_receipt(root, key="d" * 32, state="pending")
+    real_open = lead_inbox.os.open
+
+    def deny(path, flags, mode=0o777, *, dir_fd=None):
+        if isinstance(path, str) and path.endswith("d" * 32 + ".json"):
+            raise PermissionError("denied")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(lead_inbox.os, "open", deny)
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+
+def initial_lines(root, tasks=("Q-123",), now=1_000_000.0):
+    previous = {}
+    return previous, _watch_pass(root, tasks, 1, now, previous)
+
+
+def test_watch_outputs_initial_once_change_once_and_same_content_rewrite_quiet(tmp_path):
+    root = tmp_path.resolve()
+    report = write_report(root, data="one")
+    previous, lines = initial_lines(root)
+    assert lines == [fingerprint("one")[:12] + " .artifacts/Q-123/REPORT.md"]
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    report.write_text("two")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == [
+        fingerprint("two")[:12] + " .artifacts/Q-123/REPORT.md"]
+    replacement = report.parent / "REPORT.tmp"
+    replacement.write_text("two")
+    os.replace(replacement, report)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_030.0, previous) == []
+
+
+def test_watch_receipt_state_transition_once_and_malformed_recovery_not_repeated(tmp_path):
+    root = tmp_path.resolve()
+    key = "e" * 32
+    receipt = write_receipt(root, key=key, state="pending")
+    rel = f".hx/outbox/dev__sol1/{key}.json"
+    previous, lines = initial_lines(root)
+    assert lines == ["pending" + " " + rel]
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    receipt.write_text("{")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == []
+    write_receipt(root, key=key, state="pending")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_030.0, previous) == []
+    write_receipt(root, key=key, state="failed")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_040.0, previous) == ["failed " + rel]
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_050.0, previous) == []
+
+
+def test_watch_unreadable_transient_does_not_renotify_but_disappearance_does(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    key = "f" * 32
+    receipt = write_receipt(root, key=key, state="pending")
+    rel = f".hx/outbox/dev__sol1/{key}.json"
+    previous, lines = initial_lines(root)
+    assert lines == ["pending " + rel]
+    real_open = lead_inbox.os.open
+
+    def deny(path, flags, mode=0o777, *, dir_fd=None):
+        if isinstance(path, str) and path.endswith(key + ".json"):
+            raise PermissionError("denied")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(lead_inbox.os, "open", deny)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    monkeypatch.setattr(lead_inbox.os, "open", real_open)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == []
+
+    receipt.unlink()
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_030.0, previous) == []
+    assert previous == {}
+    write_receipt(root, key=key, state="pending")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_040.0, previous) == ["pending " + rel]
+
+
+def test_watch_moving_lookback_expiry_drops_memory_and_new_valid_data_surfaces(tmp_path):
+    root = tmp_path.resolve()
+    key = "a" * 32
+    start = 1_000_000.0
+    write_receipt(root, key=key, state="pending", mtime=start)
+    rel = f".hx/outbox/dev__sol1/{key}.json"
+    previous = {}
+    assert _watch_pass(root, ["Q-123"], 1, start + 1800, previous) == ["pending " + rel]
+    assert _watch_pass(root, ["Q-123"], 1, start + 3700, previous) == []
+    assert previous == {}
+    write_receipt(root, key=key, state="pending", mtime=start + 3700)
+    assert _watch_pass(root, ["Q-123"], 1, start + 3701, previous) == ["pending " + rel]
+
+
+def test_watch_memory_does_not_accumulate_unrelated_or_expired_items(tmp_path):
+    root = tmp_path.resolve()
+    previous = {}
+    for index in range(20):
+        write_receipt(root, key=f"{index:032x}", state="delivered")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_000.0, previous) == []
+    assert previous == {}
+
+
+def test_cli_rejects_bad_task_and_uses_single_pass_contract(tmp_path):
+    root = tmp_path.resolve()
+    (root / ".hx").mkdir()
+    write_report(root, data="contract")
+    cmd = [sys.executable, "-I", str(Path(__file__).resolve().parents[1] / "tools/lead_inbox.py")]
+    result = subprocess.run(cmd + ["Q-123"], cwd=root, capture_output=True, check=True)
+    assert result.stdout.decode().count("REPORT.md") == 1
+    assert subprocess.run(cmd + ["Q-123", "../escape"], cwd=root, capture_output=True).returncode == 2
+    assert subprocess.run(cmd + ["Q-123", "--hours", "0"], cwd=root, capture_output=True).returncode == 2
