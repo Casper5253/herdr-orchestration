@@ -114,7 +114,7 @@ def _codex_placeholder_only(text: str) -> bool:
     return row == 0 or not lines[row - 1].strip()
 
 
-def _below_codex_status(text: str, title: object = None) -> str:
+def _below_codex_status(text: str) -> str:
     """The first non-empty line under the Codex status line, or "".
 
     A settled Codex screen ends at its model status line; anything rendered
@@ -126,19 +126,7 @@ def _below_codex_status(text: str, title: object = None) -> str:
                    if _CODEX_STATUS_LINE.search(lines[index])), None)
     if status is None:
         return ""
-    trailing = lines[status + 1:]
-    if trailing and isinstance(title, str):
-        parts = lines[status].split(" · ")
-        if len(parts) == 3 and parts[0].strip().lower().startswith("gpt-"):
-            project = parts[1].replace("\\", "/").rsplit("/", 1)[-1]
-            first, rest = parts[2], trailing[0].strip()
-            # Only discount a single wrapped row corroborated by the host title.
-            expected = f"{first} {rest} | {project}"
-            if (first and project and re.fullmatch(r"[\w .-]+", rest)
-                    and trailing[0].startswith("  ")
-                    and re.sub(r"^[\u2800-\u28ff] ", "", title) == expected):
-                trailing = trailing[1:]
-    return next((line.strip() for line in trailing
+    return next((line.strip() for line in lines[status + 1:]
                  if line.strip() and not _CODEX_FOOTER_HINT.search(line)), "")
 
 
@@ -1414,7 +1402,16 @@ class HcHost:
         time.sleep(SLASH_ENTER_SETTLE_SECONDS)
         return self._staged_command(address, command, kind) is False
 
-    def _enter_refusal(self, address: str, command: str) -> str | None:
+    def check_compact_ready(self, member: Member) -> None:
+        """Before typing anything, require a settled pane and a clean footer."""
+        address = member.get("address")
+        if not address:
+            raise SendNotAttempted("missing compaction target")
+        refusal = self._enter_refusal(address, None)
+        if refusal:
+            raise SendNotAttempted(refusal)
+
+    def _enter_refusal(self, address: str, command: str | None) -> str | None:
         """Why Enter must not be pressed on this Codex pane, or None when safe.
 
         Codex draws model-switch and rate-limit offers where a typed slash
@@ -1446,8 +1443,14 @@ class HcHost:
                     + (f" ({why})" if isinstance(why, str) else "")
                     + "; a pending prompt may be off-screen")
         staged = _composer_text(text, "codex")
+        if command is None:
+            if not _codex_placeholder_only(text):
+                return "cannot verify an empty Codex composer before compaction"
+            if _below_codex_status(text):
+                return "content below the Codex status line before compaction"
+            return None
         if staged == command:
-            below = _below_codex_status(text, detail.get("title") if command == "/compact" else None)
+            below = _below_codex_status(text)
             if below:
                 return (f"content below the Codex status line may be a pending "
                         f"prompt: {below[:80]!r}")

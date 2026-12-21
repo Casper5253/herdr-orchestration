@@ -613,24 +613,47 @@ def test_codex_footer_hint_row_is_not_an_offer():
     assert "Switch to gpt-6-luna" in _below_codex_status(offer), "a real offer under the footer still refuses"
 
 
-@pytest.mark.parametrize("title,tail,allowed", [
-    ("Read Astra deep products brief", "products brief", True),
-    ("Read Astra deep products brief", "products brief\n  Yes, proceed (y)", False),
-    ("Read Astra deep products brief", "products brief\n  Switch model? [Enter]", False),
-    ("Read Astra deep products brief", "products brief edited", False),
-    ("Read Astra deep products brief", "Yes, proceed (y)", False),
-    ("Another title", "products brief", False),
-    ("", "products brief", False),
-])
-def test_compact_wrapped_title(fake, monkeypatch, title, tail, allowed):
-    fake.terminals["t7"]["title"] = f"⠋ {title} | herdr-orchestration"
+@pytest.mark.parametrize("tail", ["products brief", "Allow once", "Switch model"])
+def test_wrapped_title_never_proves_enter(fake, monkeypatch, tail):
+    fake.terminals["t7"]["title"] = f"⠋ Read Astra deep {tail} | herdr-orchestration"
     staged = ("› /compact\n\n"
               "  GPT-6.3-Astra xhigh · ~\\Documents\\Projects\\herdr-orchestration · Read Astra deep\n"
               f"  {tail}\n")
     _reads_staged_until_enter(fake, monkeypatch, staged, _CODEX_IDLE)
-    if allowed:
-        assert host.HcHost().send_slash("dev-codex", "/compact")
-    else:
-        with pytest.raises(host.SendNotAttempted):
-            host.HcHost().send_slash("dev-codex", "/compact")
-    assert sum(call[3:] == ["enter"] for call in fake.keys) == int(allowed)
+    with pytest.raises(host.SendNotAttempted):
+        host.HcHost().send_slash("dev-codex", "/compact")
+    assert not any(call[3:] == ["enter"] for call in fake.keys)
+
+
+@pytest.mark.parametrize("screen", [
+    _CODEX_PLACEHOLDER + "\n  products brief",
+    _CODEX_PLACEHOLDER + "\n  Allow once",
+    _CODEX_STAGED,
+    _CODEX_OFFER_IN_COMPOSER,
+    _CODEX_IDLE.replace("› ", "› unfinished user text"),
+])
+def test_context_compaction_refuses_before_typing(fake, monkeypatch, screen):
+    from hx import context
+    fake.read_payload = {"how": "screen", "complete": True, "text": screen}
+    monkeypatch.setattr(context, "_detect", host.HcHost)
+    monkeypatch.setattr(host.time, "sleep", lambda _: None)
+    with pytest.raises(host.SendNotAttempted):
+        context._send_slash(host.HcHost().info("dev-codex"), "/compact")
+    assert fake.keys == []
+
+
+def test_context_compaction_checks_empty_then_staged(fake, monkeypatch):
+    from hx import context
+    screens = iter([_CODEX_PLACEHOLDER, _CODEX_STAGED, _CODEX_IDLE])
+    original = fake.run
+
+    def run(argv, **kwargs):
+        if argv[1] == "read":
+            return _completed(json.dumps({"how": "screen", "complete": True, "text": next(screens)}))
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(context, "_detect", host.HcHost)
+    monkeypatch.setattr(host.subprocess, "run", run)
+    monkeypatch.setattr(host.time, "sleep", lambda _: None)
+    assert context._send_slash(host.HcHost().info("dev-codex"), "/compact")
+    assert [call[3:] for call in fake.keys] == [list("/compact"), ["enter"]]
