@@ -1408,32 +1408,43 @@ def test_q2244_inventory_disappearing_record_is_unknown_not_empty(tmp_path, monk
 
 
 # ---------------------------------------------------------------------------
-# Q-2281 independent synthetic acceptance probes for the Q-2206 work-record
-# core. Everything below this line is additive; no byte above it is touched.
+# Q-2284 corrected independent synthetic acceptance probes for the Q-2206
+# work-record core (supersedes the Q-2281 appended section, which is replaced
+# wholesale; every byte above this line is the untouched original prefix).
 # Each probe asserts the contract-correct behavior named in its docstring.
-# A failure is a deliverable red finding, never to be weakened to green.
+# Hard-contract reds are deliverables; policy-characterization probes are
+# labeled POLICY in their names and reported separately from hard findings.
 # ---------------------------------------------------------------------------
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def q2281_delivered(store, tmp_path, evidence=None, refs=None):
-    """Writer path: intent, then brief_delivered with a bound binding."""
-    create(store, tmp_path)
-    return store.record_event(event(
-        tmp_path, "e2", "brief_delivered",
-        evidence_refs={"outbox": "out-1"} if refs is None else refs,
+def q2284_intent(tmp_path, refs=None, **overrides):
+    """Initial intent event with explicit control over evidence refs."""
+    return event(tmp_path, evidence_refs={"outbox": "out-1"} if refs is None else refs, **overrides)
+
+
+def q2284_delivered_event(tmp_path, refs, event_id="e2"):
+    return event(
+        tmp_path, event_id, "brief_delivered",
+        evidence_refs=refs,
         payload={"binding": binding(tmp_path), "task_id": "Q-2206"},
-    ))
+    )
+
+
+def q2284_path(tmp_path):
+    return tmp_path / "records" / "dev" / "wr_test.json"
 
 
 def q2281_write_valid_closed(store, tmp_path):
     """Writer-produced valid terminal history: intent -> delivered -> closed."""
-    q2281_delivered(store, tmp_path)
+    create(store, tmp_path)
+    store.record_event(q2284_delivered_event(tmp_path, {"outbox": "out-1"}))
     closed = store.record_event(event(
         tmp_path, "e3", "assignment_closed",
         evidence_refs={"report": "rep-1"},
@@ -1443,38 +1454,25 @@ def q2281_write_valid_closed(store, tmp_path):
     return closed
 
 
-def q2281_path(tmp_path):
-    return tmp_path / "records" / "dev" / "wr_test.json"
-
-
 def q2281_rewrite(tmp_path, mutate):
-    path = q2281_path(tmp_path)
+    path = q2284_path(tmp_path)
     data = json.loads(path.read_text(encoding="utf-8"))
     mutate(data)
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return path
 
 
-def q2281_run_child(tmp_path, name, script, args, timeout=30):
-    child = tmp_path / name
-    child.write_text(script, encoding="utf-8")
-    proc = subprocess.Popen(
-        [sys.executable, str(child), *args],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        cwd=str(REPO_ROOT),
-    )
-    out, err = proc.communicate(timeout=timeout)
-    return proc.returncode, out.decode(), err.decode()
-
-
 # --- Area 1: durable delivery-event evidence ---------------------------------
 
-def test_q2281_active_verified_refused_when_delivery_event_has_empty_refs(tmp_path):
-    """Contract: verified active requires exact positive proof AND positive
-    durable delivery. A delivery event carrying no evidence at all is not
-    durable delivery; verified active must be refused with no mutation."""
+def test_q2284_genuinely_empty_initial_and_delivery_refs_proof_refused(tmp_path):
+    """Contract: verified active requires positive durable delivery. With a
+    genuinely empty initial event AND an evidence-free delivery event, no
+    durable delivery evidence exists anywhere; verified active must be refused
+    with no mutation."""
     store = WorkRecordStore(tmp_path / "records")
-    q2281_delivered(store, tmp_path, refs={})
+    store.record_event(q2284_intent(tmp_path, refs={}))
+    store.record_event(q2284_delivered_event(tmp_path, {}))
+    before_bytes = q2284_path(tmp_path).read_bytes()
     before = store.get("dev", "wr_test")
     with pytest.raises(InvalidEvent):
         store.record_event(event(
@@ -1484,18 +1482,16 @@ def test_q2281_active_verified_refused_when_delivery_event_has_empty_refs(tmp_pa
     after = store.get("dev", "wr_test")
     assert after["execution_state"] != "active_verified"
     assert after == before
+    assert q2284_path(tmp_path).read_bytes() == before_bytes
 
 
-def test_q2281_active_verified_refused_when_only_intent_carried_refs(tmp_path):
-    """Evidence on the intent event is not delivery evidence: even with intent
-    refs present, an evidence-free delivery event must not ground verification."""
+def test_q2284_distinct_nonempty_intent_refs_but_empty_delivery_refs_refused(tmp_path):
+    """Distinct nonempty durable evidence on the INTENT event is not delivery
+    evidence: an evidence-free delivery event still must not ground verified
+    active."""
     store = WorkRecordStore(tmp_path / "records")
-    create(store, tmp_path)  # intent carries {"outbox": "out-1"}
-    store.record_event(event(
-        tmp_path, "e2", "brief_delivered",
-        evidence_refs={},
-        payload={"binding": binding(tmp_path), "task_id": "Q-2206"},
-    ))
+    store.record_event(q2284_intent(tmp_path, refs={"intent_ref": "i-1"}))
+    store.record_event(q2284_delivered_event(tmp_path, {}))
     with pytest.raises(InvalidEvent):
         store.record_event(event(
             tmp_path, "e3", "active_verified",
@@ -1504,81 +1500,116 @@ def test_q2281_active_verified_refused_when_only_intent_carried_refs(tmp_path):
     assert store.get("dev", "wr_test")["execution_state"] != "active_verified"
 
 
-def test_q2281_positive_verified_active_with_durable_delivery_evidence(tmp_path):
-    """Positive control: distinct nonempty durable delivery evidence plus exact
-    task/session proof does produce verified active."""
+def test_q2284_positive_exact_proof_with_distinct_durable_delivery_ref(tmp_path):
+    """Positive control: distinct nonempty durable evidence on the delivery
+    event plus exact task/binding proof verifies cleanly."""
     store = WorkRecordStore(tmp_path / "records")
-    q2281_delivered(store, tmp_path)
+    store.record_event(q2284_intent(tmp_path, refs={"intent_ref": "i-1"}))
+    store.record_event(q2284_delivered_event(tmp_path, {"delivery_ref": "d-1"}))
     verified = store.record_event(event(
         tmp_path, "e3", "active_verified",
         payload={"proof": proof(tmp_path)},
     ))
     assert verified["execution_state"] == "active_verified"
     assert verified["health_state"] == "ok"
+    assert verified["evidence"]["delivery_ref"] == "d-1"
+    assert verified["evidence"]["intent_ref"] == "i-1"
 
 
-def test_q2281_null_only_refs_do_not_count_as_delivery_evidence(tmp_path):
-    """evidence_refs whose every value is null is absent durable evidence.
-    Presence-of-evidence only — future authentication/policy is out of scope."""
+def test_q2284_null_only_delivery_fresh_key_never_produces_verified_active(tmp_path):
+    """Null-only delivery evidence on a FRESH key (no collision with existing
+    evidence) is absent durable evidence. Either the delivery itself is
+    refused early or the subsequent exact proof is refused; both are safe.
+    What must never happen is verified active."""
     store = WorkRecordStore(tmp_path / "records")
-    q2281_delivered(store, tmp_path, refs={"outbox": None})
-    with pytest.raises(InvalidEvent):
-        store.record_event(event(
-            tmp_path, "e3", "active_verified",
-            payload={"proof": proof(tmp_path)},
-        ))
-    assert store.get("dev", "wr_test")["execution_state"] != "active_verified"
+    store.record_event(q2284_intent(tmp_path, refs={"intent_ref": "i-1"}))
+    delivery_refused = False
+    try:
+        store.record_event(q2284_delivered_event(tmp_path, {"delivery_proof": None}))
+    except InvalidEvent:
+        delivery_refused = True
+    proof_refused = False
+    if not delivery_refused:
+        try:
+            store.record_event(event(
+                tmp_path, "e3", "active_verified",
+                payload={"proof": proof(tmp_path)},
+            ))
+        except InvalidEvent:
+            proof_refused = True
+    record = store.get("dev", "wr_test")
+    assert record["execution_state"] != "active_verified"
+    assert delivery_refused or proof_refused, (
+        "neither the null-only delivery nor the subsequent active proof was refused"
+    )
+    # hard requirement regardless of which refusal point the contract picks:
+    assert record["execution_state"] != "active_verified"
 
 
-def test_q2281_null_only_refs_do_not_count_as_report_evidence(tmp_path):
+def test_q2284_null_only_report_refs_refused_no_mutation(tmp_path):
+    """A report carrying only null refs has no durable evidence; it must be
+    refused with the record byte-identical."""
     store = WorkRecordStore(tmp_path / "records")
-    q2281_delivered(store, tmp_path)
-    before = store.get("dev", "wr_test")
+    create(store, tmp_path)
+    store.record_event(q2284_delivered_event(tmp_path, {"delivery_ref": "d-1"}))
+    before_bytes = q2284_path(tmp_path).read_bytes()
     with pytest.raises(InvalidEvent):
         store.record_event(event(
             tmp_path, "e3", "report_accepted",
             actor="dev-sol2",
-            evidence_refs={"report": None},
+            evidence_refs={"report_ref": None},
             payload={"task_id": "Q-2206"},
         ))
-    after = store.get("dev", "wr_test")
-    assert after["execution_state"] != "reported"
-    assert after == before
+    record = store.get("dev", "wr_test")
+    assert record["execution_state"] != "reported"
+    assert q2284_path(tmp_path).read_bytes() == before_bytes
 
 
-def test_q2281_null_only_refs_do_not_count_as_close_evidence(tmp_path):
+def test_q2284_null_only_close_refs_refused_no_mutation(tmp_path):
     store = WorkRecordStore(tmp_path / "records")
-    q2281_delivered(store, tmp_path)
-    before = store.get("dev", "wr_test")
+    create(store, tmp_path)
+    store.record_event(q2284_delivered_event(tmp_path, {"delivery_ref": "d-1"}))
+    before_bytes = q2284_path(tmp_path).read_bytes()
     with pytest.raises(InvalidEvent):
         store.record_event(event(
             tmp_path, "e3", "assignment_closed",
-            evidence_refs={"report": None},
+            evidence_refs={"close_ref": None},
             payload={"task_id": "Q-2206"},
         ))
-    after = store.get("dev", "wr_test")
-    assert after["execution_state"] not in {"closed", "released", "failed", "cancelled"}
-    assert after == before
+    record = store.get("dev", "wr_test")
+    assert record["execution_state"] not in {"closed", "released", "failed", "cancelled"}
+    assert q2284_path(tmp_path).read_bytes() == before_bytes
 
 
-def test_q2281_positive_real_ref_alongside_null_key_close(tmp_path):
-    """Positive control: a real nonempty scalar ref is present durable evidence
-    even when a separate optional key carries null."""
+def test_q2284_policy_mixed_null_and_real_ref_close_characterization(tmp_path):
+    """POLICY characterization, not a hard finding: a close carrying one real
+    nonempty ref alongside a separate null-valued key. The null key is
+    optional-schema noise; whether it may coexist with genuine evidence is an
+    unspecified schema-policy question reported separately. This probe only
+    requires that IF the close is accepted, the real ref is what grounds it,
+    and IF refused, bytes are unchanged."""
     store = WorkRecordStore(tmp_path / "records")
-    q2281_delivered(store, tmp_path)
-    closed = store.record_event(event(
-        tmp_path, "e3", "assignment_closed",
-        evidence_refs={"report": "rep-1", "optional_note": None},
-        payload={"task_id": "Q-2206"},
-    ))
+    create(store, tmp_path)
+    store.record_event(q2284_delivered_event(tmp_path, {"delivery_ref": "d-1"}))
+    before_bytes = q2284_path(tmp_path).read_bytes()
+    try:
+        closed = store.record_event(event(
+            tmp_path, "e3", "assignment_closed",
+            evidence_refs={"report": "rep-1", "optional_note": None},
+            payload={"task_id": "Q-2206"},
+        ))
+    except InvalidEvent:
+        assert q2284_path(tmp_path).read_bytes() == before_bytes
+        return
     assert closed["execution_state"] == "closed"
+    assert closed["evidence"]["report"] == "rep-1"
 
 
 # --- Area 2: writer/replay symmetry ------------------------------------------
 
-def q2281_append_second_terminal(tmp_path):
-    """Craft a writer-impossible history: a fresh terminal transition after a
-    valid close, internally consistent under naive replay."""
+def q2284_append_second_terminal(tmp_path):
+    """Craft a writer-impossible yet internally consistent history: a fresh
+    terminal transition after a valid close."""
     def mutate(data):
         seq = data["transitions"][-1]["seq"] + 1
         at = "2026-12-20T09:00:00+00:00"
@@ -1600,9 +1631,21 @@ def q2281_append_second_terminal(tmp_path):
     return q2281_rewrite(tmp_path, mutate)
 
 
-def test_q2281_control_writer_refuses_new_normal_transition_after_terminal(tmp_path):
+def q2284_corrupted_closed_store(tmp_path):
+    """Healthy neighbor written FIRST, then the victim corrupted: exact setup
+    the correction requires."""
+    store = WorkRecordStore(tmp_path / "records")
+    neighbor = event(tmp_path, "n1", record_id="wr_neighbor")
+    neighbor["scope"] = dict(neighbor["scope"], task_id="Q-9999")
+    store.record_event(neighbor)
+    q2281_write_valid_closed(store, tmp_path)
+    q2284_append_second_terminal(tmp_path)
+    return store
+
+
+def test_q2284_control_writer_rejects_fresh_transition_after_terminal(tmp_path):
     """Positive control: the public writer refuses fresh transitions after a
-    terminal state."""
+    terminal state — the crafted double-terminal history is writer-impossible."""
     store = WorkRecordStore(tmp_path / "records")
     q2281_write_valid_closed(store, tmp_path)
     with pytest.raises(TerminalRegression):
@@ -1615,56 +1658,67 @@ def test_q2281_control_writer_refuses_new_normal_transition_after_terminal(tmp_p
         store.record_event(event(tmp_path, "e5", "brief_queued"))
 
 
-def test_q2281_double_terminal_history_typed_corruption_on_read(tmp_path):
-    """A history with a fresh terminal transition after a terminal one cannot
-    be produced by the writer; loading it must fail as typed corruption rather
-    than silently validate a writer-impossible state machine regression."""
-    store = WorkRecordStore(tmp_path / "records")
-    q2281_write_valid_closed(store, tmp_path)
-    q2281_append_second_terminal(tmp_path)
+def test_q2284_double_terminal_typed_corruption_on_read(tmp_path):
+    """A writer-impossible terminal-after-terminal history must fail as typed
+    corruption on direct read rather than validate."""
+    store = q2284_corrupted_closed_store(tmp_path)
     with pytest.raises(CorruptRecord):
         store.get("dev", "wr_test")
 
 
-def test_q2281_double_terminal_history_typed_corruption_on_strict_iteration(tmp_path):
-    store = WorkRecordStore(tmp_path / "records")
-    q2281_write_valid_closed(store, tmp_path)
-    q2281_append_second_terminal(tmp_path)
-    with pytest.raises(CorruptRecord):
-        list(store.iter_records("dev"))
+def test_q2284_double_terminal_typed_corruption_on_strict_iteration(tmp_path):
+    store = q2284_corrupted_closed_store(tmp_path)
+    victim = [r for r in store.iter_records("dev") if r is not None and r.get("record_id") == "wr_test"]
+    # independent observation: iteration must either raise typed corruption or
+    # never yield the impossible record as healthy
+    try:
+        rows = list(store.iter_records("dev"))
+    except CorruptRecord:
+        return  # typed diagnostic: correct
+    victim_rows = [r for r in rows if r and r.get("record_id") == "wr_test"]
+    assert not victim_rows, "writer-impossible double-terminal history yielded as a healthy record in strict iteration"
 
 
-def test_q2281_double_terminal_history_typed_corruption_on_projections(tmp_path):
-    store = WorkRecordStore(tmp_path / "records")
-    q2281_write_valid_closed(store, tmp_path)
-    q2281_append_second_terminal(tmp_path)
-    data = json.loads(q2281_path(tmp_path).read_text(encoding="utf-8"))
+def test_q2284_double_terminal_typed_corruption_on_project(tmp_path):
+    store = q2284_corrupted_closed_store(tmp_path)
+    data = json.loads(q2284_path(tmp_path).read_text(encoding="utf-8"))
     with pytest.raises(CorruptRecord):
         store.project(data)
+
+
+def test_q2284_double_terminal_typed_corruption_on_internal_projection(tmp_path):
+    store = q2284_corrupted_closed_store(tmp_path)
+    data = json.loads(q2284_path(tmp_path).read_text(encoding="utf-8"))
     with pytest.raises(CorruptRecord):
         store.internal_projection(data)
 
 
-def test_q2281_double_terminal_tolerant_inventory_unknown_neighbor_healthy(tmp_path):
-    """Tolerant inventory: impossible history is unknown coverage, the healthy
-    neighbor still enumerates, and the writer never rewrites the forged bytes."""
-    store = WorkRecordStore(tmp_path / "records")
-    q2281_write_valid_closed(store, tmp_path)
-    q2281_append_second_terminal(tmp_path)
-    forged_bytes = q2281_path(tmp_path).read_bytes()
-    neighbor = event(tmp_path, "n1", record_id="wr_neighbor")
-    neighbor["scope"] = dict(neighbor["scope"], task_id="Q-9999")
-    store.record_event(neighbor)
+def test_q2284_double_terminal_inventory_unknown_neighbor_healthy_bytes_preserved(tmp_path):
+    """Tolerant inventory: the impossible history is unknown coverage, the
+    healthy neighbor (written BEFORE corruption) still enumerates, and the
+    forged bytes are never rewritten."""
+    store = q2284_corrupted_closed_store(tmp_path)
+    forged_bytes = q2284_path(tmp_path).read_bytes()
     inventory = store.internal_projection_inventory("dev")
     assert inventory["coverage"] == "partial_unknown"
     assert [row["record_id"] for row in inventory["records"]] == ["wr_neighbor"]
     assert inventory["diagnostics"] == [
         {"team": "dev", "record_id": "wr_test", "coverage": "unknown", "reason": "corrupt_record"},
     ]
-    assert q2281_path(tmp_path).read_bytes() == forged_bytes
+    assert q2284_path(tmp_path).read_bytes() == forged_bytes
 
 
-def q2281_forge_conflict(tmp_path, conflicting_id, rejected):
+def test_q2284_writer_refuses_to_mutate_corrupted_record_preserving_bytes(tmp_path):
+    """The writer must refuse any new event for the corrupted record rather
+    than silently replace or repair it."""
+    store = q2284_corrupted_closed_store(tmp_path)
+    forged_bytes = q2284_path(tmp_path).read_bytes()
+    with pytest.raises((CorruptRecord, InvalidEvent, TerminalRegression)):
+        store.record_event(event(tmp_path, "e9", "brief_queued"))
+    assert q2284_path(tmp_path).read_bytes() == forged_bytes
+
+
+def q2284_forge_conflict(tmp_path, conflicting_id, rejected):
     def mutate(data):
         seq = data["transitions"][-1]["seq"] + 1
         at = "2026-12-20T09:00:00+00:00"
@@ -1686,25 +1740,49 @@ def q2281_forge_conflict(tmp_path, conflicting_id, rejected):
     return q2281_rewrite(tmp_path, mutate)
 
 
-def test_q2281_forged_conflict_nonexistent_prior_id_is_typed_corruption(tmp_path):
-    """An evidence_conflict transition naming a conflicting_event_id no prior
-    transition carries is impossible via the writer and must not validate."""
+def test_q2284_forged_conflict_nonexistent_prior_id_typed_corruption(tmp_path):
+    """An evidence_conflict naming a conflicting_event_id no prior transition
+    carries is writer-impossible and must not validate."""
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
-    q2281_forge_conflict(tmp_path, "no-such-prior-event", {"event_id": "no-such-prior-event", "type": "brief_intended"})
+    q2284_forge_conflict(tmp_path, "no-such-prior-event", {"event_id": "no-such-prior-event", "type": "brief_intended"})
     with pytest.raises(CorruptRecord):
         store.get("dev", "wr_test")
 
 
-def test_q2281_forged_conflict_malformed_rejected_event_is_typed_corruption(tmp_path):
+def test_q2284_forged_conflict_malformed_rejected_event_typed_corruption(tmp_path):
+    """A conflict whose rejected_event is not a complete canonical event is
+    writer-impossible (the writer always stores the full canonical event)."""
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
-    q2281_forge_conflict(tmp_path, "e1", {"event_id": "e1"})
+    q2284_forge_conflict(tmp_path, "e1", {"event_id": "e1"})
     with pytest.raises(CorruptRecord):
         store.get("dev", "wr_test")
 
 
-def test_q2281_control_genuine_conflict_history_validates(tmp_path):
+def test_q2284_forged_conflict_identical_rejected_event_typed_corruption(tmp_path):
+    """A conflict whose rejected event is byte-identical to the stored event
+    it names is writer-impossible: identical events deduplicate, they never
+    conflict."""
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    original = store.get("dev", "wr_test")["transitions"][0]
+    identical = {
+        "event_id": original["event_id"],
+        "type": original["type"],
+        "at": original["at"],
+        "actor": original["actor"],
+        "owner": original["owner"],
+        "transport_target": original["transport_target"],
+        "evidence_refs": original["evidence_refs"],
+        "payload": original["payload"],
+    }
+    q2284_forge_conflict(tmp_path, "e1", identical)
+    with pytest.raises(CorruptRecord):
+        store.get("dev", "wr_test")
+
+
+def test_q2284_control_genuine_conflict_history_validates(tmp_path):
     """Positive control: a writer-produced genuine conflict history is valid."""
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
@@ -1716,7 +1794,7 @@ def test_q2281_control_genuine_conflict_history_validates(tmp_path):
     assert record["transitions"][-1]["type"] == "evidence_conflict"
 
 
-def test_q2281_control_normal_terminal_history_validates(tmp_path):
+def test_q2284_control_normal_terminal_history_validates(tmp_path):
     store = WorkRecordStore(tmp_path / "records")
     q2281_write_valid_closed(store, tmp_path)
     record = store.get("dev", "wr_test")
@@ -1726,7 +1804,7 @@ def test_q2281_control_normal_terminal_history_validates(tmp_path):
 
 # --- Area 3: exact evidence typing and CAS -----------------------------------
 
-def test_q2281_control_exact_duplicate_is_idempotent(tmp_path):
+def test_q2284_control_exact_duplicate_is_idempotent(tmp_path):
     store = WorkRecordStore(tmp_path / "records")
     first = create(store, tmp_path)
     again = store.record_event(event(tmp_path))
@@ -1734,10 +1812,10 @@ def test_q2281_control_exact_duplicate_is_idempotent(tmp_path):
     assert again["conflicts"] == []
 
 
-def test_q2281_bool_vs_int_evidence_same_id_is_explicit_conflict(tmp_path):
-    """Python equality collapses True == 1. Evidence identity is exact JSON
-    typing: a same-id event whose evidence differs only by int-vs-bool is
-    contradictory and must produce an explicit conflict, never silent dedup."""
+def test_q2284_bool_vs_int_evidence_same_id_is_explicit_conflict(tmp_path):
+    """HARD contract: true and 1 are DISTINCT JSON types. A same-id event whose
+    evidence differs only by int-vs-bool is contradictory evidence and must
+    produce an explicit conflict — never silent dedup via Python True == 1."""
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
     first = event(tmp_path, "e2", "brief_queued", evidence_refs={"marker": 1})
@@ -1748,93 +1826,81 @@ def test_q2281_bool_vs_int_evidence_same_id_is_explicit_conflict(tmp_path):
     assert changed["health_state"] == "conflicting_evidence"
 
 
-def test_q2281_int_vs_float_payload_same_id_is_explicit_conflict(tmp_path):
-    """Python equality collapses 1 == 1.0, including nested in payloads."""
+def test_q2284_bool_vs_int_payload_same_id_is_explicit_conflict(tmp_path):
+    """HARD contract: the same distinct-JSON-type requirement applies inside
+    payloads."""
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
-    first = event(tmp_path, "e2", "brief_queued", payload={"detail": {"n": 1}})
+    first = event(tmp_path, "e2", "brief_queued", payload={"flag": 1})
     store.record_event(first)
-    contradictory = event(tmp_path, "e2", "brief_queued", payload={"detail": {"n": 1.0}})
+    contradictory = event(tmp_path, "e2", "brief_queued", payload={"flag": True})
     changed = store.record_event(contradictory)
-    assert changed["conflicts"], "int-vs-float nested payload collapse: contradictory event silently deduplicated"
+    assert changed["conflicts"], "int-vs-bool payload collapse: contradictory event silently deduplicated"
 
 
-def test_q2281_int_vs_float_top_level_payload_same_id_is_explicit_conflict(tmp_path):
-    store = WorkRecordStore(tmp_path / "records")
-    create(store, tmp_path)
-    first = event(tmp_path, "e2", "brief_queued", payload={"n": 1})
-    store.record_event(first)
-    contradictory = event(tmp_path, "e2", "brief_queued", payload={"n": 1.0})
-    changed = store.record_event(contradictory)
-    assert changed["conflicts"], "int-vs-float payload collapse: contradictory event silently deduplicated"
-
-
-def test_q2281_immutable_evidence_key_type_change_is_rejected_or_preserved(tmp_path):
-    """An immutable evidence key reappearing with a type-distinct but Python-equal
-    value (1 vs True) must not silently satisfy immutability nor overwrite the
-    stored exact type."""
+def test_q2284_immutable_evidence_bool_int_type_change_rejected_or_preserved(tmp_path):
+    """HARD contract: an immutable evidence key reappearing with a distinct
+    JSON type (1 vs true) must be rejected or must preserve the stored exact
+    type — never silently overwritten, because Python True == 1 is not JSON
+    type identity."""
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
     store.record_event(event(tmp_path, "e2", "brief_queued", evidence_refs={"marker": 1}))
     before = store.get("dev", "wr_test")
-    with pytest.raises(InvalidEvent):
+    try:
         store.record_event(event(tmp_path, "e3", "brief_held", evidence_refs={"marker": True}))
+    except InvalidEvent:
+        pass  # rejection is contract-correct
     after = store.get("dev", "wr_test")
     assert after["evidence"]["marker"] == 1
-    assert type(after["evidence"]["marker"]) is int
-    assert after["generation"] == before["generation"]
+    assert type(after["evidence"]["marker"]) is int, (
+        f"immutable evidence silently overwritten across JSON types: "
+        f"{after['evidence']['marker']!r} ({type(after['evidence']['marker']).__name__})"
+    )
 
 
-def test_q2281_nonfinite_evidence_ref_rejected_at_input_boundary(tmp_path):
-    """NaN/Infinity are not strict JSON. Accepting them produces files no strict
-    JSON peer can exchange; they must be refused on input with no mutation."""
-    store = WorkRecordStore(tmp_path / "records")
-    with pytest.raises(InvalidEvent):
-        store.record_event(event(tmp_path, evidence_refs={"outbox": "out-1", "measure": float("nan")}))
-    with pytest.raises(InvalidEvent):
-        store.record_event(event(tmp_path, evidence_refs={"outbox": "out-1", "measure": float("inf")}))
-    assert store.get("dev", "wr_test") is None
-
-
-def test_q2281_control_nonfinite_payload_already_refused(tmp_path):
-    """Positive control documenting asymmetry: payload canonicalization already
-    refuses NaN because NaN != NaN breaks the round-trip check, while evidence
-    refs lack any equivalent guard."""
-    store = WorkRecordStore(tmp_path / "records")
-    with pytest.raises(InvalidEvent):
-        store.record_event(event(tmp_path, payload={"value": float("nan")}))
-    assert store.get("dev", "wr_test") is None
-
-
-def test_q2281_control_finite_ordinary_scalar_refs_accepted(tmp_path):
-    store = WorkRecordStore(tmp_path / "records")
-    created = store.record_event(event(
-        tmp_path, evidence_refs={"outbox": "out-1", "attempt": 3, "ratio": 1.5, "ok": True},
-    ))
-    assert created["evidence"]["ratio"] == 1.5
-    assert type(created["evidence"]["attempt"]) is int
-    assert type(created["evidence"]["ok"]) is bool
-
-
-def test_q2281_cas_expected_generation_true_is_not_integer_one(tmp_path):
-    """True == 1 in Python; a boolean is not a valid generation. Passing True
-    where generation 1 is expected must be refused, not silently satisfy CAS."""
+def test_q2284_policy_int_vs_float_evidence_same_id_characterization(tmp_path):
+    """POLICY characterization, not a hard claim: 1 and 1.0 are both JSON
+    numbers — whether they are the same evidence value is a representation
+    policy no ratified contract decides. This probe documents behavior; either
+    conflict or dedup is reportable, silent corruption is not."""
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
-    with pytest.raises((InvalidEvent, GenerationConflict)):
-        store.record_event(event(tmp_path, "e2", "brief_queued"), expected_generation=True)
-    assert store.get("dev", "wr_test")["generation"] == 1
+    first = event(tmp_path, "e2", "brief_queued", evidence_refs={"marker": 1})
+    store.record_event(first)
+    variant = event(tmp_path, "e2", "brief_queued", evidence_refs={"marker": 1.0})
+    changed = store.record_event(variant)
+    # characterization invariant: whatever the policy, the outcome must be one
+    # of the two explicit semantics — never a partially merged or corrupt state
+    if changed["conflicts"]:
+        assert changed["health_state"] == "conflicting_evidence"
+    else:
+        assert changed["generation"] == 2  # exact dedup: no new transition
+        assert len(changed["transitions"]) == 2
 
 
-def test_q2281_cas_expected_generation_float_is_not_an_integer(tmp_path):
+def test_q2284_policy_cas_bool_float_characterization(tmp_path):
+    """POLICY characterization: whether expected_generation is strictly
+    int-typed is unspecified. True/1.0 satisfying generation 1 is documented
+    here; the hard requirement is only that acceptance never corrupts the
+    generation sequence."""
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
-    with pytest.raises((InvalidEvent, GenerationConflict)):
-        store.record_event(event(tmp_path, "e2", "brief_queued"), expected_generation=1.0)
-    assert store.get("dev", "wr_test")["generation"] == 1
+    for weird in (True, 1.0):
+        try:
+            changed = store.record_event(
+                event(tmp_path, f"e-cas-{weird}", "brief_queued"),
+                expected_generation=weird,
+            )
+        except (InvalidEvent, GenerationConflict):
+            continue  # strict typing: acceptable policy
+        assert changed["generation"] == len(changed["transitions"])
+        assert [t["seq"] for t in changed["transitions"]] == list(range(1, len(changed["transitions"]) + 1))
+        return
+    # both rejected: also acceptable strict policy, nothing further to assert
 
 
-def test_q2281_control_cas_valid_integer_and_none(tmp_path):
+def test_q2284_control_cas_valid_integer_and_none(tmp_path):
     store = WorkRecordStore(tmp_path / "records")
     created = store.record_event(event(tmp_path), expected_generation=0)
     assert created["generation"] == 1
@@ -1844,41 +1910,113 @@ def test_q2281_control_cas_valid_integer_and_none(tmp_path):
     assert free["generation"] == 3
 
 
-# --- Area 4: independent processes and fault injection ------------------------
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")], ids=["nan", "plus-inf", "minus-inf"])
+def test_q2284_nonfinite_evidence_ref_rejected_no_invalid_bytes(tmp_path, bad):
+    """HARD contract: NaN/Infinity are not strict JSON. They must be refused at
+    the input boundary; no invalid bytes may be persisted or later read as a
+    valid record."""
+    store = WorkRecordStore(tmp_path / "records")
+    with pytest.raises(InvalidEvent):
+        store.record_event(event(
+            tmp_path, evidence_refs={"outbox": "out-1", "measure": bad},
+        ))
+    assert store.get("dev", "wr_test") is None
 
-Q2281_CHILD_WRITE = (
-    "import json, sys\n"
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")], ids=["nan", "plus-inf", "minus-inf"])
+def test_q2284_nonfinite_payload_rejected_no_invalid_bytes(tmp_path, bad):
+    """HARD contract: same strict-JSON boundary for payloads."""
+    store = WorkRecordStore(tmp_path / "records")
+    with pytest.raises(InvalidEvent):
+        store.record_event(event(tmp_path, payload={"value": bad}))
+    assert store.get("dev", "wr_test") is None
+
+
+def test_q2284_control_finite_ordinary_scalar_refs_accepted(tmp_path):
+    """Positive control: finite str/int/float/bool refs are valid."""
+    store = WorkRecordStore(tmp_path / "records")
+    created = store.record_event(event(
+        tmp_path, evidence_refs={"outbox": "out-1", "attempt": 3, "ratio": 1.5, "ok": True},
+    ))
+    assert created["evidence"]["ratio"] == 1.5
+    assert type(created["evidence"]["attempt"]) is int
+    assert type(created["evidence"]["ok"]) is bool
+
+
+# --- Area 4: synchronized independent processes and controlled interruption ---
+
+Q2284_CHILD_WRITE = (
+    "import json, sys, time\n"
     f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
+    "from pathlib import Path\n"
     "from hx.work_record import WorkRecordStore\n"
-    "store = WorkRecordStore(sys.argv[1])\n"
+    "root, payload, expected, barrier = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4])\n"
+    "(barrier / (sys.argv[5] + '.ready')).write_text('ready')\n"
+    "deadline = time.monotonic() + 20\n"
+    "while not (barrier / 'start').exists() and time.monotonic() < deadline:\n"
+    "    time.sleep(0.005)\n"
+    "if not (barrier / 'start').exists():\n"
+    "    print('err BarrierTimeout'); sys.exit(0)\n"
+    "store = WorkRecordStore(root)\n"
     "try:\n"
-    "    result = store.record_event(json.loads(sys.argv[2]), expected_generation=int(sys.argv[3]))\n"
+    "    result = store.record_event(json.loads(payload), expected_generation=int(expected))\n"
     "    print('ok', result['generation'])\n"
     "except Exception as exc:\n"
     "    print('err', type(exc).__name__)\n"
 )
 
 
-def test_q2281_subprocesses_synchronized_duplicate_same_event(tmp_path):
-    """Independent processes writing the exact same event concurrently:
-    idempotent success, exactly one record, generation 1."""
+def q2284_synchronized_children(tmp_path, jobs, timeout=30):
+    """Start all children behind a barrier, release simultaneously, bounded
+    waits, and always terminate/reap test-owned children."""
     root = tmp_path / "records"
-    root.mkdir()
-    payload = json.dumps(event(tmp_path))
+    root.mkdir(exist_ok=True)
+    barrier = tmp_path / "barrier"
+    barrier.mkdir(exist_ok=True)
     procs = []
-    for index in range(4):
-        child = tmp_path / f"child_dup_{index}.py"
-        child.write_text(Q2281_CHILD_WRITE, encoding="utf-8")
-        procs.append(subprocess.Popen(
-            [sys.executable, str(child), str(root), payload, "0"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(REPO_ROOT),
-        ))
-    outcomes = []
-    for proc in procs:
-        out, err = proc.communicate(timeout=30)
-        assert proc.returncode == 0, err.decode()
-        outcomes.append(out.decode().strip())
-    assert all(line.startswith("ok 1") for line in outcomes), outcomes
+    try:
+        for name, payload, expected in jobs:
+            child = tmp_path / f"child_{name}.py"
+            child.write_text(Q2284_CHILD_WRITE, encoding="utf-8")
+            procs.append((name, subprocess.Popen(
+                [sys.executable, str(child), str(root), payload, str(expected), str(barrier), name],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(REPO_ROOT),
+            )))
+        deadline = time.monotonic() + 20
+        for name, _, _ in jobs:
+            while not (barrier / f"{name}.ready").exists():
+                if time.monotonic() > deadline:
+                    raise AssertionError(f"child {name} never reached barrier")
+                time.sleep(0.005)
+        (barrier / "start").write_text("go")
+        outcomes = {}
+        for name, proc in procs:
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                out, err = proc.communicate(timeout=5)
+                raise AssertionError(f"child {name} exceeded bounded wait: {err.decode()}")
+            assert proc.returncode == 0, err.decode()
+            outcomes[name] = out.decode().strip()
+        return outcomes, root
+    finally:
+        for name, proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+
+
+def test_q2284_sync_subprocesses_duplicate_same_event_idempotent(tmp_path):
+    """Actually synchronized independent processes writing the exact same
+    event: all succeed idempotently at generation 1, exactly one record file."""
+    payload = json.dumps(event(tmp_path))
+    jobs = [(f"dup{i}", payload, 0) for i in range(4)]
+    outcomes, root = q2284_synchronized_children(tmp_path, jobs)
+    assert all(line.startswith("ok 1") for line in outcomes.values()), outcomes
     files = list((root / "dev").glob("*.json"))
     assert len(files) == 1
     stored = json.loads(files[0].read_text(encoding="utf-8"))
@@ -1886,118 +2024,140 @@ def test_q2281_subprocesses_synchronized_duplicate_same_event(tmp_path):
     assert len(stored["transitions"]) == 1
 
 
-def test_q2281_subprocesses_distinct_record_ids_same_scope_one_winner(tmp_path):
-    """Two different record ids racing for the same assignment scope: exactly
-    one wins, the loser is explicitly refused, no overwrite."""
-    root = tmp_path / "records"
-    root.mkdir()
+def test_q2284_sync_subprocesses_distinct_record_ids_same_scope_exactly_one_winner(tmp_path):
+    """Two synchronized processes racing different record ids for the same
+    assignment scope: exactly one wins; the loser gets the typed scope
+    refusal; only the winner's file exists; the loser retrying its exact same
+    event is refused identically (scope ownership unchanged)."""
     first = event(tmp_path, "s1", record_id="wr_alpha")
     second = event(tmp_path, "s2", record_id="wr_beta")
-    outcomes = []
-    for index, payload in enumerate((json.dumps(first), json.dumps(second))):
-        child = tmp_path / f"child_scope_{index}.py"
-        child.write_text(Q2281_CHILD_WRITE, encoding="utf-8")
-        proc = subprocess.Popen(
-            [sys.executable, str(child), str(root), payload, "0"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(REPO_ROOT),
-        )
-        out, err = proc.communicate(timeout=30)
-        assert proc.returncode == 0, err.decode()
-        outcomes.append(out.decode().strip())
-    winners = [line for line in outcomes if line.startswith("ok")]
-    losers = [line for line in outcomes if line.startswith("err")]
+    jobs = [("alpha", json.dumps(first), 0), ("beta", json.dumps(second), 0)]
+    outcomes, root = q2284_synchronized_children(tmp_path, jobs)
+    winners = {k: v for k, v in outcomes.items() if v.startswith("ok")}
+    losers = {k: v for k, v in outcomes.items() if v.startswith("err")}
     assert len(winners) == 1 and len(losers) == 1, outcomes
+    assert all("InvalidEvent" in v for v in losers.values()), outcomes
     files = sorted((root / "dev").glob("*.json"))
     assert len(files) == 1, [f.name for f in files]
+    # loser retry with the exact same event: same typed refusal, unchanged store
+    retry_outcomes, _ = q2284_synchronized_children(
+        tmp_path, [("retry", json.dumps(second if "beta" in losers else first), 0)],
+    )
+    assert "InvalidEvent" in retry_outcomes["retry"], retry_outcomes
+    assert len(list((root / "dev").glob("*.json"))) == 1
 
 
-def test_q2281_subprocesses_competing_cas_same_generation_exactly_one_winner(tmp_path):
-    """Two processes appending different events at the same expected generation:
-    exactly one wins, the loser gets GenerationConflict, and the stored history
-    has exactly one of the two events with no duplicate generation."""
+def test_q2284_sync_subprocesses_competing_cas_exactly_one_winner(tmp_path):
+    """Two synchronized processes appending different events at the same
+    expected generation: exactly one wins, the loser gets GenerationConflict,
+    stored history carries exactly one of the two events with no duplicate
+    generation; the loser retrying its exact event without CAS appends
+    cleanly once."""
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
-    root = tmp_path / "records"
     ev_a = event(tmp_path, "cas-a", "brief_queued")
     ev_b = event(tmp_path, "cas-b", "brief_held")
-    outcomes = []
-    for index, payload in enumerate((json.dumps(ev_a), json.dumps(ev_b))):
-        child = tmp_path / f"child_cas_{index}.py"
-        child.write_text(Q2281_CHILD_WRITE, encoding="utf-8")
-        proc = subprocess.Popen(
-            [sys.executable, str(child), str(root), payload, "1"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(REPO_ROOT),
-        )
-        out, err = proc.communicate(timeout=30)
-        assert proc.returncode == 0, err.decode()
-        outcomes.append(out.decode().strip())
-    winners = [line for line in outcomes if line.startswith("ok 2")]
-    losers = [line for line in outcomes if "GenerationConflict" in line]
+    jobs = [("casa", json.dumps(ev_a), 1), ("casb", json.dumps(ev_b), 1)]
+    outcomes, root = q2284_synchronized_children(tmp_path, jobs)
+    winners = {k: v for k, v in outcomes.items() if v.startswith("ok 2")}
+    losers = {k: v for k, v in outcomes.items() if "GenerationConflict" in v}
     assert len(winners) == 1 and len(losers) == 1, outcomes
     stored = store.get("dev", "wr_test")
     assert stored["generation"] == 2
     ids = [t["event_id"] for t in stored["transitions"]]
     assert ("cas-a" in ids) != ("cas-b" in ids), ids
     assert len(set(ids)) == len(ids)
+    loser_event = ev_b if "casb" in losers else ev_a
+    retry = store.record_event(loser_event)
+    assert retry["generation"] == 3
+    ids = [t["event_id"] for t in retry["transitions"]]
+    assert sorted(ids) == sorted(["e1", "cas-a", "cas-b"])
+    again = store.record_event(loser_event)
+    assert again["generation"] == 3  # exact repeat idempotent
+    assert len(again["transitions"]) == 3
 
 
-def test_q2281_subprocesses_separate_scopes_remain_independent(tmp_path):
+def test_q2284_sync_subprocesses_separate_scopes_independent(tmp_path):
     """Positive control: distinct scopes never interfere."""
-    root = tmp_path / "records"
-    root.mkdir()
     ev_a = event(tmp_path, "i1", record_id="wr_alpha")
     ev_b = event(tmp_path, "i2", record_id="wr_beta")
     ev_b["scope"] = dict(ev_b["scope"], task_id="Q-9999")
-    outcomes = []
-    for index, payload in enumerate((json.dumps(ev_a), json.dumps(ev_b))):
-        child = tmp_path / f"child_ind_{index}.py"
-        child.write_text(Q2281_CHILD_WRITE, encoding="utf-8")
-        proc = subprocess.Popen(
-            [sys.executable, str(child), str(root), payload, "0"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(REPO_ROOT),
-        )
-        out, err = proc.communicate(timeout=30)
-        assert proc.returncode == 0, err.decode()
-        outcomes.append(out.decode().strip())
-    assert all(line.startswith("ok 1") for line in outcomes), outcomes
+    jobs = [("inda", json.dumps(ev_a), 0), ("indb", json.dumps(ev_b), 0)]
+    outcomes, root = q2284_synchronized_children(tmp_path, jobs)
+    assert all(line.startswith("ok 1") for line in outcomes.values()), outcomes
     assert len(list((root / "dev").glob("*.json"))) == 2
 
 
-def test_q2281_interrupted_before_replace_preserves_original_and_retry(tmp_path):
-    """If the writer is interrupted before the atomic replacement, the original
-    bytes are complete and unchanged, and the exact same event retries cleanly
-    with no duplicate generation."""
-    import hx.work_record as work_record_mod
+Q2284_CHILD_PAUSED = (
+    "import json, sys, time, os\n"
+    f"sys.path.insert(0, {str(REPO_ROOT)!r})\n"
+    "from pathlib import Path\n"
+    "import hx.work_record as wrm\n"
+    "from hx.work_record import WorkRecordStore\n"
+    "root, payload, barrier = sys.argv[1], sys.argv[2], Path(sys.argv[3])\n"
+    "real_replace = wrm.os.replace\n"
+    "def pausing_replace(src, dst):\n"
+    "    (barrier / 'at-replace').write_text('paused')\n"
+    "    deadline = time.monotonic() + 25\n"
+    "    while not (barrier / 'release').exists() and time.monotonic() < deadline:\n"
+    "        time.sleep(0.01)\n"
+    "    return real_replace(src, dst)\n"
+    "wrm.os.replace = pausing_replace\n"
+    "store = WorkRecordStore(root)\n"
+    "result = store.record_event(json.loads(payload))\n"
+    "print('ok', result['generation'])\n"
+)
+
+
+def test_q2284_child_terminated_before_replace_original_bytes_complete(tmp_path):
+    """A child terminated while paused at the pre-replacement boundary leaves
+    the original record complete and unchanged; a fresh exact retry succeeds
+    with no duplicate generation. No production hooks: the pause is injected
+    entirely inside the test-owned child. Leftover scratch temp files, if any,
+    are reported as observations — no cleanup guarantee is invented."""
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
-    before_bytes = q2281_path(tmp_path).read_bytes()
-    real_replace = work_record_mod.os.replace
-
-    def failing_replace(src, dst):
-        raise OSError("injected pre-replacement interruption")
-
-    original = work_record_mod.os.replace
-    work_record_mod.os.replace = failing_replace
+    before_bytes = q2284_path(tmp_path).read_bytes()
+    barrier = tmp_path / "barrier"
+    barrier.mkdir()
+    child = tmp_path / "child_paused.py"
+    child.write_text(Q2284_CHILD_PAUSED, encoding="utf-8")
+    payload = json.dumps(event(tmp_path, "e2", "brief_queued"))
+    proc = subprocess.Popen(
+        [sys.executable, str(child), str(tmp_path / "records"), payload, str(barrier)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(REPO_ROOT),
+    )
     try:
-        with pytest.raises(OSError):
-            store.record_event(event(tmp_path, "e2", "brief_queued"), expected_generation=1)
+        deadline = time.monotonic() + 20
+        while not (barrier / "at-replace").exists():
+            if time.monotonic() > deadline:
+                raise AssertionError("child never reached the pre-replace boundary")
+            time.sleep(0.005)
+        proc.terminate()  # test-owned child only
+        proc.wait(timeout=10)
     finally:
-        work_record_mod.os.replace = original
-    assert q2281_path(tmp_path).read_bytes() == before_bytes
-    # no leftover temp files in the record directory
-    leftovers = [p for p in (tmp_path / "records" / "dev").iterdir() if p.name != "wr_test.json"]
-    assert leftovers == [], leftovers
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    assert q2284_path(tmp_path).read_bytes() == before_bytes
+    leftover = [p.name for p in (tmp_path / "records" / "dev").iterdir() if p.name != "wr_test.json"]
+    # observation only: leftover scratch temp files are recorded in the test
+    # output, never asserted away — the contract guarantees the ORIGINAL bytes,
+    # not temp-file cleanup after an abrupt termination.
+    if leftover:
+        print(f"observed leftover scratch temp files after termination: {leftover}")
     retry = store.record_event(event(tmp_path, "e2", "brief_queued"), expected_generation=1)
     assert retry["generation"] == 2
-    again = store.record_event(event(tmp_path, "e2", "brief_queued"), expected_generation=1)
-    assert again["generation"] == 2  # idempotent, no duplicate generation
+    again = store.record_event(event(tmp_path, "e2", "brief_queued"))
+    assert again["generation"] == 2
     assert len(again["transitions"]) == 2
 
 
-def test_q2281_post_replace_fsync_error_repeat_event_no_duplicate(tmp_path):
+def test_q2284_post_replace_fsync_error_repeat_event_complete_and_idempotent(tmp_path):
     """A failure after the replacement (directory fsync) means the write did
-    durably land; repeating the exact event must be idempotent and the stored
-    JSON complete with no duplicate generation."""
+    land; repeating the exact event must be idempotent and the stored JSON
+    complete with no duplicate generation. This is an injected fsync failure,
+    not a power-loss proof."""
     import hx.work_record as work_record_mod
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
@@ -2022,71 +2182,82 @@ def test_q2281_post_replace_fsync_error_repeat_event_no_duplicate(tmp_path):
     finally:
         work_record_mod.os.replace = real_replace
         work_record_mod.os.fsync = real_fsync
-    # the replacement already happened: file is complete valid JSON at generation 2
-    data = json.loads(q2281_path(tmp_path).read_text(encoding="utf-8"))
+    data = json.loads(q2284_path(tmp_path).read_text(encoding="utf-8"))
     assert data["generation"] == 2
-    # repeating the exact event is idempotent: no error, no duplicate generation
     repeat = store.record_event(event(tmp_path, "e2", "brief_queued"))
     assert repeat["generation"] == 2
     assert len(repeat["transitions"]) == 2
     assert [t["seq"] for t in repeat["transitions"]] == [1, 2]
 
 
-# --- Area 5: strict iteration/writer vs tolerant inventory, rebinding ---------
+# --- Area 5: strict iteration diagnostics, disappearance, filename policy -----
 
-def test_q2281_strict_iteration_unreadable_team_is_typed_diagnostic(tmp_path):
-    """Strict iteration over an unreadable team scope must raise a typed
-    diagnostic, never masquerade as a legitimately empty inventory."""
+def test_q2284_strict_iteration_enumeration_permission_error_typed(tmp_path, monkeypatch):
+    """Targeted injection of an enumeration PermissionError (independent of
+    privileged chmod): strict iteration must surface a typed diagnostic, never
+    a false empty inventory. Positive iteration verified before and after."""
+    import hx.work_record as work_record_mod
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
+    assert [r["record_id"] for r in store.iter_records("dev")] == ["wr_test"]
     team_dir = tmp_path / "records" / "dev"
-    team_dir.chmod(0o000)
-    try:
-        with pytest.raises((InvalidEvent, CorruptRecord)):
-            list(store.iter_records("dev"))
-    finally:
-        team_dir.chmod(0o755)
-    # control: readable again yields the record
+    real_glob = Path.glob
+
+    def denying_glob(self, pattern):
+        if self == team_dir:
+            raise PermissionError("injected enumeration denial")
+        return real_glob(self, pattern)
+
+    monkeypatch.setattr(Path, "glob", denying_glob)
+    with pytest.raises((InvalidEvent, CorruptRecord)):
+        list(store.iter_records("dev"))
+    monkeypatch.undo()
     assert [r["record_id"] for r in store.iter_records("dev")] == ["wr_test"]
 
 
-def test_q2281_control_legitimately_absent_team_is_empty(tmp_path):
-    """Positive control: a genuinely absent team scope is an empty inventory,
-    not an error."""
+def test_q2284_control_legitimately_absent_team_is_empty(tmp_path):
+    """Positive control: a genuinely absent team scope is empty, not an error."""
     store = WorkRecordStore(tmp_path / "records")
     assert list(store.iter_records("dev")) == []
 
 
-def test_q2281_strict_iteration_invalid_json_filename_typed_not_silent(tmp_path):
-    """A .json file whose name is not a safe work-record identity in strict
-    iteration must surface as a typed diagnostic rather than silent skip or
-    overwrite, matching the inventory contract."""
-    store = WorkRecordStore(tmp_path / "records")
-    create(store, tmp_path)
-    team_dir = tmp_path / "records" / "dev"
-    (team_dir / "not a record.json").write_text("{}", encoding="utf-8")
-    with pytest.raises(CorruptRecord):
-        list(store.iter_records("dev"))
-
-
-def test_q2281_strict_iteration_truncated_record_is_typed_corruption(tmp_path):
-    """A record file whose bytes are not complete valid JSON must surface as
-    typed corruption in strict iteration, never a silent skip or false empty."""
-    store = WorkRecordStore(tmp_path / "records")
-    create(store, tmp_path)
-    victim = q2281_path(tmp_path)
-    victim.write_text('{"incomplete":', encoding="utf-8")
-    with pytest.raises(CorruptRecord):
-        list(store.iter_records("dev"))
-
-
-def test_q2281_strict_iteration_disappearing_midread_is_typed_not_false_empty(tmp_path, monkeypatch):
-    """A record present at listing time but gone at read time must surface as
-    a typed diagnostic in strict iteration, not a raw error or silent skip."""
+def test_q2284_disappearing_before_existence_check_typed_not_silent(tmp_path, monkeypatch):
+    """A record listed but gone BEFORE the existence check must not silently
+    yield a phantom/None row or crash with TypeError: either a typed
+    diagnostic or a clean skip of that row with healthy neighbors intact."""
     import hx.work_record as work_record_mod
     store = WorkRecordStore(tmp_path / "records")
     create(store, tmp_path)
-    victim = q2281_path(tmp_path)
+    neighbor = event(tmp_path, "n1", record_id="wr_neighbor")
+    neighbor["scope"] = dict(neighbor["scope"], task_id="Q-9999")
+    store.record_event(neighbor)
+    victim = q2284_path(tmp_path)
+    real_exists = Path.exists
+
+    def disappearing_exists(self):
+        if self == victim:
+            return False  # as if removed between listing and the existence check
+        return real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", disappearing_exists)
+    try:
+        rows = list(store.iter_records("dev"))
+    except (CorruptRecord, InvalidEvent):
+        return  # typed diagnostic: correct
+    except TypeError as exc:
+        raise AssertionError(f"disappearing record surfaced as raw TypeError: {exc}")
+    ids = [r["record_id"] for r in rows if r]
+    assert None not in rows, "disappearing record silently yielded as a None row"
+    assert "wr_neighbor" in ids, "healthy neighbor lost alongside disappearing record"
+
+
+def test_q2284_disappearing_at_loader_is_typed_corruption(tmp_path, monkeypatch):
+    """A record present at listing but gone at the loader read is a race the
+    strict surface must type as corruption, not skip or false-empty."""
+    import hx.work_record as work_record_mod
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    victim = q2284_path(tmp_path)
     real_loader = work_record_mod._load_json_strict
 
     def disappearing_loader(path):
@@ -2095,103 +2266,136 @@ def test_q2281_strict_iteration_disappearing_midread_is_typed_not_false_empty(tm
         return real_loader(path)
 
     monkeypatch.setattr(work_record_mod, "_load_json_strict", disappearing_loader)
-    with pytest.raises((CorruptRecord, InvalidEvent)):
+    with pytest.raises(CorruptRecord):
         list(store.iter_records("dev"))
 
 
-def test_q2281_new_writer_over_invalid_filename_never_overwrites(tmp_path):
-    """The writer must never treat an invalid-name .json file as overwriteable
-    space nor crash with TypeError; writing a valid record alongside must raise
-    or leave bytes untouched."""
+def test_q2284_strict_iteration_truncated_record_is_typed_corruption(tmp_path):
     store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    victim = q2284_path(tmp_path)
+    victim.write_text('{"incomplete":', encoding="utf-8")
+    with pytest.raises(CorruptRecord):
+        list(store.iter_records("dev"))
+
+
+def test_q2284_policy_invalid_filename_characterization_bytes_preserved(tmp_path):
+    """POLICY characterization: strict iteration may either skip or raise a
+    typed diagnostic for a .json file whose name is not a safe record identity
+    — the two surfaces currently disagree and the correct policy is a lead
+    decision. Hard requirements either way: no raw TypeError, no false loss of
+    healthy rows, rogue bytes never overwritten, and a concurrent valid write
+    either succeeds or is safely refused."""
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
     team_dir = tmp_path / "records" / "dev"
-    team_dir.mkdir(parents=True)
     rogue = team_dir / "not a record.json"
     rogue.write_text("{}", encoding="utf-8")
     rogue_bytes = rogue.read_bytes()
-    store.record_event(event(tmp_path, record_id="wr_ok"))
+    observed = {}
+    try:
+        rows = list(store.iter_records("dev"))
+        observed["iteration"] = "skip" if all(r and r.get("record_id") == "wr_test" for r in rows) else "other"
+        assert all(r and r.get("record_id") == "wr_test" for r in rows), rows
+    except (CorruptRecord, InvalidEvent) as exc:
+        observed["iteration"] = f"typed:{type(exc).__name__}"
+    except TypeError as exc:
+        raise AssertionError(f"invalid filename surfaced as raw TypeError: {exc}")
+    print(f"observed strict-iteration filename policy: {observed['iteration']}")
     assert rogue.read_bytes() == rogue_bytes
-    assert (team_dir / "wr_ok.json").exists()
+    # valid independent write alongside the rogue file: success or safe refusal
+    try:
+        store.record_event(event(tmp_path, record_id="wr_ok", event_id="ok1",
+                                 scope=dict(scope(tmp_path), task_id="Q-9998")))
+        written = (team_dir / "wr_ok.json").exists()
+    except (InvalidEvent, CorruptRecord):
+        written = "refused-safely"
+    assert written in (True, "refused-safely")
+    assert rogue.read_bytes() == rogue_bytes
 
 
-def test_q2281_binding_aba_no_inherited_proof(tmp_path):
-    """A->B->A rebinding: proof accepted under generation 1 binding A must not
-    carry to rebound generation-3 A. Verified active requires a fresh explicit
-    proof event for the current binding generation."""
+# --- Area 6: ABA rebinding proof revocation (corrected) -----------------------
+
+def test_q2284_aba_rebinding_revokes_old_active_proof(tmp_path):
+    """A->B->A rebinding: proof accepted under the generation-1 binding must
+    NOT carry to the generation-3 binding even though the tuple recurs.
+    Verified active requires a fresh exact proof for the current binding."""
     store = WorkRecordStore(tmp_path / "records")
-    q2281_delivered(store, tmp_path)
-    # initial proof under binding A (generation 1)
+    create(store, tmp_path)
+    store.record_event(q2284_delivered_event(tmp_path, {"delivery_ref": "d-1"}))
     verified = store.record_event(event(
         tmp_path, "e3", "active_verified",
         payload={"proof": proof(tmp_path)},
     ))
     assert verified["execution_state"] == "active_verified"
-    # rebind A -> B
     proof_b = proof(tmp_path, session="s2", address="w1:p3")
     rebound = store.record_event(event(
         tmp_path, "e4", "binding_replaced",
-        evidence_refs={"rebind": "rb-1"},
+        evidence_refs={"rebind_ab": "rb-1"},
         payload={"proof": proof_b},
     ))
     assert rebound["execution_binding"]["session_id"] == "s2"
     assert rebound["execution_state"] != "active_verified"
-    # rebind B -> A (same tuple as generation 1)
-    proof_a2 = proof(tmp_path)  # same session s1 tuple as original binding A
+    proof_a2 = proof(tmp_path)  # same tuple as the generation-1 binding
     rebound_a = store.record_event(event(
         tmp_path, "e5", "binding_replaced",
-        evidence_refs={"rebind_back": "rb-2"},
+        evidence_refs={"rebind_ba": "rb-2"},
         payload={"proof": proof_a2},
     ))
     assert rebound_a["execution_binding"]["session_id"] == "s1"
-    # the generation-1 proof for tuple A must NOT be inherited
     assert rebound_a["execution_state"] != "active_verified"
     projection = store.internal_projection(store.get("dev", "wr_test"))
-    assert projection.get("active_proof") in (None, {}), projection.get("active_proof")
+    assert projection.get("active_proof") in (None, {}), (
+        f"stale generation-1 proof inherited by generation-3 binding: {projection.get('active_proof')}"
+    )
 
 
-def test_q2281_binding_unchanged_tuple_replacement_keeps_proof_control(tmp_path):
-    """Positive control per Q-2244: replacing with the SAME tuple retains the
-    binding generation semantics — a same-tuple replacement does not strand
+def test_q2284_aba_fresh_exact_proof_required_and_sufficient(tmp_path):
+    """After A->B->A, a fresh explicit exact proof for the current binding is
+    required — and suffices."""
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    store.record_event(q2284_delivered_event(tmp_path, {"delivery_ref": "d-1"}))
+    store.record_event(event(tmp_path, "e3", "active_verified", payload={"proof": proof(tmp_path)}))
+    proof_b = proof(tmp_path, session="s2", address="w1:p3")
+    store.record_event(event(tmp_path, "e4", "binding_replaced",
+                             evidence_refs={"rebind_ab": "rb-1"}, payload={"proof": proof_b}))
+    store.record_event(event(tmp_path, "e5", "binding_replaced",
+                             evidence_refs={"rebind_ba": "rb-2"}, payload={"proof": proof(tmp_path)}))
+    assert store.get("dev", "wr_test")["execution_state"] != "active_verified"
+    fresh = store.record_event(event(
+        tmp_path, "e6", "active_verified",
+        payload={"proof": proof(tmp_path)},
+    ))
+    assert fresh["execution_state"] == "active_verified"
+
+
+def test_q2284_binding_change_rejects_stale_proof_accepts_fresh(tmp_path):
+    """After a genuine A->B change, the old proof for A is mismatched and
+    refused; only exact fresh proof for B verifies."""
+    store = WorkRecordStore(tmp_path / "records")
+    create(store, tmp_path)
+    store.record_event(q2284_delivered_event(tmp_path, {"delivery_ref": "d-1"}))
+    store.record_event(event(tmp_path, "e3", "active_verified", payload={"proof": proof(tmp_path)}))
+    proof_b = proof(tmp_path, session="s2", address="w1:p3")
+    store.record_event(event(tmp_path, "e4", "binding_replaced",
+                             evidence_refs={"rebind_ab": "rb-1"}, payload={"proof": proof_b}))
+    with pytest.raises(InvalidEvent):
+        store.record_event(event(tmp_path, "e5", "active_verified", payload={"proof": proof(tmp_path)}))
+    verified = store.record_event(event(tmp_path, "e6", "active_verified", payload={"proof": proof_b}))
+    assert verified["execution_state"] == "active_verified"
+
+
+def test_q2284_control_same_tuple_replacement_retains_proof(tmp_path):
+    """Positive control per Q-2244: replacing with the SAME tuple retains
     existing proof."""
     store = WorkRecordStore(tmp_path / "records")
-    q2281_delivered(store, tmp_path)
-    store.record_event(event(
-        tmp_path, "e3", "active_verified",
-        payload={"proof": proof(tmp_path)},
-    ))
+    create(store, tmp_path)
+    store.record_event(q2284_delivered_event(tmp_path, {"delivery_ref": "d-1"}))
+    store.record_event(event(tmp_path, "e3", "active_verified", payload={"proof": proof(tmp_path)}))
     same = store.record_event(event(
         tmp_path, "e4", "binding_replaced",
-        evidence_refs={"rebind": "rb-1"},
+        evidence_refs={"rebind_same": "rb-1"},
         payload={"proof": proof(tmp_path)},
     ))
-    # same tuple replacement retains proof per Q-2244 decision
     assert same["execution_state"] == "active_verified"
-
-
-def test_q2281_binding_change_requires_fresh_proof_event(tmp_path):
-    """After a genuine A->B change, the OLD proof for A must be rejected as
-    mismatched, and only an exact new proof for B verifies."""
-    store = WorkRecordStore(tmp_path / "records")
-    q2281_delivered(store, tmp_path)
-    store.record_event(event(
-        tmp_path, "e3", "active_verified",
-        payload={"proof": proof(tmp_path)},
-    ))
-    proof_b = proof(tmp_path, session="s2", address="w1:p3")
-    store.record_event(event(
-        tmp_path, "e4", "binding_replaced",
-        evidence_refs={"rebind": "rb-1"},
-        payload={"proof": proof_b},
-    ))
-    # stale proof for A is refused
-    with pytest.raises(InvalidEvent):
-        store.record_event(event(
-            tmp_path, "e5", "active_verified",
-            payload={"proof": proof(tmp_path)},
-        ))
-    # exact fresh proof for B verifies
-    verified = store.record_event(event(
-        tmp_path, "e6", "active_verified",
-        payload={"proof": proof_b},
-    ))
-    assert verified["execution_state"] == "active_verified"
