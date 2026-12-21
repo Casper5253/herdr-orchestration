@@ -373,14 +373,18 @@ def oracle_state(rows: list[dict]) -> str:
             if not strictly_foreign and hex32(row.get("id")):
                 linked_attempt_ids.add(row.get("id"))
 
-    transport_id_counts = {}
-    receipt_reference_counts = {}
-    for row in rows:
-        if row["action"] in {"allocate-transport-attempt", "allocate-transport-receipt"}:
-            transport_id_counts[row.get("id")] = transport_id_counts.get(row.get("id"), 0) + 1
-        if row["action"] == "allocate-transport-receipt":
-            reference = row.get("attempt")
-            receipt_reference_counts[reference] = receipt_reference_counts.get(reference, 0) + 1
+    def count_transport_identity(identity) -> int:
+        return sum(1 for row in rows
+                   if row["action"] in {"allocate-transport-attempt", "allocate-transport-receipt"}
+                   and row.get("id") == identity)
+
+    def count_receipt_reference(reference) -> int:
+        return sum(1 for row in rows
+                   if row["action"] == "allocate-transport-receipt"
+                   and row.get("attempt") == reference)
+
+    def count_action_identity(action: str, identity) -> int:
+        return sum(1 for row in rows if row["action"] == action and row.get("id") == identity)
 
     def independent_foreign_pair(receipt: dict, receipt_index: int) -> bool:
         """Declaratively decide whether a receipt has one exact earlier foreign attempt."""
@@ -389,14 +393,14 @@ def oracle_state(rows: list[dict]) -> str:
         reference = receipt.get("attempt")
         matches = [(index, row) for index, row in enumerate(rows)
                    if row["action"] == "allocate-transport-attempt" and row.get("id") == reference]
-        if len(matches) != 1 or receipt_reference_counts.get(reference) != 1:
+        if len(matches) != 1 or count_receipt_reference(reference) != 1:
             return False
         attempt_index, attempt = matches[0]
         if not attempt_index < receipt_index:
             return False
         if not (highlevel_foreign(attempt) and local_transport_wellformed(attempt, receipt=False)):
             return False
-        if transport_id_counts.get(reference) != 1 or transport_id_counts.get(receipt.get("id")) != 1:
+        if count_transport_identity(reference) != 1 or count_transport_identity(receipt.get("id")) != 1:
             return False
         pair_fields = ("lifecycle", "notice", "team", "target", "text", "authority", "transport")
         if any(attempt.get(field) != receipt.get(field) for field in pair_fields):
@@ -411,13 +415,6 @@ def oracle_state(rows: list[dict]) -> str:
     attempts = 0
     attempt_ids = set()
     last_attempt = None
-    attempt_id_counts = {}
-    receipt_id_counts = {}
-    for row in rows:
-        if row["action"] == "allocate-transport-attempt":
-            attempt_id_counts[row.get("id")] = attempt_id_counts.get(row.get("id"), 0) + 1
-        elif row["action"] == "allocate-transport-receipt":
-            receipt_id_counts[row.get("id")] = receipt_id_counts.get(row.get("id"), 0) + 1
     for row_index, row in enumerate(rows[rows.index(intent) + 1:], start=rows.index(intent) + 1):
         action = row["action"]
         if action in {"allocate", "claim", "release"}:
@@ -473,13 +470,13 @@ def oracle_state(rows: list[dict]) -> str:
                 return "hold"
         if kind == "attempt":
             attempts += 1
-            if (row.get("id") in attempt_ids or attempt_id_counts.get(row.get("id")) != 1
-                    or receipt_id_counts.get(row.get("id"), 0)):
+            if (row.get("id") in attempt_ids or count_action_identity("allocate-transport-attempt", row.get("id")) != 1
+                    or count_action_identity("allocate-transport-receipt", row.get("id"))):
                 return "hold"
             attempt_ids.add(row.get("id"))
             last_attempt = row
         if kind == "receipt":
-            if receipt_id_counts.get(row.get("id")) != 1 or attempt_id_counts.get(row.get("id"), 0):
+            if count_action_identity("allocate-transport-receipt", row.get("id")) != 1 or count_action_identity("allocate-transport-attempt", row.get("id")):
                 return "hold"
             if (last_attempt is None or row.get("attempt") != last_attempt.get("id")
                     or not same_identity(last_attempt, row, "sender")

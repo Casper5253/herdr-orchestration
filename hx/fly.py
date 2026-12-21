@@ -337,18 +337,54 @@ def _linked_current_attempt_ids(events: list[dict], lifecycle: str, notice: str)
     return linked
 
 
-def _positive_foreign_attempt_ids(events: list[dict], lifecycle: str, notice: str) -> set[str]:
-    return {
-        row["id"] for row in events
-        if row.get("action") == _ATTEMPT_ACTION
-        and _positive_foreign_transport(row, lifecycle, notice)
-        and isinstance(row.get("id"), str)
-    }
+def _transport_identity_count(events: list[dict], identity) -> int:
+    return sum(
+        1 for row in events
+        if row.get("action") in {_ATTEMPT_ACTION, _RECEIPT_ACTION}
+        and row.get("id") == identity
+    )
+
+
+def _foreign_receipt_is_unrelated(events: list[dict], receipt_index: int,
+                                  lifecycle: str, notice: str) -> bool:
+    """Prove a foreign receipt pair without trusting its self-declared IDs.
+
+    Exclusion requires exactly one earlier well-formed foreign attempt with the
+    referenced ID, exact pair bindings, valid advancement, causal order, and no
+    duplicate reference or transport identity anywhere in the lifecycle log.
+    """
+    receipt = events[receipt_index]
+    if not _positive_foreign_transport(receipt, lifecycle, notice):
+        return False
+    reference = receipt.get("attempt")
+    matches = [(index, row) for index, row in enumerate(events)
+               if row.get("action") == _ATTEMPT_ACTION and row.get("id") == reference]
+    if len(matches) != 1:
+        return False
+    if sum(1 for row in events
+           if row.get("action") == _RECEIPT_ACTION and row.get("attempt") == reference) != 1:
+        return False
+    attempt_index, attempt = matches[0]
+    if not attempt_index < receipt_index:
+        return False
+    if not _positive_foreign_transport(attempt, lifecycle, notice):
+        return False
+    if (_transport_identity_count(events, reference) != 1
+            or _transport_identity_count(events, receipt.get("id")) != 1):
+        return False
+    pair_fields = ("lifecycle", "notice", "team", "target", "text", "authority", "transport")
+    if any(attempt.get(field) != receipt.get(field) for field in pair_fields):
+        return False
+    if (attempt.get("recipient_turn_before") != receipt.get("recipient_turn_before")
+            or attempt.get("recipient_status_before") != receipt.get("recipient_status_before")):
+        return False
+    return (_same_receipt_identity(attempt, receipt, "sender")
+            and _same_receipt_identity(attempt, receipt, "recipient"))
 
 
 def _transport_row_relevant(row: dict, lifecycle: str, notice: str,
                             linked_attempt_ids: set[str],
-                            foreign_attempt_ids: set[str]) -> bool:
+                            foreign_receipt_unrelated: bool = False) -> bool:
     if row.get("lifecycle") == lifecycle or row.get("notice") == notice:
         return True
     if row.get("action") == _RECEIPT_ACTION:
@@ -359,8 +395,7 @@ def _transport_row_relevant(row: dict, lifecycle: str, notice: str,
         return True
     if row.get("action") != _RECEIPT_ACTION:
         return False
-    attempt = row.get("attempt")
-    return not (isinstance(attempt, str) and attempt in foreign_attempt_ids)
+    return not foreign_receipt_unrelated
 
 
 def _expect_transport_shape(row: dict, intent: dict, allocation: dict, *, receipt: bool,
@@ -485,15 +520,20 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
     if not exact_intents:
         related = []
         linked_attempt_ids = _linked_current_attempt_ids(events, lifecycle, "")
-        foreign_attempt_ids = _positive_foreign_attempt_ids(events, lifecycle, "")
-        for row in window:
+        for row_index in range(allocation_index + 1, len(events)):
+            row = events[row_index]
             action = row["action"]
             if action in {"claim", "release", "allocate"}:
                 related.append(row)
             elif action == "allocate-notice-intent":
                 related.append(row)
             elif action in _NOTICE_EVIDENCE_ACTIONS:
-                if _transport_row_relevant(row, lifecycle, "", linked_attempt_ids, foreign_attempt_ids):
+                foreign_receipt_unrelated = (
+                    action == _RECEIPT_ACTION
+                    and _foreign_receipt_is_unrelated(events, row_index, lifecycle, "")
+                )
+                if _transport_row_relevant(row, lifecycle, "", linked_attempt_ids,
+                                           foreign_receipt_unrelated):
                     related.append(row)
         if not related:
             return _authority("needed", "allocated", allocation=allocation,
@@ -521,16 +561,20 @@ def _allocate_notice_authority(events: list[dict], lifecycle: str, team: str | N
                           intent_index=intent_index, error=intent_error)
 
     linked_attempt_ids = _linked_current_attempt_ids(events, lifecycle, notice)
-    foreign_attempt_ids = _positive_foreign_attempt_ids(events, lifecycle, notice)
     rows: list[dict] = []
     for index in range(allocation_index + 1, len(events)):
         row = events[index]
         action = row["action"]
         if index == intent_index or action in _NOTICE_BOUNDARY_ACTIONS:
             rows.append(row)
-        elif action in _NOTICE_EVIDENCE_ACTIONS and _transport_row_relevant(
-                row, lifecycle, notice, linked_attempt_ids, foreign_attempt_ids):
-            rows.append(row)
+        elif action in _NOTICE_EVIDENCE_ACTIONS:
+            foreign_receipt_unrelated = (
+                action == _RECEIPT_ACTION
+                and _foreign_receipt_is_unrelated(events, index, lifecycle, notice)
+            )
+            if _transport_row_relevant(row, lifecycle, notice, linked_attempt_ids,
+                                       foreign_receipt_unrelated):
+                rows.append(row)
         elif action == "allocate-notice-intent":
             rows.append(row)
 
