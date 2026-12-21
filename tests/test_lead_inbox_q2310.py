@@ -335,3 +335,22 @@ def test_extended_dos_and_unc_handle_forms_normalize_exactly(extended, ordinary)
 def test_uncertain_handle_path_forms_are_rejected(uncertain):
     with pytest.raises(ValueError):
         lead_inbox._normalized_handle_identity(uncertain)
+
+
+def test_handle_api_failure_cli_is_nonzero_and_nonprivate(monkeypatch, tmp_path, capsys):
+    install_windows_capability_shape(monkeypatch)
+    root = tmp_path.resolve()
+    fixture(root)
+    monkeypatch.chdir(root)
+    monkeypatch.setattr(sys, "argv", ["lead_inbox.py", "Q-123"])
+
+    def broken_resolver(fd):
+        raise lead_inbox.UnsupportedLeadInboxPlatform("static unsupported diagnostic")
+
+    monkeypatch.setattr(lead_inbox, "_resolve_open_file_path", broken_resolver, raising=False)
+    with pytest.raises(SystemExit) as exited:
+        lead_inbox.main()
+    assert exited.value.code == 2
+    output = capsys.readouterr().out + capsys.readouterr().err
+    assert "PRIVATE-BODY" not in output
+    assert str(root) not in output
