@@ -376,7 +376,8 @@ def _foreign_receipt_is_unrelated(events: list[dict], receipt_index: int,
     if any(attempt.get(field) != receipt.get(field) for field in pair_fields):
         return False
     if (attempt.get("recipient_turn_before") != receipt.get("recipient_turn_before")
-            or attempt.get("recipient_status_before") != receipt.get("recipient_status_before")):
+            or attempt.get("recipient_status_before") != receipt.get("recipient_status_before")
+            or attempt.get("recipient_kind") != receipt.get("recipient_kind")):
         return False
     return (_same_receipt_identity(attempt, receipt, "sender")
             and _same_receipt_identity(attempt, receipt, "recipient"))
