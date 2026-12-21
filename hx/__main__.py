@@ -288,6 +288,8 @@ def _build_parser() -> argparse.ArgumentParser:
     fly_release.add_argument("--outcome", default=None)
     fly_release.add_argument("--notice-proof", default=None)
     fly_release.add_argument("--inbox", metavar="CLAIM_ID", help="Save the release for the allocating lead without typing in a terminal.")
+    fly_release.add_argument("--recover-inbox", metavar="CLAIM_ID", action="append",
+                             help="As team lead, recover an idle Sol's exact file-only claim without terminal notice.")
     fly_sub.add_parser("inbox", help="Read release notices for your lead role.")
     fly_sub.add_parser("status")
     fly_parser.set_defaults(func=lambda args: fly.command(
@@ -296,6 +298,7 @@ def _build_parser() -> argparse.ArgumentParser:
         outcome=(getattr(args, "outcome", None)
                  or " ".join(getattr(args, "outcome_words", []) or []) or None),
         proof=getattr(args, "notice_proof", None), inbox=getattr(args, "inbox", None),
+        recover_inbox=getattr(args, "recover_inbox", None),
         file_only_release=True if getattr(args, "file_only_release", False) else None))
     _add_jotarium_parser(subparsers)
     _add_checkpoint_parser(subparsers)

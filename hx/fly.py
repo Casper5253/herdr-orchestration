@@ -887,9 +887,76 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
     return status(sender["team"], seat)
 
 
+def _recovery_holder(sender: dict, roster: dict, held: dict) -> dict:
+    team = sender["team"]
+    lead = roster.get(f"{team}-lead")
+    if sender.get("name") != f"{team}-lead" or not host._same_bound_member(sender, lead):
+        raise ValueError("only the verified current team lead can recover a file-only claim")
+
+    role = {"pod1": "sol1", "pod2": "sol2"}.get(held.get("allocation"))
+    holder = roster.get(held["holder"])
+    if (not role or held["holder"] != f"{team}-{role}" or not holder
+            or holder.get("name") != held["holder"] or holder.get("team") != team
+            or holder.get("role") != role or holder.get("kind") != "codex"
+            or holder.get("address") != held["terminal"] or not _positive_bound_member(holder)
+            or holder.get("session_reason") != "v2 binding" or holder.get("status") != "idle"
+            or type(holder.get("turn")) is not int or holder["turn"] < 0):
+        raise ValueError("recovery requires the confirmed idle Sol at the original terminal")
+    if any(other.get("session_id") == held["session"] and name != held["holder"]
+           for name, other in roster.items()):
+        raise ValueError("the original holder session is still bound to another team seat")
+    for member in (lead, holder):
+        if not member["session_id"].strip():
+            raise ValueError("missing flying-seat recovery session")
+        for key in ("address", "session_id"):
+            if sum(other.get(key) == member[key] for other in roster.values()) != 1:
+                raise ValueError("ambiguous flying-seat recovery participant")
+    return holder
+
+
+def _recover_file_claim(detected: host.Host, sender: dict, roster: dict, seat: dict,
+                        claim_id: str, outcome: str) -> dict:
+    """Close one file lifecycle without granting a replacement session holder rights."""
+    if not isinstance(detected, host.HcHost) or sender.get("role") != "lead":
+        raise ValueError("only the verified current team lead can recover a file-only claim")
+    path = _location(sender["team"])
+    with ledger.LeaseLock(path.with_suffix(".lock")):
+        events = _events(path)
+        held = _ownership(events, seat)
+        claim = _latest(events, "claim")
+        if (not claim_id or not held["holder"] or held.get("claim_id") != claim_id
+                or held["release_mode"] != "file" or not claim or claim.get("by") != held["holder"]
+                or not isinstance(held["session"], str) or not held["session"].strip()):
+            raise ValueError("recovery requires the exact current file-only claim ID and original binding")
+
+        # A session may change between claim and recovery, never during recovery.
+        original = _recovery_holder(sender, roster, held)
+        fresh = detected.team(sender["team"] + "-")
+        current = _recovery_holder(sender, fresh, held)
+        if not host._same_bound_member(sender, detected.own()):
+            raise ValueError("team lead changed during recovery")
+        detail = detected._detail(held["terminal"])
+        confirmed = host.hc_member(detail)
+        if (detail.get("state") != "live" or confirmed["status"] != "idle"
+                or confirmed["session_reason"] != "v2 binding"
+                or not host._same_bound_member(original, current)
+                or not host._same_bound_member(current, confirmed)
+                or not original["turn"] == current["turn"] == confirmed["turn"]):
+            raise ValueError("idle holder binding changed during recovery")
+
+        release = _release_event(sender, held)
+        release.update(by_role=sender["role"], recovery="lead-inbox", notice_required=False,
+                       observed_holder_session=confirmed["session_id"], observed_holder_turn=confirmed["turn"],
+                       inbox=_release_notice_text(release, f"lead recovery by {sender['name']} - {outcome}"))
+        if _events(path) != events:
+            raise ValueError("flying-seat history changed during recovery")
+        _append(path, release)
+        return _ownership(events + [release], seat)
+
+
 def command(action: str, task: str | None = None, *, for_seat: str | None = None,
             outcome: str | None = None, proof: str | None = None, inbox: str | None = None,
-            file_only_release: bool | None = None) -> int:
+            file_only_release: bool | None = None, recover_inbox: list[str] | None = None) -> int:
     detected = host.detect()
     sender = detected.own() if detected else None
     if not sender or not sender.get("team"):
@@ -924,6 +991,15 @@ def command(action: str, task: str | None = None, *, for_seat: str | None = None
                         notifier=_notify_allocate_advisory(team, copy.deepcopy(sol)),
                         proof=proof, serialize_notice=True,
                         file_only_release=file_only_release)
+    elif action == "release" and recover_inbox is not None:
+        if len(recover_inbox) != 1:
+            raise ValueError("specify exactly one --recover-inbox claim ID")
+        if inbox is not None or proof is not None:
+            raise ValueError("recovery cannot be combined with --inbox or --notice-proof")
+        if lead_role != "lead":
+            raise ValueError("recovery requires the host lead role to match team policy")
+        held = _recover_file_claim(detected, copy.deepcopy(sender), copy.deepcopy(roster), seat,
+                                   recover_inbox[0], outcome or "released")
     elif action == "release":
         held = release_with_notice(sender, seat, outcome or "completed", lead_role,
                                    notifier=_notify_release, proof=proof, inbox=inbox)
