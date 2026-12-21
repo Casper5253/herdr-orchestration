@@ -281,6 +281,8 @@ def _build_parser() -> argparse.ArgumentParser:
     fly_allocate = fly_sub.add_parser("allocate")
     fly_allocate.add_argument("pod", choices=("pod1", "pod2"))
     fly_allocate.add_argument("--notice-proof", default=None)
+    fly_allocate.add_argument("--file-only-release", action="store_true", default=None,
+                              help="Require this allocation to be released through the lead file inbox.")
     fly_release = fly_sub.add_parser("release")
     fly_release.add_argument("outcome_words", nargs="*")
     fly_release.add_argument("--outcome", default=None)
@@ -293,7 +295,8 @@ def _build_parser() -> argparse.ArgumentParser:
         for_seat=getattr(args, "for_seat", None),
         outcome=(getattr(args, "outcome", None)
                  or " ".join(getattr(args, "outcome_words", []) or []) or None),
-        proof=getattr(args, "notice_proof", None), inbox=getattr(args, "inbox", None)))
+        proof=getattr(args, "notice_proof", None), inbox=getattr(args, "inbox", None),
+        file_only_release=True if getattr(args, "file_only_release", False) else None))
     _add_jotarium_parser(subparsers)
     _add_checkpoint_parser(subparsers)
     _add_step_parser(subparsers)
