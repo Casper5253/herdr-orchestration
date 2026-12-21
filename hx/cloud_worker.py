@@ -665,6 +665,102 @@ def record_replacement_request(root: Path, slot: str, session_id: str, reason: s
     return record
 
 
+def _log_component(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-._")
+    return (cleaned or "run")[:80]
+
+
+def _diagnostics_target(registry: Path, slot: str, task_id: str, at: datetime.datetime) -> Path:
+    stamp = at.strftime("%Y%m%dT%H%M%S%fZ")
+    name = f"{_log_component(slot)}-{_log_component(task_id)}-{stamp}.log"
+    return registry.parent / "cloud-runs" / name
+
+
+def write_send_diagnostics(
+    registry: Path,
+    slot: str,
+    task_id: str,
+    attempts: list[dict[str, Any]],
+) -> Path:
+    """Write a bounded, human-readable diagnostic for a failed send.
+
+    ``attempts`` carries only fixed allowlisted facts produced by
+    ``_attempt_facts``; no raw output, prompt text, environment, session
+    identifiers or exception strings may ever reach this file.
+    """
+    cloud_runs = registry.parent / "cloud-runs"
+    cloud_runs.mkdir(parents=True, exist_ok=True)
+    if cloud_runs.is_symlink() or not cloud_runs.is_dir():
+        raise OSError("cloud-runs log area is not a real directory; refusing to write")
+    lines = [
+        "# hx cloud worker send diagnostics",
+        f"# slot: {slot}",
+        f"# task_id: {task_id}",
+        f"# written: {_utcnow().isoformat()}",
+        f"# resume_attempted: {len(attempts) > 1}",
+        "",
+    ]
+    for attempt in attempts:
+        lines.append(f"attempt {attempt['number']} ({attempt['kind']}):")
+        for key in ("exit_code", "timed_out", "terminated", "thinking",
+                    "server_closed_while_thinking", "transient_network",
+                    "unusable", "cloud_result"):
+            lines.append(f"  {key}: {attempt[key]}")
+        lines.append("")
+    text = "\n".join(lines)
+    started = _utcnow().astimezone(datetime.timezone.utc)
+    for increment in range(100):
+        at = started + datetime.timedelta(microseconds=increment)
+        target = _diagnostics_target(registry, slot, task_id, at)
+        try:
+            fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        return target
+    raise FileExistsError(f"could not allocate a cloud worker diagnostics log for {slot} {task_id}")
+
+
+def _attempt_facts(
+    number: int,
+    kind: str,
+    out: str,
+    err: str,
+    exit_code: int | None,
+    timed_out: bool,
+    terminated: bool,
+    task_id: str,
+    session_id: str,
+) -> dict[str, Any]:
+    """Serialize only fixed, allowlisted diagnostic facts about one attempt.
+
+    The classifiers reduce untrusted output to fixed labels and booleans;
+    raw text never enters the returned mapping.
+    """
+    diagnostic = cli_error_text(out, err)
+    if matching_worker_result(out, task_id, session_id) is not None:
+        marker = "matching"
+    elif parse_worker_result(out) is not None:
+        marker = "present-not-matching"
+    else:
+        marker = "missing"
+    return {
+        "number": number,
+        "kind": kind,
+        "exit_code": exit_code,
+        "timed_out": bool(timed_out),
+        "terminated": bool(terminated),
+        "thinking": bool(_thinking_line(out)),
+        "server_closed_while_thinking": bool(server_closed_while_thinking(out, err)),
+        "transient_network": bool(transient_network_error(diagnostic or err)),
+        "unusable": unusable_reason(diagnostic) or "none",
+        "cloud_result": marker,
+    }
+
+
 def send(
     slot: str,
     prompt_file: Path | str,
@@ -705,6 +801,8 @@ def send(
     exit_code, out, err, timed_out, terminated = ocrun.execute(
         command, cwd, max_runtime, env=env,
     )
+    attempts = [_attempt_facts(1, "initial", out, err, exit_code, timed_out, terminated,
+                               task_id, session_id)]
     reconnect = None
     ambiguous_acceptance = (not timed_out and exit_code not in (None, 0)
                             and matching_worker_result(out, task_id, session_id) is None
@@ -723,6 +821,8 @@ def send(
                 build_resume_command(bin_path, session_id), cwd, max_runtime, env=env,
                 close_stdin=True,
             )
+            attempts.append(_attempt_facts(2, "no-input-resume", out, err, exit_code,
+                                           timed_out, terminated, task_id, session_id))
             result["attempts"] = 2
             reconnect = {"attempted": True, "session_id": session_id, "input": "none"}
         else:
@@ -733,6 +833,16 @@ def send(
             }
     if reconnect is not None:
         result["reconnect"] = reconnect
+
+    def attach_diagnostics(outcome: dict[str, Any]) -> dict[str, Any]:
+        try:
+            target = write_send_diagnostics(path, slot, task_id, attempts)
+        except OSError:
+            outcome["diagnostics_error"] = "could not write send diagnostics"
+        else:
+            outcome["diagnostics"] = str(target)
+        return outcome
+
     parsed = matching_worker_result(out, task_id, session_id)
     diagnostic = cli_error_text(out, err)
     reason = unusable_reason(diagnostic)
@@ -744,7 +854,8 @@ def send(
             if _finish_slot(slot, reservation, "available", queued_job=queued_job, path=path):
                 return dict(result, ok=True, result=parsed, failure=None)
         except OSError:
-            return dict(result, failure={"kind": "archive", "reason": "could not record completion; slot left busy"})
+            return attach_diagnostics(dict(result, failure={
+                "kind": "archive", "reason": "could not record completion; slot left busy"}))
         failure = {"kind": "superseded", "reason": "slot was replaced before completion"}
     elif reason and exit_code not in (None, 0):
         if _finish_slot(slot, reservation, "unavailable", reason=reason, path=path):
@@ -774,7 +885,7 @@ def send(
         failure = {"kind": "exit", "reason": f"devin exited {exit_code}; slot left busy"}
     else:
         failure = {"kind": "no-result", "reason": "missing CLOUD-RESULT; slot left busy"}
-    return dict(result, failure=failure)
+    return attach_diagnostics(dict(result, failure=failure))
 
 
 def run_job(slot: str, prompt_file: str, task_id: str, queued_job: str, reservation: str, registry: str) -> int:
