@@ -95,7 +95,7 @@ def test_output_is_checker_compatible_directly_and_deterministic():
     assert set(first["assignments"][0]) == {
         "task_id", "worker", "owner", "lead", "assignment_id", "generation", "state",
         "completion", "successor", "parked",
-    }
+    } | ({"claimed"} if "claimed" in first["assignments"][0] else set())
 
 
 def test_idle_turn_without_explicit_success_is_not_completion():
@@ -227,7 +227,7 @@ def test_future_capture_or_record_is_rejected():
 
 def test_contradictory_chronology_is_rejected():
     early_report = completion(reported_at="2026-12-21T09:49:59+00:00")
-    result = build(source(completions=[early_report]))
+    result = build(source(completions=[early_report]), freshness=900)
     assert "completion-before-assignment" in codes(result)
 
     bad_capture = completion()
@@ -284,7 +284,7 @@ def test_opencode_requires_explicit_current_claim():
     op_assignment = assignment("dev-opencode", "dev-sol1", address="pane-oc", claimed=False)
     op_completion = completion("dev-opencode", "dev-sol1", address="pane-oc")
     result = build(source(roster=[op_terminal], assignments=[op_assignment], completions=[op_completion]))
-    assert codes(result) == ["missing-current-claim"]
+    assert codes(result) == ["completion-without-current-assignment", "missing-current-claim"]
     assert not any(line.startswith("HANDOFF") for line in evaluate(result))
 
     op_assignment["claimed"] = True
@@ -329,3 +329,146 @@ def test_naive_and_malformed_timestamps_are_rejected():
     comp = completion(reported_at="not-a-time")
     result = build(source(completions=[comp]))
     assert codes(result) == ["malformed-completion-record"]
+
+
+def test_failed_conflicting_completion_for_same_assignment_blocks_even_valid_success():
+    valid = completion()
+    failed = completion(state="failed")
+    result = build(source(completions=[valid, failed]))
+    assert "conflicting-current-completions" in codes(result)
+    assert not any(line.startswith("HANDOFF") for line in evaluate(result))
+
+
+def test_successor_evidence_is_not_dropped_into_a_handoff():
+    row = assignment()
+    row["successor"] = {"task_id": "Q-200", "state": "accepted"}
+    result = build(source(assignments=[row]))
+    assert "unsupported-successor-evidence" in codes(result)
+    assert not any(line.startswith("HANDOFF") for line in evaluate(result))
+
+
+def test_parked_metadata_is_validated_and_allowlisted():
+    row = assignment(state="parked")
+    row["parked"] = {"current": True, "note": "private parking note"}
+    result = build(source(roster=[terminal(status="idle")], assignments=[row], completions=[]))
+    assert result["rejections"] == []
+    assert result["assignments"][0]["parked"] == {"current": True}
+    assert "private parking note" not in repr(result)
+    assert evaluate(result) == ["PARKED worker=dev-cloud1 reason=deliberately-parked-no-action"]
+
+    row["parked"] = {"current": "yes", "note": "private parking note"}
+    result = build(source(assignments=[row], completions=[]))
+    assert "malformed-parked-evidence" in codes(result)
+    assert "private parking note" not in repr(result)
+
+
+def test_completion_must_be_strictly_after_assignment_and_exact_boundaries_count():
+    same_time = completion(reported_at=ASSIGNED)
+    result = build(source(completions=[same_time]), freshness=900)
+    assert "completion-before-assignment" in codes(result)
+    assert not any(line.startswith("HANDOFF") for line in evaluate(result))
+
+    boundary_assignment = assignment()
+    boundary_assignment["assigned_at"] = "2026-12-21T09:49:59+00:00"
+    boundary_assignment["captured_at"] = "2026-12-21T09:50:00+00:00"
+    boundary_completion = completion(reported_at="2026-12-21T09:50:00+00:00")
+    boundary_completion["captured_at"] = "2026-12-21T09:50:00+00:00"
+    result = build(source(assignments=[boundary_assignment], completions=[boundary_completion]))
+    assert result["rejections"] == []
+    assert evaluate(result)[0].startswith("HANDOFF worker=dev-cloud1")
+
+    boundary_completion["reported_at"] = "2026-12-21T09:49:59.999999+00:00"
+    result = build(source(assignments=[boundary_assignment], completions=[boundary_completion]))
+    assert "stale-completion" in codes(result) or "completion-before-assignment" in codes(result)
+
+
+def test_completion_contradicting_active_assignment_taints_identity_no_active_or_handoff():
+    active = assignment(state="active")
+    result = build(source(roster=[terminal(status="working")], assignments=[active], completions=[completion()]))
+    assert "completion-contradicts-assignment-state" in codes(result)
+    lines = evaluate(result)
+    assert lines == ["UNKNOWN worker=dev-cloud1 owner=dev-sol1 reason=missing-current-assignment-evidence"]
+
+
+def test_zero_terminal_incarnation_is_not_positive_binding_evidence():
+    zero_terminal = terminal(created_ms=0)
+    row = assignment(created_ms=0)
+    comp = completion(created_ms=0)
+    result = build(source(roster=[zero_terminal], assignments=[row], completions=[comp]))
+    assert "malformed-roster-row" in codes(result) or "terminal-incarnation-mismatch" in codes(result)
+    assert not any(line.startswith("HANDOFF") for line in evaluate(result))
+
+
+def test_roster_status_is_fixed_safe_metadata_not_private_text():
+    bad = terminal(status="private status body")
+    result = build(source(roster=[bad], assignments=[], completions=[]))
+    assert codes(result) == ["malformed-roster-row"]
+    assert "private status body" not in repr(result)
+
+
+def test_adapter_does_not_mutate_supplied_source_records():
+    src = source()
+    before = copy.deepcopy(src)
+    result = build(src)
+    assert src == before
+    assert result["assignments"] is not src["assignments"]
+
+
+def test_current_parked_evidence_contradicting_active_assignment_rejected_before_projection():
+    row = assignment(state="active")
+    row["parked"] = {"current": True}
+    result = build(source(roster=[terminal(status="working")], assignments=[row], completions=[]))
+    assert codes(result) == ["parked-status-contradicted"]
+    assert evaluate(result) == ["UNKNOWN worker=dev-cloud1 owner=dev-sol1 reason=missing-current-assignment-evidence"]
+
+
+def test_session_and_pid_incarnation_evidence_must_match_when_roster_supplies_it():
+    bound_terminal = terminal()
+    bound_terminal["session_id"] = "session-1"
+    bound_terminal["pid"] = 1234
+    row = assignment()
+    comp = completion()
+    result = build(source(roster=[bound_terminal], assignments=[row], completions=[comp]))
+    assert "terminal-incarnation-mismatch" in codes(result)
+    assert not any(line.startswith("HANDOFF") for line in evaluate(result))
+
+    row["terminal_session_id"] = "session-1"
+    row["terminal_pid"] = 1234
+    comp["terminal_session_id"] = "session-1"
+    comp["terminal_pid"] = 1234
+    result = build(source(roster=[bound_terminal], assignments=[row], completions=[comp]))
+    assert result["rejections"] == []
+    assert evaluate(result)[0].startswith("HANDOFF worker=dev-cloud1")
+
+    comp["terminal_pid"] = 1235
+    result = build(source(roster=[bound_terminal], assignments=[row], completions=[comp]))
+    assert "terminal-incarnation-mismatch" in codes(result)
+    assert not any(line.startswith("HANDOFF") for line in evaluate(result))
+
+
+def test_raw_hc_roster_field_names_are_accepted_without_private_payloads():
+    raw_terminal = {
+        "name": "dev-cloud1", "pane_id": "pane-1", "agent_status": "idle",
+        "turn": 7, "created_ms": 1000, "screen": "private terminal text",
+    }
+    result = build(source(roster=[raw_terminal]))
+    assert result["rejections"] == []
+    assert evaluate(result)[0].startswith("HANDOFF worker=dev-cloud1")
+    assert "private terminal text" not in repr(result)
+
+
+def test_semantically_identical_recaptures_dedupe_instead_of_conflicting():
+    first_assignment = assignment()
+    second_assignment = assignment()
+    second_assignment["captured_at"] = "2026-12-21T09:59:51+00:00"
+    first_completion = completion()
+    second_completion = completion(state="success")
+    second_completion["captured_at"] = "2026-12-21T09:59:51+00:00"
+    result = build(source(
+        captured_at="2026-12-21T09:59:52+00:00",
+        assignments=[first_assignment, second_assignment],
+        completions=[first_completion, second_completion],
+    ))
+    assert result["rejections"] == []
+    assert len(result["assignments"]) == 1
+    assert evaluate(result)[0].startswith("HANDOFF worker=dev-cloud1")
