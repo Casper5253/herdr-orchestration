@@ -243,3 +243,14 @@ def test_q2286_valid_foreign_pair_and_historical_pair_controls(hc, tmp_path):
     reset_host(hc)
     assert allocate_cli() == 0
     assert len(hc.transport) == 1
+
+    write_rows(tmp_path, [])
+    reset_host(hc)
+    rows, _intent, foreign_attempt, foreign_receipt = foreign_rows(hc, tmp_path)
+    rows.remove(foreign_attempt)
+    rows.remove(foreign_receipt)
+    rows = [foreign_attempt] + rows + [foreign_receipt]
+    write_rows(tmp_path, rows)
+    reset_host(hc)
+    assert allocate_cli() == 0
+    assert len(hc.transport) == 1
