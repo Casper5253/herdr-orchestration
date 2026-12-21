@@ -285,13 +285,15 @@ def _build_parser() -> argparse.ArgumentParser:
     fly_release.add_argument("outcome_words", nargs="*")
     fly_release.add_argument("--outcome", default=None)
     fly_release.add_argument("--notice-proof", default=None)
+    fly_release.add_argument("--inbox", action="store_true", help="Save the release for the allocating lead without typing in a terminal.")
+    fly_sub.add_parser("inbox", help="Read release notices for your lead role.")
     fly_sub.add_parser("status")
     fly_parser.set_defaults(func=lambda args: fly.command(
         args.action, getattr(args, "task", getattr(args, "pod", None)),
         for_seat=getattr(args, "for_seat", None),
         outcome=(getattr(args, "outcome", None)
                  or " ".join(getattr(args, "outcome_words", []) or []) or None),
-        proof=getattr(args, "notice_proof", None)))
+        proof=getattr(args, "notice_proof", None), inbox=getattr(args, "inbox", False)))
     _add_jotarium_parser(subparsers)
     _add_checkpoint_parser(subparsers)
     _add_step_parser(subparsers)
