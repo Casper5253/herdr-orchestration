@@ -554,8 +554,8 @@ def _release_notice_text(release: dict, outcome: str) -> str:
 
 
 def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, *, notifier,
-                        proof=None, proof_verifier=None, inbox: bool = False) -> dict:
-    if inbox and proof is not None:
+                        proof=None, proof_verifier=None, inbox: str | None = None) -> dict:
+    if inbox is not None and proof is not None:
         raise ValueError("inbox mode cannot reconcile a prior terminal notice")
     path = _location(sender["team"])
     intent = None
@@ -563,7 +563,7 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
         events = _events(path)
         held = _ownership(events, seat)
         release, state = _unresolved_release_for(events, sender)
-        if inbox and release is not None:
+        if inbox is not None and release is not None:
             raise ValueError("reconcile the existing terminal notice before using the inbox")
         if release is not None:
             lifecycle = str(release.get("id") or "")
@@ -606,8 +606,11 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
             if not is_holder(sender, held) and sender["role"] != lead_role:
                 raise ValueError(f"only {held['holder']} or the team lead can release it")
             release = _release_event(sender, held)
-            if inbox:
-                if not is_holder(sender, held) or sender.get("role") not in {"sol1", "sol2"}:
+            if inbox is not None:
+                if not isinstance(inbox, str) or not inbox or inbox != held.get("claim_id"):
+                    raise ValueError("inbox release requires the original claim ID")
+                role = {"pod1": "sol1", "pod2": "sol2"}.get(held.get("allocation"))
+                if not role or not is_holder(sender, held) or sender.get("role") != role:
                     raise ValueError("only the current Sol holder can post an inbox release")
                 # The fsynced release itself carries the notice. A crash cannot
                 # leave a second terminal delivery waiting to be replayed.
@@ -635,7 +638,7 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
 
 
 def command(action: str, task: str | None = None, *, for_seat: str | None = None,
-            outcome: str | None = None, proof: str | None = None, inbox: bool = False) -> int:
+            outcome: str | None = None, proof: str | None = None, inbox: str | None = None) -> int:
     detected = host.detect()
     sender = detected.own() if detected else None
     if not sender or not sender.get("team"):
@@ -682,6 +685,8 @@ def command(action: str, task: str | None = None, *, for_seat: str | None = None
         print(f"Flying seat allocated to {task}")
     elif held["holder"]:
         print(f"Flying seat held by {held['holder']} for {held['task'] or 'an unspecified task'}")
+        if action == "claim":
+            print(f"Claim ID: {held['claim_id']}")
     else:
         print("Flying seat available")
     return 0

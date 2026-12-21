@@ -5,11 +5,11 @@ from test_q2043 import allocate_clean, seats
 
 def setup_seat(seats):
     allocate_clean(seats)
-    fly.change("claim", seats["sol1"], seats["opencode"], "Q-9000", "lead")
+    return fly.change("claim", seats["sol1"], seats["opencode"], "Q-9000", "lead")
 
 
 def test_file_release_is_atomic_and_never_touches_a_composer(seats, monkeypatch, capsys):
-    setup_seat(seats)
+    claim = setup_seat(seats)["claim_id"]
     me = seats["sol1"]
     class Team:
         def own(self):
@@ -18,8 +18,8 @@ def test_file_release_is_atomic_and_never_touches_a_composer(seats, monkeypatch,
             return {s["name"]: s for s in seats.values()}
     monkeypatch.setattr(host, "detect", Team)
     monkeypatch.setattr(fly, "_notify_release", lambda *_: pytest.fail("unexpected paste"))
-    assert fly.command("release", outcome="six findings", inbox=True) == 0
-    assert fly.command("release", outcome="six findings", inbox=True) == 0
+    assert fly.command("release", outcome="six findings", inbox=claim) == 0
+    assert fly.command("release", outcome="six findings", inbox=claim) == 0
     assert fly.command("release") == 0
     assert fly.status("dev", seats["opencode"])["holder"] is None
     events = fly._events(fly._location("dev"))
@@ -36,19 +36,19 @@ def test_file_release_is_atomic_and_never_touches_a_composer(seats, monkeypatch,
 
 
 def test_inbox_never_reconciles_uncertain_release(seats):
-    setup_seat(seats)
+    claim = setup_seat(seats)["claim_id"]
     args = seats["sol1"], seats["opencode"], "done", "lead"
     with pytest.raises(ValueError):
         fly.release_with_notice(*args, notifier=lambda *_: ("uncertain", "unknown"))
     with pytest.raises(ValueError, match="reconcile"):
-        fly.release_with_notice(*args, notifier=None, inbox=True)
+        fly.release_with_notice(*args, notifier=None, inbox=claim)
 
 
 def test_wrong_session_cannot_release_to_inbox(seats):
-    setup_seat(seats)
+    claim = setup_seat(seats)["claim_id"]
     wrong = dict(seats["sol1"], session_id="replacement")
     with pytest.raises(ValueError):
-        fly.release_with_notice(wrong, seats["opencode"], "done", "lead", notifier=None, inbox=True)
+        fly.release_with_notice(wrong, seats["opencode"], "done", "lead", notifier=None, inbox=claim)
     assert fly.status("dev", seats["opencode"])["holder"] == "dev-sol1"
 
 
@@ -63,10 +63,35 @@ def test_cli_lead_inbox_after_flying_seat_closes(seats, monkeypatch, capsys):
     monkeypatch.setattr(host, "detect", Team)
     fly.allocate(seats["lead"], seats["opencode"], "pod1", "lead",
                  notifier=lambda *_: ("delivered", None))
-    fly.change("claim", me, seats["opencode"], "Q-2292", "lead")
-    assert main(["fly", "release", "--inbox", "--outcome", "review complete"]) == 0
+    assert main(["fly", "claim", "Q-2292"]) == 0
+    claim = fly.status("dev", seats["opencode"])["claim_id"]
+    assert claim in capsys.readouterr().out
+    assert main(["fly", "release", "--inbox", claim, "--outcome", "review complete"]) == 0
     me = seats["lead"]
     seats.pop("opencode")
     capsys.readouterr()
     assert main(["fly", "inbox"]) == 0
     assert "RELEASED opencode Q-2292 review complete" in capsys.readouterr().out
+
+
+def test_delayed_release_cannot_close_a_fresh_claim_by_same_sol(seats):
+    original = setup_seat(seats)["claim_id"]
+    seat = seats["opencode"]
+    sol = seats["sol1"]
+
+    def release(claim, sender=sol):
+        return fly.release_with_notice(sender, seat, "done", "lead", notifier=None, inbox=claim)
+
+    release(original)
+    fly.allocate(seats["lead"], seat, "pod1", "lead", notifier=lambda *_: ("delivered", None))
+    fresh = fly.change("claim", sol, seat, "Q-9000", "lead")["claim_id"]
+    assert original != fresh
+    path = fly._location("dev")
+    before = path.read_bytes()
+    for bad in (original, "", True):
+        with pytest.raises(ValueError, match="claim"):
+            release(bad)
+    with pytest.raises(ValueError, match="holder"):
+        release(fresh, dict(sol, role="sol2"))
+    assert path.read_bytes() == before
+    assert release(fresh)["holder"] is None

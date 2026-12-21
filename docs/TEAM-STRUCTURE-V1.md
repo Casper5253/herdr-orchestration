@@ -146,6 +146,6 @@ Every report keeps the herdr-team format. Pod leads add one line to their report
 
 ### File-only lead handoff
 
-For a lead using file pickup, the holding Sol runs `hx fly release --inbox --outcome "review complete"`. The team log stores the notice and release in one record. The allocating role reads it with `hx fly inbox`, even after OpenCode closes. Each line is JSON with the release ID, timestamp, holder and notice. Use the ID to recognize an entry already read. This command does not acknowledge the entry or establish that a person read it.
+For a lead using file pickup, the holding Sol keeps the ID printed when claiming OpenCode and runs `hx fly release --inbox CLAIM_ID --outcome "review complete"` with that ID. A delayed command carrying an earlier ID cannot release a newer claim. The team log stores the notice and release in one record. The allocating role reads it with `hx fly inbox`, even after OpenCode closes. Each line is JSON with the release ID, timestamp, holder and notice. Use the ID to recognize an entry already read. This command does not acknowledge the entry or establish that a person read it.
 
 The usual release still sends a terminal notice. File pickup only applies to a new release by its exact holder. Resolve any prior uncertain terminal delivery separately. Keep ordinary pod reports in the agreed task report file while the lead uses file pickup.
