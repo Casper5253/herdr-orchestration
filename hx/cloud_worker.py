@@ -13,6 +13,7 @@ import datetime
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -665,15 +666,22 @@ def record_replacement_request(root: Path, slot: str, session_id: str, reason: s
     return record
 
 
-def _log_component(value: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-._")
-    return (cleaned or "run")[:80]
+def _diagnostics_privacy_supported() -> bool:
+    """Stdlib cannot establish private (ACL-protected) creation on Windows;
+    mode bits are not an ACL proof there, so diagnostics fail closed."""
+    return os.name != "nt"
 
 
-def _diagnostics_target(registry: Path, slot: str, task_id: str, at: datetime.datetime) -> Path:
-    stamp = at.strftime("%Y%m%dT%H%M%S%fZ")
-    name = f"{_log_component(slot)}-{_log_component(task_id)}-{stamp}.log"
-    return registry.parent / "cloud-runs" / name
+def _redirected(path: Path) -> bool:
+    """True for a symlink or any reparse point, including Windows junctions."""
+    if os.path.islink(path):
+        return True
+    if os.name == "nt":
+        try:
+            return bool(os.lstat(path).st_reparse_tag)
+        except (AttributeError, OSError):
+            return False
+    return False
 
 
 def write_send_diagnostics(
@@ -685,17 +693,24 @@ def write_send_diagnostics(
     """Write a bounded, human-readable diagnostic for a failed send.
 
     ``attempts`` carries only fixed allowlisted facts produced by
-    ``_attempt_facts``; no raw output, prompt text, environment, session
-    identifiers or exception strings may ever reach this file.
+    ``_attempt_facts``. No raw output, prompt text, environment, session
+    identifiers, caller-controlled slot/task metadata or exception strings
+    may ever reach this file or its opaque fixed-length filename. Where
+    private creation cannot be established the write fails closed instead.
     """
+    if not _diagnostics_privacy_supported():
+        raise OSError("private diagnostic creation unavailable on this platform")
     cloud_runs = registry.parent / "cloud-runs"
-    cloud_runs.mkdir(parents=True, exist_ok=True)
-    if cloud_runs.is_symlink() or not cloud_runs.is_dir():
-        raise OSError("cloud-runs log area is not a real directory; refusing to write")
+    if cloud_runs.exists() or os.path.lexists(cloud_runs):
+        if _redirected(cloud_runs) or not cloud_runs.is_dir():
+            raise OSError("cloud-runs log area is redirected; refusing to write")
+        info = cloud_runs.stat()
+        if info.st_uid != os.geteuid() or (stat.S_IMODE(info.st_mode) & 0o077):
+            raise OSError("cloud-runs log area is not private; refusing to write")
+    else:
+        cloud_runs.mkdir(mode=0o700, parents=True)
     lines = [
         "# hx cloud worker send diagnostics",
-        f"# slot: {slot}",
-        f"# task_id: {task_id}",
         f"# written: {_utcnow().isoformat()}",
         f"# resume_attempted: {len(attempts) > 1}",
         "",
@@ -708,10 +723,8 @@ def write_send_diagnostics(
             lines.append(f"  {key}: {attempt[key]}")
         lines.append("")
     text = "\n".join(lines)
-    started = _utcnow().astimezone(datetime.timezone.utc)
-    for increment in range(100):
-        at = started + datetime.timedelta(microseconds=increment)
-        target = _diagnostics_target(registry, slot, task_id, at)
+    for _ in range(100):
+        target = cloud_runs / f"{uuid.uuid4().hex}.log"
         try:
             fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -721,7 +734,7 @@ def write_send_diagnostics(
             handle.flush()
             os.fsync(handle.fileno())
         return target
-    raise FileExistsError(f"could not allocate a cloud worker diagnostics log for {slot} {task_id}")
+    raise FileExistsError("could not allocate a cloud worker diagnostics log")
 
 
 def _attempt_facts(
