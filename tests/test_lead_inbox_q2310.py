@@ -315,3 +315,23 @@ def test_actual_windows_handle_positive_and_static_junction_control(tmp_path):
     if created.returncode != 0:
         pytest.skip("Windows junction creation unavailable")
     assert ".artifacts/Q-999/REPORT.md" not in snapshot(root, ["Q-999"], 0)
+
+
+@pytest.mark.parametrize("extended,ordinary", [
+    (r"\\?\C:\Checkout\.artifacts\Q-123\REPORT.md", r"C:\checkout\.artifacts\q-123\report.md"),
+    (r"\\?\UNC\Server\Share\Checkout\file.txt", r"\\server\share\checkout\FILE.TXT"),
+])
+def test_extended_dos_and_unc_handle_forms_normalize_exactly(extended, ordinary):
+    assert lead_inbox._normalized_handle_identity(extended) == lead_inbox._normalized_handle_identity(ordinary)
+
+
+@pytest.mark.parametrize("uncertain", [
+    r"C:\checkout\..\REPORT.md",
+    r"C:\checkout\.\REPORT.md",
+    r"\\?\Volume{11111111-2222-3333-4444-555555555555}\checkout\REPORT.md",
+    r"\\.\C:\checkout\REPORT.md",
+    r"checkout\REPORT.md",
+])
+def test_uncertain_handle_path_forms_are_rejected(uncertain):
+    with pytest.raises(ValueError):
+        lead_inbox._normalized_handle_identity(uncertain)
