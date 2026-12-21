@@ -114,7 +114,7 @@ def _codex_placeholder_only(text: str) -> bool:
     return row == 0 or not lines[row - 1].strip()
 
 
-def _below_codex_status(text: str) -> str:
+def _below_codex_status(text: str, title: object = None) -> str:
     """The first non-empty line under the Codex status line, or "".
 
     A settled Codex screen ends at its model status line; anything rendered
@@ -126,7 +126,19 @@ def _below_codex_status(text: str) -> str:
                    if _CODEX_STATUS_LINE.search(lines[index])), None)
     if status is None:
         return ""
-    return next((line.strip() for line in lines[status + 1:]
+    trailing = lines[status + 1:]
+    if trailing and isinstance(title, str):
+        parts = lines[status].split(" · ")
+        if len(parts) == 3 and parts[0].strip().lower().startswith("gpt-"):
+            project = parts[1].replace("\\", "/").rsplit("/", 1)[-1]
+            first, rest = parts[2], trailing[0].strip()
+            # Only discount a single wrapped row corroborated by the host title.
+            expected = f"{first} {rest} | {project}"
+            if (first and project and re.fullmatch(r"[\w .-]+", rest)
+                    and trailing[0].startswith("  ")
+                    and re.sub(r"^[\u2800-\u28ff] ", "", title) == expected):
+                trailing = trailing[1:]
+    return next((line.strip() for line in trailing
                  if line.strip() and not _CODEX_FOOTER_HINT.search(line)), "")
 
 
@@ -1435,7 +1447,7 @@ class HcHost:
                     + "; a pending prompt may be off-screen")
         staged = _composer_text(text, "codex")
         if staged == command:
-            below = _below_codex_status(text)
+            below = _below_codex_status(text, detail.get("title") if command == "/compact" else None)
             if below:
                 return (f"content below the Codex status line may be a pending "
                         f"prompt: {below[:80]!r}")

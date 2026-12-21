@@ -611,3 +611,26 @@ def test_codex_footer_hint_row_is_not_an_offer():
     assert _below_codex_status(idle) == "", "live idle footer must not block a staged /compact"
     offer = idle + "  Switch to gpt-6-luna to keep going? [Enter] yes\n"
     assert "Switch to gpt-6-luna" in _below_codex_status(offer), "a real offer under the footer still refuses"
+
+
+@pytest.mark.parametrize("title,tail,allowed", [
+    ("Read Astra deep products brief", "products brief", True),
+    ("Read Astra deep products brief", "products brief\n  Yes, proceed (y)", False),
+    ("Read Astra deep products brief", "products brief\n  Switch model? [Enter]", False),
+    ("Read Astra deep products brief", "products brief edited", False),
+    ("Read Astra deep products brief", "Yes, proceed (y)", False),
+    ("Another title", "products brief", False),
+    ("", "products brief", False),
+])
+def test_compact_wrapped_title(fake, monkeypatch, title, tail, allowed):
+    fake.terminals["t7"]["title"] = f"⠋ {title} | herdr-orchestration"
+    staged = ("› /compact\n\n"
+              "  GPT-6.3-Astra xhigh · ~\\Documents\\Projects\\herdr-orchestration · Read Astra deep\n"
+              f"  {tail}\n")
+    _reads_staged_until_enter(fake, monkeypatch, staged, _CODEX_IDLE)
+    if allowed:
+        assert host.HcHost().send_slash("dev-codex", "/compact")
+    else:
+        with pytest.raises(host.SendNotAttempted):
+            host.HcHost().send_slash("dev-codex", "/compact")
+    assert sum(call[3:] == ["enter"] for call in fake.keys) == int(allowed)
