@@ -134,6 +134,8 @@ def _accepted_receipt(data, key, role):
         return None
     if data.get("sender") != "dev-" + role or data.get("target") not in _TARGETS:
         return None
+    if "sender_key" in data and data.get("sender_key") != "dev__" + role:
+        return None
     if data.get("id") != key:
         return None
     state = data.get("state")

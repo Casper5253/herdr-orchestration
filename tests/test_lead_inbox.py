@@ -159,6 +159,8 @@ def test_stale_and_unrelated_receipts_are_excluded_without_private_output(tmp_pa
     result = subprocess.run(cmd + ["Q-123"], cwd=root, capture_output=True, check=True)
     assert b"PRIVATE" not in result.stdout
     assert str(stale).encode() not in result.stdout
+    assert ("6" * 32).encode() not in result.stdout
+    assert ("7" * 32).encode() not in result.stdout
 
 
 @pytest.mark.parametrize("name", [
@@ -298,6 +300,10 @@ def test_watch_outputs_initial_once_change_once_and_same_content_rewrite_quiet(t
     replacement.write_text("two")
     os.replace(replacement, report)
     assert _watch_pass(root, ["Q-123"], 1, 1_000_030.0, previous) == []
+    replacement.write_text("three")
+    os.replace(replacement, report)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_040.0, previous) == [
+        fingerprint("three")[:12] + " .artifacts/Q-123/REPORT.md"]
 
 
 def test_watch_receipt_state_transition_once_and_malformed_recovery_not_repeated(tmp_path):
@@ -587,3 +593,20 @@ def test_watch_root_disappearance_is_actual_loss_not_crash(tmp_path):
     moved.rename(root)
     assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == [
         fingerprint("present")[:12] + " .artifacts/Q-123/REPORT.md"]
+
+
+@pytest.mark.parametrize("sender_key", ["dev__sol2", "wrong", None, 7])
+def test_conflicting_sender_key_is_ambiguous_and_excluded(tmp_path, sender_key):
+    root = tmp_path.resolve()
+    key = "9" * 32
+    data = dict(id=key, sender="dev-sol1", sender_key=sender_key, target="dev-lead", state="pending")
+    write_receipt(root, key=key, raw=json.dumps(data))
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+
+def test_missing_sender_key_remains_accepted_legacy_shape(tmp_path):
+    root = tmp_path.resolve()
+    key = "a" * 32
+    data = dict(id=key, sender="dev-sol1", target="dev-lead", state="pending")
+    write_receipt(root, key=key, raw=json.dumps(data))
+    assert snapshot(root, ["Q-123"], 0)[f".hx/outbox/dev__sol1/{key}.json"] == "pending"
