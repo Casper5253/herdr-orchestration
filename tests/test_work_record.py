@@ -1471,7 +1471,18 @@ def test_q2284_genuinely_empty_initial_and_delivery_refs_proof_refused(tmp_path)
     with no mutation."""
     store = WorkRecordStore(tmp_path / "records")
     store.record_event(q2284_intent(tmp_path, refs={}))
-    store.record_event(q2284_delivered_event(tmp_path, {}))
+    pre_delivery_bytes = q2284_path(tmp_path).read_bytes()
+    delivery_refused = False
+    try:
+        store.record_event(q2284_delivered_event(tmp_path, {}))
+    except InvalidEvent:
+        delivery_refused = True
+    if delivery_refused:
+        # legitimate early typed refusal of the evidence-free delivery itself:
+        # bytes exactly unchanged relative to immediately before that call
+        assert q2284_path(tmp_path).read_bytes() == pre_delivery_bytes
+        assert store.get("dev", "wr_test")["execution_state"] != "active_verified"
+        return
     before_bytes = q2284_path(tmp_path).read_bytes()
     before = store.get("dev", "wr_test")
     with pytest.raises(InvalidEvent):
@@ -1491,13 +1502,24 @@ def test_q2284_distinct_nonempty_intent_refs_but_empty_delivery_refs_refused(tmp
     active."""
     store = WorkRecordStore(tmp_path / "records")
     store.record_event(q2284_intent(tmp_path, refs={"intent_ref": "i-1"}))
-    store.record_event(q2284_delivered_event(tmp_path, {}))
+    pre_delivery_bytes = q2284_path(tmp_path).read_bytes()
+    delivery_refused = False
+    try:
+        store.record_event(q2284_delivered_event(tmp_path, {}))
+    except InvalidEvent:
+        delivery_refused = True
+    if delivery_refused:
+        assert q2284_path(tmp_path).read_bytes() == pre_delivery_bytes
+        assert store.get("dev", "wr_test")["execution_state"] != "active_verified"
+        return
+    pre_proof_bytes = q2284_path(tmp_path).read_bytes()
     with pytest.raises(InvalidEvent):
         store.record_event(event(
             tmp_path, "e3", "active_verified",
             payload={"proof": proof(tmp_path)},
         ))
     assert store.get("dev", "wr_test")["execution_state"] != "active_verified"
+    assert q2284_path(tmp_path).read_bytes() == pre_proof_bytes
 
 
 def test_q2284_positive_exact_proof_with_distinct_durable_delivery_ref(tmp_path):
@@ -1523,25 +1545,31 @@ def test_q2284_null_only_delivery_fresh_key_never_produces_verified_active(tmp_p
     What must never happen is verified active."""
     store = WorkRecordStore(tmp_path / "records")
     store.record_event(q2284_intent(tmp_path, refs={"intent_ref": "i-1"}))
+    pre_delivery_bytes = q2284_path(tmp_path).read_bytes()
     delivery_refused = False
     try:
         store.record_event(q2284_delivered_event(tmp_path, {"delivery_proof": None}))
     except InvalidEvent:
         delivery_refused = True
+    if delivery_refused:
+        # early typed refusal: bytes exactly unchanged relative to immediately
+        # before the delivery call, and verified active impossible
+        assert q2284_path(tmp_path).read_bytes() == pre_delivery_bytes
+        assert store.get("dev", "wr_test")["execution_state"] != "active_verified"
+        return
+    pre_proof_bytes = q2284_path(tmp_path).read_bytes()
     proof_refused = False
-    if not delivery_refused:
-        try:
-            store.record_event(event(
-                tmp_path, "e3", "active_verified",
-                payload={"proof": proof(tmp_path)},
-            ))
-        except InvalidEvent:
-            proof_refused = True
+    try:
+        store.record_event(event(
+            tmp_path, "e3", "active_verified",
+            payload={"proof": proof(tmp_path)},
+        ))
+    except InvalidEvent:
+        proof_refused = True
     record = store.get("dev", "wr_test")
-    assert record["execution_state"] != "active_verified"
-    assert delivery_refused or proof_refused, (
-        "neither the null-only delivery nor the subsequent active proof was refused"
-    )
+    assert proof_refused, "neither the null-only delivery nor the subsequent active proof was refused"
+    # bytes exactly unchanged relative to immediately before the rejected proof
+    assert q2284_path(tmp_path).read_bytes() == pre_proof_bytes
     # hard requirement regardless of which refusal point the contract picks:
     assert record["execution_state"] != "active_verified"
 
@@ -1668,15 +1696,10 @@ def test_q2284_double_terminal_typed_corruption_on_read(tmp_path):
 
 def test_q2284_double_terminal_typed_corruption_on_strict_iteration(tmp_path):
     store = q2284_corrupted_closed_store(tmp_path)
-    victim = [r for r in store.iter_records("dev") if r is not None and r.get("record_id") == "wr_test"]
-    # independent observation: iteration must either raise typed corruption or
-    # never yield the impossible record as healthy
-    try:
-        rows = list(store.iter_records("dev"))
-    except CorruptRecord:
-        return  # typed diagnostic: correct
-    victim_rows = [r for r in rows if r and r.get("record_id") == "wr_test"]
-    assert not victim_rows, "writer-impossible double-terminal history yielded as a healthy record in strict iteration"
+# exactly one strict iteration, inside the typed assertion: the impossible
+    # history must produce CorruptRecord, never silent omission nor a healthy row
+    with pytest.raises(CorruptRecord):
+        list(store.iter_records("dev"))
 
 
 def test_q2284_double_terminal_typed_corruption_on_project(tmp_path):
@@ -1713,7 +1736,10 @@ def test_q2284_writer_refuses_to_mutate_corrupted_record_preserving_bytes(tmp_pa
     than silently replace or repair it."""
     store = q2284_corrupted_closed_store(tmp_path)
     forged_bytes = q2284_path(tmp_path).read_bytes()
-    with pytest.raises((CorruptRecord, InvalidEvent, TerminalRegression)):
+    # the writer must diagnose the forged history AS corruption — a terminal or
+    # invalid-event refusal would mean the writer mistook forged bytes for a
+    # genuine record state rather than detecting writer-impossible history
+    with pytest.raises(CorruptRecord):
         store.record_event(event(tmp_path, "e9", "brief_queued"))
     assert q2284_path(tmp_path).read_bytes() == forged_bytes
 
