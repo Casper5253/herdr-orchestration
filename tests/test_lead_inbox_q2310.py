@@ -354,3 +354,56 @@ def test_handle_api_failure_cli_is_nonzero_and_nonprivate(monkeypatch, tmp_path,
     output = capsys.readouterr().out + capsys.readouterr().err
     assert "PRIVATE-BODY" not in output
     assert str(root) not in output
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires actual Windows junction handle semantics")
+def test_actual_windows_redirected_restored_junction_handle_is_not_read(monkeypatch, tmp_path):
+    import subprocess
+
+    root = tmp_path.resolve()
+    fixture(root)
+    parent = root / ".artifacts/Q-123"
+    leaf = "REPORT.md"
+    outside_parent = tmp_path.parent / "q2310-actual-race-outside/Q-123"
+    outside_parent.mkdir(parents=True)
+    outside_file = outside_parent / leaf
+    outside_file.write_text("OUTSIDE-PRIVATE-REPORT")
+    moved = parent.with_name(parent.name + "-original")
+    real_lstat = lead_inbox.os.lstat
+    leaf_lstats = {"count": 0}
+
+    def restore_original():
+        if parent.exists() or parent.is_symlink():
+            os.rmdir(parent)
+        if moved.exists():
+            moved.rename(parent)
+
+    def racing_lstat(path):
+        if str(path).endswith(leaf):
+            leaf_lstats["count"] += 1
+            count = leaf_lstats["count"]
+            if count == 1:
+                parent.rename(moved)
+                created = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(parent), str(outside_parent)],
+                    capture_output=True)
+                if created.returncode != 0:
+                    if moved.exists():
+                        moved.rename(parent)
+                    pytest.skip("Windows junction creation unavailable")
+            try:
+                return real_lstat(path)
+            finally:
+                if count == 2:
+                    restore_original()
+        return real_lstat(path)
+
+    monkeypatch.setattr(lead_inbox.os, "lstat", racing_lstat)
+    reads = spy_payload_reads(monkeypatch)
+    try:
+        rows = snapshot(root, ["Q-123"], 0)
+    finally:
+        if moved.exists():
+            restore_original()
+    assert ".artifacts/Q-123/REPORT.md" not in rows
+    assert all(b"OUTSIDE-PRIVATE-REPORT" not in data for data in reads)
