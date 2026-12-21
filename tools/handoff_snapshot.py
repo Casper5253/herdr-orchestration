@@ -10,8 +10,8 @@ Source schemas actually inspected in this repository:
 
 * roster/terminal rows are `hx.host.Member`-like captures.  The adapter accepts
   genuine `name`, `address` (or raw hc `pane_id`), `status` (or raw
-  `agent_status`), exact integer `turn`, optional numeric `created_ms`,
-  `session_id` and integer `pid`.  Presence of a row is roster evidence only;
+  `agent_status`), exact integer `turn`, optional lifecycle `state`/
+  `lifecycle`, optional numeric `created_ms`, `session_id` and integer `pid`.  Presence of a row is roster evidence only;
   idle/turn are never completion evidence.
 * outbox/receipt records have delivery states, timestamps and private `body` /
   `text`.  They can prove transport only and are not accepted as completion
@@ -147,6 +147,10 @@ def _valid_status(value: Any) -> str | None:
         return None
     lowered = value.lower()
     return lowered if lowered in {"idle", "working", "done", "blocked", "error", "unknown"} else None
+
+
+def _lifecycle_status_contradiction(lifecycle: str | None, status: str) -> bool:
+    return lifecycle == "active" and status in {"idle", "done"}
 
 
 def _normalize_roster_row(raw: Any) -> tuple[dict[str, Any] | None, str | None]:
@@ -676,6 +680,8 @@ def build_snapshot(source: dict[str, Any], *, clock: Any, freshness_seconds: Any
     malformed_roster_aliases: dict[str, str] = {}
     for index, raw in enumerate(roster_raw):
         row, row_error = _normalize_roster_row(raw)
+        if row is not None and _lifecycle_status_contradiction(row.get("lifecycle"), row["status"]):
+            _rejection(rejections, "terminal-lifecycle-status-contradiction", "roster", index=index, worker=row["name"])
         if row is not None and _creation_after(row.get("created_ms"), captured):
             row, row_error = None, "future-terminal-incarnation"
         if row is None:
@@ -705,7 +711,10 @@ def build_snapshot(source: dict[str, Any], *, clock: Any, freshness_seconds: Any
             continue
         seen_terminal_keys.add(key)
         if row["name"] in bad_aliases or row["address"] in bad_aliases or row["name"] in terminals or row["address"] in terminals:
-            terminal_projections.append({"name": row["name"], "address": row["address"], "status": row["status"], "turn": row["turn"]})
+            projection = {"name": row["name"], "address": row["address"], "status": row["status"], "turn": row["turn"]}
+            if "lifecycle" in row:
+                projection["state"] = row["lifecycle"]
+            terminal_projections.append(projection)
     terminal_projections.extend(fallback_terminal_rows)
     deduped_projections = {}
     for row in terminal_projections:
