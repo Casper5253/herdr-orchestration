@@ -182,7 +182,7 @@ def test_stale_inbox_id_and_wrong_holder_session_never_write_or_transport(seats)
     fly.release_with_notice(seats["sol1"], seats["opencode"], "done", "lead",
                             notifier=lambda *_: pytest.fail("terminal transport"), inbox=stale)
     allocate_file(seats)
-    fresh = fly.change("claim", seats["sol1"], seats["opencode"], "Q-2374", "lead")["id"]
+    fresh = fly.change("claim", seats["sol1"], seats["opencode"], "Q-2374", "lead")["claim_id"]
     before = fly._location("dev").read_bytes()
     for bad in (stale, "", True):
         with pytest.raises(ValueError):
@@ -204,7 +204,8 @@ def test_prior_unresolved_terminal_notice_does_not_repair_or_replay_through_file
         fly.release_with_notice(seats["sol1"], seats["opencode"], "done", "lead",
                                 notifier=lambda target, text: calls.append((target, text)) or ("uncertain", "stuck"))
     allocate_file(seats)
-    claim = fly.change("claim", seats["sol1"], seats["opencode"], "Q-2364", "lead")
+    claim = dict(fly.change("claim", seats["sol1"], seats["opencode"], "Q-2364", "lead"))
+    claim["id"] = claim["claim_id"]
     before = fly._location("dev").read_bytes()
     with pytest.raises(ValueError, match=f"hx fly release --inbox {claim['id']}"):
         fly.release_with_notice(seats["sol1"], seats["opencode"], "done", "lead",
@@ -246,3 +247,32 @@ def test_malformed_allocate_flag_is_rejected_before_write_or_transport(seats):
         fly.allocate(seats["astra"], seats["opencode"], "pod1", "lead",
                      notifier=lambda *_: pytest.fail("advisory"), file_only_release="file")
     assert (before_path.read_bytes() if before_path.exists() else None) == before
+
+
+def test_duplicate_allocation_identity_cannot_change_mode_or_binding(seats):
+    claim_file(seats)
+    path = fly._location("dev")
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    duplicate = dict(next(row for row in rows if row["action"] == "allocate"))
+    duplicate["release_mode"] = "normal"
+    rows.append(duplicate)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="binding"):
+        fly.status("dev", seats["opencode"])
+    assert path.read_bytes() == before
+
+
+def test_reallocation_over_an_open_claim_is_a_conflict_not_a_mode_change(seats):
+    claim_file(seats)
+    path = fly._location("dev")
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    replacement = dict(next(row for row in rows if row["action"] == "allocate"))
+    replacement["id"] = "replacement-allocation"
+    replacement["release_mode"] = "normal"
+    rows.append(replacement)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="binding"):
+        fly.status("dev", seats["opencode"])
+    assert path.read_bytes() == before
