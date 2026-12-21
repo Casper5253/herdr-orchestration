@@ -472,3 +472,38 @@ def test_semantically_identical_recaptures_dedupe_instead_of_conflicting():
     assert result["rejections"] == []
     assert len(result["assignments"]) == 1
     assert evaluate(result)[0].startswith("HANDOFF worker=dev-cloud1")
+
+
+def test_malformed_roster_row_taints_only_identifiable_same_terminal():
+    malformed = {"name": "dev-cloud1", "status": "idle", "turn": 7}
+    good_terminal = terminal("dev-cloud2", "pane-2")
+    good_assignment = assignment("dev-cloud2", "dev-sol2", task="Q-200", assignment_id="a-200", address="pane-2")
+    good_completion = completion("dev-cloud2", "dev-sol2", task="Q-200", assignment_id="a-200", address="pane-2")
+    result = build(source(
+        roster=[terminal(), malformed, good_terminal],
+        assignments=[assignment(), good_assignment],
+        completions=[completion(), good_completion],
+    ))
+    assert "malformed-roster-row" in codes(result)
+    lines = evaluate(result)
+    assert any(line.startswith("UNKNOWN worker=dev-cloud1") for line in lines)
+    assert any(line.startswith("HANDOFF worker=dev-cloud2") for line in lines)
+    assert sum(line.startswith("HANDOFF") for line in lines) == 1
+
+
+def test_malformed_current_assignment_taints_same_worker_but_not_unrelated_valid():
+    malformed = assignment()
+    del malformed["generation"]
+    good_terminal = terminal("dev-cloud2", "pane-2")
+    good_assignment = assignment("dev-cloud2", "dev-sol2", task="Q-200", assignment_id="a-200", address="pane-2")
+    good_completion = completion("dev-cloud2", "dev-sol2", task="Q-200", assignment_id="a-200", address="pane-2")
+    result = build(source(
+        roster=[terminal(), good_terminal],
+        assignments=[assignment(), malformed, good_assignment],
+        completions=[completion(), good_completion],
+    ))
+    assert "malformed-assignment-record" in codes(result)
+    lines = evaluate(result)
+    assert not any(line.startswith("HANDOFF worker=dev-cloud1") for line in lines)
+    assert any(line.startswith("UNKNOWN worker=dev-cloud1") for line in lines)
+    assert any(line.startswith("HANDOFF worker=dev-cloud2") for line in lines)
