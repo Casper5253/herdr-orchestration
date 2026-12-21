@@ -702,3 +702,92 @@ def test_q2346_explicit_null_or_malformed_alternate_fields_are_not_silently_pref
         result = build(src)
         assert codes(result)
         assert_q2346_only_second_handoff(result)
+
+
+def q2352_worker_lines(lines, worker):
+    return [line for line in lines if line.startswith("UNKNOWN worker=" + worker) or line.startswith("HANDOFF worker=" + worker)]
+
+
+def test_q2352_active_idle_reproduction_preserves_checker_contradiction_and_independent_handoff():
+    src, (term, _, _), _ = q2346_two_seat_source()
+    valid = build(copy.deepcopy(src))
+    direct = {key: copy.deepcopy(valid[key]) for key in ("snapshot_time", "terminals", "assignments")}
+    direct_terminal = next(row for row in direct["terminals"] if row["name"] == "dev-cloud1")
+    direct_terminal["state"] = "active"
+    direct_lines = evaluate_snapshot(direct, stale_seconds=600)
+    assert any("terminal-state-unknown" in line for line in q2352_worker_lines(direct_lines, "dev-cloud1"))
+
+    term["state"] = "active"
+    result = build(src)
+    lines = evaluate(result)
+    assert "terminal-lifecycle-status-contradiction" in codes(result)
+    assert q2352_worker_lines(lines, "dev-cloud1") == q2352_worker_lines(direct_lines, "dev-cloud1")
+    assert_q2346_only_second_handoff(result)
+
+
+def test_q2352_supported_lifecycle_status_pairs_match_checker_observable_actions():
+    cases = (
+        ("live", "idle", True, False),
+        ("open", "idle", True, False),
+        ("live", "done", True, False),
+        ("active", "working", False, False),
+        ("active", "idle", False, True),
+        ("active", "done", False, True),
+    )
+    for lifecycle_key in ("state", "lifecycle"):
+        for lifecycle, status, cloud1_handoff, contradiction in cases:
+            src, (term, _, _), _ = q2346_two_seat_source()
+            term[lifecycle_key] = lifecycle
+            term["status"] = status
+            result = build(src)
+            lines = evaluate(result)
+            assert any(line.startswith("HANDOFF worker=dev-cloud2") for line in lines), (lifecycle_key, lifecycle, status)
+            assert any(line.startswith("HANDOFF worker=dev-cloud1") for line in lines) is cloud1_handoff, (lifecycle_key, lifecycle, status)
+            assert ("terminal-lifecycle-status-contradiction" in codes(result)) is contradiction, (lifecycle_key, lifecycle, status)
+
+
+def test_q2352_compatible_active_working_retains_active_assignment_no_handoff():
+    for lifecycle_key in ("state", "lifecycle"):
+        src, (term, row, _), (_, row2, comp2) = q2346_two_seat_source()
+        term["status"] = "working"
+        term[lifecycle_key] = "active"
+        row["state"] = "active"
+        src["assignments"] = [row, row2]
+        src["completions"] = [comp2]
+        result = build(src)
+        assert result["rejections"] == []
+        lines = evaluate(result)
+        assert any(line.startswith("ACTIVE worker=dev-cloud1") for line in lines)
+        assert not any(line.startswith("HANDOFF worker=dev-cloud1") for line in lines)
+        assert any(line.startswith("HANDOFF worker=dev-cloud2") for line in lines)
+
+
+def test_q2352_raw_lifecycle_alias_positive_controls_remain_safe():
+    src, (term, _, _), _ = q2346_two_seat_source()
+    term["pane_id"] = term.pop("address")
+    term["agent_status"] = term.pop("status")
+    term["lifecycle"] = "live"
+    result = build(src)
+    assert result["rejections"] == []
+    assert sum(line.startswith("HANDOFF") for line in evaluate(result)) == 2
+
+
+def test_q2352_simultaneous_state_and_lifecycle_contradiction_is_not_discarded():
+    for state, lifecycle in (("live", "active"), ("active", "live"), ("open", "active")):
+        src, (term, _, _), _ = q2346_two_seat_source()
+        term["state"] = state
+        term["lifecycle"] = lifecycle
+        result = build(src)
+        assert "terminal-lifecycle-contradiction" in codes(result)
+        assert_q2346_only_second_handoff(result)
+
+
+def test_q2352_malformed_lifecycle_alias_values_fail_closed():
+    for lifecycle_key in ("state", "lifecycle"):
+        for value in (None, [], {}, 1, True, "private unsupported lifecycle"):
+            src, (term, _, _), _ = q2346_two_seat_source()
+            term[lifecycle_key] = value
+            result = build(src)
+            assert codes(result)
+            assert_q2346_only_second_handoff(result)
+            assert "private unsupported lifecycle" not in repr(result)
