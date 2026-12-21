@@ -610,3 +610,165 @@ def test_missing_sender_key_remains_accepted_legacy_shape(tmp_path):
     data = dict(id=key, sender="dev-sol1", target="dev-lead", state="pending")
     write_receipt(root, key=key, raw=json.dumps(data))
     assert snapshot(root, ["Q-123"], 0)[f".hx/outbox/dev__sol1/{key}.json"] == "pending"
+
+
+def install_windows_capability_shape(monkeypatch):
+    """Make Linux look like the documented Windows Python capability surface."""
+    monkeypatch.setattr(lead_inbox.os, "supports_dir_fd", set())
+    monkeypatch.setattr(lead_inbox.os, "supports_fd", set())
+    monkeypatch.delattr(lead_inbox.os, "O_DIRECTORY", raising=False)
+    real_open = lead_inbox.os.open
+
+    def windows_open(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None:
+            raise OSError(95, "dir_fd unsupported")
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(lead_inbox.os, "open", windows_open)
+    return real_open
+
+
+def windows_fixture(root):
+    (root / ".hx/outbox").mkdir(parents=True, exist_ok=True)
+    write_report(root, data="fixture report")
+    return write_receipt(root, key="0" * 32, state="pending", raw=json.dumps({
+        "id": "0" * 32, "sender": "dev-sol1", "target": "dev-lead",
+        "state": "pending", "body": "SYNTHETIC",
+    }))
+
+
+def test_windows_capability_shape_loses_no_valid_handoff(monkeypatch, tmp_path):
+    install_windows_capability_shape(monkeypatch)
+    root = tmp_path.resolve()
+    key = "0" * 32
+    windows_fixture(root)
+    rows = snapshot(root, ["Q-123"], 0)
+    assert rows[".artifacts/Q-123/REPORT.md"] == fingerprint("fixture report")
+    assert rows[f".hx/outbox/dev__sol1/{key}.json"] == "pending"
+
+
+def test_windows_capability_shape_cli_equivalent_watch_positive_controls(monkeypatch, tmp_path):
+    install_windows_capability_shape(monkeypatch)
+    root = tmp_path.resolve()
+    key = "0" * 32
+    report = root / ".artifacts/Q-123/REPORT.md"
+    receipt = windows_fixture(root)
+    write_report(root, name="PROGRESS.md", data="progress one")
+    previous = {}
+    lines = _watch_pass(root, ["Q-123"], 1, 1_000_000.0, previous)
+    assert fingerprint("fixture report")[:12] + " .artifacts/Q-123/REPORT.md" in lines
+    assert fingerprint("progress one")[:12] + " .artifacts/Q-123/PROGRESS.md" in lines
+    assert "pending .hx/outbox/dev__sol1/00000000000000000000000000000000.json" in lines
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    report.write_text("fixture report two")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == [
+        fingerprint("fixture report two")[:12] + " .artifacts/Q-123/REPORT.md"]
+    replacement = report.parent / "REPORT.tmp"
+    replacement.write_text("fixture report two")
+    os.replace(replacement, report)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_030.0, previous) == []
+    write_receipt(root, key=key, state="failed")
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_040.0, previous) == [
+        "failed .hx/outbox/dev__sol1/00000000000000000000000000000000.json"]
+    receipt.unlink()
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_050.0, previous) == []
+    assert ".hx/outbox/dev__sol1/00000000000000000000000000000000.json" not in previous
+
+
+def test_windows_capability_shape_rejects_redirected_report_and_receipt(monkeypatch, tmp_path):
+    install_windows_capability_shape(monkeypatch)
+    root = tmp_path.resolve()
+    windows_fixture(root)
+    outside = tmp_path.parent / "q2297-windows-outside"
+    outside.mkdir(exist_ok=True)
+    key = "0" * 32
+    (outside / (key + ".json")).write_text(receipt_json(key, body="OUTSIDE-PRIVATE"))
+    (outside / "REPORT.md").write_text("OUTSIDE-PRIVATE")
+
+    receipt = root / ".hx/outbox/dev__sol1" / (key + ".json")
+    receipt.unlink()
+    symlink_or_skip(receipt, outside / (key + ".json"))
+    report = root / ".artifacts/Q-123/REPORT.md"
+    report.unlink()
+    symlink_or_skip(report, outside / "REPORT.md")
+    rows = snapshot(root, ["Q-123"], 0)
+    assert rows == {}
+
+
+def test_windows_capability_shape_rejected_parent_symlink(monkeypatch, tmp_path):
+    install_windows_capability_shape(monkeypatch)
+    root = tmp_path.resolve()
+    windows_fixture(root)
+    outside = tmp_path.parent / "q2297-windows-parent-outside"
+    (outside / "Q-123").mkdir(parents=True, exist_ok=True)
+    (outside / "Q-123/REPORT.md").write_text("OUTSIDE-PRIVATE")
+    (root / ".artifacts/Q-123").rename(root / ".artifacts/Q-123-real")
+    symlink_or_skip(root / ".artifacts/Q-123", outside / "Q-123")
+    assert ".artifacts/Q-123/REPORT.md" not in snapshot(root, ["Q-123"], 0)
+
+
+def test_windows_capability_shape_replacement_race_is_not_read(monkeypatch, tmp_path):
+    install_windows_capability_shape(monkeypatch)
+    root = tmp_path.resolve()
+    report = root / ".artifacts/Q-123/REPORT.md"
+    windows_fixture(root)
+    real_open = lead_inbox.os.open
+
+    def replacing_open(path, flags, mode=0o777, *, dir_fd=None):
+        if str(path).endswith("REPORT.md") and dir_fd is None:
+            replacement = report.parent / "replacement.tmp"
+            replacement.write_text("RACE-PRIVATE")
+            os.replace(replacement, report)
+        return real_open(path, flags, mode)
+
+    monkeypatch.setattr(lead_inbox.os, "open", replacing_open)
+    rows = snapshot(root, ["Q-123"], 0)
+    assert ".artifacts/Q-123/REPORT.md" not in rows
+
+
+def test_windows_metadata_without_reparse_attributes_is_explicitly_unsupported(monkeypatch, tmp_path):
+    install_windows_capability_shape(monkeypatch)
+    monkeypatch.setattr(lead_inbox.sys, "platform", "win32")
+    root = tmp_path.resolve()
+    windows_fixture(root)
+    real_lstat = lead_inbox.os.lstat
+
+    class NoReparseMetadata:
+        def __init__(self, wrapped):
+            self.st_mode = wrapped.st_mode
+            self.st_ino = wrapped.st_ino
+            self.st_dev = wrapped.st_dev
+            self.st_mtime = wrapped.st_mtime
+            self.st_size = wrapped.st_size
+
+    def fake_lstat(path):
+        return NoReparseMetadata(real_lstat(path))
+
+    monkeypatch.setattr(lead_inbox.os, "lstat", fake_lstat)
+    error_type = getattr(lead_inbox, "UnsupportedLeadInboxPlatform", RuntimeError)
+    with pytest.raises(error_type):
+        snapshot(root, ["Q-123"], 0)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires actual Windows junction/reparse semantics")
+def test_actual_windows_cli_positive_and_junction_controls(tmp_path):
+    root = tmp_path.resolve()
+    key = "0" * 32
+    windows_fixture(root)
+    cmd = [sys.executable, "-I", str(Path(__file__).resolve().parents[1] / "tools/lead_inbox.py")]
+    result = subprocess.run(cmd + ["Q-123"], cwd=root, capture_output=True)
+    assert result.returncode == 0
+    stdout = result.stdout.decode()
+    assert "REPORT.md" in stdout and "pending" in stdout and "SYNTHETIC" not in stdout
+
+    outside = tmp_path.parent / "q2297-actual-windows-outside"
+    (outside / "Q-123").mkdir(parents=True, exist_ok=True)
+    (outside / "Q-123/REPORT.md").write_text("OUTSIDE-PRIVATE")
+    junction = root / ".artifacts/Q-999"
+    created = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(outside / "Q-123")],
+        capture_output=True)
+    if created.returncode != 0:
+        pytest.skip("Windows junction creation unavailable")
+    rows = snapshot(root, ["Q-999"], 0)
+    assert ".artifacts/Q-999/REPORT.md" not in rows
