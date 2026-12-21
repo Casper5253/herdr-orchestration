@@ -1450,6 +1450,9 @@ def has_report_since_brief(worker: str, lead: str) -> bool:
     return bool(reports) and max(reports) >= max(briefs)
 
 
+_ALLOCATION_AUTHORITY = object()
+
+
 def notify(target: str, text: str) -> tuple[str, str | None]:
     detected = host.detect()
     if detected is None:
@@ -1464,7 +1467,8 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str, tex
                *, claim_enter: Callable[[], None] | None = None,
                safe_advisory: bool = False,
                expected_destination: host.Member | None = None,
-               before_advisory_send: Callable[[], bool] | None = None) -> tuple[str, str | None]:
+               before_advisory_send: Callable[[], bool] | None = None,
+               allocation: bool = False) -> tuple[str, str | None]:
     if not text or "\n" in text:
         raise ValueError("a notice is one line")
     name, destination = resolve(sender_member, target, detected.team(sender_member["team"] + "-"))
@@ -1487,7 +1491,8 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str, tex
         if use_advisory and isinstance(detected, host.HcHost) and destination["kind"] == "codex":
             if not admitted:
                 return "pending", reason or "advisory held without delivery admission"
-            return _notify_handoff_advisory(detected, name, destination, text, before_send=before_advisory_send)
+            return _notify_handoff_advisory(detected, name, destination, text, before_send=before_advisory_send,
+                                            allocation=allocation)
         return _delivery_state(detected.send_checked(name, text))
     finally:
         if admitted:
@@ -1495,7 +1500,8 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str, tex
 
 
 def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host.Member,
-                             text: str, *, before_send: Callable[[], bool] | None = None) -> tuple[str, str | None]:
+                             text: str, *, before_send: Callable[[], bool] | None = None,
+                             allocation: bool = False) -> tuple[str, str | None]:
     """Send the one-shot handoff advisory only through conditional idle transport.
 
     The advisory is allowed zero automatic transport attempts when the receiver
@@ -1515,7 +1521,8 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
         return "pending", "receiver changed while the advisory composer was checked; held without transport"
     if live["status"] != initial["status"]:
         allocation_envelope = (
-            before_send is not None
+            allocation
+            and before_send is not None
             and re.fullmatch(r"ALLOCATE opencode pod[12](?: file-only release)?", text or "") is not None)
         if (not allocation_envelope
                 or initial["status"] != "done" or live["status"] != "idle"):
@@ -1579,7 +1586,8 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
 def notify_advisory(target: str, text: str, *, detected: host.Host | None = None,
                     sender_member: host.Member | None = None,
                     expected_destination: host.Member | None = None,
-                    before_send: Callable[[], bool] | None = None) -> tuple[str, str | None]:
+                    before_send: Callable[[], bool] | None = None,
+                    _authority: object | None = None) -> tuple[str, str | None]:
     """Send a nonessential advisory through the explicit safe admission path.
 
     In this path ``pending`` is only produced before transport: admission was
@@ -1594,10 +1602,30 @@ def notify_advisory(target: str, text: str, *, detected: host.Host | None = None
     if not sender_member:
         raise ValueError("hx advisory notice has no live sender identity")
     state, reason = _notify_as(detected, sender_member, target, text, safe_advisory=True,
-                               expected_destination=expected_destination, before_advisory_send=before_send)
+                               expected_destination=expected_destination, before_advisory_send=before_send,
+                               allocation=_authority is _ALLOCATION_AUTHORITY)
     if state == "pending":
         return "not-attempted", reason or "advisory not attempted"
     return state, reason
+
+
+def allocate_advisory(target: str, text: str, *, detected: host.Host,
+                      sender_member: host.Member,
+                      expected_destination: host.Member,
+                      before_send: Callable[[], bool]) -> tuple[str, str | None]:
+    """Authenticated allocation advisory for hx/fly.py's verified lifecycle path only.
+
+    This is the single internal entry point that may reach the allocation
+    done-to-idle settling exception. It requires the explicit validated
+    expected destination binding with an exact integer turn and the
+    lifecycle-locked before_send authority recheck; the public generic
+    notify_advisory wrapper cannot opt in.
+    """
+    if expected_destination is None or type(expected_destination.get("turn")) is not int:
+        return "not-attempted", "allocation advisory needs a validated destination binding with an exact integer turn"
+    return notify_advisory(target, text, detected=detected, sender_member=sender_member,
+                           expected_destination=expected_destination, before_send=before_send,
+                           _authority=_ALLOCATION_AUTHORITY)
 
 
 def cancel(message_id: str) -> int:

@@ -1065,10 +1065,17 @@ def _notify_allocate_advisory(team: str, initial_destination: dict):
                 or initial_destination.get("turn") != destination.get("turn")
                 or initial_destination.get("status") != destination.get("status")):
             return "not-attempted", "allocation recipient changed after CLI roster resolution"
-        state, reason = say.notify_advisory(
+        def before_send() -> bool:
+            if not _same_allocate_participants(detected, team, sender, destination, target):
+                return False
+            proof_intent, _proof_allocation, proof_error = _allocate_notice_proof(
+                path, target, text, locked=True)
+            return (proof_error is None and proof_intent is not None
+                    and proof_intent.get("id") == intent.get("id"))
+
+        state, reason = say.allocate_advisory(
             target, text, detected=detected, sender_member=sender,
-            expected_destination=destination,
-            before_send=lambda: _same_allocate_participants(detected, team, sender, destination, target))
+            expected_destination=destination, before_send=before_send)
         if state == "not-attempted":
             return "not-attempted", reason
         after_intent, _after_allocation, after_error = _allocate_notice_proof(

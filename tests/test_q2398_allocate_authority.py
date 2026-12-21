@@ -129,7 +129,7 @@ def test_q2398_authenticated_file_only_done_idle_positive(hc, tmp_path):
 
 # --- Lifecycle recheck under the lock ---------------------------------------
 
-def test_q2398_lifecycle_claim_during_fresh_read_gets_no_transport(hc, tmp_path):
+def test_q2398_lifecycle_claim_during_fresh_read_gets_no_transport(hc, tmp_path, capsys):
     """A claim landing between the settling read and the final pre-send
     recheck makes the lifecycle stale: the recheck refuses without send."""
     from test_q2155_allocate_advisory import append_lifecycle_event
@@ -138,6 +138,10 @@ def test_q2398_lifecycle_claim_during_fresh_read_gets_no_transport(hc, tmp_path)
     assert allocate_cli() == 1
     assert hc.transport == []
     assert hc.keys == []
+    refusal = capsys.readouterr().err
+    assert "refused before transport" in refusal
+    assert "allocate-notice-unsent" in actions(tmp_path)
+    assert "allocate-notice-delivered" not in actions(tmp_path)
 
 
 def test_q2398_before_send_participant_false_gets_no_transport(hc, tmp_path, monkeypatch):
