@@ -77,6 +77,14 @@ def _open_dir_at(dirfd, parts):
         raise
 
 
+def _open_root_secure(root):
+    anchor_fd = os.open(root.anchor, _DIR_FLAGS)
+    try:
+        return _open_dir_at(anchor_fd, root.parts[1:])
+    finally:
+        os.close(anchor_fd)
+
+
 def _read_regular_at(dirfd, name):
     try:
         fd = os.open(name, _FILE_FLAGS, dir_fd=dirfd)
@@ -114,7 +122,11 @@ def _strict_json(data):
             result[key] = value
         return result
 
-    return json.loads(text, object_pairs_hook=object_without_duplicates)
+    def reject_constant(_value):
+        raise ValueError("nonstandard JSON constant")
+
+    return json.loads(text, object_pairs_hook=object_without_duplicates,
+                      parse_constant=reject_constant)
 
 
 def _accepted_receipt(data, key, role):
@@ -196,7 +208,7 @@ def snapshot(root, tasks, since):
     tasks = _validate_tasks(tasks)
     since = _validate_since(since)
     try:
-        rootfd = os.open(root, _DIR_FLAGS)
+        rootfd = _open_root_secure(root)
     except OSError:
         return {}
     try:
@@ -222,19 +234,32 @@ def _watch_pass(root, tasks, hours, now, previous):
     hours = _validate_hours(hours)
     if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
         raise ValueError("clock value must be a finite timestamp")
-    root = _canonical_root(root)
     tasks = _validate_tasks(tasks)
     since = float(now) - hours * 3600
     try:
-        rootfd = os.open(root, _DIR_FLAGS)
-    except OSError:
-        scan = _Scan()
-        scan.opaque_dirs.update((".artifacts", ".hx/outbox"))
+        root = _canonical_root(root)
+    except ValueError as exc:
+        cause = exc.__cause__
+        if isinstance(cause, PermissionError):
+            root = None
+            scan = _Scan()
+            scan.opaque_dirs.update((".artifacts", ".hx/outbox"))
+        elif isinstance(cause, (FileNotFoundError, NotADirectoryError, RuntimeError)):
+            root = None
+            scan = _Scan()
+        else:
+            raise
     else:
         try:
-            scan = _scan(rootfd, tasks, since)
-        finally:
-            os.close(rootfd)
+            rootfd = _open_root_secure(root)
+        except OSError:
+            scan = _Scan()
+            scan.opaque_dirs.update((".artifacts", ".hx/outbox"))
+        else:
+            try:
+                scan = _scan(rootfd, tasks, since)
+            finally:
+                os.close(rootfd)
 
     lines = []
     for path, value in scan.rows.items():
