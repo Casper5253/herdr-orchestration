@@ -25,6 +25,7 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import json
+import math
 import os
 import re
 import tempfile
@@ -90,6 +91,43 @@ class CorruptRecord(WorkRecordError):
         super().__init__(f"corrupt work record {path}: {reason}")
 
 
+def _strict_json_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("nonfinite JSON number")
+    return value
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"nonstandard JSON constant {value}")
+
+
+def _json_equal(left: Any, right: Any) -> bool:
+    """JSON-value equality: bool is distinct from number at every depth.
+
+    JSON has one numeric type, so characterized int/float representation
+    equality remains numeric.  Container structure and all other JSON types
+    must match exactly.
+    """
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    number_types = (int, float)
+    if isinstance(left, number_types) and isinstance(right, number_types):
+        return left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        if set(left) != set(right):
+            return False
+        return all(_json_equal(left[key], right[key]) for key in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _json_equal(left_item, right_item)
+            for left_item, right_item in zip(left, right)
+        )
+    return left == right
+
+
 def _json_copy(value: Any) -> Any:
     return copy.deepcopy(value)
 
@@ -148,7 +186,12 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def _load_json_strict(path: Path) -> Any:
     try:
         with open(path, "r", encoding="utf-8") as handle:
-            return json.load(handle, object_pairs_hook=_unique_json_object)
+            return json.load(
+                handle,
+                object_pairs_hook=_unique_json_object,
+                parse_constant=_reject_json_constant,
+                parse_float=_strict_json_float,
+            )
     except (OSError, json.JSONDecodeError, ValueError, RecursionError) as exc:
         raise CorruptRecord(path, str(exc)) from exc
 
@@ -183,6 +226,8 @@ def _validate_evidence_refs(value: Any) -> dict[str, Any]:
         key = _safe_token(key, "evidence reference key")
         if not isinstance(item, (str, int, float, bool)) and item is not None:
             raise InvalidEvent(f"evidence reference {key} must be a scalar")
+        if isinstance(item, float) and not math.isfinite(item):
+            raise InvalidEvent(f"evidence reference {key} must be finite")
         if isinstance(item, str):
             _nonblank(item, f"evidence reference {key}")
         result[key] = item
@@ -195,10 +240,10 @@ def _validate_payload(value: Any) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise InvalidEvent("payload must be an object")
     try:
-        encoded = json.dumps(value, sort_keys=True)
+        encoded = json.dumps(value, sort_keys=True, allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise InvalidEvent("payload must be JSON serializable") from exc
-    if json.loads(encoded) != value:
+    if json.loads(encoded, parse_float=_strict_json_float) != value:
         raise InvalidEvent("payload must use canonical JSON types and string keys")
     return _json_copy(value)
 
@@ -416,6 +461,33 @@ def _validate_transition_shape(transition: dict[str, Any]) -> None:
     _validate_payload(transition.get("payload"))
 
 
+def _stored_scope_for_validation(record: dict[str, Any]) -> dict[str, Any]:
+    scope = {
+        "team": record["team"],
+        "repo_root": record["repo_root"],
+        "task_id": record["task_id"],
+        "assignment_generation": record["assignment_generation"],
+    }
+    for key in ("repo_key", "jotarium_ref", "title"):
+        if record.get(key) is not None:
+            scope[key] = record[key]
+    return scope
+
+
+def _validate_rejected_conflict_event(record: dict[str, Any], rejected: Any) -> dict[str, Any]:
+    canonical_keys = {"event_id", "type", "at", "actor", "owner", "transport_target", "evidence_refs", "payload"}
+    if not isinstance(rejected, dict) or set(rejected) != canonical_keys:
+        raise InvalidEvent("rejected conflict event is not a full canonical event")
+    validation_input = _json_copy(rejected)
+    validation_input["record_id"] = record["record_id"]
+    validation_input["scope"] = _stored_scope_for_validation(record)
+    validated = validate_event(validation_input)
+    canonical = _canonical_event(validated)
+    if not _json_equal(canonical, rejected):
+        raise InvalidEvent("rejected conflict event is not canonical for the stored scope")
+    return canonical
+
+
 def _replay_consistent(record: dict[str, Any], path: Path) -> None:
     def bad(reason: str) -> CorruptRecord:
         return CorruptRecord(path, reason)
@@ -428,7 +500,7 @@ def _replay_consistent(record: dict[str, Any], path: Path) -> None:
         raise bad("first authoritative transition is not an assignment intent")
     replayed = _replay_skeleton(record, first)
     try:
-        for transition in transitions:
+        for position, transition in enumerate(transitions):
             event = _transition_event(transition)
             if event["type"] == "evidence_conflict":
                 payload = event.get("payload") or {}
@@ -436,6 +508,19 @@ def _replay_consistent(record: dict[str, Any], path: Path) -> None:
                 rejected = payload.get("rejected_event")
                 if not isinstance(conflicting_id, str) or not isinstance(rejected, dict):
                     raise InvalidEvent("malformed evidence conflict transition")
+                prior = next(
+                    (candidate for candidate in transitions[:position]
+                     if candidate.get("event_id") == conflicting_id),
+                    None,
+                )
+                if prior is None:
+                    raise InvalidEvent("evidence conflict does not refer to an earlier transition")
+                rejected_canonical = _validate_rejected_conflict_event(record, rejected)
+                if rejected_canonical["event_id"] != conflicting_id:
+                    raise InvalidEvent("rejected conflict event identity does not match its reference")
+                prior_canonical = _transition_event(prior)
+                if _json_equal(rejected_canonical, prior_canonical):
+                    raise InvalidEvent("identical event cannot be recorded as a conflict")
                 replayed["conflicts"].append({"event_id": conflicting_id, "event": _json_copy(rejected)})
                 replayed["health_state"] = "conflicting_evidence"
                 if replayed["execution_state"] == "active_verified":
@@ -460,7 +545,7 @@ def _replay_consistent(record: dict[str, Any], path: Path) -> None:
         "dispatch_state", "execution_state", "health_state", "created_at", "updated_at",
         "closed_at", "evidence", "conflicts", "unknowns", "generation",
     )
-    inconsistent = [key for key in compare if replayed.get(key) != record.get(key)]
+    inconsistent = [key for key in compare if not _json_equal(replayed.get(key), record.get(key))]
     if inconsistent:
         raise bad(f"projection does not replay from transitions: {inconsistent}")
 
@@ -570,7 +655,7 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     tmp = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=2, sort_keys=True)
+            json.dump(data, handle, indent=2, sort_keys=True, allow_nan=False)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
@@ -777,10 +862,17 @@ class WorkRecordStore:
         _check_team_directory(base)
         if not base.exists():
             return
-        for path in sorted(base.glob("*.json")):
+        try:
+            paths = sorted(base.glob("*.json"))
+        except OSError as exc:
+            raise InvalidEvent("team record enumeration is unreadable") from exc
+        for path in paths:
             record_id = path.name[:-5]
             if _RECORD_ID.fullmatch(record_id):
-                yield self._read_path(path, team, record_id)
+                record = self._read_path(path, team, record_id)
+                if record is None:
+                    raise CorruptRecord(path, "listed record disappeared before reading")
+                yield record
 
     def record_event(self, event: dict[str, Any], *, expected_generation: int | None = None) -> dict[str, Any]:
         incoming = validate_event(event)
@@ -891,7 +983,7 @@ class WorkRecordStore:
             if transition.get("event_id") != event["event_id"]:
                 continue
             stored = {key: transition.get(key) for key in canonical}
-            return stored == canonical
+            return _json_equal(stored, canonical)
         return False
 
     def _contradicts_existing_event(self, record: dict[str, Any], event: dict[str, Any]) -> bool:
@@ -903,14 +995,14 @@ class WorkRecordStore:
     def _duplicate_conflict(self, record: dict[str, Any], event: dict[str, Any]) -> bool:
         canonical = _canonical_event(event)
         return any(
-            conflict.get("event_id") == event["event_id"] and conflict.get("event") == canonical
+            conflict.get("event_id") == event["event_id"] and _json_equal(conflict.get("event"), canonical)
             for conflict in record.get("conflicts", [])
         )
 
     @staticmethod
     def _merge_evidence(record: dict[str, Any], refs: dict[str, Any]) -> None:
         for key, value in refs.items():
-            if key in record["evidence"] and record["evidence"][key] != value:
+            if key in record["evidence"] and not _json_equal(record["evidence"][key], value):
                 raise InvalidEvent(f"evidence reference {key} is immutable")
             record["evidence"][key] = _json_copy(value)
 
