@@ -43,6 +43,11 @@ def reads_sequence(fake, monkeypatch, frames):
     monkeypatch.setattr(host.time, "sleep", lambda _: None)
 
 
+
+
+def read_count(fake):
+    return len([r for r in fake.runs if r[1] == "read"])
+
 def key_shapes(fake):
     return [call[3:] for call in fake.keys]
 
@@ -96,8 +101,10 @@ def test_q2313_precheck_incomplete_read_zero_keys(fake, monkeypatch, route):
                          "text": _CODEX_PLACEHOLDER}
     monkeypatch.setattr(host.time, "sleep", lambda _: None)
     send = _route(monkeypatch, route)
-    with pytest.raises(host.SendNotAttempted, match="incomplete"):
+    with pytest.raises(host.SendNotAttempted) as excinfo:
         send()
+    assert str(excinfo.value) == "the pane read is incomplete (still rendering); a pending prompt may be off-screen", (
+        f"exact refusal: {excinfo.value!r}")
     assert fake.keys == []
 
 
@@ -108,8 +115,10 @@ def test_q2313_precheck_working_pane_zero_keys(fake, monkeypatch, route):
     fake.read_payload = {"how": "screen", "complete": True, "text": _CODEX_PLACEHOLDER}
     monkeypatch.setattr(host.time, "sleep", lambda _: None)
     send = _route(monkeypatch, route)
-    with pytest.raises(host.SendNotAttempted, match="working"):
+    with pytest.raises(host.SendNotAttempted) as excinfo:
         send()
+    assert str(excinfo.value) == "the pane is working; a pending prompt may hold it", (
+        f"exact refusal: {excinfo.value!r}")
     assert fake.keys == []
 
 
@@ -142,7 +151,9 @@ def test_q2313_changed_frame_after_precheck_typing_zero_enters(fake, monkeypatch
     with pytest.raises(host.SendNotAttempted) as excinfo:
         send()
     assert enters(fake) == []
-    assert typed_command_keys(fake), "non-vacuous: typing must have happened after a passed precheck"
+    assert key_shapes(fake) == [list("/compact")], (
+        f"exact complete key sequence must be the typed command alone: {key_shapes(fake)}")
+    assert read_count(fake) == 2, f"exactly precheck+post-typing reads consumed: {read_count(fake)}"
     assert reason in str(excinfo.value)
 
 
@@ -164,7 +175,8 @@ def test_q2313_pane_turning_busy_after_precheck_zero_enters(fake, monkeypatch, r
     with pytest.raises(host.SendNotAttempted, match="working"):
         send()
     assert enters(fake) == []
-    assert typed_command_keys(fake)
+    assert key_shapes(fake) == [list("/compact")]
+    assert read_count(fake) == 2, f"exactly precheck+post-typing reads: {read_count(fake)}"
 
 
 @pytest.mark.parametrize("route", ["context", "direct"])
@@ -177,6 +189,7 @@ def test_q2313_incomplete_read_after_typing_zero_enters(fake, monkeypatch, route
 
     def run(argv, **kwargs):
         if argv[1] == "read":
+            fake.runs.append(list(argv))
             return _completed(json.dumps(next(reads)))
         return original(argv, **kwargs)
 
@@ -186,7 +199,8 @@ def test_q2313_incomplete_read_after_typing_zero_enters(fake, monkeypatch, route
     with pytest.raises(host.SendNotAttempted, match="incomplete"):
         send()
     assert enters(fake) == []
-    assert typed_command_keys(fake)
+    assert key_shapes(fake) == [list("/compact")]
+    assert read_count(fake) == 2, f"exactly precheck+post-typing reads: {read_count(fake)}"
 
 
 @pytest.mark.parametrize("route", ["context", "direct"])
@@ -202,8 +216,9 @@ def test_q2313_offer_after_first_enter_exactly_one_enter(fake, monkeypatch, rout
     send = _route(monkeypatch, route)
     with pytest.raises(host.SendNotAttempted, match="below"):
         send()
-    assert len(enters(fake)) == 1, f"expected exactly one Enter, saw {key_shapes(fake)}"
-    assert key_shapes(fake)[0] == list("/compact")
+    assert key_shapes(fake) == [list("/compact"), ["enter"]], (
+        f"exact key sequence must be command plus exactly one Enter: {key_shapes(fake)}")
+    assert read_count(fake) == 4, f"exactly four reads consumed: {read_count(fake)}"
 
 
 @pytest.mark.parametrize("route", ["context", "direct"])
@@ -231,7 +246,82 @@ def test_q2313_busy_after_first_enter_never_second_enter(fake, monkeypatch, rout
     send = _route(monkeypatch, route)
     result = send()
     assert enters_seen[0] == 1, f"exactly one Enter, saw {enters_seen[0]}"
+    assert key_shapes(fake) == [list("/compact"), ["enter"]]
+    assert read_count(fake) == 3, f"precheck+post-typing+post-enter reads: {read_count(fake)}"
     assert result is False, f"unsettled pane must report failure, got {result!r}"
+
+
+@pytest.mark.parametrize("route", ["context", "direct"])
+def test_q2313_wrapped_matching_title_row_never_proves_enter(fake, monkeypatch, route):
+    """The exact live-shape trap: terminal title 'Read Astra deep Allow once'
+    with a clean recognizable placeholder composer, matching status line, and
+    an indented 'Allow once' tail below the status line — a plain-word row
+    matching the title is still a pending prompt candidate, so zero keys with
+    the exact below-status refusal."""
+    fake.terminals["t7"]["title"] = "⠋ Read Astra deep Allow once | herdr-orchestration"
+    frame = (
+        "› Ask Codex to do anything\n\n"
+        "  GPT-6.3-Astra xhigh · ~\\Documents\\Projects\\herdr-orchestration · Read Astra deep\n"
+        "  Allow once\n")
+    fake.read_payload = {"how": "screen", "complete": True, "text": frame}
+    monkeypatch.setattr(host.time, "sleep", lambda _: None)
+    send = _route(monkeypatch, route)
+    with pytest.raises(host.SendNotAttempted) as excinfo:
+        send()
+    assert fake.keys == []
+    assert str(excinfo.value) == "content below the Codex status line before compaction", (
+        f"exact refusal: {excinfo.value!r}")
+
+
+@pytest.mark.parametrize("route", ["context", "direct"])
+def test_q2313_initial_unknown_state_zero_keys_exact_refusal(fake, monkeypatch, route):
+    """Unknown settle state independent of the working state: the provider is
+    still identified as codex (status.app present) but no settled/working
+    state is reported — complete readable frame, zero keys, exact refusal.
+    (Architectural boundary, documented not asserted: when status itself is
+    entirely absent the member kind resolves to unknown, the pane is not a
+    codex member at all, and the codex-scoped guard does not apply — that is
+    provider-identity loss, a different contract surface.)"""
+    fake.terminals["t7"]["status"] = {"app": "codex"}
+    fake.read_payload = {"how": "screen", "complete": True, "text": _CODEX_PLACEHOLDER}
+    monkeypatch.setattr(host.time, "sleep", lambda _: None)
+    send = _route(monkeypatch, route)
+    with pytest.raises(host.SendNotAttempted) as excinfo:
+        send()
+    assert fake.keys == []
+    assert str(excinfo.value) == "the pane is unknown; a pending prompt may hold it", (
+        f"exact refusal: {excinfo.value!r}")
+
+
+@pytest.mark.parametrize("route", ["context", "direct"])
+def test_q2313_incomplete_before_second_enter_exactly_one_enter(fake, monkeypatch, route):
+    """After the first Enter the command stays staged (menu open), then the
+    pre-second-Enter recheck reads an incomplete frame: exactly one Enter,
+    exact incomplete refusal, exactly four reads consumed."""
+    reads = iter([
+        {"how": "screen", "complete": True, "text": _CODEX_PLACEHOLDER},
+        {"how": "screen", "complete": True, "text": _CODEX_STAGED},
+        {"how": "screen", "complete": True, "text": _CODEX_STAGED},
+        {"how": "screen", "complete": False, "why": "still rendering", "text": _CODEX_STAGED},
+    ])
+    original = fake.run
+
+    def run(argv, **kwargs):
+        if argv[1] == "read":
+            fake.runs.append(list(argv))
+            return _completed(json.dumps(next(reads)))
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(host.subprocess, "run", run)
+    monkeypatch.setattr(host.time, "sleep", lambda _: None)
+    send = _route(monkeypatch, route)
+    with pytest.raises(host.SendNotAttempted) as excinfo:
+        send()
+    assert key_shapes(fake) == [list("/compact"), ["enter"]], (
+        f"exactly one Enter after the typed command: {key_shapes(fake)}")
+    assert "the pane read is incomplete (still rendering); a pending prompt may be off-screen" == str(excinfo.value), (
+        f"exact refusal: {excinfo.value!r}")
+    assert read_count(fake) == 4, f"exactly four reads consumed: {read_count(fake)}"
 
 
 @pytest.mark.parametrize("route", ["context", "direct"])

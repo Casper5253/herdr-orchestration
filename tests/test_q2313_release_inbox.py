@@ -90,12 +90,38 @@ def test_q2313_cli_claim_parse_release_roundtrip_exact(seats, monkeypatch, capsy
     fly.command("inbox")
     assert "five findings" not in capsys.readouterr().out
     state["me"] = seats["astra"]
+    ledger_before_read = _path().read_bytes()
     fly.command("inbox")
     printed = capsys.readouterr().out
     assert "RELEASED opencode Q-2313 five findings" in printed
     line = next(ln for ln in printed.splitlines() if "five findings" in ln)
     record = json.loads(line)
     assert sorted(record) == ["at", "holder", "id", "inbox"]
+    assert record["id"] == release["id"], "printed id must be the actual durable release row id"
+    assert record["inbox"] == "RELEASED opencode Q-2313 five findings"
+    # repeated reads return the same record and never mutate the ledger
+    fly.command("inbox")
+    printed2 = capsys.readouterr().out
+    line2 = next(ln for ln in printed2.splitlines() if "five findings" in ln)
+    assert json.loads(line2) == record
+    assert _path().read_bytes() == ledger_before_read
+
+
+def test_q2313_cli_release_inbox_missing_argument_refuses_before_mutation(seats, monkeypatch, capsys):
+    """`hx fly release --inbox` with no claim-ID argument is a parser refusal
+    before any ledger mutation or notifier call."""
+    from hx.__main__ import main
+
+    me = seats["sol1"]
+    state = _team_detect(monkeypatch, seats, me)
+    claim = _claim(seats)["claim_id"]
+    monkeypatch.setattr(fly, "_notify_release", lambda *_: pytest.fail("notifier must not run"))
+    before = _path().read_bytes()
+    with pytest.raises(SystemExit) as excinfo:
+        main(["fly", "release", "--inbox"])
+    assert excinfo.value.code == 2, f"argparse must refuse with exit 2, got {excinfo.value.code}"
+    assert _path().read_bytes() == before
+    assert fly.status("dev", seats["opencode"])["holder"] == seats["sol1"]["name"]
 
 
 @pytest.mark.parametrize("who,pod,visible,invisible", [
@@ -237,17 +263,24 @@ def test_q2313_foreign_team_release_never_touches_owning_team(seats, tmp_path):
     sol = seats["sol1"]
     claim = _claim(seats)["claim_id"]
     foreign = dict(sol, team="other")
+    foreign_log = _path("other")
+    foreign_bytes_before = foreign_log.read_bytes() if foreign_log.exists() else None
     before = _path("dev").read_bytes()
-    try:
-        fly.release_with_notice(foreign, seat, "done", "lead", notifier=None, inbox=claim)
-        outcome = "no-op"
-    except ValueError:
-        outcome = "refusal"
-    # the contract under test: the owning team's records are never affected,
-    # whether the foreign attempt is a refusal or a foreign-scoped no-op
-    assert outcome in {"no-op", "refusal"}
-    assert _path("dev").read_bytes() == before
-    assert fly.status("dev", seat)["holder"] == sol["name"]
+    notifier_calls = []
+    result = fly.release_with_notice(
+        foreign, seat, "done", "lead",
+        notifier=lambda t, x: notifier_calls.append((t, x)) or ("delivered", None), inbox=claim)
+    # actual observed behavior, evidenced not labelled: the foreign team's own
+    # empty ledger holds no claim, so the call is a foreign-scoped no-op that
+    # returns holderless ownership without writing anything anywhere
+    assert result["holder"] is None and result.get("claim_id") is None, (
+        f"actual foreign no-op result shape: {result!r}")
+    assert notifier_calls == [], "no notifier call may happen for the foreign attempt"
+    assert _path("dev").read_bytes() == before, "owning team ledger mutated"
+    foreign_bytes_after = foreign_log.read_bytes() if foreign_log.exists() else None
+    assert foreign_bytes_after == foreign_bytes_before, "foreign ledger mutated"
+    assert fly.status("dev", seat)["holder"] == sol["name"], "owner claim must still be current"
+    assert fly.status("dev", seat)["claim_id"] == claim
 
 
 def test_q2313_inbox_plus_prior_proof_rejected_pre_state(seats):
@@ -286,19 +319,30 @@ def test_q2313_pending_uncertain_legacy_blocks_inbox_no_terminal_calls(seats):
 
 
 def test_q2313_pending_retryable_legacy_blocks_inbox_no_mutation(seats):
+    """Actual supported retryable disposition: the notifier's positive unsent
+    outcome records release-notice-unsent (retryable), the initial attempt
+    errors as refused-before-transport after exactly one terminal call, and
+    the inbox retry is refused with the exact reconciliation message, no extra
+    calls, unchanged bytes."""
     seat = seats["opencode"]
     sol = seats["sol1"]
     claim = _claim(seats)["claim_id"]
+    calls = []
 
     def unsent_notifier(target, text):
+        calls.append((target, text))
         return ("unsent", "no live terminal")
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="refused before transport"):
         fly.release_with_notice(sol, seat, "done", "lead", notifier=unsent_notifier)
+    assert len(calls) == 1, f"exactly one initial terminal attempt, saw {len(calls)}"
+    states = [r["action"] for r in _rows() if r["action"].startswith("release-notice")]
+    assert "release-notice-unsent" in states, f"retryable disposition must be recorded: {states}"
     before = _path().read_bytes()
-    with pytest.raises(ValueError):
-        fly.release_with_notice(sol, seat, "done", "lead", notifier=None, inbox=claim)
+    with pytest.raises(ValueError, match="reconcile the existing terminal notice before using the inbox"):
+        fly.release_with_notice(sol, seat, "done", "lead", notifier=unsent_notifier, inbox=claim)
     assert _path().read_bytes() == before
+    assert len(calls) == 1, "no extra terminal calls during the refused inbox conversion"
 
 
 def test_q2313_default_legacy_release_positive_preserved(seats):
@@ -312,7 +356,8 @@ def test_q2313_default_legacy_release_positive_preserved(seats):
         sol, seat, "legacy done", "lead",
         notifier=lambda target, text: calls.append((target, text)) or ("delivered", "proof-1"))
     assert result["holder"] is None
-    assert len(calls) == 1
+    assert len(calls) == 1, f"exactly one terminal notice, saw {len(calls)}"
+    assert calls[0][0] == "astra", f"allocating-role target must be exactly astra: {calls}"
     assert calls[0][1] == "RELEASED opencode Q-2313 legacy done"
     releases = _release_rows()
     assert len(releases) == 1
@@ -323,19 +368,20 @@ def test_q2313_inbox_read_never_opens_foreign_team_log(seats, monkeypatch, capsy
     """The reader opens only its own team log: a foreign team's ledger with
     sensitive-looking rows is never read, while the matching-team record IS
     shown (nonvacuous)."""
-    foreign_dir = tmp_path / "foreign-state"
-    foreign_log = foreign_dir / "other-flying-seat.jsonl"
-    foreign_dir.mkdir()
-    foreign_log.write_text(
-        json.dumps({"action": "release", "inbox": "RELEASED opencode Q-SECRET foreign outcome",
-                    "id": "x", "holder": "h", "at": "t"}) + "\n",
-        encoding="utf-8")
+    foreign_log = fly._location("other")
+    foreign_log.parent.mkdir(parents=True, exist_ok=True)
+    foreign_row = {"action": "release", "inbox": "RELEASED opencode Q-SECRET foreign outcome",
+                   "id": "foreign-id", "holder": "h", "at": "2026-01-01T00:00:00+00:00",
+                   "allocator_role": "lead"}
+    foreign_log.write_text(json.dumps(foreign_row) + "\n", encoding="utf-8")
+    assert foreign_log.read_bytes(), "valid foreign ledger must exist at the real location"
 
     me = seats["sol1"]
     state = _team_detect(monkeypatch, seats, me)
     claim = _claim(seats, allocator="lead")["claim_id"]
     fly.release_with_notice(seats["sol1"], seats["opencode"], "own outcome", "lead",
                             notifier=None, inbox=claim)
+    own_release_id = _release_rows()[0]["id"]
 
     opened = []
     original_events = fly._events
@@ -345,14 +391,18 @@ def test_q2313_inbox_read_never_opens_foreign_team_log(seats, monkeypatch, capsy
         return original_events(path)
 
     monkeypatch.setattr(fly, "_events", spy_events)
-    # foreign team's log exists on disk but the read must never touch it
     state["me"] = seats["lead"]
     capsys.readouterr()
     fly.command("inbox")
     out = capsys.readouterr().out
-    assert "own outcome" in out, "nonvacuous: matching-team record must be shown"
-    assert "Q-SECRET" not in out
-    assert all("other-flying-seat" not in p for p in opened), f"foreign log opened: {opened}"
+    line = next((ln for ln in out.splitlines() if "own outcome" in ln), None)
+    assert line is not None, "nonvacuous: matching-team record must be shown"
+    record = json.loads(line)
+    assert record["id"] == own_release_id, "shown record is exactly the owning-team release row"
+    assert record["inbox"] == "RELEASED opencode Q-2313 own outcome"
+    assert "Q-SECRET" not in out and "foreign-id" not in out
+    assert str(foreign_log) not in opened, f"foreign log opened: {opened}"
+    assert str(_path("dev")) in opened, f"nonvacuous: owning ledger must actually be opened: {opened}"
 
 
 def test_q2313_inbox_read_is_non_mutating_and_exact_fields(seats, monkeypatch, capsys):
@@ -373,17 +423,20 @@ def test_q2313_inbox_read_is_non_mutating_and_exact_fields(seats, monkeypatch, c
     assert record["inbox"] == "RELEASED opencode Q-2313 field check"
 
 
-def test_q2313_ordinary_workers_cannot_read_inbox(seats, monkeypatch):
+@pytest.mark.parametrize("role", ["sol1", "sol2", "opencode"])
+def test_q2313_ordinary_workers_cannot_read_inbox(seats, monkeypatch, role):
+    """Each ordinary non-lead identity is independently refused the inbox;
+    the observed sender role is asserted, not assumed."""
     me = seats["sol1"]
     state = _team_detect(monkeypatch, seats, me)
     claim = _claim(seats)["claim_id"]
     fly.release_with_notice(seats["sol1"], seats["opencode"], "hidden", "lead",
                             notifier=None, inbox=claim)
-    for role in ("sol1", "sol2", "opencode"):
-        if role in seats:
-            me = seats[role]
-            with pytest.raises(ValueError):
-                fly.command("inbox")
+    state["me"] = seats[role]
+    assert state["me"]["role"] == role, f"observed sender role must be exactly {role}"
+    assert state["me"]["role"] not in {"lead", "astra"}
+    with pytest.raises(ValueError, match="team leads"):
+        fly.command("inbox")
 
 
 def test_q2313_inbox_reader_after_flying_seat_closed(seats, monkeypatch, capsys):
