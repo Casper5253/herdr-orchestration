@@ -87,7 +87,10 @@ def assert_contradiction_holds(hc, tmp_path, rows: list[dict], capsys=None) -> N
 
 @pytest.mark.parametrize("conflict", [
     "both-ids", "lifecycle-only", "notice-only", "team", "target", "text",
-    "sender-pid", "sender-session", "recipient-address", "recipient-created",
+    "authority", "transport", "sender-team", "sender-name", "sender-role",
+    "sender-address", "sender-created", "sender-pid", "sender-session",
+    "recipient-team", "recipient-name", "recipient-role", "recipient-kind",
+    "recipient-address", "recipient-session", "recipient-created", "recipient-pid",
     "recipient-turn-before", "recipient-status-before",
 ])
 def test_q2286_foreign_receipt_binding_must_match_its_unique_attempt(hc, tmp_path, conflict):
@@ -113,10 +116,18 @@ def test_q2286_foreign_receipt_binding_must_match_its_unique_attempt(hc, tmp_pat
         foreign_receipt["recipient_address"] = "t99"
     elif conflict == "recipient-created":
         foreign_receipt["recipient_created_ms"] += 1
+    elif conflict == "recipient-kind":
+        foreign_receipt["recipient_kind"] = "opencode"
     elif conflict == "recipient-turn-before":
         foreign_receipt["recipient_turn_before"] -= 1
-    else:
+    elif conflict == "recipient-status-before":
         foreign_receipt["recipient_status_before"] = "done" if foreign_attempt["recipient_status_before"] == "idle" else "idle"
+    else:
+        field = conflict.replace("-", "_")
+        if field.endswith("_created"):
+            field += "_ms"
+        value = foreign_receipt[field]
+        foreign_receipt[field] = value + 1 if isinstance(value, int) else f"{value} changed"
 
     assert_contradiction_holds(hc, tmp_path, rows)
 
@@ -151,32 +162,47 @@ def test_q2286_duplicate_foreign_receipt_reference_or_identity_holds(hc, tmp_pat
     assert_contradiction_holds(hc, tmp_path, rows)
 
 
+@pytest.mark.parametrize("which", ["attempt-row", "receipt-row"])
 @pytest.mark.parametrize("field,mode", [
     ("lifecycle", "missing"), ("lifecycle", "null"), ("lifecycle", "malformed"),
     ("notice", "missing"), ("notice", "null"), ("notice", "malformed"),
     ("attempt", "missing"), ("attempt", "null"), ("attempt", "malformed"),
 ])
-def test_q2286_missing_null_or_malformed_foreign_binding_holds(hc, tmp_path, field, mode):
-    rows, _intent, _foreign_attempt, foreign_receipt = foreign_rows(hc, tmp_path)
+def test_q2286_missing_null_or_malformed_foreign_binding_holds(hc, tmp_path, which, field, mode):
+    rows, _intent, foreign_attempt, foreign_receipt = foreign_rows(hc, tmp_path)
+    row = foreign_attempt if which == "attempt-row" and field != "attempt" else foreign_receipt
     if mode == "missing":
-        foreign_receipt.pop(field, None)
+        row.pop(field, None)
     elif mode == "null":
-        foreign_receipt[field] = None
+        row[field] = None
     elif field == "attempt":
-        foreign_receipt[field] = []
+        row[field] = []
     else:
-        foreign_receipt[field] = "not-lowercase-hex"
+        row[field] = "not-lowercase-hex"
 
     assert_contradiction_holds(hc, tmp_path, rows)
 
 
-def test_q2286_explicit_proof_uses_same_foreign_binding_authority(hc, tmp_path, capsys):
+@pytest.mark.parametrize("conflict", ["lifecycle", "participant", "forward", "duplicate-reference", "reused-id"])
+def test_q2286_explicit_proof_uses_same_foreign_binding_authority(hc, tmp_path, capsys, conflict):
     intent, exact_receipt = production_uncertain_receipt(hc, tmp_path)
     rows = events(tmp_path)
     attempt = next(row for row in rows if row["action"] == "allocate-transport-attempt")
     foreign_attempt, foreign_receipt = valid_foreign_pair(attempt)
-    foreign_receipt["lifecycle"] = fresh_hex({foreign_attempt["lifecycle"]}, 4)
-    rows.extend([foreign_attempt, foreign_receipt])
+    if conflict == "lifecycle":
+        foreign_receipt["lifecycle"] = fresh_hex({foreign_attempt["lifecycle"]}, 4)
+    elif conflict == "participant":
+        foreign_receipt["recipient_pid"] += 1
+    if conflict == "forward":
+        rows.extend([foreign_receipt, foreign_attempt])
+    else:
+        rows.extend([foreign_attempt, foreign_receipt])
+    if conflict == "duplicate-reference":
+        second = copy.deepcopy(foreign_receipt)
+        second["id"] = fresh_hex({foreign_receipt["id"], foreign_attempt["id"]}, 6)
+        rows.append(second)
+    elif conflict == "reused-id":
+        foreign_receipt["id"] = foreign_attempt["id"]
     write_rows(tmp_path, rows)
     before = events_path(tmp_path).read_bytes()
     transport_before = list(hc.transport)
@@ -188,6 +214,16 @@ def test_q2286_explicit_proof_uses_same_foreign_binding_authority(hc, tmp_path, 
     assert events_path(tmp_path).read_bytes() == before
     assert hc.transport == transport_before
     assert hc.keys == []
+
+
+@pytest.mark.parametrize("advancement", ["same", "backward"])
+def test_q2286_foreign_receipt_requires_positive_turn_advancement(hc, tmp_path, advancement):
+    rows, _intent, _foreign_attempt, foreign_receipt = foreign_rows(hc, tmp_path)
+    foreign_receipt["recipient_turn_after"] = (
+        foreign_receipt["recipient_turn_before"] if advancement == "same"
+        else foreign_receipt["recipient_turn_before"] - 1
+    )
+    assert_contradiction_holds(hc, tmp_path, rows)
 
 
 def test_q2286_valid_foreign_pair_and_historical_pair_controls(hc, tmp_path):
