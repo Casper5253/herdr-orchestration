@@ -786,7 +786,9 @@ def test_actual_windows_cli_positive_and_junction_controls(tmp_path):
 
 
 def test_descriptor_capability_selection_uses_actual_platform_features(monkeypatch):
-    expected = (os.open in os.supports_dir_fd and os.listdir in os.supports_fd and hasattr(os, "O_DIRECTORY"))
+    expected = (os.open in os.supports_dir_fd and os.listdir in os.supports_fd
+                and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW")
+                and hasattr(os, "O_NONBLOCK"))
     assert lead_inbox._descriptor_scanner_supported() == expected
     install_windows_capability_shape(monkeypatch)
     assert lead_inbox._descriptor_scanner_supported() is False

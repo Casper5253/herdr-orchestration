@@ -30,7 +30,8 @@ _STATES = ("pending", "uncertain", "failed", "queued-busy")
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 _FILE_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
                | getattr(os, "O_NONBLOCK", 0))
-_PORTABLE_FILE_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+_PORTABLE_FILE_FLAGS = (os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                          | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
 
 
 class UnsupportedLeadInboxPlatform(RuntimeError):
@@ -44,7 +45,9 @@ class _RaceMismatch(Exception):
 def _descriptor_scanner_supported():
     return (os.open in getattr(os, "supports_dir_fd", set())
             and os.listdir in getattr(os, "supports_fd", set())
-            and hasattr(os, "O_DIRECTORY"))
+            and hasattr(os, "O_DIRECTORY")
+            and hasattr(os, "O_NOFOLLOW")
+            and hasattr(os, "O_NONBLOCK"))
 
 
 def _validate_tasks(tasks):
