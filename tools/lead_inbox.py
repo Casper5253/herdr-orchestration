@@ -85,7 +85,7 @@ def _open_root_secure(root):
         os.close(anchor_fd)
 
 
-def _read_regular_at(dirfd, name):
+def _read_regular_at(dirfd, name, *, since=None):
     try:
         fd = os.open(name, _FILE_FLAGS, dir_fd=dirfd)
     except OSError as exc:
@@ -96,8 +96,10 @@ def _read_regular_at(dirfd, name):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise _IneligibleFile()
-        with os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read()
+        data = None
+        if since is None or info.st_mtime >= since:
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                data = stream.read()
         return data, info
     finally:
         os.close(fd)
@@ -184,13 +186,13 @@ def _scan(rootfd, tasks, since):
                 key = name[:-5]
                 relative = f"{folder_relative}/{name}"
                 try:
-                    data, info = _read_regular_at(folderfd, name)
+                    data, info = _read_regular_at(folderfd, name, since=since)
                 except (FileNotFoundError, _IneligibleFile):
                     continue
                 except OSError:
                     result.transient.add(relative)
                     continue
-                if info.st_mtime < since:
+                if data is None:
                     continue
                 try:
                     state = _accepted_receipt(_strict_json(data), key, role)
