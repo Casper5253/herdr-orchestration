@@ -35,9 +35,20 @@ claim.  `state` is `active`, `completed` or `parked`; a malformed state on an
 otherwise identifiable row is `UNKNOWN`, never a handoff.  Terminal rows for
 Cloud1, Cloud2 and OpenCode are in scope even when no assignment row exists:
 the checker reports missing current assignment evidence as `UNKNOWN` rather
-than a clean board.  Lead and pod-lead terminal rows are unrelated seats and
-are ignored.  Terminal identity prefers `name`, then `address`; exact duplicate
-terminal rows are deduplicated and conflicting identity rows are ambiguous.
+than a clean board.  Explicit assignment rows resolving to lead, pod-lead or
+other non-worker terminal roles are `UNKNOWN` and receive no handoff; terminal-
+only rows for those unrelated seats are ignored.
+
+Terminal `name` and `address` are aliases in one identity graph.  A component
+with exactly one distinct terminal row is resolved before ownership, duplicate
+or decision checks; its canonical worker is its name when present, otherwise its
+address.  Assignment and completion worker aliases are normalized to that same
+canonical worker.  Exact duplicate terminal rows are deduplicated.  Duplicate
+names, duplicate addresses, name/address overlap, swapped aliases or any other
+component containing conflicting terminal rows are ambiguous: the affected
+identity is `UNKNOWN`, no owner is inferred from an alias string, and no first
+row is picked.  Only Cloud1, Cloud2 and OpenCode/DeepSeek are actionable worker
+roles.
 
 Generation and turn markers must be exact nonnegative JSON integers.  Booleans,
 floats, null, lists, objects and negative values are malformed even when Python
@@ -52,7 +63,7 @@ caller.  Transport-like states (`sent`, `staged`, `pending`, `uncertain`,
 Current parked evidence on an active or completed row is contradictory and
 never overrides that task evidence; malformed parked evidence is `UNKNOWN`.
 
-Output is one uppercase status line per distinct worker, sorted by worker:
+Output is one uppercase status line per resolved distinct worker, sorted by worker:
 `HANDOFF`, `SUCCESSOR`, `ACTIVE`, `PARKED` or `UNKNOWN`, followed only by
 identity fields and static action/reason text.  Extra input fields, including
 report bodies and message payloads, are ignored and never printed.
@@ -61,6 +72,7 @@ report bodies and message payloads, are ignored and never printed.
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import json
 import math
@@ -186,17 +198,115 @@ def _terminal_condition(terminal: dict[str, Any]) -> str:
     return "unknown"
 
 
-def _matching_terminal(terminals: list[dict[str, Any]], worker: str) -> tuple[dict[str, Any] | None, str | None]:
-    matches = [
-        terminal for terminal in terminals
-        if terminal.get("name") == worker or terminal.get("address") == worker
-    ]
-    unique = {_canonical(match): match for match in matches}
-    if not unique:
-        return None, "missing-terminal"
-    if len(unique) > 1:
-        return None, "ambiguous-terminal-rows"
-    return next(iter(unique.values())), None
+def _valid_alias(value: Any) -> str | None:
+    if isinstance(value, str) and value and not any(char.isspace() for char in value):
+        return value
+    return None
+
+
+def _terminal_name_address(terminal: dict[str, Any]) -> tuple[str | None, str | None]:
+    return _valid_alias(terminal.get("name")), _valid_alias(terminal.get("address"))
+
+
+def _build_terminal_identity(terminals: list[dict[str, Any]]) -> dict[str, Any]:
+    """Resolve terminal aliases as one graph before any ownership decision."""
+    parent: dict[str, str] = {}
+
+    def find(alias: str) -> str:
+        parent.setdefault(alias, alias)
+        while parent[alias] != alias:
+            parent[alias] = parent[parent[alias]]
+            alias = parent[alias]
+        return alias
+
+    def union(left: str, right: str) -> None:
+        left_root = find(left)
+        right_root = find(right)
+        if left_root != right_root:
+            parent[right_root] = left_root
+
+    entries: list[tuple[dict[str, Any], list[str]]] = []
+    for terminal in terminals:
+        name, address = _terminal_name_address(terminal)
+        aliases: list[str] = []
+        for alias in (name, address):
+            if alias is not None and alias not in aliases:
+                aliases.append(alias)
+        if not aliases:
+            continue
+        for alias in aliases:
+            parent.setdefault(alias, alias)
+        for alias in aliases[1:]:
+            union(aliases[0], alias)
+        entries.append((terminal, aliases))
+
+    components: dict[str, dict[str, Any]] = {}
+    for terminal, aliases in entries:
+        root = find(aliases[0])
+        component = components.setdefault(root, {"aliases": set(), "rows": {}})
+        component["aliases"].update(aliases)
+        component["rows"][_canonical(terminal)] = terminal
+
+    identities: dict[str, dict[str, Any]] = {}
+    alias_to_identity: dict[str, str] = {}
+    for component in components.values():
+        rows = list(component["rows"].values())
+        aliases = set(component["aliases"])
+        ambiguous = len(rows) != 1
+        if ambiguous:
+            canonical = _ambiguous_identity_label(aliases)
+            terminal = None
+        else:
+            terminal = rows[0]
+            name, address = _terminal_name_address(terminal)
+            canonical = name or address
+            assert canonical is not None
+        record = {
+            "canonical": canonical,
+            "terminal": terminal,
+            "aliases": aliases,
+            "ambiguous": ambiguous,
+        }
+        identities[canonical] = record
+        for alias in aliases:
+            alias_to_identity[alias] = canonical
+    return {"identities": identities, "alias_to_identity": alias_to_identity}
+
+
+def _resolve_terminal_alias(alias: str, identity: dict[str, Any]) -> dict[str, Any] | None:
+    canonical = identity["alias_to_identity"].get(alias)
+    if canonical is None:
+        return None
+    record = identity["identities"][canonical]
+    return {
+        "key": canonical,
+        "terminal": record["terminal"],
+        "problem": "ambiguous-terminal-rows" if record["ambiguous"] else None,
+    }
+
+
+def _resolve_assignment_rows(rows: list[dict[str, Any]], identity: dict[str, Any]) -> list[dict[str, Any]]:
+    resolved_rows = []
+    for row in rows:
+        resolution = _resolve_terminal_alias(row["worker"], identity)
+        if resolution is None:
+            resolution = {"key": row["worker"], "terminal": None, "problem": "missing-terminal"}
+        resolved = copy.deepcopy(row)
+        resolved["worker"] = resolution["key"]
+        completion = resolved.get("completion")
+        if isinstance(completion, dict):
+            completion_worker = completion.get("worker")
+            if isinstance(completion_worker, str):
+                completion_resolution = _resolve_terminal_alias(completion_worker, identity)
+                if completion_resolution is not None:
+                    completion["worker"] = completion_resolution["key"]
+        resolved_rows.append({
+            "key": resolution["key"],
+            "row": resolved,
+            "terminal": resolution["terminal"],
+            "problem": resolution["problem"],
+        })
+    return resolved_rows
 
 
 def _line(status: str, row: dict[str, Any] | None, worker: str, fields: list[tuple[str, str]]) -> str:
@@ -292,12 +402,17 @@ def _parked_marker(row: dict[str, Any]) -> str:
 
 def _evaluate_row(
     row: dict[str, Any],
-    terminals: list[dict[str, Any]],
+    terminal: dict[str, Any] | None,
+    terminal_problem: str | None,
     snapshot_time: dt.datetime,
     stale_seconds: float,
 ) -> list[str]:
     if row.get("_malformed_state") is True:
         return [_unknown(row, "malformed-assignment-state")]
+    if terminal_problem:
+        return [_unknown(row, terminal_problem)]
+    if not _in_scope_terminal_worker(row["worker"]):
+        return [_unknown(row, "unsupported-worker-role")]
     ownership = _ownership_problem(row)
     if ownership:
         return [_unknown(row, ownership)]
@@ -307,9 +422,6 @@ def _evaluate_row(
             return [_unknown(row, "parked-status-contradicted")]
         if parked_marker == "malformed":
             return [_unknown(row, "malformed-parked-evidence")]
-    terminal, terminal_problem = _matching_terminal(terminals, row["worker"])
-    if terminal_problem:
-        return [_unknown(row, terminal_problem)]
     assert terminal is not None
     condition = _terminal_condition(terminal)
     if condition == "unknown":
@@ -339,16 +451,15 @@ def _evaluate_row(
     return _successor_lines(row)
 
 
-def _terminal_identity(terminal: dict[str, Any]) -> str | None:
-    for key in ("name", "address"):
-        value = terminal.get(key)
-        if isinstance(value, str) and value and not any(char.isspace() for char in value):
-            return value
-    return None
-
-
 def _in_scope_terminal_worker(identity: str) -> bool:
     return _role(identity) in {"cloud1", "cloud2", "opencode", "deepseek"}
+
+
+def _ambiguous_identity_label(aliases: set[str]) -> str:
+    scoped = sorted(alias for alias in aliases if _in_scope_terminal_worker(alias))
+    if scoped:
+        return scoped[0]
+    return sorted(aliases)[0]
 
 
 def _inferred_owner(identity: str) -> str | None:
@@ -360,22 +471,8 @@ def _inferred_owner(identity: str) -> str | None:
     return None
 
 
-def _terminal_groups(terminals: list[dict[str, Any]]) -> dict[str, dict[str, dict[str, Any]]]:
-    groups: dict[str, dict[str, dict[str, Any]]] = {}
-    for terminal in terminals:
-        identity = _terminal_identity(terminal)
-        if identity is None or not _in_scope_terminal_worker(identity):
-            continue
-        groups.setdefault(identity, {})[_canonical(terminal)] = terminal
-    return groups
-
-
-def _terminal_covered_by_row(terminal: dict[str, Any], worker: str) -> bool:
-    return terminal.get("name") == worker or terminal.get("address") == worker
-
-
-def _missing_assignment_line(worker: str, reason: str) -> str:
-    owner = _inferred_owner(worker)
+def _missing_assignment_line(worker: str, reason: str, *, infer_owner: bool = True) -> str:
+    owner = _inferred_owner(worker) if infer_owner else None
     row = {"owner": owner, "lead": None} if owner else None
     return _line("UNKNOWN", row, worker, [("reason", reason)])
 
@@ -385,34 +482,37 @@ def evaluate_snapshot(data: dict[str, Any], stale_seconds: float = 3600) -> list
     if isinstance(stale_seconds, bool) or not isinstance(stale_seconds, (int, float)) or not math.isfinite(stale_seconds) or stale_seconds < 0:
         raise InputError("stale_seconds must be a nonnegative number")
     snapshot_time, terminals, rows = _validate_snapshot(data)
+    identity = _build_terminal_identity(terminals)
+    resolved_rows = _resolve_assignment_rows(rows, identity)
     grouped: dict[str, dict[str, dict[str, Any]]] = {}
-    for row in rows:
-        grouped.setdefault(row["worker"], {})[_canonical(row)] = row
+    for item in resolved_rows:
+        grouped.setdefault(item["key"], {})[_canonical(item["row"])] = item
 
-    terminal_groups = _terminal_groups(terminals)
-    covered_terminal_workers: set[str] = set()
-    for row in rows:
-        for worker, entries in terminal_groups.items():
-            if any(_terminal_covered_by_row(terminal, row["worker"]) for terminal in entries.values()):
-                covered_terminal_workers.add(worker)
+    missing_workers: dict[str, dict[str, Any]] = {}
+    for worker, record in identity["identities"].items():
+        if worker in grouped:
+            continue
+        if record["ambiguous"]:
+            relevant = any(_in_scope_terminal_worker(alias) for alias in record["aliases"])
+        else:
+            relevant = _in_scope_terminal_worker(worker)
+        if relevant:
+            missing_workers[worker] = record
 
-    missing_workers = {
-        worker: entries for worker, entries in terminal_groups.items()
-        if worker not in covered_terminal_workers
-    }
     lines: list[str] = []
     for worker in sorted(set(grouped) | set(missing_workers)):
         if worker in grouped:
             unique_rows = list(grouped[worker].values())
             if len(unique_rows) > 1:
-                tasks = "+".join(sorted({row["task_id"] for row in unique_rows}))
+                tasks = "+".join(sorted({item["row"]["task_id"] for item in unique_rows}))
                 lines.append(_line("UNKNOWN", None, worker, [("task", tasks), ("reason", "conflicting-current-records")]))
                 continue
-            lines.extend(_evaluate_row(unique_rows[0], terminals, snapshot_time, float(stale_seconds)))
+            item = unique_rows[0]
+            lines.extend(_evaluate_row(item["row"], item["terminal"], item["problem"], snapshot_time, float(stale_seconds)))
             continue
-        entries = missing_workers[worker]
-        if len(entries) > 1:
-            lines.append(_missing_assignment_line(worker, "ambiguous-terminal-rows"))
+        record = missing_workers[worker]
+        if record["ambiguous"]:
+            lines.append(_missing_assignment_line(worker, "ambiguous-terminal-rows", infer_owner=False))
         else:
             lines.append(_missing_assignment_line(worker, "missing-current-assignment-evidence"))
     return lines or ["OK no-actionable-handoffs"]

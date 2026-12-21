@@ -183,3 +183,12 @@ def test_q2335_active_and_parked_alias_rows_do_not_emit_handoff():
         "PARKED worker=dev-opencode reason=deliberately-parked-no-action",
     ]
     assert not any(line.startswith("HANDOFF ") for line in lines)
+
+
+def test_q2335_unrelated_lead_or_unknown_terminal_role_gets_no_handoff():
+    for worker, address in [("dev-lead", "pane-lead"), ("misc-pane", "pane-misc")]:
+        row = assignment(worker, "dev-sol1", comp_worker=worker)
+        lines = evaluate(snapshot([row], [terminal(worker, address)]))
+        assert lines[0].startswith("UNKNOWN ")
+        assert lines[0].endswith("reason=unsupported-worker-role")
+        assert not lines[0].startswith("HANDOFF ")
