@@ -11,6 +11,7 @@ fixtures and stubbed subprocesses only.
 from __future__ import annotations
 
 import datetime as dt
+import os
 import json
 import stat
 from pathlib import Path
@@ -24,6 +25,16 @@ PREVIEW_END = dt.datetime(2027, 1, 4, tzinfo=dt.timezone.utc)
 NOW = PREVIEW_END - dt.timedelta(days=15)
 RESULT_LINE = "CLOUD-RESULT branch=cloud/Q-1945 commit=abc1234 tests=1 passed usage=unknown"
 CANARY = "sk-synthetic-canary-never-persist"
+POSIX_PRIVATE = os.name != "nt"
+
+
+def _diag_file(result):
+    """POSIX: the private diagnostics path. Windows: fail-closed, no file exists."""
+    if POSIX_PRIVATE:
+        return Path(result["diagnostics"])
+    assert "diagnostics" not in result
+    assert result["diagnostics_error"]
+    return None
 
 
 def _registry(path: Path, slots: list[dict]) -> None:
@@ -83,7 +94,9 @@ def test_q1945_missing_result_exposes_bounded_diagnostic_without_private_content
 
     assert result["ok"] is False
     assert result["failure"]["kind"] == "no-result"
-    target = Path(result["diagnostics"])
+    target = _diag_file(result)
+    if target is None:
+        return
     assert target.is_file()
     assert target.parent == registry_path.parent / "cloud-runs"
     text = target.read_text(encoding="utf-8")
@@ -120,6 +133,10 @@ def test_q1945_diagnostics_unique_under_repeated_timestamps(worker_env, monkeypa
     _registry(registry_path, [stored])
     second = cloud_worker.send("alpha", prompt, "Q-1945", policy=policy, cwd=root)
 
+    if not POSIX_PRIVATE:
+        assert "diagnostics" not in first and "diagnostics" not in second
+        assert first["diagnostics_error"] and second["diagnostics_error"]
+        return
     assert first["diagnostics"] != second["diagnostics"]
     assert Path(first["diagnostics"]).is_file()
     assert Path(second["diagnostics"]).is_file()
@@ -172,7 +189,10 @@ def test_q1945_transport_error_preserves_outcome_and_writes_diagnostics(worker_e
     assert result["failure"]["kind"] == "disconnected"
     stored = json.loads(registry_path.read_text(encoding="utf-8"))["slots"][0]
     assert stored["status"] == "busy"
-    text = Path(result["diagnostics"]).read_text(encoding="utf-8")
+    target = _diag_file(result)
+    if target is None:
+        return
+    text = target.read_text(encoding="utf-8")
     assert "transient_network: True" in text
     assert CANARY not in text
 
@@ -198,7 +218,10 @@ def test_q1945_resume_attempts_are_independent_diagnostics_without_input_replay(
     # The resume never replays the prompt: the second command is the bare -p form.
     assert commands[1][-1] == "-p"
     assert all(CANARY not in part for part in commands[1])
-    text = Path(result["diagnostics"]).read_text(encoding="utf-8")
+    target = _diag_file(result)
+    if target is None:
+        return
+    text = target.read_text(encoding="utf-8")
     assert "attempt 1" in text and "attempt 2" in text
     assert "initial" in text and "no-input-resume" in text
     assert "server_closed_while_thinking: True" in text
@@ -221,7 +244,9 @@ def test_q1945_uncertain_outcome_never_released_and_diagnostic_written(worker_en
     stored = json.loads(registry_path.read_text(encoding="utf-8"))["slots"][0]
     assert stored["status"] == "busy"
     assert stored["current_task"] == "Q-1945"
-    assert Path(result["diagnostics"]).is_file()
+    target = _diag_file(result)
+    if target is not None:
+        assert target.is_file()
 
 
 def test_q1945_published_attachment_path_uses_no_process_logger(tmp_path, monkeypatch):
