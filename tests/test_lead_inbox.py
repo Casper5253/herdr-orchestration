@@ -398,16 +398,14 @@ def test_watch_root_scan_failure_is_transient_for_reports_and_receipts(tmp_path,
     write_receipt(root, key=key, state="pending")
     previous, lines = initial_lines(root)
     assert len(lines) == 2
-    real_open = lead_inbox.os.open
+    real_open_root = lead_inbox._open_root_secure
 
-    def deny_root(path, flags, mode=0o777, *, dir_fd=None):
-        if Path(path) == root and dir_fd is None:
-            raise PermissionError("root unavailable")
-        return real_open(path, flags, mode, dir_fd=dir_fd)
+    def deny_root(path):
+        raise PermissionError("root unavailable")
 
-    monkeypatch.setattr(lead_inbox.os, "open", deny_root)
+    monkeypatch.setattr(lead_inbox, "_open_root_secure", deny_root)
     assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
-    monkeypatch.setattr(lead_inbox.os, "open", real_open)
+    monkeypatch.setattr(lead_inbox, "_open_root_secure", real_open_root)
     assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == []
 
 
@@ -550,3 +548,42 @@ def test_transient_memory_is_pruned_after_positive_lookback(tmp_path, monkeypatc
     assert rel in previous
     assert _watch_pass(root, ["Q-123"], 1, 1_001_000.0 + 3601, previous) == []
     assert previous == {}
+
+
+def test_nonstandard_json_constants_are_rejected_even_in_ignored_fields(tmp_path):
+    root = tmp_path.resolve()
+    key = "7" * 32
+    data = json.loads(receipt_json(key))
+    raw = json.dumps(data)[:-1] + ',"meta":NaN}'
+    write_receipt(root, key=key, raw=raw)
+    assert snapshot(root, ["Q-123"], 0) == {}
+
+
+def test_watch_survives_disappearing_outbox_directory_without_busy_error(tmp_path):
+    root = tmp_path.resolve()
+    key = "8" * 32
+    write_receipt(root, key=key, state="pending")
+    rel = f".hx/outbox/dev__sol1/{key}.json"
+    previous, lines = initial_lines(root)
+    assert lines == ["pending " + rel]
+    receipt = root / ".hx/outbox/dev__sol1" / (key + ".json")
+    receipt.unlink()
+    (root / ".hx/outbox/dev__sol1").rmdir()
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    assert previous == {}
+
+
+def test_watch_root_disappearance_is_actual_loss_not_crash(tmp_path):
+    root = tmp_path.resolve() / "checkout"
+    root.mkdir()
+    (root / ".hx").mkdir()
+    write_report(root, data="present")
+    previous = {}
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_000.0, previous)
+    moved = tmp_path / "checkout-moved"
+    root.rename(moved)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_010.0, previous) == []
+    assert previous == {}
+    moved.rename(root)
+    assert _watch_pass(root, ["Q-123"], 1, 1_000_020.0, previous) == [
+        fingerprint("present")[:12] + " .artifacts/Q-123/REPORT.md"]
