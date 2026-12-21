@@ -416,6 +416,7 @@ def oracle_state(rows: list[dict]) -> str:
     attempts = 0
     attempt_ids = set()
     last_attempt = None
+    legacy_null_unsents = 0
     for row_index, row in enumerate(rows[rows.index(intent) + 1:], start=rows.index(intent) + 1):
         action = row["action"]
         if action in {"allocate", "claim", "release"}:
@@ -433,7 +434,12 @@ def oracle_state(rows: list[dict]) -> str:
                 foreign = False
         if foreign:
             continue
-        if row_lifecycle != lifecycle or (row_notice != notice and not (action == "allocate-notice-unsent" and row_notice is None and attempts == 0)):
+        legacy_null_unsent = action == "allocate-notice-unsent" and row_notice is None and attempts == 0
+        if legacy_null_unsent:
+            legacy_null_unsents += 1
+            if legacy_null_unsents != 1:
+                return "hold"
+        if row_lifecycle != lifecycle or (row_notice != notice and not legacy_null_unsent):
             return "hold"
         kind = EVIDENCE[action]
         if kind in {"attempt", "receipt"}:
@@ -708,9 +714,13 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
         rows.extend([foreign, receipt_for_attempt(foreign, receipt_id="a" * 32)])
     elif mutation in {
         "foreign-receipt-mismatched-lifecycle",
+        "foreign-receipt-mismatched-notice",
         "foreign-receipt-conflicting-participant",
+        "foreign-receipt-conflicting-turn",
         "foreign-receipt-forward-reference",
         "foreign-duplicate-receipt-reference",
+        "foreign-duplicate-attempt-before",
+        "foreign-duplicate-attempt-after",
     } and attempts:
         foreign = copy.deepcopy(attempts[-1])
         excluded = {foreign["id"], foreign["lifecycle"], foreign["notice"]}
@@ -723,10 +733,18 @@ def mutate_sequence(rows: list[dict], mutation: str) -> list[dict]:
         foreign_receipt = receipt_for_attempt(foreign, receipt_id=generated_fresh_hex(excluded, 3))
         if mutation == "foreign-receipt-mismatched-lifecycle":
             foreign_receipt["lifecycle"] = generated_fresh_hex({foreign["lifecycle"]}, 4)
+        elif mutation == "foreign-receipt-mismatched-notice":
+            foreign_receipt["notice"] = generated_fresh_hex({foreign["notice"]}, 4)
         elif mutation == "foreign-receipt-conflicting-participant":
             foreign_receipt["sender_pid"] += 1
+        elif mutation == "foreign-receipt-conflicting-turn":
+            foreign_receipt["recipient_turn_before"] -= 1
         if mutation == "foreign-receipt-forward-reference":
             rows.extend([foreign_receipt, foreign])
+        elif mutation == "foreign-duplicate-attempt-before":
+            rows.extend([copy.deepcopy(foreign), foreign, foreign_receipt])
+        elif mutation == "foreign-duplicate-attempt-after":
+            rows.extend([foreign, foreign_receipt, copy.deepcopy(foreign)])
         else:
             rows.extend([foreign, foreign_receipt])
         if mutation == "foreign-duplicate-receipt-reference":
@@ -780,9 +798,13 @@ INVALID_CASES = [
     ("refused-attempt", "foreign-receipt-malformed-attempt-type"),
     ("refused-attempt", "foreign-receipt-unmatched-attempt"),
     ("refused-attempt", "foreign-receipt-mismatched-lifecycle"),
+    ("refused-attempt", "foreign-receipt-mismatched-notice"),
     ("refused-attempt", "foreign-receipt-conflicting-participant"),
+    ("refused-attempt", "foreign-receipt-conflicting-turn"),
     ("refused-attempt", "foreign-receipt-forward-reference"),
     ("refused-attempt", "foreign-duplicate-receipt-reference"),
+    ("refused-attempt", "foreign-duplicate-attempt-before"),
+    ("refused-attempt", "foreign-duplicate-attempt-after"),
     ("refused-attempt", "foreign-receipt-malformed-status-type"),
     ("refused-attempt", "list-attempt-status"),
     ("refused-attempt", "object-attempt-status"),
@@ -870,7 +892,7 @@ def test_q2269_seeded_declarative_oracle_valid_and_invalid_sequences(hc, tmp_pat
             covered_mutations.add(mutation)
 
     assert valid_runs == 72
-    assert invalid_runs == 192
+    assert invalid_runs == 208
     assert covered_shapes == set(VALID_SHAPES)
     assert covered_mutations == {mutation for _shape, mutation in INVALID_CASES}
 
