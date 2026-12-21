@@ -1,4 +1,11 @@
-"""Read-only fallback when a Codex lead cannot receive a terminal handoff."""
+"""Read-only fallback when a Codex lead cannot receive a terminal handoff.
+
+Windows uses a verified lstat/open/fstat identity scanner because Python does
+not expose directory-fd traversal there.  That scanner rejects links and
+reparse points before opening and refuses mismatched opened-file identity; a
+small residual parent redirection race remains possible on platforms with
+unreliable file indices.  POSIX-capable hosts keep descriptor-anchored
+no-follow traversal."""
 import argparse
 import errno
 import hashlib
@@ -8,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import time
 
 _TASK_RE = re.compile(r"Q-[0-9]+")
@@ -18,6 +26,21 @@ _STATES = ("pending", "uncertain", "failed", "queued-busy")
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 _FILE_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
                | getattr(os, "O_NONBLOCK", 0))
+_PORTABLE_FILE_FLAGS = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+
+
+class UnsupportedLeadInboxPlatform(RuntimeError):
+    """The platform cannot provide the metadata needed for safe pickup."""
+
+
+class _RaceMismatch(Exception):
+    """Opened-file identity differed from the verified path identity."""
+
+
+def _descriptor_scanner_supported():
+    return (os.open in getattr(os, "supports_dir_fd", set())
+            and os.listdir in getattr(os, "supports_fd", set())
+            and hasattr(os, "O_DIRECTORY"))
 
 
 def _validate_tasks(tasks):
@@ -111,6 +134,140 @@ def _read_regular_path(rootfd, parts):
         return _read_regular_at(dirfd, parts[-1])
     finally:
         os.close(dirfd)
+
+
+def _require_portable_metadata(info):
+    if sys.platform == "win32" and not hasattr(info, "st_file_attributes"):
+        raise UnsupportedLeadInboxPlatform("Windows reparse metadata is unavailable")
+
+
+def _is_reparse_or_link(info):
+    mode = getattr(info, "st_mode", 0)
+    if stat.S_ISLNK(mode):
+        return True
+    attributes = getattr(info, "st_file_attributes", 0) or 0
+    if attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+        return True
+    return bool(getattr(info, "st_reparse_tag", 0))
+
+
+def _portable_lstat(path):
+    info = os.lstat(path)
+    _require_portable_metadata(info)
+    if _is_reparse_or_link(info):
+        raise _IneligibleFile()
+    return info
+
+
+def _verify_portable_dir(root, parts):
+    _verify_portable_root(root)
+    current = Path(root)
+    for part in parts:
+        current = current / part
+        info = _portable_lstat(current)
+        if not stat.S_ISDIR(info.st_mode):
+            raise NotADirectoryError()
+    return current
+
+
+def _verify_portable_root(root):
+    current = Path(root.anchor)
+    for part in root.parts[1:]:
+        current = current / part
+        info = _portable_lstat(current)
+        if not stat.S_ISDIR(info.st_mode):
+            raise NotADirectoryError()
+
+
+def _same_file_identity(first, second):
+    try:
+        if not os.path.samestat(first, second):
+            return False
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+    first_ino = getattr(first, "st_ino", 0)
+    second_ino = getattr(second, "st_ino", 0)
+    if first_ino or second_ino:
+        return first_ino == second_ino
+    compare = ("st_mode", "st_size", "st_mtime_ns", "st_mtime")
+    return all(getattr(first, name, None) == getattr(second, name, None) for name in compare)
+
+
+def _read_portable_file(root, parts, *, since=None):
+    directory = _verify_portable_dir(root, parts[:-1])
+    path = directory / parts[-1]
+    before = _portable_lstat(path)
+    if not stat.S_ISREG(before.st_mode):
+        raise _IneligibleFile()
+    fd = os.open(path, _PORTABLE_FILE_FLAGS)
+    try:
+        opened = os.fstat(fd)
+        if _is_reparse_or_link(opened) or not stat.S_ISREG(opened.st_mode):
+            raise _IneligibleFile()
+        after = _portable_lstat(path)
+        if not (_same_file_identity(before, after)
+                and _same_file_identity(before, opened)):
+            raise _RaceMismatch()
+        data = None
+        if since is None or opened.st_mtime >= since:
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                data = stream.read()
+        return data, opened
+    finally:
+        os.close(fd)
+
+
+def _scan_portable(root, tasks, since):
+    result = _Scan()
+    for task in tasks:
+        for name in ("REPORT.md", "PROGRESS.md"):
+            relative = f".artifacts/{task}/{name}"
+            try:
+                data, _info = _read_portable_file(root, (".artifacts", task, name))
+            except (FileNotFoundError, NotADirectoryError, _IneligibleFile):
+                continue
+            except (OSError, _RaceMismatch):
+                result.transient.add(relative)
+                continue
+            result.rows[relative] = hashlib.sha256(data).hexdigest()
+
+    for role in _ROLES:
+        folder_relative = f".hx/outbox/dev__{role}"
+        try:
+            folder = _verify_portable_dir(root, (".hx", "outbox", "dev__" + role))
+        except (FileNotFoundError, NotADirectoryError, _IneligibleFile):
+            continue
+        except OSError:
+            result.opaque_dirs.add(folder_relative)
+            continue
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            result.opaque_dirs.add(folder_relative)
+            continue
+        for name in names:
+            if not _RECEIPT_NAME_RE.fullmatch(name):
+                continue
+            key = name[:-5]
+            relative = f"{folder_relative}/{name}"
+            try:
+                data, info = _read_portable_file(
+                    root, (".hx", "outbox", "dev__" + role, name), since=since)
+            except (FileNotFoundError, NotADirectoryError, _IneligibleFile):
+                continue
+            except (OSError, _RaceMismatch):
+                result.transient.add(relative)
+                continue
+            if data is None:
+                continue
+            try:
+                state = _accepted_receipt(_strict_json(data), key, role)
+            except (OSError, ValueError, UnicodeError, RecursionError):
+                result.transient.add(relative)
+                continue
+            if state is not None:
+                result.rows[relative] = state
+    return result
 
 
 def _strict_json(data):
@@ -211,6 +368,8 @@ def snapshot(root, tasks, since):
     root = _canonical_root(root)
     tasks = _validate_tasks(tasks)
     since = _validate_since(since)
+    if not _descriptor_scanner_supported():
+        return dict(_scan_portable(root, tasks, since).rows)
     try:
         rootfd = _open_root_secure(root)
     except OSError:
@@ -254,16 +413,19 @@ def _watch_pass(root, tasks, hours, now, previous):
         else:
             raise
     else:
-        try:
-            rootfd = _open_root_secure(root)
-        except OSError:
-            scan = _Scan()
-            scan.opaque_dirs.update((".artifacts", ".hx/outbox"))
+        if not _descriptor_scanner_supported():
+            scan = _scan_portable(root, tasks, since)
         else:
             try:
-                scan = _scan(rootfd, tasks, since)
-            finally:
-                os.close(rootfd)
+                rootfd = _open_root_secure(root)
+            except OSError:
+                scan = _Scan()
+                scan.opaque_dirs.update((".artifacts", ".hx/outbox"))
+            else:
+                try:
+                    scan = _scan(rootfd, tasks, since)
+                finally:
+                    os.close(rootfd)
 
     lines = []
     for path, value in scan.rows.items():
@@ -303,7 +465,11 @@ def main():
         parser.error("Run from the team checkout containing .hx")
     previous = {}
     while True:
-        for line in _watch_pass(root, args.tasks, args.hours, time.time(), previous):
+        try:
+            lines = _watch_pass(root, args.tasks, args.hours, time.time(), previous)
+        except UnsupportedLeadInboxPlatform:
+            parser.exit(2, "lead-inbox is unsupported on this platform\n")
+        for line in lines:
             print(line, flush=True)
         if not args.watch:
             break
