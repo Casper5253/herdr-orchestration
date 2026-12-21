@@ -565,11 +565,70 @@ foreach ($role in $roles.Keys) {
 $museLaunchName = "$Team-muse"
 for ($n = 2; $takenNames.ContainsKey($museLaunchName); $n++) { $museLaunchName = "$Team-muse-$n" }
 
-if ($Structure -eq 'flat' -and $devinInPlan -and -not $live.ContainsKey('devin')) {
+# Q-2403: an omitted -Structure with -Muse against a positively identified existing v1
+# team is the /afk watcher top-up, never a flat relaunch of unwanted dev-codex/dev-devin.
+# Topology comes only from team/role labels with provider confirmation; a bare name
+# proves nothing. Mixed or ambiguous evidence and an unconfirmed lead fail closed
+# before any mutation; explicit -Structure flat/v1 and cold launches are untouched.
+$watcherOnly = $false
+if (-not $PSBoundParameters.ContainsKey('Structure') -and $Muse) {
+    $v1RoleProvider = @{ astra = 'codex'; 'astra-deep' = 'codex'; sol1 = 'codex'; sol2 = 'codex'; cloud1 = 'devin'; cloud2 = 'devin' }
+    # Positive canonical ownership requires team + role labels with provider confirmation.
+    # Anything v1-shaped short of that — a teamless role label, a mismatched provider, or
+    # a bare v1 worker name — is an ambiguity hint: names may indicate ambiguity, never
+    # prove ownership. Legitimately foreign teams are neither evidence nor hints.
+    $v1Members = @()
+    $v1Hints = @()
+    foreach ($d in $details.Values) {
+        $dRole = [string]$d.labels.role
+        $dTeam = [string]$d.labels.team
+        $roleIsV1Shape = $v1RoleProvider.ContainsKey($dRole)
+        $positive = $dTeam -eq $Team -and $roleIsV1Shape -and (Get-ProviderKind $d) -eq $v1RoleProvider[$dRole]
+        if ($positive) { $v1Members += $d; continue }
+        $nameIsV1Shape = $false
+        $leadNameIsStale = $false
+        if ($d.name) {
+            foreach ($v1ShapeRole in $v1RoleProvider.Keys) {
+                if ($d.name -eq "$Team-$v1ShapeRole" -or $d.name -match "^$([regex]::Escape($Team))-$v1ShapeRole-\d+$") {
+                    $nameIsV1Shape = $true
+                    if ($d.address -eq $lead -and $dTeam -eq $Team -and $dRole -eq $leadRole -and (Get-ProviderKind $d) -eq $v1RoleProvider[$v1ShapeRole]) { $leadNameIsStale = $true }
+                    break
+                }
+            }
+        }
+        if ($dTeam -and $dTeam -ne $Team -and -not $nameIsV1Shape) { continue }
+        if (($dTeam -eq $Team -or -not $dTeam) -and $roleIsV1Shape) { $v1Hints += $d; continue }
+        if ($nameIsV1Shape -and -not $leadNameIsStale) { $v1Hints += $d }
+    }
+    if ($v1Hints.Count -gt 0) {
+        throw "Incomplete or conflicting v1 worker evidence at $(($v1Hints | ForEach-Object { $_.address }) -join ', '); this is ambiguous, not a cold launch - correct the identity or use explicit -Structure before any mutation."
+    }
+    if ($v1Members.Count -gt 0) {
+        $flatMembers = @($details.Values | Where-Object {
+            $_.labels.team -eq $Team -and @('codex', 'devin') -contains [string]$_.labels.role })
+        if ($flatMembers.Count -gt 0) {
+            throw "Mixed flat/v1 worker topology at $(($flatMembers | ForEach-Object { $_.address }) -join ', '); explicit -Structure is required before any mutation."
+        }
+        $seenV1Roles = @{}
+        foreach ($v1Member in $v1Members) {
+            $v1MemberRole = [string]$v1Member.labels.role
+            if ($seenV1Roles.ContainsKey($v1MemberRole)) {
+                throw "Ambiguous v1 topology: duplicate live role $v1MemberRole at $($seenV1Roles[$v1MemberRole]) and $($v1Member.address); correct it before retrying."
+            }
+            $seenV1Roles[$v1MemberRole] = [string]$v1Member.address
+        }
+        if (-not ($leadDetail.labels.team -eq $Team -and $leadDetail.labels.role -eq $leadRole)) {
+            throw "Existing v1 workers are live but lead $lead is not a confirmed $Team $leadRole; refusing watcher-only launch with bad lead identity."
+        }
+        $watcherOnly = $true
+    }
+}
+
+if ($Structure -eq 'flat' -and -not $watcherOnly -and $devinInPlan -and -not $live.ContainsKey('devin')) {
     Assert-DevinModelFree -Policy $policy -Model $devinModel
 }
 
-Invoke-Planned @('hc', 'label', $lead, "team=$Team", "role=$leadRole") | Out-Null
+if (-not $watcherOnly) { Invoke-Planned @('hc', 'label', $lead, "team=$Team", "role=$leadRole") | Out-Null }
 
 # Exactly one Muse watcher starts after the lead identity exists. It deliberately has no
 # --outlive-parent: hc ends this child when the lead terminal ends.
@@ -603,6 +662,8 @@ if ($museService) {
     if (-not $museService) { throw "hc run returned no address for $museLaunchName." }
     if (-not $DryRun) { Write-Output "muse watcher $museService started with parent $lead" }
 }
+
+if ($watcherOnly) { return }
 
 if ($Structure -eq 'v1') {
     $v1SpaceIds = @{}
