@@ -376,6 +376,8 @@ def test_output_is_deterministic_allowlisted_and_input_is_not_mutated():
     assert "private assignment body" not in repr(first)
     assert "private completion text" not in repr(first)
     assert "proof-Q-100-a-100" not in repr(first["source"])
+    lines, _ = evaluate(first)
+    assert lines[0].startswith("HANDOFF worker=dev-cloud1")
 
 
 def test_opencode_explicit_claim_is_projected_but_not_invented():
@@ -393,3 +395,36 @@ def test_opencode_explicit_claim_is_projected_but_not_invented():
     produced = produce(record_input(roster=[term], assignments=[row], completions=[comp]))
     lines, _ = evaluate(produced)
     assert not any(line.startswith("HANDOFF") for line in lines)
+
+
+def test_malformed_roster_public_fields_are_not_copied_as_private_text():
+    data = record_input()
+    data["roster"][0]["status"] = "private status body"
+    produced = produce(data)
+    lines, adapted = evaluate(produced)
+    assert "private status body" not in repr(adapted)
+    assert not any(line.startswith("HANDOFF") for line in lines)
+
+
+def test_malformed_aliased_worker_evidence_taints_same_terminal():
+    data, _, _ = q2359_two_seat_input()
+    malformed = completion_record("pane-1", "dev-sol1", task="Q-101", assignment_id="a-Q-101", generation=3,
+                                  address="pane-1", completion_turn=8, observed_turn=8)
+    malformed["generation"] = True
+    data["completions"].insert(1, malformed)
+    produced = produce(data)
+    lines, _ = evaluate(produced)
+    assert not any(line.startswith("HANDOFF worker=dev-cloud1") for line in lines)
+    assert any(line.startswith("HANDOFF worker=dev-cloud2") for line in lines)
+
+
+def test_alias_spelled_semantically_identical_recaptures_dedupe():
+    row = assignment_record()
+    aliased_row = copy.deepcopy(row)
+    aliased_row["worker"] = "pane-1"
+    comp = completion_record("pane-1", "dev-sol1", address="pane-1")
+    produced = produce(record_input(assignments=[row, aliased_row], completions=[comp]))
+    assert produced["rejections"] == []
+    assert len(produced["source"]["assignments"]) == 1
+    lines, _ = evaluate(produced)
+    assert lines[0].startswith("HANDOFF worker=dev-cloud1")
