@@ -278,7 +278,16 @@ def _creation_after(created_ms: Any, moment: dt.datetime) -> bool:
     return _positive_number(created_ms) and created_ms > moment.timestamp() * 1000
 
 
-def _validate_assignment(raw: Any, index: int, terminals: dict[str, dict[str, Any]], bad_aliases: set[str],
+def _bad_alias_reason(bad_aliases: dict[str, str], *aliases: Any) -> str | None:
+    matched = [bad_aliases[alias] for alias in aliases if alias in bad_aliases]
+    if not matched:
+        return None
+    if "conflicting-roster-identity" in matched:
+        return "conflicting-roster-identity"
+    return matched[0]
+
+
+def _validate_assignment(raw: Any, index: int, terminals: dict[str, dict[str, Any]], bad_aliases: dict[str, str],
                          capture: dt.datetime, clock: dt.datetime, freshness: float,
                          rejections: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not isinstance(raw, dict) or any(key not in raw for key in _ASSIGNMENT_REQUIRED):
@@ -340,8 +349,9 @@ def _validate_assignment(raw: Any, index: int, terminals: dict[str, dict[str, An
         _rejection(rejections, code, "assignment", index=index, worker=raw.get("worker"),
                    task_id=raw.get("task_id"), assignment_id=raw.get("assignment_id"))
         return None
-    if raw["worker"] in bad_aliases or raw["terminal_name"] in bad_aliases or raw["terminal_address"] in bad_aliases:
-        _rejection(rejections, "conflicting-roster-identity", "assignment", index=index,
+    alias_problem = _bad_alias_reason(bad_aliases, raw["worker"], raw["terminal_name"], raw["terminal_address"])
+    if alias_problem:
+        _rejection(rejections, alias_problem, "assignment", index=index,
                    worker=raw.get("worker"), task_id=raw.get("task_id"), assignment_id=raw.get("assignment_id"))
         return None
     resolved = terminals.get(raw["worker"])
@@ -410,7 +420,7 @@ def _validate_assignment(raw: Any, index: int, terminals: dict[str, dict[str, An
     return identity
 
 
-def _validate_completion(raw: Any, index: int, terminals: dict[str, dict[str, Any]], bad_aliases: set[str],
+def _validate_completion(raw: Any, index: int, terminals: dict[str, dict[str, Any]], bad_aliases: dict[str, str],
                          capture: dt.datetime, clock: dt.datetime, freshness: float,
                          rejections: list[dict[str, Any]]) -> dict[str, Any] | None:
     if not isinstance(raw, dict) or any(key not in raw for key in _COMPLETION_REQUIRED):
@@ -456,8 +466,9 @@ def _validate_completion(raw: Any, index: int, terminals: dict[str, dict[str, An
         _rejection(rejections, "completion-not-confirmed-success", "completion", index=index,
                    worker=raw.get("worker"), task_id=raw.get("task_id"), assignment_id=raw.get("assignment_id"))
         return None
-    if raw["worker"] in bad_aliases or raw["terminal_name"] in bad_aliases or raw["terminal_address"] in bad_aliases:
-        _rejection(rejections, "conflicting-roster-identity", "completion", index=index,
+    alias_problem = _bad_alias_reason(bad_aliases, raw["worker"], raw["terminal_name"], raw["terminal_address"])
+    if alias_problem:
+        _rejection(rejections, alias_problem, "completion", index=index,
                    worker=raw.get("worker"), task_id=raw.get("task_id"), assignment_id=raw.get("assignment_id"))
         return None
     resolved = terminals.get(raw["worker"])
@@ -662,7 +673,7 @@ def build_snapshot(source: dict[str, Any], *, clock: Any, freshness_seconds: Any
 
     normalized_roster = []
     fallback_terminal_rows = []
-    malformed_roster_aliases = set()
+    malformed_roster_aliases: dict[str, str] = {}
     for index, raw in enumerate(roster_raw):
         row, row_error = _normalize_roster_row(raw)
         if row is not None and _creation_after(row.get("created_ms"), captured):
@@ -676,11 +687,13 @@ def build_snapshot(source: dict[str, Any], *, clock: Any, freshness_seconds: Any
             if isinstance(raw, dict):
                 for value in (raw.get("name"), raw.get("address"), raw.get("pane_id")):
                     if _token(value):
-                        malformed_roster_aliases.add(value)
+                        malformed_roster_aliases.setdefault(value, row_error or "malformed-roster-row")
         else:
             normalized_roster.append(row)
     terminals, conflicting_aliases, bad_components = _identity_graph(normalized_roster)
-    bad_aliases = conflicting_aliases | malformed_roster_aliases
+    bad_aliases = dict(malformed_roster_aliases)
+    for alias in conflicting_aliases:
+        bad_aliases[alias] = "conflicting-roster-identity"
     for aliases in bad_components:
         _rejection(rejections, "conflicting-roster-identity", "roster", worker=sorted(aliases)[0])
 
