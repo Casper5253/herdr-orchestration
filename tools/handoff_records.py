@@ -52,13 +52,19 @@ reported_at, captured_at, completion_turn, observed_turn
 The approval object is the explicit trusted input contract: upstream callers must
 already have verified that `verifier` had authority and that `evidence_ref` binds
 successful acceptance to this exact assignment, generation, task, worker,
-incarnation and turn.  This module cannot authenticate that attestation and does
-not claim live approval proof.  Free-form text, report paths, transport delivery,
+incarnation and turn.  The verifier must exactly name the assignment owner or
+explicit overseeing lead; worker/self or unrelated verifier tokens are rejected
+without inferring authority from role suffixes, aliases, evidence strings or
+status.  This module cannot authenticate that attestation and does not claim
+live approval proof.  Free-form text, report paths, transport delivery,
 a bare role label, passing checks or ledger state are not success authority.  The
 ignored input keys `transport_state`, `report_path`, `body`, `text` and `receipt`
 may be present only to demonstrate that they are not promoted; they are never
-copied.  `completion_turn` is the independently supplied accepted/report turn and
-`observed_turn` attests current observation.  They must agree because the existing
+copied.  An optional explicit completion `state` must be compatible `success` or
+`confirmed`; failed, blocked, uncertain, unsupported or malformed outcomes are
+contradictory even when an approval object is present.  `completion_turn` is the
+independently supplied accepted/report turn and `observed_turn` attests current
+observation.  They must agree because the existing
 adapter schema binds completion evidence to one current turn; a later or earlier
 observation is rejected rather than silently choosing one.
 
@@ -202,6 +208,29 @@ def _roster_alias_resolver(roster: list[dict[str, Any]]):
     return resolve
 
 
+def _partial_identity_targets(raw: Any, resolve_worker: Any, reference_items: list[dict[str, Any]]) -> set[Any]:
+    """Conservative seat references explicitly present in a rejected partial row."""
+    if not isinstance(raw, dict):
+        return set()
+    targets = set()
+    for key in ("worker", "terminal_name", "terminal_address"):
+        value = raw.get(key)
+        if _token(value):
+            targets.add(resolve_worker(value))
+    task_id = raw.get("task_id")
+    owner = raw.get("owner")
+    assignment_id = raw.get("assignment_id")
+    for item in reference_items:
+        out = item["out"]
+        target = item.get("worker_key", item["worker"])
+        if _token(assignment_id) and out.get("assignment_id") == assignment_id:
+            targets.add(target)
+        if (_token(task_id) and _token(owner)
+                and out.get("task_id") == task_id and out.get("owner") == owner):
+            targets.add(target)
+    return targets
+
+
 def _validate_approval(raw: Any, index: int, refs: dict[str, Any], rejections: list[dict[str, Any]]) -> bool:
     if raw is None or not isinstance(raw, dict):
         _rejection(rejections, "missing-completion-approval", "completion", index=index, **refs)
@@ -320,7 +349,10 @@ def _validate_completion(raw: Any, index: int, capture: dt.datetime, clock: dt.d
                          freshness: float, rejections: list[dict[str, Any]]) -> dict[str, Any] | None:
     refs = _safe_refs(raw)
     if not isinstance(raw, dict) or any(key not in raw for key in _COMPLETION_REQUIRED):
-        _rejection(rejections, "malformed-completion-record", "completion", index=index, **refs)
+        if isinstance(raw, dict) and "approval" not in raw and all(key in raw for key in _COMPLETION_REQUIRED if key != "approval"):
+            _rejection(rejections, "missing-completion-approval", "completion", index=index, **refs)
+        else:
+            _rejection(rejections, "malformed-completion-record", "completion", index=index, **refs)
         return None
     if (not all(_token(raw.get(key)) for key in ("task_id", "worker", "owner", "assignment_id", "terminal_name", "terminal_address"))
             or not _int(raw.get("generation")) or not _int(raw.get("completion_turn")) or not _int(raw.get("observed_turn"))
@@ -334,6 +366,14 @@ def _validate_completion(raw: Any, index: int, capture: dt.datetime, clock: dt.d
     if "terminal_pid" in raw and (type(raw.get("terminal_pid")) is not int or raw.get("terminal_pid") <= 0):
         _rejection(rejections, "malformed-completion-record", "completion", index=index, **refs)
         return None
+    if "state" in raw:
+        outcome = raw.get("state")
+        if not isinstance(outcome, str):
+            _rejection(rejections, "malformed-completion-record", "completion", index=index, **refs)
+            return None
+        if outcome not in {"success", "confirmed"}:
+            _rejection(rejections, "completion-outcome-contradiction", "completion", index=index, **refs)
+            return None
     if raw["completion_turn"] != raw["observed_turn"]:
         _rejection(rejections, "completion-observation-mismatch", "completion", index=index, **refs)
         return None
@@ -395,6 +435,7 @@ def _validate_completion(raw: Any, index: int, capture: dt.datetime, clock: dt.d
         "completion_turn": raw["completion_turn"],
         "observed_turn": raw["observed_turn"],
         "reported_at": reported,
+        "verifier": raw["approval"]["verifier"],
         "index": index,
     }
 
@@ -427,6 +468,12 @@ def _cross_validate(assignments: list[dict[str, Any]], completions: list[dict[st
         if assignment is None:
             code = "completion-identity-mismatch" if item.get("worker_key", item["worker"]) in workers else "completion-without-current-assignment"
             _rejection(rejections, code, "completion", index=item["index"], **refs)
+            continue
+        authorities = {assignment["out"].get("owner")}
+        if _token(assignment["out"].get("lead")):
+            authorities.add(assignment["out"]["lead"])
+        if item["verifier"] not in authorities:
+            _rejection(rejections, "completion-verifier-mismatch", "completion", index=item["index"], **refs)
             continue
         if item["binding"] != assignment["binding"]:
             _rejection(rejections, "completion-incarnation-mismatch", "completion", index=item["index"], **refs)
@@ -478,7 +525,7 @@ def build_handoff_records(data: dict[str, Any], *, clock: Any, freshness_seconds
         return _finish(result)
 
     assignment_items = []
-    tainted_assignment_workers = set()
+    malformed_assignment_rows = []
     for index, raw in enumerate(assignments_raw):
         item = _validate_assignment(raw, index, captured, clock_time, freshness, rejections)
         if item is not None and item["key"] is not None:
@@ -489,13 +536,11 @@ def build_handoff_records(data: dict[str, Any], *, clock: Any, freshness_seconds
             task_id, _worker, owner, assignment_id, generation = item["match"]
             item["match"] = (task_id, worker_key, owner, assignment_id, generation)
             assignment_items.append(item)
-        elif isinstance(raw, dict) and _token(raw.get("worker")):
-            tainted_assignment_workers.add(resolve_worker(raw["worker"]))
-    assignment_items = [item for item in assignment_items if item["worker_key"] not in tainted_assignment_workers]
-    assignment_items = _dedupe_current(assignment_items, "assignment", rejections)
+        else:
+            malformed_assignment_rows.append(raw)
 
     completion_items = []
-    tainted_completion_workers = set()
+    malformed_completion_rows = []
     for index, raw in enumerate(completions_raw):
         item = _validate_completion(raw, index, captured, clock_time, freshness, rejections)
         if item is not None and item["key"] is not None:
@@ -506,8 +551,19 @@ def build_handoff_records(data: dict[str, Any], *, clock: Any, freshness_seconds
             task_id, _worker, owner, assignment_id, generation = item["match"]
             item["match"] = (task_id, worker_key, owner, assignment_id, generation)
             completion_items.append(item)
-        elif isinstance(raw, dict) and _token(raw.get("worker")):
-            tainted_completion_workers.add(resolve_worker(raw["worker"]))
+        else:
+            malformed_completion_rows.append(raw)
+
+    reference_items = assignment_items + completion_items
+    tainted_assignment_workers = set()
+    for raw in malformed_assignment_rows:
+        tainted_assignment_workers.update(_partial_identity_targets(raw, resolve_worker, reference_items))
+    tainted_completion_workers = set()
+    for raw in malformed_completion_rows:
+        tainted_completion_workers.update(_partial_identity_targets(raw, resolve_worker, reference_items))
+
+    assignment_items = [item for item in assignment_items if item["worker_key"] not in tainted_assignment_workers]
+    assignment_items = _dedupe_current(assignment_items, "assignment", rejections)
     completion_items = [item for item in completion_items if item["worker_key"] not in tainted_completion_workers]
     completion_items = _dedupe_current(completion_items, "completion", rejections)
     completion_items = _cross_validate(assignment_items, completion_items, rejections)
