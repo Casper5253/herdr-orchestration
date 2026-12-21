@@ -91,6 +91,56 @@ class CorruptRecord(WorkRecordError):
         super().__init__(f"corrupt work record {path}: {reason}")
 
 
+class _StrictScan:
+    """Context/iterator adapter converting scandir failures before pathlib hides them."""
+
+    def __init__(self, scan: Any):
+        self._scan = scan
+        self._entries: Any = None
+
+    @staticmethod
+    def _typed(exc: OSError) -> InvalidEvent:
+        return InvalidEvent("team record enumeration is unreadable")
+
+    def __enter__(self) -> "_StrictScan":
+        try:
+            self._entries = self._scan.__enter__()
+        except OSError as exc:
+            raise self._typed(exc) from exc
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, traceback: Any) -> Any:
+        try:
+            return self._scan.__exit__(exc_type, exc, traceback)
+        except OSError as scan_exc:
+            raise self._typed(scan_exc) from scan_exc
+
+    def __iter__(self) -> "_StrictScan":
+        return self
+
+    def __next__(self) -> Any:
+        try:
+            return next(self._entries)
+        except StopIteration:
+            raise
+        except OSError as exc:
+            raise self._typed(exc) from exc
+
+
+def _strict_enumeration_path(path: Path) -> Path:
+    path_type = type(path)
+
+    class StrictEnumerationPath(path_type):
+        def _scandir(self) -> Any:
+            try:
+                scan = super()._scandir()
+            except OSError as exc:
+                raise InvalidEvent("team record enumeration is unreadable") from exc
+            return _StrictScan(scan)
+
+    return StrictEnumerationPath(path)
+
+
 def _strict_json_float(text: str) -> float:
     value = float(text)
     if not math.isfinite(value):
@@ -863,7 +913,7 @@ class WorkRecordStore:
         if not base.exists():
             return
         try:
-            paths = sorted(base.glob("*.json"))
+            paths = sorted(_strict_enumeration_path(base).glob("*.json"))
         except OSError as exc:
             raise InvalidEvent("team record enumeration is unreadable") from exc
         for path in paths:
