@@ -940,7 +940,7 @@ def _verified_publish_origin(root: Path, explicit_repo: str, git_run=None) -> st
             raise ValueError("brief publication URL rewrite configuration is unavailable")
         for line in str(matches.stdout or "").splitlines():
             _key, separator, value = line.partition(" ")
-            if separator and value and (raw_fetch.startswith(value) or canonical_explicit.startswith(value)):
+            if separator and value and any(url.startswith(value) for url in (raw_fetch, raw_push, canonical_explicit)):
                 rewrite_rules.append(line)
     if rewrite_rules:
         raise ValueError("brief publication rejects an effective URL rewrite")
