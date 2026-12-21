@@ -1,11 +1,14 @@
 """Read-only fallback when a Codex lead cannot receive a terminal handoff.
 
 Windows uses a verified lstat/open/fstat identity scanner because Python does
-not expose directory-fd traversal there.  That scanner rejects links and
-reparse points before opening and refuses mismatched opened-file identity; a
-small residual parent redirection race remains possible on platforms with
-unreliable file indices.  POSIX-capable hosts keep descriptor-anchored
-no-follow traversal."""
+not expose directory-fd traversal there.  It rejects links and reparse points
+before opening and refuses mismatched opened-file identity.  A parent may
+still be redirected for a moment between the path check and open; reliable
+device/file-index identity makes that opened file mismatch and prevents the
+read, but platforms with zero or unstable file indices cannot fully prove that
+race closed.  If Windows reparse metadata itself is unavailable the scanner
+raises UnsupportedLeadInboxPlatform rather than pretending the checkout is
+empty.  POSIX-capable hosts keep descriptor-anchored no-follow traversal."""
 import argparse
 import errno
 import hashlib
@@ -152,17 +155,26 @@ def _is_reparse_or_link(info):
 
 
 def _portable_lstat(path):
-    info = os.lstat(path)
+    try:
+        info = os.lstat(path)
+    except RuntimeError as exc:
+        raise _IneligibleFile() from exc
     _require_portable_metadata(info)
     if _is_reparse_or_link(info):
         raise _IneligibleFile()
     return info
 
 
+def _require_exact_entry(directory, name):
+    if name not in os.listdir(directory):
+        raise FileNotFoundError()
+
+
 def _verify_portable_dir(root, parts):
     _verify_portable_root(root)
     current = Path(root)
     for part in parts:
+        _require_exact_entry(current, part)
         current = current / part
         info = _portable_lstat(current)
         if not stat.S_ISDIR(info.st_mode):
@@ -173,6 +185,7 @@ def _verify_portable_dir(root, parts):
 def _verify_portable_root(root):
     current = Path(root.anchor)
     for part in root.parts[1:]:
+        _require_exact_entry(current, part)
         current = current / part
         info = _portable_lstat(current)
         if not stat.S_ISDIR(info.st_mode):
@@ -196,6 +209,7 @@ def _same_file_identity(first, second):
 def _read_portable_file(root, parts, *, since=None):
     directory = _verify_portable_dir(root, parts[:-1])
     path = directory / parts[-1]
+    _require_exact_entry(directory, parts[-1])
     before = _portable_lstat(path)
     if not stat.S_ISREG(before.st_mode):
         raise _IneligibleFile()

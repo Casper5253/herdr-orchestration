@@ -842,3 +842,37 @@ def test_unsupported_windows_cli_error_is_nonzero_without_private_content(monkey
     captured = capsys.readouterr()
     assert "SYNTHETIC" not in captured.out + captured.err
     assert "00000000000000000000000000000000" not in captured.out + captured.err
+
+
+def test_windows_lstat_runtime_error_is_skipped_without_crash(monkeypatch, tmp_path):
+    install_windows_capability_shape(monkeypatch)
+    root = tmp_path.resolve()
+    windows_fixture(root)
+    real_lstat = lead_inbox.os.lstat
+
+    def cyclic(path):
+        if Path(path).name == "REPORT.md":
+            raise RuntimeError("cyclic link")
+        return real_lstat(path)
+
+    monkeypatch.setattr(lead_inbox.os, "lstat", cyclic)
+    rows = snapshot(root, ["Q-123"], 0)
+    assert ".artifacts/Q-123/REPORT.md" not in rows
+    assert rows[".hx/outbox/dev__sol1/00000000000000000000000000000000.json"] == "pending"
+
+
+def test_windows_case_variant_report_filename_is_not_accepted(monkeypatch, tmp_path):
+    install_windows_capability_shape(monkeypatch)
+    root = tmp_path.resolve()
+    windows_fixture(root)
+    real_listdir = lead_inbox.os.listdir
+
+    def case_variant_listdir(path):
+        if Path(path).name == "Q-123":
+            return ["report.md", "PROGRESS.md"]
+        return real_listdir(path)
+
+    monkeypatch.setattr(lead_inbox.os, "listdir", case_variant_listdir)
+    rows = snapshot(root, ["Q-123"], 0)
+    assert ".artifacts/Q-123/REPORT.md" not in rows
+    assert rows[".hx/outbox/dev__sol1/00000000000000000000000000000000.json"] == "pending"
