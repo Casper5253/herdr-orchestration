@@ -76,17 +76,28 @@ def token(rows):
 
 
 def watch():
-    subprocess.run([shutil.which("hx") or "hx", "team", "watch", "--timeout", "60"], timeout=110,
-                   stdout=subprocess.DEVNULL, check=True)
+    result = subprocess.run([shutil.which("hx") or "hx", "team", "watch", "--timeout", "60"],
+                            timeout=110, stdout=subprocess.PIPE)
+    if result.returncode == 1:
+        for line in result.stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict) and (event.get("type") == "notice-held" or event.get("notice")):
+                return "notice needs review"
+    result.check_returncode()
+    return None
 
 
 def continuous(read, wake, emit):
     """Emit the starting snapshot, then re-arm on every event or timeout."""
+    notice = None
     while True:
         rows = read()
         emit({"at": dt.datetime.now(dt.timezone.utc).isoformat(),
-              "token": token(rows), "review": rows})
-        wake()
+              "token": token(rows), "review": rows, "notice": notice})
+        notice = wake()
 
 
 if __name__ == "__main__":

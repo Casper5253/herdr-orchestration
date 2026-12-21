@@ -51,3 +51,21 @@ def test_continuous_rearms_after_finish_and_observes_next_assignment():
         continuous(lambda: next(frames), lambda: calls.append(1), log.append)
     assert len(calls) == 3
     assert [row["review"] for row in log] == [sample("done"), [], sample(report=[2, 12])]
+
+
+def test_held_notice_resumes_without_echoing_its_body(monkeypatch):
+    from tools import lead_shift as shift
+    import subprocess
+    result = subprocess.CompletedProcess([], 1, b'{"type":"notice-held","notice":"private"}')
+    monkeypatch.setattr(shift.subprocess, "run", lambda *a, **k: result)
+    assert shift.watch() == "notice needs review"
+
+
+def test_real_watch_error_is_visible(monkeypatch):
+    from tools import lead_shift as shift
+    import subprocess
+    import pytest
+    monkeypatch.setattr(shift.subprocess, "run",
+                        lambda *a, **k: subprocess.CompletedProcess([], 1, b'error'))
+    with pytest.raises(subprocess.CalledProcessError):
+        shift.watch()
