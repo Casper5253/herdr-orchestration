@@ -336,8 +336,17 @@ def _validate_binding_matches_transport(record: dict[str, Any], binding: dict[st
         raise InvalidEvent("binding does not match the intended transport target")
 
 
+def _has_durable_evidence(refs: dict[str, Any]) -> bool:
+    """At least one evidence reference carries an actual non-null scalar.
+
+    Null is the absence of a durable reference; legitimate falsy scalars such
+    as 0 and False still count as evidence because they are present values.
+    """
+    return any(value is not None for value in refs.values())
+
+
 def _validate_matching_task_evidence(record: dict[str, Any], event: dict[str, Any], kind: str) -> None:
-    if not event.get("evidence_refs"):
+    if not _has_durable_evidence(event.get("evidence_refs") or {}):
         raise InvalidEvent(f"{kind} requires durable matching evidence")
     if event.get("payload", {}).get("task_id") != record["task_id"]:
         raise InvalidEvent(f"{kind} evidence does not match the assignment task")
@@ -437,6 +446,8 @@ def _replay_consistent(record: dict[str, Any], path: Path) -> None:
                         "event_id": conflicting_id,
                     })
             else:
+                if replayed["execution_state"] in TERMINAL_EXECUTION_STATES:
+                    raise InvalidEvent("fresh transition after terminal state")
                 WorkRecordStore._merge_evidence(replayed, event.get("evidence_refs") or {})
                 WorkRecordStore._mutate_state(replayed, event)
             replayed["generation"] += 1
@@ -982,6 +993,8 @@ class WorkRecordStore:
             record["dispatch_state"] = "refused"
             record["execution_state"] = "not_started"
         elif event_type == "brief_delivered":
+            if not _has_durable_evidence(event.get("evidence_refs") or {}):
+                raise InvalidEvent("delivery requires durable evidence on the delivery event")
             binding = event.get("payload", {}).get("binding")
             if binding is not None:
                 validated_binding = _validate_binding(binding, "binding")
