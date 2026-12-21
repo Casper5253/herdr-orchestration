@@ -428,3 +428,184 @@ def test_alias_spelled_semantically_identical_recaptures_dedupe():
     assert len(produced["source"]["assignments"]) == 1
     lines, _ = evaluate(produced)
     assert lines[0].startswith("HANDOFF worker=dev-cloud1")
+
+
+def q2368_seat(worker, owner, task, pane, generation, dispatch_turn, current_turn):
+    term = terminal(worker, pane, turn=current_turn)
+    term["state"] = "live"
+    row = assignment_record(worker, owner, task=task, assignment_id="assign-" + task, generation=generation,
+                            address=pane, dispatch_turn=dispatch_turn, observed_turn=current_turn)
+    row["assigned_at"] = "2026-12-21T09:55:00+00:00"
+    comp = completion_record(worker, owner, task=task, assignment_id="assign-" + task, generation=generation,
+                             address=pane, completion_turn=current_turn, observed_turn=current_turn)
+    return term, row, comp
+
+
+def q2368_two_seat_input():
+    t1, a1, c1 = q2368_seat("dev-cloud1", "dev-sol1", "Q-101", "pane-1", 3, 7, 8)
+    t2, a2, c2 = q2368_seat("dev-cloud2", "dev-sol2", "Q-202", "pane-2", 5, 8, 9)
+    return record_input(roster=[t1, t2], assignments=[a1, a2], completions=[c1, c2]), (t1, a1, c1), (t2, a2, c2)
+
+
+def assert_q2368_only_cloud2_handoff(produced):
+    assert rejection_codes(produced)
+    lines, _ = evaluate(produced)
+    assert not any(line.startswith("HANDOFF worker=dev-cloud1") for line in lines)
+    assert any(line.startswith("HANDOFF worker=dev-cloud2 owner=dev-sol2") for line in lines)
+    assert sum(line.startswith("HANDOFF") for line in lines) == 1
+
+
+def test_q2368_exact_two_seat_control_both_handoff():
+    data, _, _ = q2368_two_seat_input()
+    produced = produce(data)
+    assert produced["rejections"] == []
+    lines, _ = evaluate(produced)
+    assert sum(line.startswith("HANDOFF") for line in lines) == 2
+
+
+def test_q2368_explicit_failed_or_malformed_completion_outcome_contradicts_approval():
+    for outcome in ("failed", "blocked", "uncertain", "mystery", None, [], {}, 1, True):
+        data, (_, _, comp), _ = q2368_two_seat_input()
+        comp["state"] = outcome
+        produced = produce(data)
+        assert "completion-outcome-contradiction" in rejection_codes(produced) or "malformed-completion-record" in rejection_codes(produced)
+        assert_q2368_only_cloud2_handoff(produced)
+
+
+def test_q2368_compatible_explicit_completion_success_or_confirmed_is_preserved():
+    for outcome in ("success", "confirmed"):
+        data, (_, _, comp), _ = q2368_two_seat_input()
+        comp["state"] = outcome
+        produced = produce(data)
+        assert produced["rejections"] == []
+        lines, _ = evaluate(produced)
+        assert sum(line.startswith("HANDOFF") for line in lines) == 2
+
+
+def test_q2368_transport_state_does_not_become_completion_outcome_or_approval():
+    data, (_, _, comp), _ = q2368_two_seat_input()
+    del comp["approval"]
+    comp["transport_state"] = "delivered"
+    comp["state"] = "success"
+    produced = produce(data)
+    assert "missing-completion-approval" in rejection_codes(produced)
+    assert_q2368_only_cloud2_handoff(produced)
+
+
+def test_q2368_worker_self_or_unrelated_verifier_is_rejected():
+    for verifier in ("dev-cloud1", "dev-sol2", "unrelated-lead"):
+        data, (_, _, comp), _ = q2368_two_seat_input()
+        comp["approval"]["verifier"] = verifier
+        produced = produce(data)
+        assert "completion-verifier-mismatch" in rejection_codes(produced)
+        assert_q2368_only_cloud2_handoff(produced)
+
+
+def test_q2368_owner_or_explicit_overseeing_lead_verifier_is_valid_without_inventing_lead():
+    data, (_, row, comp), _ = q2368_two_seat_input()
+    comp["approval"]["verifier"] = "dev-astra"
+    produced = produce(data)
+    assert produced["rejections"] == []
+    assert sum(line.startswith("HANDOFF") for line in evaluate(produced)[0]) == 2
+
+    data, (_, row, comp), _ = q2368_two_seat_input()
+    del row["lead"]
+    comp["approval"]["verifier"] = "dev-sol1"
+    produced = produce(data)
+    assert produced["rejections"] == []
+    assert sum(line.startswith("HANDOFF") for line in evaluate(produced)[0]) == 2
+
+
+def test_q2368_partial_assignment_missing_worker_still_taints_correlated_identity():
+    for reverse in (False, True):
+        data, (_, row, _), _ = q2368_two_seat_input()
+        partial = copy.deepcopy(row)
+        partial["generation"] = 4
+        del partial["worker"]
+        if reverse:
+            data["assignments"].insert(0, partial)
+        else:
+            data["assignments"].append(partial)
+        produced = produce(data)
+        assert "malformed-assignment-record" in rejection_codes(produced)
+        assert_q2368_only_cloud2_handoff(produced)
+
+
+def test_q2368_assignment_binding_without_terminal_or_worker_can_identify_affected_seat():
+    data, (_, row, _), _ = q2368_two_seat_input()
+    partial = copy.deepcopy(row)
+    partial["generation"] = 4
+    for key in ("worker", "terminal_name", "terminal_address"):
+        del partial[key]
+    data["assignments"].append(partial)
+    produced = produce(data)
+    assert "malformed-assignment-record" in rejection_codes(produced)
+    assert_q2368_only_cloud2_handoff(produced)
+
+
+def test_q2368_conflicting_partial_assignment_references_hold_all_pointed_seats():
+    data, (_, row, _), (_, row2, _) = q2368_two_seat_input()
+    partial = copy.deepcopy(row)
+    del partial["worker"]
+    partial["terminal_address"] = "pane-1"
+    partial["assignment_id"] = row2["assignment_id"]
+    partial["task_id"] = row2["task_id"]
+    data["assignments"].append(partial)
+    produced = produce(data)
+    lines, _ = evaluate(produced)
+    assert not any(line.startswith("HANDOFF") for line in lines)
+
+
+def test_q2368_unattributed_malformed_assignment_does_not_global_taint():
+    data, _, _ = q2368_two_seat_input()
+    data["assignments"].append({"state": []})
+    produced = produce(data)
+    assert "malformed-assignment-record" in rejection_codes(produced)
+    lines, _ = evaluate(produced)
+    assert sum(line.startswith("HANDOFF") for line in lines) == 2
+
+
+def test_q2368_partial_completion_missing_worker_and_approval_still_taints_correlated_identity():
+    for reverse in (False, True):
+        data, (_, _, comp), _ = q2368_two_seat_input()
+        partial = copy.deepcopy(comp)
+        del partial["worker"]
+        del partial["approval"]
+        if reverse:
+            data["completions"].insert(0, partial)
+        else:
+            data["completions"].append(partial)
+        produced = produce(data)
+        assert rejection_codes(produced)
+        assert_q2368_only_cloud2_handoff(produced)
+
+
+def test_q2368_partial_completion_alias_and_same_assignment_binding_are_attributed():
+    data, (_, _, comp), _ = q2368_two_seat_input()
+    aliased = copy.deepcopy(comp)
+    del aliased["worker"]
+    del aliased["approval"]
+    aliased["terminal_name"] = "dev-cloud1"
+    aliased["terminal_address"] = "pane-1"
+    data["completions"].append(aliased)
+    produced = produce(data)
+    assert_q2368_only_cloud2_handoff(produced)
+
+    data, (_, _, comp), _ = q2368_two_seat_input()
+    bound = copy.deepcopy(comp)
+    del bound["worker"]
+    del bound["approval"]
+    for key in ("terminal_name", "terminal_address"):
+        del bound[key]
+    data["completions"].append(bound)
+    produced = produce(data)
+    assert_q2368_only_cloud2_handoff(produced)
+
+
+def test_q2368_unattributed_malformed_completion_does_not_global_taint():
+    data, _, _ = q2368_two_seat_input()
+    data["completions"].append({"generation": True})
+    produced = produce(data)
+    assert "malformed-completion-record" in rejection_codes(produced)
+    lines, _ = evaluate(produced)
+    assert sum(line.startswith("HANDOFF") for line in lines) == 2
