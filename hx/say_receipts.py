@@ -221,24 +221,49 @@ def _codex_followups(screen: str) -> list[str]:
     return [_codex_input_key(row) for row in rows]
 
 
-def _codex_queue_is_ours(screen: str, text: str, sender: host.Member) -> bool:
-    last = re.sub(r"\s+", "", screen.rpartition("\u21b3")[2].partition("edit last queued message")[0])
-    return any(last.startswith(re.sub(r"\s+", "", envelope)) for envelope in host._codex_envelopes(text, sender))
+def _codex_last_queued_is_ours(screen: str, text: str, sender: host.Member) -> bool:
+    """Whether the last item of Codex's real follow-up queue is exactly our message.
+
+    Only a step before taking it back, never a receipt: a queued message has not
+    been read, and a screen can quote a queue.
+    """
+    lines = screen.splitlines()
+    start = next((i for i in range(len(lines) - 1, -1, -1)
+                  if lines[i].strip() == "\u2022 Queued follow-up inputs"), None)
+    if start is None:
+        return False
+    items: list[list[str]] = []
+    for line in lines[start + 1:]:
+        if line.strip().endswith("edit last queued message"):
+            return bool(items) and any(host._wraps_to(items[-1], envelope)
+                                       for envelope in host._codex_envelopes(text, sender))
+        if line.startswith("  \u21b3 "):
+            items.append([line[4:]])
+        elif items and line.startswith("    "):
+            items[-1].append(line[4:])
+        else:
+            return False
+    return False
 
 
 def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
-                        screen: str, staged: str | None, key: str) -> bool:
+                        screen: str, staged: str | None, text: str, sender: host.Member) -> bool:
+    """Take our own last queued message back into the composer of the same seat."""
+    key = _codex_input_key(text)
     queue = _codex_followups(screen)
     if (not queue or queue[-1] != key or queue.count(key) != 1 or staged is None
-            or not host._composer_empty(staged, "codex")):
+            or not host._composer_empty(staged, "codex")
+            or not _codex_last_queued_is_ours(screen, text, sender)):
         return False
     live = _host_member(detected, name)
-    if not live or live["address"] != member["address"] or live["status"] != "working":
+    if not host._same_terminal(member, live) or live["status"] != "working":
         return False
     if not detected.press(live, "shift+left"):
         return False
     after, draft = _read_composer(detected, name, "codex")
-    return draft is not None and _codex_input_key(draft) == key and _codex_followups(after) == queue[:-1]
+    return (draft is not None and host._codex_holds_message(after, text, sender)
+            and _codex_followups(after) == queue[:-1]
+            and host._same_terminal(member, _host_member(detected, name)))
 
 
 def _steering_receipt(detected: host.Host, member: host.Member, name: str,
@@ -261,8 +286,7 @@ def _steering_receipt(detected: host.Host, member: host.Member, name: str,
         if host._codex_own_inputs(screen, text, sender) > previous:
             return "steered", None
         if not entered and live["status"] == "working" and not already_queued:
-            if (_codex_queue_is_ours(screen, text, sender)
-                    and _codex_pop_followup(detected, live, name, screen, staged, key)
+            if (_codex_pop_followup(detected, member, name, screen, staged, text, sender)
                     and host._codex_holds_message(str(detected.read(name, 60)), text, sender)):
                 live = _host_member(detected, name)
                 if not host._same_terminal(member, live):
@@ -304,9 +328,8 @@ def _exact_codex_draft(screen: str, text: str, sender: host.Member) -> bool:
 
 
 def _same_codex_terminal(before: host.Member, after: host.Member | None) -> bool:
-    return bool(after and after["kind"] == "codex"
-                and all(before.get(field) == after.get(field)
-                        for field in ("address", "created_ms", "session_id")))
+    return bool(after and after["kind"] == "codex" and host._same_terminal(before, after)
+                and before.get("session_id") == after.get("session_id"))
 
 
 def _idle_codex_receipt(
@@ -339,7 +362,7 @@ def _idle_codex_receipt(
     screen, staged = _read_composer(detected, name, "codex")
     confirmed = _host_member(detected, name)
     if (staged is None or not _exact_codex_draft(screen, text, sender)
-            or not _same_codex_terminal(before, confirmed) or confirmed["status"] != before["status"]
+            or not host._same_bound_member(before, confirmed) or confirmed["status"] != before["status"]
             or confirmed.get("turn") != before["turn"]):
         return "uncertain", "idle draft changed before Enter"
     try:
@@ -368,11 +391,10 @@ def _codex_receipt(detected: host.HcHost, name: str, receiver: host.Member, send
     """Watch, never type: did our own message reach the Codex we sent it to?
 
     HcHost.submit_staged already owned the one Enter. The only proof is our
-    exact envelope, new in the transcript or waiting in the follow-up queue of
-    the same terminal, process and session.
+    exact envelope, new in the transcript of the same terminal, process and
+    session. A message in the follow-up queue has not been read yet.
     """
     previous = host._codex_own_inputs(before_screen, text, sender)
-    was_queued = _codex_queue_is_ours(before_screen, text, sender)
     deadline = time.monotonic() + SUBMIT_POLL_SECONDS
     while True:
         screen, staged = _read_composer(detected, name, "codex")
@@ -387,8 +409,6 @@ def _codex_receipt(detected: host.HcHost, name: str, receiver: host.Member, send
             return "uncertain", "receiver changed during submission check"
         if host._codex_own_inputs(screen, text, sender) > previous:
             return "submitted", None
-        if not was_queued and _codex_queue_is_ours(screen, text, sender):
-            return "queued", None
         if time.monotonic() >= deadline:
             return "uncertain", "our message is not in the Codex transcript"
         time.sleep(POLL_INTERVAL_SECONDS)

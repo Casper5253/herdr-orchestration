@@ -51,7 +51,8 @@ class RosterHc(host.HcHost):
 
     def read(self, name, lines=200):
         kind = self.members[name]["kind"]
-        return {"codex": CODEX_EMPTY, "devin": DEVIN_EMPTY, "opencode": OPENCODE_EMPTY}.get(kind, "idle\n")
+        taken = getattr(self, "taken", {}).get(name, "")
+        return {"codex": taken + CODEX_EMPTY, "devin": DEVIN_EMPTY, "opencode": OPENCODE_EMPTY}.get(kind, "idle\n")
 
     def read_address(self, address, lines=200):
         row = next(member for member in self.members.values() if member["address"] == address)
@@ -60,6 +61,7 @@ class RosterHc(host.HcHost):
     def send_checked(self, name, text, **_):
         self.sent.append((name, text))
         self.members[name]["turn"] += 1
+        self.taken = getattr(self, "taken", {}) | {name: f'› <hc from="{self.own()["address"]}">{text}</hc>\n\n'}
         return host.SendResult(started=True, status=self.members[name]["status"], turn=4, ended=False, reason=None)
 
     def send_slash(self, member, command):

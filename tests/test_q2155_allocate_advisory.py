@@ -135,6 +135,7 @@ class AllocateHc(host.HcHost):
             if self.mode == "lifecycle-in-send" and self.tmp_path is not None:
                 append_lifecycle_event(self.tmp_path, "claim")
                 self.mode = "raced"
+            self.views[name] = f'› <hc from="{self.own()["address"]}">{text}</hc>\n\n{EMPTY}'
             return host.SendResult(started=True, status="working", turn=4, ended=False, reason=None)
 
     def press(self, member, *keys: str) -> bool:

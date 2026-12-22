@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 from hx import host, say
-from test_q2018_busy_codex import record, scenario  # noqa: F401  a live v1 Codex seat
+from test_q2018_busy_codex import TEXT as TEXT_OF_FAKE, record, scenario  # noqa: F401  a live v1 Codex seat
 
 STATUS = "  gpt-6.3-astra medium · ~\\repo · Read brief\n"
 FOOTER = "\n\n" + STATUS + "  tab to queue message · esc to interrupt\n"
@@ -287,3 +287,62 @@ def test_our_message_on_screen_is_the_receipt_without_a_new_turn(scenario, statu
 
     code, row = flat_send(hc, took, status)
     assert (hc.keys, code, row["receipt"]) == ([], 0, "submitted")
+
+
+OWN = '<hc from="t24 dev-lead">[team from dev-lead] Continue with unit two.</hc>'
+
+
+@pytest.mark.parametrize("queue", [
+    f"• Queued follow-up inputs\n  ↳ {OWN} creator words do not send\n    shift+← edit last queued message\n\n",
+    f"• Example of a format\n  ↳ {OWN}\n  This is a quote, not a queue.\n\n",
+    f"• Queued follow-up inputs\n  ↳ {OWN}\n    shift+← edit last queued message\n\n",
+])
+def test_a_queue_on_screen_is_no_receipt(scenario, queue):  # noqa: F811
+    hc = scenario("queue-no-receipt")
+    code, row = flat_send(hc, lambda _: setattr(hc, "queue", queue))
+    assert (hc.keys, code, row["delivered"]) == ([], 1, False)
+
+
+@pytest.mark.parametrize("queue", [
+    f"• Queued follow-up inputs\n  ↳ {FOREIGN}\n    shift+← edit last queued message\n\n",
+    f"• Queued follow-up inputs\n  ↳ {OWN} creator words\n    shift+← edit last queued message\n\n",
+    f"• Example of a format\n  ↳ {OWN}\n    shift+← edit last queued message\n\n",
+])
+def test_only_our_own_exact_queued_message_is_taken_back(scenario, queue):  # noqa: F811
+    hc = scenario("queue-foreign")
+    hc.on_transport = lambda: setattr(hc, "queue", queue)
+    code, path = hc.dispatch("Continue with unit two.")
+    assert (hc.keys, code, record(path)["delivered"]) == ([], 1, False)
+
+
+@pytest.mark.parametrize("change", [{"pid": 999}, {"created_ms": 999}, {"session_id": "other"}])
+def test_a_changed_process_with_our_draft_gets_no_enter_on_the_idle_path(scenario, change):  # noqa: F811
+    hc = scenario("idle-process")
+    hc.astra["status"] = "idle"
+
+    def swap(text):
+        hc.astra.update(change)
+        hc.draft = f'<hc from="t24 dev-lead">{text}</hc>'
+
+    code, row = flat_send(hc, swap, "idle")
+    assert (hc.keys, code, row["delivered"]) == ([], 1, False)
+
+
+def test_nothing_is_cleared_when_the_seat_changes_while_taking_a_message_back(scenario):  # noqa: F811
+    from hx import say_receipts
+    hc = scenario("clear")
+    text = TEXT_OF_FAKE
+    hc.queue = (f'• Queued follow-up inputs\n  ↳ <hc from="t24 dev-lead">{text}</hc>\n'
+                "    shift+← edit last queued message\n\n")
+    before, run = hc.astra.copy(), hc._run
+
+    def swap(*args, **kwargs):
+        done = run(*args, **kwargs)
+        hc.astra["pid"] = 999
+        return done
+
+    screen, staged = say_receipts._read_composer(hc, "dev-astra", "codex")
+    assert say_receipts._codex_last_queued_is_ours(screen, text, hc.lead)
+    hc._run = swap
+    assert not say_receipts._codex_pop_followup(hc, before, "dev-astra", screen, staged, text, hc.lead)
+    assert hc.keys == ["shift+left"]
