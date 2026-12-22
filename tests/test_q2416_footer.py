@@ -54,6 +54,12 @@ def test_live_footer_below_the_composer_rule_is_real_screen_structure():
     (lines(CLOUD + " unexpected rotating text", RATING, UPDATE), "unknown"),
     (lines(CLOUD + " Press Ctrl+P to open command palette / Metered", RATING, UPDATE), "unknown"),
     (lines(CLOUD, "Press Ctrl+P to open command palette / Pro", UPDATE), "unknown"),
+    (lines(CLOUD + " Press Ctrl+P to open command palette Metered", RATING, UPDATE), "unknown"),
+    (lines(CLOUD + " Press Ctrl+P to open Pro / Metered plan", RATING, UPDATE), "unknown"),
+    (lines(CLOUD, "Press P to view", "Metered mode", UPDATE), "unknown"),
+    (lines(CLOUD, "Press P to view", "other output", UPDATE), "unknown"),
+    (lines(CLOUD, "Press Ctrl+P to view", "other output", UPDATE), "unknown"),
+    (lines(CLOUD, "PressCtrl+Ptoopenpalette", UPDATE), "unknown"),
     (lines(CLOUD, "Press alt+↑/alt+↓ to rate a response (thumbs up/down", UPDATE), "unknown"),
 ])
 def test_nonfree_mixed_malformed_or_adversarial_footer_modes_fail_closed(screen, state):

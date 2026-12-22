@@ -32,21 +32,25 @@ _CLOUD_LEGACY_ROTATING_TIP = re.compile(
     r"ctrl\+o details(?:\s+\N{MIDDLE DOT}\s+alt\+t thinking)?|alt\+t thinking)",
     re.IGNORECASE,
 )
+_CLOUD_SHORTCUT_CHORD = r"[A-Za-z0-9]+(?:\+[A-Za-z0-9↑↓←→]+)+"
+_CLOUD_SHORTCUT_NAMED_KEY = (
+    r"(?:enter|esc(?:ape)?|tab|space|backspace|delete|home|end|pageup|pagedown|up|down|left|right|↑|↓|←|→)"
+)
 _CLOUD_SHORTCUT_KEY = (
-    r"[a-z0-9↑↓←→]+(?:\+[a-z0-9↑↓←→]+)*"
-    r"(?:/[a-z0-9↑↓←→]+(?:\+[a-z0-9↑↓←→]+)*)*"
+    r"(?:" + _CLOUD_SHORTCUT_CHORD + r"|" + _CLOUD_SHORTCUT_NAMED_KEY + r")"
+    r"(?:/(?:" + _CLOUD_SHORTCUT_CHORD + r"|" + _CLOUD_SHORTCUT_NAMED_KEY + r"))*"
 )
 _CLOUD_SHORTCUT_TIP = re.compile(
-    r"^press(?P<key>" + _CLOUD_SHORTCUT_KEY + r")to(?P<action>[a-z0-9.,;:'\"()\[\]{}!?/\\&%#@_+=-]{3,120})$",
+    r"^Press\s+(?P<key>" + _CLOUD_SHORTCUT_KEY + r")\s+to\s+"
+    r"(?P<action>[A-Za-z0-9][A-Za-z0-9 .,;:'\"()\[\]{}!?/\\&%#@_+=-]{2,99})$",
     re.IGNORECASE,
 )
-_CLOUD_TIP_PAID_SUFFIX = re.compile(r"/(?:metered|pro)$", re.IGNORECASE)
+_CLOUD_TIP_BILLING_WORD = re.compile(r"(?<![\w])(?:free|pro|metered|paid|billing)(?![\w])", re.IGNORECASE)
 # A continuation is accepted only for a short, otherwise ambiguous action fragment;
 # arbitrary prose after a complete tip must remain unknown rather than being folded in.
 _CLOUD_MIN_COMPLETE_TIP_ACTION_CHARS = 12
 _CLOUD_MAX_TIP_CONTINUATION_CHARS = 32
 _CLOUD_MAX_TIP_CONTINUATION_WORDS = 2
-
 
 def _without_spaces(text: str) -> str:
     return re.sub(r"\s+", "", text)
@@ -65,15 +69,14 @@ def _balanced_tip_action(action: str) -> bool:
 
 
 def _shortcut_tip_action(text: str) -> str | None:
-    compact = _without_spaces(text)
-    if len(compact) > 140:
+    normalized = re.sub(r"\s+", " ", text.strip())
+    if len(normalized) > 140:
         return None
-    match = _CLOUD_SHORTCUT_TIP.fullmatch(compact)
+    match = _CLOUD_SHORTCUT_TIP.fullmatch(normalized)
     if match is None:
         return None
     action = match.group("action")
-    if (not action[0].isalnum() or not _balanced_tip_action(action)
-            or _CLOUD_TIP_PAID_SUFFIX.search(action)):
+    if (not _balanced_tip_action(action) or _CLOUD_TIP_BILLING_WORD.search(action)):
         return None
     return action
 
@@ -102,10 +105,15 @@ def _shortcut_tip_span(rows: list[str], pos: int) -> int:
         second_has_structure = bool(
             not second or _CLOUD_UPDATE_LINE.fullmatch(second) or _valid_shortcut_tip(second)
         )
-        combined_action = _shortcut_tip_action(_tip_row_text(rows, pos, 2))
-        first_complete = first_action is not None and len(first_action) >= _CLOUD_MIN_COMPLETE_TIP_ACTION_CHARS
-        if (combined_action is not None and len(combined_action) >= _CLOUD_MIN_COMPLETE_TIP_ACTION_CHARS
-                and not first_complete
+        combined_action = _shortcut_tip_action(rows[pos].strip() + " " + rows[pos + 1].strip())
+        first_complete = (
+            first_action is not None
+            and len(_without_spaces(first_action)) >= _CLOUD_MIN_COMPLETE_TIP_ACTION_CHARS
+        )
+        first_fragment_plausible = first_action is None or len(first_action.split()) >= 2
+        if (combined_action is not None
+                and len(_without_spaces(combined_action)) >= _CLOUD_MIN_COMPLETE_TIP_ACTION_CHARS
+                and not first_complete and first_fragment_plausible
                 and not second_has_structure and _plausible_tip_continuation(second)):
             return 2
     return 1 if first_action is not None else 0
