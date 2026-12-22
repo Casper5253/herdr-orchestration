@@ -454,26 +454,33 @@ def test_landed_flags_only_task_and_subtask_items() -> None:
 def test_landed_flags_only_todo_in_progress_and_blocked_items() -> None:
     landed = [{"sha": "abc1234", "subject": "Q-1/Q-2/Q-3/Q-4/Q-5: work",
                "refs": {"Q-1", "Q-2", "Q-3", "Q-4", "Q-5"}}]
+    done = {**_item("Q-5", "done"), "duration": "short", "complexity": "simple",
+            "impact": "normal", "questType": "work"}
     items = [_item("Q-1", "todo"), _item("Q-2", "in_progress"), _item("Q-3", "blocked"),
-             _item("Q-4", "backlog"), _item("Q-5", "done")]
+             _item("Q-4", "backlog"), done]
     flagged, _ = jotarium.find_unattended(items, [], [], landed)
     assert [row["ref"] for row in flagged] == ["Q-1", "Q-2", "Q-3"]
-    assert flagged[0]["commit"] == {"sha": "abc1234", "subject": "Q-1/Q-2/Q-3/Q-4/Q-5: work"}
-    assert flagged[0]["action"] == jotarium.LANDED_ACTION
+    assert flagged[0]["commit"] == {"sha": "abc1234", "date": None,
+                                    "subject": "Q-1/Q-2/Q-3/Q-4/Q-5: work"}
+    # A commit subject alone is activity, not completion proof: review class.
+    assert flagged[0]["action"] == jotarium.REVIEW_ACTION
+    assert flagged[0]["class"] == "review"
 
 
 def test_a_landed_commit_flags_its_open_items(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = _fixture_repo(tmp_path, "Q-642/Q-656/Q-654: fixes")
-    rows = [_item("Q-642"), _item("Q-64"), _item("Q-654", "blocked"), _item("Q-656", "done")]
+    done656 = {**_item("Q-656", "done"), "duration": "short", "complexity": "simple",
+               "impact": "normal", "questType": "work"}
+    rows = [_item("Q-642"), _item("Q-64"), _item("Q-654", "blocked"), done656]
     _patch_team(monkeypatch, [], [])
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     monkeypatch.chdir(repo)
     result = jotarium.audit(_ItemClient(rows))
     assert [row["ref"] for row in result["flagged"]] == ["Q-642", "Q-654"]
     for row in result["flagged"]:
-        assert row["action"] == jotarium.LANDED_ACTION
+        assert row["action"] == jotarium.REVIEW_ACTION
         assert row["commit"]["subject"] == "Q-642/Q-656/Q-654: fixes"
         assert re.fullmatch(r"[0-9a-f]{7,}", row["commit"]["sha"])
 
@@ -730,3 +737,331 @@ def test_in_progress_items_keep_the_child_counts_from_the_list_summary() -> None
 
     items = jotarium.in_progress_items(query)
     assert items == [{**detail, "children": {"open": 4, "done": 2}}]
+
+
+# Q-2517: proof-backed close vs ambiguous review, stale-follow-up 30m wall,
+# effort-default flags.
+
+import datetime as dt
+
+NOW = dt.datetime(2026, 12, 22, 12, 0, tzinfo=dt.timezone.utc)
+
+
+def _send_back_item(age_minutes: float, ref: str = "Q-700") -> dict[str, Any]:
+    at = (NOW - dt.timedelta(minutes=age_minutes)).isoformat().replace("+00:00", "Z")
+    item = _card_item(resolved=[_resolved_card(at=at)])
+    item["ref"] = ref
+    item["sharedNum"] = int(ref.split("-")[1])
+    return item
+
+
+def test_a_creator_comment_untouched_for_over_30m_is_a_stale_followup() -> None:
+    item = _send_back_item(100)  # creator direction sat unread 1h40
+    flagged, _ = jotarium.find_unattended([item], [], [], now=NOW)
+    assert [row["ref"] for row in flagged] == ["Q-700"]
+    assert flagged[0]["class"] == "stale_followup"
+    assert flagged[0]["action"] == jotarium.SEND_BACK_ACTION
+    assert flagged[0]["sendBackAt"]
+
+
+def test_a_creator_comment_under_30m_is_not_flagged_yet() -> None:
+    item = _send_back_item(20)
+    flagged, _ = jotarium.find_unattended([item], [], [], now=NOW)
+    assert flagged == []
+
+
+def test_the_30m_boundary_is_inclusive() -> None:
+    flagged, _ = jotarium.find_unattended([_send_back_item(30)], [], [], now=NOW)
+    assert [row["ref"] for row in flagged] == ["Q-700"]
+    flagged, _ = jotarium.find_unattended([_send_back_item(29)], [], [], now=NOW)
+    assert flagged == []
+
+
+def test_a_covered_send_back_is_not_flagged_even_when_old() -> None:
+    item = _send_back_item(100)
+    item = {**item, "childItems": [{"ref": "Q-702", "status": "todo",
+                                    "createdAt": (NOW - dt.timedelta(minutes=90)).isoformat().replace("+00:00", "Z")}]}
+    flagged, covered = jotarium.find_unattended([item], [], [], now=NOW)
+    assert flagged == []
+    assert any("child Q-702" in row["by"] for row in covered)
+
+
+FULL_SHA = "abc1234" + "0" * 33
+OTHER_SHA = "def5678" + "0" * 33
+
+
+def test_a_landed_item_with_durable_task_commit_proof_is_proof_backed() -> None:
+    landed = [{"sha": FULL_SHA, "subject": "Q-1: merge work", "refs": {"Q-1"}}]
+    tasks = [{"id": "work-q-1", "title": "Q-1 work", "status": "done", "jotarium": "Q-1"}]
+    proven = {"Q-1": {"shas": {FULL_SHA}}}
+    flagged, _ = jotarium.find_unattended([_item("Q-1")], tasks, [], landed, proven=proven)
+    assert [row["ref"] for row in flagged] == ["Q-1"]
+    assert flagged[0]["class"] == "proof_close"
+    assert flagged[0]["action"] == jotarium.LANDED_ACTION
+
+
+def test_a_done_task_alone_is_never_proof_without_the_commit_link() -> None:
+    # The correction-1 HOLD example: an old done task Q-1 and a new red-test
+    # commit naming Q-1 with an unrelated sha must not read as proof.
+    landed = [{"sha": OTHER_SHA, "subject": "Q-1: red test for the parser", "refs": {"Q-1"}}]
+    tasks = [{"id": "work-q-1", "title": "Q-1 work", "status": "done", "jotarium": "Q-1"}]
+    flagged, _ = jotarium.find_unattended([_item("Q-1")], tasks, [], landed)
+    assert flagged[0]["class"] == "review"
+    proven = {"Q-1": {"shas": {FULL_SHA}}}
+    flagged, _ = jotarium.find_unattended([_item("Q-1")], tasks, [], landed, proven=proven)
+    assert flagged[0]["class"] == "review"
+
+
+def test_an_identical_subject_with_a_different_hash_is_never_proof() -> None:
+    # Correction-2 regression: the old checkpoint records abcdef0 with exactly
+    # this subject; the new landed commit is a different hash (a red test
+    # reusing the old subject). Subject text must never stand in for identity.
+    landed = [{"sha": "f00d420" + "0" * 33, "subject": "Q-1: merge work", "refs": {"Q-1"}}]
+    proven = {"Q-1": {"shas": {"abcdef0" + "0" * 33}}}
+    flagged, _ = jotarium.find_unattended([_item("Q-1")], [], [], landed, proven=proven)
+    assert flagged[0]["class"] == "review"
+    assert flagged[0]["action"] == jotarium.REVIEW_ACTION
+
+
+def test_proof_does_not_cross_refs() -> None:
+    landed = [{"sha": FULL_SHA, "subject": "Q-1: merge work", "refs": {"Q-1"}}]
+    proven = {"Q-2": {"shas": {FULL_SHA}}}
+    flagged, _ = jotarium.find_unattended([_item("Q-1")], [], [], landed, proven=proven)
+    assert flagged[0]["class"] == "review"
+
+
+def test_a_landed_subject_match_without_proof_is_ambiguous_review() -> None:
+    landed = [{"sha": "abc1234", "subject": "Q-1: red test for the parser", "refs": {"Q-1"}}]
+    flagged, _ = jotarium.find_unattended([_item("Q-1")], [], [], landed)
+    assert [row["ref"] for row in flagged] == ["Q-1"]
+    assert flagged[0]["class"] == "review"
+    assert flagged[0]["action"] == jotarium.REVIEW_ACTION
+    assert flagged[0]["action"] != jotarium.LANDED_ACTION
+
+
+def test_a_revert_commit_is_activity_not_completion_proof() -> None:
+    landed = [{"sha": "abc1234", "subject": "Revert Q-1: broken migration", "refs": {"Q-1"}}]
+    tasks = [{"id": "work-q-1", "title": "Q-1 work", "status": "done", "jotarium": "Q-1"}]
+    flagged, _ = jotarium.find_unattended([_item("Q-1")], tasks, [], landed)
+    assert flagged[0]["class"] == "review"
+
+
+def test_an_open_or_failed_ledger_task_is_not_completion_proof() -> None:
+    landed = [{"sha": "abc1234", "subject": "Q-1: work", "refs": {"Q-1"}}]
+    for status in ("open", "in_progress", "failed"):
+        tasks = [{"id": "work-q-1", "title": "Q-1 work", "status": status, "jotarium": "Q-1"}]
+        flagged, _ = jotarium.find_unattended([_item("Q-1")], tasks, [], landed)
+        assert flagged[0]["class"] == "review", status
+
+
+def test_a_done_task_for_a_different_ref_is_not_proof() -> None:
+    landed = [{"sha": "abc1234", "subject": "Q-1: work", "refs": {"Q-1"}}]
+    tasks = [{"id": "work-q-2", "title": "Q-2 work", "status": "done", "jotarium": "Q-2"}]
+    flagged, _ = jotarium.find_unattended([_item("Q-1")], tasks, [], landed)
+    assert flagged[0]["class"] == "review"
+
+
+def _done_item(ref: str = "Q-800", **overrides: Any) -> dict[str, Any]:
+    item = _item(ref, "done")
+    item.update(overrides)
+    return item
+
+
+def test_a_done_task_left_at_default_effort_is_flagged() -> None:
+    flagged, _ = jotarium.find_unattended([_done_item()], [], [], now=NOW)
+    assert [row["ref"] for row in flagged] == ["Q-800"]
+    assert flagged[0]["class"] == "effort_default"
+    assert flagged[0]["action"] == jotarium.EFFORT_ACTION
+    assert set(flagged[0]["missing"]) == {"duration", "complexity", "impact"}
+
+
+def test_a_done_task_with_honest_effort_is_not_flagged() -> None:
+    item = _done_item(duration="dayPlus", complexity="complex", impact="major", questType="work")
+    flagged, _ = jotarium.find_unattended([item], [], [], now=NOW)
+    assert flagged == []
+
+
+def test_explicit_schema_defaults_count_as_left_at_default() -> None:
+    # The server auto-fills short/normal/normal at creation when nothing is
+    # estimated, so explicit default values are no evidence of estimation.
+    item = _done_item(duration="short", complexity="normal", impact="normal", questType="work")
+    flagged, _ = jotarium.find_unattended([item], [], [], now=NOW)
+    assert [row["ref"] for row in flagged] == ["Q-800"]
+    assert flagged[0]["class"] == "effort_default"
+
+
+def test_one_non_default_field_is_evidence_of_estimation() -> None:
+    # A single non-default value proves someone estimated the item; normal is
+    # the honest value for typical work, so the item is not flagged.
+    for overrides in ({"duration": "dayPlus"}, {"complexity": "complex"}, {"impact": "minor"}):
+        item = _done_item(questType="work", **overrides)
+        flagged, _ = jotarium.find_unattended([item], [], [], now=NOW)
+        assert flagged == [], overrides
+
+
+def test_done_projects_and_features_are_not_effort_flagged() -> None:
+    rows = [_done_item("P-800"), _done_item("F-800")]
+    flagged, _ = jotarium.find_unattended(rows, [], [], now=NOW)
+    assert flagged == []
+
+
+def test_an_open_item_at_default_effort_is_not_effort_flagged() -> None:
+    item = _item("Q-802", "in_progress")
+    item["children"] = {"open": 1, "done": 0}
+    flagged, _ = jotarium.find_unattended([item], [], [], now=NOW)
+    assert all(row.get("class") != "effort_default" for row in flagged)
+
+
+def test_the_audit_groups_flags_by_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [
+        _done_item("Q-800"),  # effort default
+        _item("Q-642"),       # landed, proof-backed
+    ]
+    tasks = [{"id": "work-q-642", "title": "Q-642 work", "status": "done", "jotarium": "Q-642"}]
+
+    class _Client(_ItemClient):
+        pass
+
+    _patch_team(monkeypatch, [], tasks)
+    monkeypatch.setattr(jotarium, "landed_commits", lambda cwd=None: [
+        {"sha": "abc1234", "date": "2026-12-21T10:00:00+00:00",
+         "subject": "Q-642: merge work", "refs": {"Q-642"}}])
+    monkeypatch.setattr(jotarium, "task_proofs", lambda *_args, **_kwargs: {
+        "Q-642": {"shas": {"abc1234"}}})
+    result = jotarium.audit(_Client(rows))
+    assert result["groups"]["proof_close"] == ["Q-642"]
+    assert result["groups"]["effort_default"] == ["Q-800"]
+
+
+def _checkpoint_text(committed: list[str], task_id: str = "work-q-1", rev: int = 3) -> str:
+    return "\n".join([
+        f"# Checkpoint: {task_id}",
+        "",
+        f"ledger_rev: {rev}",
+        "",
+        "### git status --porcelain",
+        "",
+        "### committed (base..HEAD)",
+        *committed,
+        "",
+        "### git diff --stat",
+        "",
+    ])
+
+
+def _resolve_from(commits: dict[str, str]):
+    """A fake resolver: short token -> full sha when hex and known, else None."""
+    def resolve(token: str) -> str | None:
+        return commits.get(token)
+    return resolve
+
+
+def _done_task(rev: int = 3, ref: str = "Q-1") -> dict[str, Any]:
+    return {"id": "work-q-1", "status": "done", "jotarium": ref, "rev": rev}
+
+
+def test_task_proofs_resolve_checkpoint_hashes_to_exact_commits(tmp_path: Path) -> None:
+    full = "abc1234" + "0" * 33
+    (tmp_path / "work-q-1.md").write_text(
+        _checkpoint_text(["abc1234 Q-1: merge work"]), encoding="utf-8")
+    resolve = _resolve_from({"abc1234": full})
+    proven = jotarium.task_proofs([_done_task()], tmp_path, resolve=resolve)
+    assert proven["Q-1"]["shas"] == {full}
+    assert "subjects" not in proven["Q-1"]
+
+
+def test_task_proofs_ignore_malformed_short_and_unresolvable_tokens(tmp_path: Path) -> None:
+    (tmp_path / "work-q-1.md").write_text(
+        _checkpoint_text(["zzzzzz not hex at all", "ab too short", "deadbeef unresolved"]),
+        encoding="utf-8")
+    # deadbeef is valid hex but the resolver cannot unambiguously resolve it.
+    resolve = _resolve_from({})
+    proven = jotarium.task_proofs([_done_task()], tmp_path, resolve=resolve)
+    assert proven == {}
+
+
+def test_a_stale_checkpoint_revision_is_not_proof(tmp_path: Path) -> None:
+    full = "abc1234" + "0" * 33
+    (tmp_path / "work-q-1.md").write_text(
+        _checkpoint_text(["abc1234 Q-1: merge work"], rev=3), encoding="utf-8")
+    resolve = _resolve_from({"abc1234": full})
+    # The task moved on to rev 4 after the close: the checkpoint is stale.
+    assert jotarium.task_proofs([_done_task(rev=4)], tmp_path, resolve=resolve) == {}
+    assert "shas" in jotarium.task_proofs([_done_task(rev=3)], tmp_path, resolve=resolve)["Q-1"]
+
+
+def test_a_checkpoint_for_another_task_identity_is_not_proof(tmp_path: Path) -> None:
+    full = "abc1234" + "0" * 33
+    (tmp_path / "work-q-1.md").write_text(
+        _checkpoint_text(["abc1234 Q-1: merge work"], task_id="work-other"), encoding="utf-8")
+    resolve = _resolve_from({"abc1234": full})
+    assert jotarium.task_proofs([_done_task()], tmp_path, resolve=resolve) == {}
+
+
+def test_task_proofs_ignore_title_only_refs(tmp_path: Path) -> None:
+    full = "abc1234" + "0" * 33
+    (tmp_path / "work-x.md").write_text(_checkpoint_text(["abc1234 work"], task_id="work-x"), encoding="utf-8")
+    tasks = [{"id": "work-x", "status": "done", "title": "Q-1 work, no jotarium field", "rev": 3}]
+    resolve = _resolve_from({"abc1234": full})
+    assert jotarium.task_proofs(tasks, tmp_path, resolve=resolve) == {}
+
+
+def test_task_proofs_refuse_an_unscoped_task_id(tmp_path: Path) -> None:
+    tasks = [{"id": "../escape", "status": "done", "jotarium": "Q-1", "rev": 3}]
+    resolve = _resolve_from({"abc1234": "abc1234" + "0" * 33})
+    assert jotarium.task_proofs(tasks, tmp_path, resolve=resolve) == {}
+
+
+def test_task_proofs_without_a_checkpoint_file_is_empty(tmp_path: Path) -> None:
+    resolve = _resolve_from({"abc1234": "abc1234" + "0" * 33})
+    assert jotarium.task_proofs([_done_task()], tmp_path, resolve=resolve) == {}
+    assert jotarium.task_proofs([_done_task()], None, resolve=resolve) == {}
+
+
+def test_task_proofs_skip_open_tasks(tmp_path: Path) -> None:
+    (tmp_path / "work-q-1.md").write_text(
+        _checkpoint_text(["abc1234 Q-1: merge work"]), encoding="utf-8")
+    resolve = _resolve_from({"abc1234": "abc1234" + "0" * 33})
+    open_task = [{"id": "work-q-1", "status": "in_progress", "jotarium": "Q-1", "rev": 3}]
+    assert jotarium.task_proofs(open_task, tmp_path, resolve=resolve) == {}
+
+
+def test_end_to_end_proof_through_a_real_repo_and_checkpoint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _fixture_repo(tmp_path, "Q-642: merge work")
+    completed = subprocess.run(["git", "log", "-1", "--format=%H"], cwd=repo,
+                               capture_output=True, text=True, check=True)
+    full_sha = completed.stdout.strip()
+    short_sha = full_sha[:7]
+    checkpoints = tmp_path / "checkpoints"
+    checkpoints.mkdir()
+    (checkpoints / "work-q-642.md").write_text(
+        "# Checkpoint: work-q-642\n\nledger_rev: 3\n\n### committed (base..HEAD)\n"
+        f"{short_sha} Q-642: merge work\n\n### git diff --stat\n",
+        encoding="utf-8")
+    rows = [_item("Q-642")]
+    tasks = [{"id": "work-q-642", "status": "done", "jotarium": "Q-642", "rev": 3}]
+    _patch_team(monkeypatch, [], tasks)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    monkeypatch.chdir(repo)
+
+    class FakeLedger:
+        repo_root = tmp_path
+        def list_tasks(self) -> list[dict]:
+            return tasks
+    monkeypatch.setattr(ledger, "default_ledger", lambda: FakeLedger())
+    # Point the checkpoints dir resolution at our fixture: audit derives it
+    # from repo_root, so place it where audit looks.
+    hx_dir = tmp_path / ".hx"
+    (hx_dir / "checkpoints").mkdir(parents=True, exist_ok=True)
+    (hx_dir / "checkpoints" / "work-q-642.md").write_text(
+        "# Checkpoint: work-q-642\n\nledger_rev: 3\n\n### committed (base..HEAD)\n"
+        f"{short_sha} Q-642: merge work\n\n### git diff --stat\n",
+        encoding="utf-8")
+
+    result = jotarium.audit(_ItemClient(rows))
+    proof_rows = [row for row in result["flagged"] if row.get("class") == "proof_close"]
+    assert [row["ref"] for row in proof_rows] == ["Q-642"]
+    assert proof_rows[0]["commit"]["sha"] == full_sha
+    assert len(proof_rows[0]["commit"]["sha"]) == 40
