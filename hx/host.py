@@ -325,6 +325,7 @@ _SUBMIT_KEY_FALLBACK = ("enter", "submitted")
 
 CODEX_ENTER_PAUSE = 1.2
 CODEX_ENTER_LOOKS = 10
+CODEX_ENTER_PRESSES = 2
 CODEX_ENTER_DEADLINE = 30.0
 
 
@@ -1585,12 +1586,15 @@ class HcHost:
         `hc send` writes the text and Enter in one go. Codex reads that Enter as
         part of the paste, so it becomes a line break (22 Dec: 10 of 10 stayed in
         the composer). A streaming Codex can show the paste seconds later, so an
-        empty composer is no proof it went in. One Enter at most: receipts and
-        any further repair stay with the caller.
+        empty composer is no proof it went in. A Codex that is just ending its
+        turn can take even this Enter as a line break, so a second one follows
+        only when the same seat still holds exactly our message. Receipts stay
+        with the caller.
         """
         address = str(before["address"])
         deadline = time.monotonic() + CODEX_ENTER_DEADLINE
         seen = _codex_own_inputs(before_screen, text, sender)
+        presses = 0
         time.sleep(CODEX_ENTER_PAUSE)
         for _ in range(CODEX_ENTER_LOOKS):
             try:
@@ -1601,7 +1605,11 @@ class HcHost:
                         or not _same_terminal(before, live)):
                     return
                 if _codex_holds_message(screen, text, sender):
+                    if presses == CODEX_ENTER_PRESSES:
+                        return
+                    presses += 1
                     self._run("keys", address, "enter", timeout=15)
+                elif presses and _codex_composer_empty(screen):
                     return
                 if _codex_composer_empty(screen) and _codex_own_inputs(screen, text, sender) > seen:
                     return
