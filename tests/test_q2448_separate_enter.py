@@ -1,5 +1,6 @@
 """Q-2448: a message to Codex is two steps, the text and then Enter on its own."""
 
+import json
 import subprocess
 
 import pytest
@@ -35,6 +36,22 @@ def staged(text=TEXT, who="t1 dev-lead", before="", after="", footer=FOOTER):
 def seat(**changes):
     return {"address": "t9", "created_ms": 5, "pid": 7, "kind": "codex", "team": "dev", "role": "astra",
             "session_id": "s1", "status": "working", "turn": 3, **changes}
+
+
+LIVE_TITLE = "⠹ Read Q-2441 session brief | herdr-orchestration"
+LIVE_STATUS = "  GPT-6.3-Astra medium · ~\\Documents\\Projects\\herdr-orchestration · Read Q-2441\n"
+LIVE_TEXT = ("[team from dev-lead] Long report ready. Read C:"
+             "\\Users\\caspe\\Documents\\Projects\\herdr-"
+             "orchestration\\.hx\\outbox\\dev__lead\\44dec48acd1841ab8206158bb7780674.json.")
+LIVE_SENDER = {"address": "t10n", "name": "dev-lead"}
+LIVE_SCREEN = (
+    '› <hc from="t10n">[team from dev-lead] Long report ready. Read C:\n'
+    "  \\Users\\caspe\\Documents\\Projects\\herdr-\n"
+    "  orchestration\\.hx\\outbox\\dev__lead\\44dec48acd1841ab8206158bb7780674.json.</hc>\n"
+    "\n" + LIVE_STATUS +
+    "  session brief\n"
+    "  tab to queue message\n"
+)
 
 
 class Pane(host.HcHost):
@@ -354,3 +371,111 @@ def test_nothing_is_cleared_when_the_seat_changes_while_taking_a_message_back(sc
     hc._run = swap
     assert not say_receipts._codex_pop_followup(hc, before, "dev-astra", screen, staged, text, hc.lead)
     assert hc.keys == ["shift+left"]
+
+
+class SpinnerPane(Pane):
+    def __init__(self, titles, *screens):
+        super().__init__(*screens, live=seat(title=titles[0]))
+        self.titles = list(titles)
+
+    def _member_at(self, address):
+        title = self.titles.pop(0) if len(self.titles) > 1 else self.titles[0]
+        return seat(title=title)
+
+
+def test_the_live_wrapped_title_screen_gets_its_one_enter():
+    pane = Pane(LIVE_SCREEN, live=seat(title=LIVE_TITLE))
+    pane.submit_staged(seat(), LIVE_SENDER, LIVE_TEXT)
+    assert pane.keys == ONE_ENTER
+
+
+def test_a_name_wrapped_over_two_rows_gets_its_one_enter():
+    footer = ("\n\n  GPT-6.3-Astra medium · ~\\repo · Read Q-2441\n"
+              "  session brief\n  over two rows\n  tab to queue message\n")
+    pane = Pane(staged(footer=footer),
+                live=seat(title="⠹ Read Q-2441 session brief over two rows | herdr-orchestration"))
+    assert pane.submit() == ONE_ENTER
+
+
+def test_a_question_under_the_status_line_gets_no_enter_without_a_wrapped_name():
+    footer = "\n\n" + LIVE_STATUS + "  Would you like to run this command?\n  1. Yes\n  2. No\n"
+    assert Pane(staged(footer=footer), live=seat()).submit() == []
+
+
+def test_a_question_under_the_status_line_gets_no_enter_with_a_wrapped_name():
+    footer = ("\n\n" + LIVE_STATUS + "  session brief\n"
+              "  Would you like to run this command?\n  1. Yes\n  2. No\n")
+    assert Pane(staged(footer=footer), live=seat(title=LIVE_TITLE)).submit() == []
+
+
+def test_a_title_matching_only_the_questions_first_words_gets_no_enter():
+    footer = "\n\n" + LIVE_STATUS + "  session brief? Run it\n"
+    assert Pane(staged(footer=footer), live=seat(title=LIVE_TITLE)).submit() == []
+
+
+def test_another_seats_title_gets_no_enter():
+    pane = Pane(LIVE_SCREEN, live=seat(title="⠹ Read Q-2442 other brief | herdr-orchestration"))
+    pane.submit_staged(seat(), LIVE_SENDER, LIVE_TEXT)
+    assert pane.keys == []
+
+
+@pytest.mark.parametrize("live", [seat(), seat(title=None), seat(title="")])
+def test_no_title_gets_no_enter(live):
+    pane = Pane(LIVE_SCREEN, live=live)
+    pane.submit_staged(seat(), LIVE_SENDER, LIVE_TEXT)
+    assert pane.keys == []
+
+
+def test_a_title_cut_with_an_ellipsis_gets_no_enter():
+    pane = Pane(LIVE_SCREEN, live=seat(title="⠹ Read Q-2441 session… | herdr-orchestration"))
+    pane.submit_staged(seat(), LIVE_SENDER, LIVE_TEXT)
+    assert pane.keys == []
+
+
+def test_a_changing_spinner_still_matches_the_same_title():
+    partial = '› <hc from="t10n">[team fr\n\n' + LIVE_STATUS + "  tab to queue message\n"
+    pane = SpinnerPane(["⠹ Read Q-2441 session brief | herdr-orchestration",
+                        "⠸ Read Q-2441 session brief | herdr-orchestration"],
+                       partial, LIVE_SCREEN)
+    pane.submit_staged(seat(), LIVE_SENDER, LIVE_TEXT)
+    assert pane.keys == ONE_ENTER
+
+
+def test_the_title_is_read_from_the_one_seat_detail_lookup():
+    detail = {"address": "t2461", "labels": {"team": "dev", "role": "astra"},
+              "status": {"app": "codex", "state": "working"},
+              "created_ms": 5, "pid": 7, "session_id": "s1", "turn": 3,
+              "title": LIVE_TITLE}
+
+    class Host(host.HcHost):
+        def __init__(self):
+            super().__init__()
+            self.gets, self.keys_seen = 0, []
+
+        def _run(self, *args, **kwargs):
+            if args[0] == "get":
+                self.gets += 1
+                return subprocess.CompletedProcess(args, 0, json.dumps(detail), "")
+            if args[0] == "read":
+                return subprocess.CompletedProcess(
+                    args, 0, json.dumps({"text": LIVE_SCREEN, "complete": True}), "")
+            if args[0] == "keys":
+                self.keys_seen.append(args[2:])
+                return subprocess.CompletedProcess(args, 0, "", "")
+            raise AssertionError(args)
+
+    hc = Host()
+    hc.submit_staged(seat(address="t2461", session_id=None), LIVE_SENDER, LIVE_TEXT)
+    assert (hc.gets, hc.keys_seen) == (1, [("enter",)])
+
+def test_a_truncated_title_matching_a_truncated_screen_row_gets_no_enter():
+    footer = "\n\n" + LIVE_STATUS + "  session…\n  tab to queue message\n"
+    pane = Pane(staged(footer=footer),
+                live=seat(title="⠹ Read Q-2441 session… | herdr-orchestration"))
+    assert pane.submit() == []
+
+
+def test_a_punctuation_prefix_on_the_title_gets_no_enter():
+    pane = Pane(LIVE_SCREEN, live=seat(title="! Read Q-2441 session brief | herdr-orchestration"))
+    pane.submit_staged(seat(), LIVE_SENDER, LIVE_TEXT)
+    assert pane.keys == []

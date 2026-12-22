@@ -164,7 +164,25 @@ def _codex_prompt_blocks(lines: list[str]) -> list[list[str]]:
     return trimmed
 
 
-def _codex_holds_message(screen: str, text: str, sender: Member, *, bare: bool = False) -> bool:
+def _codex_title_name(title: str | None) -> str:
+    name = (title or "").strip()
+    spinner, sep, rest = name.partition(" ")
+    if sep and len(spinner) == 1 and "\u2800" <= spinner <= "\u28ff":
+        name = rest.strip()
+    return name.rsplit(" | ", 1)[0].strip()
+
+
+def _codex_title_continues(status_line: str, rows: list[str], title: str | None) -> bool:
+    name = _codex_title_name(title)
+    if not name or "\u2026" in name:
+        return False
+    indent = status_line[:len(status_line) - len(status_line.lstrip())]
+    rest = [row[len(indent):] if indent and row.startswith(indent) else row for row in rows]
+    return _wraps_to([status_line.rsplit(" · ", 1)[-1].strip(), *rest], name)
+
+
+def _codex_holds_message(screen: str, text: str, sender: Member, *,
+                         bare: bool = False, title: str | None = None) -> bool:
     """True when the whole Codex composer is exactly our own message.
 
     Everything from the prompt glyph to the status line must be the envelope hc
@@ -175,7 +193,15 @@ def _codex_holds_message(screen: str, text: str, sender: Member, *, bare: bool =
     """
     lines = (screen or "").rstrip().splitlines()
     status = next((i for i in range(len(lines) - 1, -1, -1) if _CODEX_STATUS_LINE.search(lines[i])), None)
-    if status is None or any(line.strip() and not _CODEX_HINT_ROW.fullmatch(line) for line in lines[status + 1:]):
+    if status is None:
+        return False
+    tail = lines[status + 1:]
+    rows = 0
+    while rows < len(tail) and tail[rows].strip() and not _CODEX_HINT_ROW.fullmatch(tail[rows]):
+        rows += 1
+    if any(line.strip() and not _CODEX_HINT_ROW.fullmatch(line) for line in tail[rows:]):
+        return False
+    if rows and not _codex_title_continues(lines[status], tail[:rows], title):
         return False
     start = next((i for i in range(status - 1, -1, -1) if lines[i].startswith("› ")), None)
     if start is None or any(line.strip() and not line.startswith("  ") for line in lines[start + 1:status]):
@@ -527,6 +553,7 @@ class Member(TypedDict):
     devin_resume_fingerprint: NotRequired[str | None]
     flying_holder: NotRequired[str | None]
     flying_task: NotRequired[str | None]
+    title: NotRequired[str | None]
 
 
 _TERMINAL_FIELDS = ("address", "created_ms", "pid", "kind", "team", "role")
@@ -1275,6 +1302,7 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
         created_ms=raw.get("created_ms") if isinstance(
             raw.get("created_ms"), (int, float))
             and not isinstance(raw.get("created_ms"), bool) else None,
+        title=raw.get("title") if isinstance(raw.get("title"), str) else None,
     )
 
 
@@ -1627,7 +1655,7 @@ class HcHost:
                         or not live.get("pid") or not live.get("created_ms")
                         or not _same_terminal(before, live)):
                     return
-                if _codex_holds_message(screen, text, sender):
+                if _codex_holds_message(screen, text, sender, title=live.get("title")):
                     self._run("keys", address, "enter", timeout=15)
                     return
                 if _codex_composer_empty(screen) and _codex_own_inputs(screen, text, sender) > seen:
