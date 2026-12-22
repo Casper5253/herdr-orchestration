@@ -35,3 +35,24 @@ Branch `cloud/q2511-pure-draft-pod2` on exact live `1f6b2412d338d114be7c084ae2f9
 1. Open `"idle"`-kind Q-2506 incidents keyed by `occurrence_key` when `notify_director` fires — the incident machine supplies durability, once-only delivery and 15m chief escalation; the tracker then only classifies.
 2. Feed `split_row`/`coverage` per seat from `busy_minutes.aggregate`/`load_evidence` in the same poll; feed `queue` counts from ledger open/assigned state; feed `receipts` pre-redacted from `say_outbox` records of messages targeting the builder.
 3. Board rows are already content-free; `_v1_hierarchy` can attach them per pod seat without further shaping.
+
+## HOLD corrections (incremental, brief 6728594)
+
+**Job 1 — adapter evidence binding** (13 new regression tests, each demonstrating the adverse case before the fix):
+
+1. Working-without-session is never positive: the adapter now emits a member-reported `working` status only when the member carries a session identity; unproven working degrades to unknown and can never trigger verified-positive recovery.
+2. Session-generation binding: receipts carry the destination `session_id` that exists in live outbox records; receipts not matching the member's current session (replaced generation) or unbindable (member has no session) are dropped entirely — they prove nothing about the current generation.
+3. Refusal currency: a `failed`+`refused` receipt counts as accessibility evidence only when fresh (within the window) AND not superseded by any newer delivery to the same member; stale or superseded refusals are history. An unrelated newer receipt does not refresh an old refusal — failure evidence ages by its own timestamp.
+4. Stuck pending is current unresolved proof by construction (a still-pending record is a present condition) and is deliberately not superseded by newer deliveries — the message remains provably unsent.
+5. Queue facts now require their own bound freshness: an aware `at` within the window plus matching `team` when supplied — stale, untimed or foreign queue evidence yields honest unknown, never phantom routing/no-work.
+6. Coverage must bind the exact seat; foreign coverage dropped. State is allowlisted — only the real `complete` state publishes minutes; missing/unknown/incomplete/malformed/invented states all yield unknown minutes, never zero (in both adapter and direct assessment).
+
+**Job 2 — occurrence and classification logic**:
+
+1. Occurrence keys are now cause-independent (`team:role:anchor`): one sustained idle episode earns exactly one director notice even across unknown → routing → accessibility transitions, while cause-specific defect keys (`team:role:cause`) keep independent lifecycles and resolution. A later distinct episode earns a new notice.
+2. Restart stability: pinned anchors are evidence-derived only (first fresh `evidence_at`), never wall-clock — replaying identical evidence after a restart reproduces identical keys, and episodes with no evidence anchor mint no key at all.
+3. Assigned-but-idle is honest unknown ("assigned eligible work present but builder idle; cause not provable"), no longer mislabeled no-work.
+
+**Results**: `.artifacts/cloud-env/Q-2511/bin/python -m pytest tests/test_q2511_builder_idle.py -q` → **42 passed**. No other tests run. Files unchanged beyond the two permitted plus this report.
+
+**Remaining integration dependencies** (unchanged in kind, refined in detail): producers must (a) pass the outbox record `session_id` through into receipts — it exists in the live schema and is mandatory for binding; (b) stamp queue fact bundles with the ledger read time; (c) pass coverage rows with their `seat` field intact; (d) supply watcher `idle_since`/episode transitions for restart-durable episode identity — pinned keys are restart-stable only for evidence replay, so durable notice dedupe still belongs to the Q-2506 incident store at the combined gate.

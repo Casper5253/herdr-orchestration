@@ -41,14 +41,19 @@ class ReceiptInput(TypedDict, total=False):
     ``failed``/...). ``at`` is the aware ISO timestamp of that state transition.
     ``reason`` is outcome metadata (never message text); a reason starting with
     ``refused`` is positive pre-transport failure evidence. ``target`` must bind
-    the receipt to the exact team-qualified member name. ``evidence_pointer`` is a
-    content-free path reference. Raw message text or rules content never appears.
+    the receipt to the exact team-qualified member name. ``session_id`` is the
+    destination session binding present in live outbox records: a receipt whose
+    session does not match the member's current session is evidence about a
+    replaced generation and never proves anything about the current one.
+    ``evidence_pointer`` is a content-free path reference. Raw message text or
+    rules content never appears.
     """
 
     state: str
     at: Any
     reason: str | None
     target: str | None
+    session_id: str | None
     evidence_pointer: str | None
 
 
@@ -130,7 +135,10 @@ def classify_idle(observation: dict[str, Any]) -> tuple[str, str]:
         if observation.get("assigned") is False or observation.get("unassigned") is True:
             return "routing", "reachable and eligible queued work is unassigned"
         if observation.get("assigned") is True:
-            return "no-work", "eligible queued work is already assigned"
+            # Assigned-but-idle is not no-work: the builder has work and is not
+            # doing it. Evidence here cannot say whether that is stuck intake,
+            # a missed wake or legitimate between-turns pause — honest unknown.
+            return "unknown", "assigned eligible work present but builder idle; cause not provable"
         return "unknown", "assignment evidence missing"
     return "no-work", "reachable with no eligible queued work"
 
@@ -145,27 +153,39 @@ def _split_minutes(split_row: Any) -> float | None:
     return round(float(minutes), 3)
 
 
+COVERAGE_COMPLETE = "complete"
+
+
 def _coverage_unknown(coverage_row: Any) -> str | None:
-    """Reason string when coverage marks evidence unknown/incomplete, else None."""
+    """Reason string unless coverage is positively complete, else None.
+
+    Allowlisted, never denylisted: only the exact ``complete`` state publishes
+    minutes. Missing, unknown, incomplete, malformed or invented states all yield
+    unknown time — a bad state must never publish zero or fabricated minutes.
+    """
     if not isinstance(coverage_row, dict):
         return "coverage evidence missing"
     state = str(coverage_row.get("state") or "")
-    if state in {"unknown", "incomplete"}:
-        return str(coverage_row.get("reason") or f"coverage {state}")
-    return None
+    if state == COVERAGE_COMPLETE:
+        return None
+    reason = str(coverage_row.get("reason") or "")
+    return reason or f"coverage not complete ({state or 'missing state'})"
 
 
 def occurrence_key(team: str, role: str, cause: str, anchor: str | None) -> str | None:
     """Durable-shape occurrence key, separate from the instantaneous observation.
 
-    The key is stable for the whole episode because it binds only identity, cause
-    and the episode anchor (idle-start proof or caller episode evidence) — never
-    volatile details. Returns None when no anchor evidence exists; the tracker may
-    then pin first-seen evidence as the anchor for a sustained episode.
+    The key identifies the idle *episode*, not the cause: it binds identity and
+    the episode anchor (idle-start proof or caller episode evidence) only, so one
+    sustained episode keeps one key — and one director notice — even when the
+    classification transitions unknown -> routing -> accessibility. Cause-specific
+    defects key separately. Returns None when no anchor evidence exists; the
+    tracker may then pin first-seen evidence as the anchor for a sustained
+    episode. ``cause`` is accepted for interface stability and must be valid.
     """
-    if not anchor or not cause or cause not in IDLE_CAUSES | {"working"}:
+    if not anchor or not cause or cause not in IDLE_CAUSES | {"working", "unknown"}:
         return None
-    return f"{team}:{role}:{cause}:{anchor}"
+    return f"{team}:{role}:{anchor}"
 
 
 def assess_builder(team: str, role: str, observation: Any, now: dt.datetime, *,
@@ -290,13 +310,17 @@ class BuilderIdleTracker:
         if key is not None:
             return key
         # No caller anchor: sustained episodes keep the first pinned anchor while
-        # continuity is justified by evidence (fresh rows still flowing). Without
-        # fresh evidence the episode is not sustained-provable and no key is pinned.
-        pin_id = f"{team}:{role}:{cause}"
+        # continuity is justified by evidence (fresh rows still flowing). The pin
+        # is evidence-derived only — never wall-clock — so a restart replaying the
+        # same evidence reproduces the same key. Without evidence anchoring there
+        # is no restart-stable key and none is minted.
+        pin_id = f"{team}:{role}"
         if row["cause_detail"] in ("evidence missing, malformed, or stale",):
             return None
+        if not row.get("evidence_at"):
+            return None
         if pin_id not in self.pinned_anchors:
-            self.pinned_anchors[pin_id] = row.get("evidence_at") or now.isoformat()
+            self.pinned_anchors[pin_id] = row["evidence_at"]
         return occurrence_key(team, role, cause, self.pinned_anchors[pin_id])
 
     def observe(self, now: dt.datetime, observations: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -374,21 +398,34 @@ def build_observation(team: str, role: str, *, now: dt.datetime,
 
     Only timestamped, team/role-bound evidence establishes anything:
 
-    - ``member`` must match team, role and the exact team-qualified name and carry a
-      session identity; a mismatched or unbound member yields absence-of-evidence,
-      never a degraded guess. Cross-team input is dropped entirely.
-    - each receipt must bind the exact member ``name`` and carry an aware parseable
-      ``at`` timestamp; unbound or untimed receipts are ignored, not interpreted.
+    - ``member`` must match team, role and the exact team-qualified name; a
+      mismatched or unbound member yields absence-of-evidence. A member-reported
+      ``working`` status is emitted only when the member carries a session
+      identity — working without session proof is honest unknown, never positive.
+    - each receipt must bind the exact member ``name`` AND the member's current
+      ``session_id`` and carry an aware parseable ``at`` timestamp; unbound,
+      foreign-generation, untimed or future receipts are ignored, not interpreted.
     - ``reachable`` is set True only on positive fresh proof: a delivered receipt
-      within freshness, or a verified working member with bound session. It is
-      omitted entirely without proof — absence never implies either direction.
-    - ``refusal`` requires positive failure: a ``failed`` receipt whose outcome
-      reason begins with ``refused``. ``stuck`` requires a positively unsent
-      ``pending`` receipt older than freshness. ``uncertain`` is recorded from
-      unresolved ``uncertain`` receipts but never upgrades to failure.
-    - ``idle_since`` is never derived here: callers pass watcher transition evidence
-      explicitly; unrelated events (receipt times, interval ends) are never reused.
-    - ``queued_eligible``/``assigned`` come only from explicit integer queue facts.
+      within freshness, or a verified working member. It is omitted entirely
+      without proof — absence never implies either direction.
+    - ``refusal`` requires positive failure that is CURRENT: a ``failed`` receipt
+      whose reason begins with ``refused``, younger than the freshness window,
+      and not superseded by any newer delivery to the same member. A stale or
+      superseded refusal is history, not accessibility evidence.
+    - ``stuck`` is a positively unsent ``pending`` receipt older than freshness:
+      a still-pending record is itself current unresolved proof and is not
+      superseded by later deliveries — the message remains provably unsent.
+    - ``uncertain`` is recorded from unresolved ``uncertain`` receipts but never
+      upgrades to failure.
+    - ``idle_since`` is never derived here: callers pass watcher transition
+      evidence explicitly; unrelated events are never reused.
+    - ``queue`` facts require their own bound freshness: an aware ``at``
+      timestamp within the freshness window (and matching ``team`` when the
+      caller supplies one); absent or stale queue evidence yields no queue
+      facts — honest unknown.
+    - ``coverage`` must bind the exact seat (``seat`` == role); foreign coverage
+      is dropped. Only the allowlisted ``complete`` state publishes minutes —
+      enforced again in assessment.
     - No file, host, provider, credential, network or Jotarium access; no reading
       or interpretation of message text or rules content.
     """
@@ -398,12 +435,18 @@ def build_observation(team: str, role: str, *, now: dt.datetime,
     name = f"{team}-{role}"
     out: dict[str, Any] = {"status": "unknown"}
     bound_member = False
+    member_session = None
     if isinstance(member, dict):
         if (member.get("team") == team and member.get("role") == role
                 and member.get("name") == name):
             bound_member = True
+            member_session = str(member.get("session_id") or "") or None
             status = str(member.get("status") or "").lower()
-            if status:
+            if status == "working" and not member_session:
+                # Working without session identity is unproven: never emit it as
+                # a verified-working status downstream.
+                out["status"] = "unknown"
+            elif status:
                 out["status"] = status
     if idle_since is not None:
         parsed_idle = _instant(idle_since)
@@ -418,8 +461,11 @@ def build_observation(team: str, role: str, *, now: dt.datetime,
         if stamp is not None and (newest is None or stamp > newest):
             newest = stamp
 
-    delivered_fresh = False
-    failure = False
+    def fresh(stamp: dt.datetime) -> bool:
+        return _seconds_between(stamp, current) <= freshness_seconds
+
+    delivered: list[dt.datetime] = []
+    failures: list[dt.datetime] = []
     stuck = False
     uncertain = False
     pointer = None
@@ -429,6 +475,14 @@ def build_observation(team: str, role: str, *, now: dt.datetime,
                 continue
             if str(receipt.get("target") or "") != name:
                 continue
+            receipt_session = str(receipt.get("session_id") or "") or None
+            if member_session is not None and receipt_session != member_session:
+                # Evidence about a replaced or foreign session generation.
+                continue
+            if member_session is None:
+                # No current session identity to bind against: receipts cannot
+                # prove anything about the current generation.
+                continue
             stamp = _instant(receipt.get("at"))
             if stamp is None or stamp > current:
                 continue
@@ -436,46 +490,59 @@ def build_observation(team: str, role: str, *, now: dt.datetime,
             if pointer is None and receipt.get("evidence_pointer"):
                 pointer = str(receipt.get("evidence_pointer"))
             state = str(receipt.get("state") or "")
-            age = _seconds_between(stamp, current)
-            if state == "delivered" and age <= freshness_seconds:
-                delivered_fresh = True
+            if state == "delivered":
+                delivered.append(stamp)
             elif state == "failed":
                 reason = str(receipt.get("reason") or "")
                 if reason.startswith(POSITIVE_REFUSAL_PREFIX):
-                    failure = True
-            elif state == "pending" and age > freshness_seconds:
+                    failures.append(stamp)
+            elif state == "pending" and not fresh(stamp):
+                # Still-pending and older than freshness: current unresolved
+                # proof of a positively unsent message.
                 stuck = True
             elif state == "uncertain":
                 uncertain = True
-    if bound_member:
-        # The member read itself is evidence gathered at observation time; it is
-        # what makes an adapter-produced observation current rather than stale.
-        touch(current)
-    if failure:
+    newest_delivered = max(delivered) if delivered else None
+    current_failures = [stamp for stamp in failures
+                        if fresh(stamp)
+                        and (newest_delivered is None or stamp > newest_delivered)]
+    if current_failures:
         out["refusal"] = True
     if stuck:
         out["stuck"] = True
-    if uncertain and not (failure or stuck):
+    if uncertain and not (current_failures or stuck):
         out["uncertain"] = True
+    delivered_fresh = newest_delivered is not None and fresh(newest_delivered)
     working_verified = (bound_member and out.get("status") == "working"
-                        and bool((member or {}).get("session_id")))
+                        and member_session is not None)
     if delivered_fresh or working_verified:
         out["reachable"] = True
     if isinstance(queue, dict):
-        open_eligible = queue.get("open_eligible")
-        assigned = queue.get("assigned_to_builder")
-        if type(open_eligible) is int and open_eligible >= 0:
-            out["queued_eligible"] = open_eligible > 0
-        if type(assigned) is int and assigned >= 0:
-            out["assigned"] = assigned > 0
-            if open_eligible and type(open_eligible) is int and open_eligible > 0 and assigned == 0:
-                out["unassigned"] = True
+        queue_at = _instant(queue.get("at"))
+        queue_team = queue.get("team")
+        queue_bound = (queue_at is not None and queue_at <= current and fresh(queue_at)
+                       and (queue_team is None or queue_team == team))
+        if queue_bound:
+            open_eligible = queue.get("open_eligible")
+            assigned = queue.get("assigned_to_builder")
+            if type(open_eligible) is int and open_eligible >= 0:
+                out["queued_eligible"] = open_eligible > 0
+            if type(assigned) is int and assigned >= 0:
+                out["assigned"] = assigned > 0
+                if type(open_eligible) is int and open_eligible > 0 and assigned == 0:
+                    out["unassigned"] = True
     if isinstance(coverage, dict):
-        out["coverage"] = {"state": coverage.get("state"), "reason": coverage.get("reason")}
+        coverage_seat = coverage.get("seat")
+        if coverage_seat is None or coverage_seat == role:
+            out["coverage"] = {"state": coverage.get("state"), "reason": coverage.get("reason")}
     if isinstance(split_row, dict):
         out["split_row"] = {"minutes": split_row.get("minutes")}
     if pointer:
         out["evidence_pointer"] = pointer
+    if bound_member:
+        # The member read itself is evidence gathered at observation time; it is
+        # what makes an adapter-produced observation current rather than stale.
+        touch(current)
     if newest is not None:
         out["evidence_at"] = newest.isoformat()
     return out

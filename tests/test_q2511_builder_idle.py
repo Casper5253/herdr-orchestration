@@ -44,9 +44,16 @@ def member(role: str, *, team: str = "dev", status: str = "idle", session: str =
     }
 
 
-def receipt(name: str, state: str, at: dt.datetime, reason: str | None = None) -> dict:
+def receipt(name: str, state: str, at: dt.datetime, reason: str | None = None,
+            session: str | None = "s-1") -> dict:
     return {"state": state, "at": iso(at), "reason": reason, "target": name,
-            "evidence_pointer": f"outbox/{state}-1.json"}
+            "session_id": session, "evidence_pointer": f"outbox/{state}-1.json"}
+
+
+def queue_facts(open_eligible: int, assigned: int, at: dt.datetime,
+                team: str = "dev") -> dict:
+    return {"open_eligible": open_eligible, "assigned_to_builder": assigned,
+            "at": iso(at), "team": team}
 
 
 # ---------------------------------------------------------------- job 1: core
@@ -88,7 +95,7 @@ def test_positive_failure_evidence_establishes_accessibility():
 def test_working_minutes_come_from_split_row_and_unknown_coverage_is_honest():
     observation = {
         "status": "working", "evidence_at": iso(T0),
-        "split_row": {"minutes": 42.5}, "coverage": {"state": "ok"},
+        "split_row": {"minutes": 42.5}, "coverage": {"state": "complete"},
     }
     row = assess_builder("dev", "devin1", observation, T0)
     assert row["working_minutes"] == 42.5
@@ -257,7 +264,7 @@ def test_adapter_routing_from_queue_facts_with_reachability_proof():
     obs = build_observation("dev", "devin1", now=T0,
                             member=member("devin1"),
                             receipts=[receipt(name, "delivered", T0 - dt.timedelta(minutes=3))],
-                            queue={"open_eligible": 2, "assigned_to_builder": 0},
+                            queue=queue_facts(2, 0, T0 - dt.timedelta(minutes=1)),
                             idle_since=iso(T0 - dt.timedelta(minutes=30)))
     assert obs.get("reachable") is True
     assert obs.get("queued_eligible") is True and obs.get("unassigned") is True
@@ -270,7 +277,7 @@ def test_adapter_no_work_when_queue_empty():
     obs = build_observation("dev", "devin1", now=T0,
                             member=member("devin1"),
                             receipts=[receipt(name, "delivered", T0 - dt.timedelta(minutes=3))],
-                            queue={"open_eligible": 0, "assigned_to_builder": 0},
+                            queue=queue_facts(0, 0, T0 - dt.timedelta(minutes=1)),
                             idle_since=iso(T0 - dt.timedelta(minutes=30)))
     row = assess_builder("dev", "devin1", obs, T0)
     assert row["cause"] == "no-work"
@@ -279,7 +286,7 @@ def test_adapter_no_work_when_queue_empty():
 def test_adapter_unknown_when_no_reachability_evidence():
     obs = build_observation("dev", "devin1", now=T0,
                             member=member("devin1"), receipts=[],
-                            queue={"open_eligible": 0, "assigned_to_builder": 0},
+                            queue=queue_facts(0, 0, T0 - dt.timedelta(minutes=1)),
                             idle_since=iso(T0 - dt.timedelta(minutes=30)))
     assert "reachable" not in obs
     row = assess_builder("dev", "devin1", obs, T0)
@@ -360,7 +367,7 @@ def test_adapter_evidence_at_is_newest_valid_evidence_and_split_passes_through()
                             member=member("devin1"),
                             receipts=[receipt(name, "delivered", T0 - dt.timedelta(minutes=4)),
                                       receipt(name, "delivered", T0 - dt.timedelta(minutes=9))],
-                            coverage={"state": "ok"},
+                            coverage={"state": "complete", "seat": "devin1"},
                             split_row={"minutes": 17.25},
                             idle_since=iso(T0 - dt.timedelta(minutes=30)))
     assert obs["evidence_at"] == iso(T0)  # the member read happens at observation time
@@ -388,3 +395,203 @@ def test_naive_or_missing_time_raises_or_degrades_honestly():
         assess_builder("dev", "devin1", {}, dt.datetime(2026, 12, 22, 12, 0))
     with pytest.raises(ValueError):
         build_observation("dev", "devin1", now=dt.datetime(2026, 12, 22, 12, 0))
+
+
+# ------------------------------------------------------- HOLD job 1 regressions
+
+
+def test_adapter_working_without_session_is_never_positive():
+    obs = build_observation("dev", "devin1", now=T0,
+                            member=member("devin1", status="working", session=None))
+    assert obs["status"] != "working"
+    row = assess_builder("dev", "devin1", obs, T0)
+    assert row["cause"] != "working" or row["positive"] is False
+
+
+def test_adapter_receipts_from_replaced_session_are_dropped():
+    name = "dev-devin1"
+    old_gen = receipt(name, "failed", T0 - dt.timedelta(minutes=5), "refused: x", session="s-old")
+    obs = build_observation("dev", "devin1", now=T0,
+                            member=member("devin1", session="s-new"),
+                            receipts=[old_gen],
+                            idle_since=iso(T0 - dt.timedelta(minutes=30)))
+    assert "refusal" not in obs and "reachable" not in obs
+
+
+def test_adapter_receipts_unbindable_without_member_session():
+    name = "dev-devin1"
+    delivered = receipt(name, "delivered", T0 - dt.timedelta(minutes=2), session=None)
+    obs = build_observation("dev", "devin1", now=T0,
+                            member=member("devin1", session=None),
+                            receipts=[delivered],
+                            idle_since=iso(T0 - dt.timedelta(minutes=30)))
+    assert "reachable" not in obs
+
+
+def test_adapter_stale_refusal_is_history_not_current_accessibility():
+    name = "dev-devin1"
+    old_failure = receipt(name, "failed", T0 - dt.timedelta(hours=2), "refused: x")
+    obs = build_observation("dev", "devin1", now=T0,
+                            member=member("devin1"),
+                            receipts=[old_failure],
+                            idle_since=iso(T0 - dt.timedelta(minutes=30)))
+    assert "refusal" not in obs
+
+
+def test_adapter_newer_delivery_supersedes_older_refusal():
+    name = "dev-devin1"
+    failure = receipt(name, "failed", T0 - dt.timedelta(minutes=8), "refused: x")
+    delivered = receipt(name, "delivered", T0 - dt.timedelta(minutes=5))
+    obs = build_observation("dev", "devin1", now=T0,
+                            member=member("devin1"),
+                            receipts=[failure, delivered],
+                            idle_since=iso(T0 - dt.timedelta(minutes=30)))
+    assert "refusal" not in obs
+    assert obs.get("reachable") is True
+
+
+def test_adapter_stuck_pending_is_current_unresolved_proof_even_with_newer_delivery():
+    name = "dev-devin1"
+    pending = receipt(name, "pending", T0 - dt.timedelta(minutes=30))
+    delivered = receipt(name, "delivered", T0 - dt.timedelta(minutes=5))
+    obs = build_observation("dev", "devin1", now=T0,
+                            member=member("devin1"),
+                            receipts=[pending, delivered],
+                            idle_since=iso(T0 - dt.timedelta(minutes=30)))
+    assert obs.get("stuck") is True
+
+
+def test_adapter_unrelated_receipt_does_not_refresh_stale_refusal():
+    name = "dev-devin1"
+    old_failure = receipt(name, "failed", T0 - dt.timedelta(hours=2), "refused: x")
+    unrelated = receipt(name, "cancelled", T0 - dt.timedelta(minutes=1))
+    obs = build_observation("dev", "devin1", now=T0,
+                            member=member("devin1"),
+                            receipts=[old_failure, unrelated],
+                            idle_since=iso(T0 - dt.timedelta(minutes=30)))
+    assert "refusal" not in obs
+
+
+def test_adapter_stale_queue_evidence_yields_no_queue_facts():
+    name = "dev-devin1"
+    obs = build_observation("dev", "devin1", now=T0,
+                            member=member("devin1"),
+                            receipts=[receipt(name, "delivered", T0 - dt.timedelta(minutes=2))],
+                            queue=queue_facts(2, 0, T0 - dt.timedelta(hours=1)),
+                            idle_since=iso(T0 - dt.timedelta(minutes=30)))
+    assert "queued_eligible" not in obs and "assigned" not in obs
+
+
+def test_adapter_foreign_queue_evidence_is_dropped():
+    name = "dev-devin1"
+    obs = build_observation("dev", "devin1", now=T0,
+                            member=member("devin1"),
+                            receipts=[receipt(name, "delivered", T0 - dt.timedelta(minutes=2))],
+                            queue=queue_facts(2, 0, T0, team="other"),
+                            idle_since=iso(T0 - dt.timedelta(minutes=30)))
+    assert "queued_eligible" not in obs
+
+
+def test_adapter_queue_without_timestamp_yields_unknown():
+    name = "dev-devin1"
+    obs = build_observation("dev", "devin1", now=T0,
+                            member=member("devin1"),
+                            receipts=[receipt(name, "delivered", T0 - dt.timedelta(minutes=2))],
+                            queue={"open_eligible": 2, "assigned_to_builder": 0},
+                            idle_since=iso(T0 - dt.timedelta(minutes=30)))
+    assert "queued_eligible" not in obs
+
+
+def test_adapter_foreign_coverage_is_dropped_and_malformed_state_never_publishes():
+    name = "dev-devin1"
+    obs = build_observation("dev", "devin1", now=T0,
+                            member=member("devin1"),
+                            coverage={"state": "complete", "seat": "opencode1"},
+                            split_row={"minutes": 30},
+                            idle_since=iso(T0 - dt.timedelta(minutes=30)))
+    assert "coverage" not in obs
+    obs = build_observation("dev", "devin1", now=T0,
+                            member=member("devin1"),
+                            coverage={"state": "garbage-invented", "seat": "devin1"},
+                            split_row={"minutes": 30},
+                            idle_since=iso(T0 - dt.timedelta(minutes=30)))
+    row = assess_builder("dev", "devin1", obs, T0)
+    assert row["working_minutes"] is None
+
+
+def test_coverage_malformed_state_never_publishes_minutes_direct():
+    for bad in ("unknown", "incomplete", "garbage", "", None):
+        observation = {"status": "working", "evidence_at": iso(T0),
+                       "split_row": {"minutes": 10},
+                       "coverage": {"state": bad, "reason": "x"}}
+        row = assess_builder("dev", "devin1", observation, T0)
+        assert row["working_minutes"] is None, bad
+    observation["coverage"] = {"state": "complete", "reason": "ok"}
+    row = assess_builder("dev", "devin1", observation, T0)
+    assert row["working_minutes"] == 10
+
+
+# ------------------------------------------------------- HOLD job 2 regressions
+
+
+def test_one_notice_across_unknown_routing_accessibility_transitions():
+    tracker = BuilderIdleTracker("dev", POLICY)
+    episode = "ep-transition"
+    base = {"episode": episode, "idle_since": iso(T0 - dt.timedelta(minutes=30))}
+    phases = [
+        {"status": "idle"},  # unknown: no reachability evidence
+        {"reachable": True, "queued_eligible": True, "assigned": False,
+         "unassigned": True, "status": "idle"},  # routing
+        {"refusal": True, "status": "idle"},  # accessibility
+    ]
+    notices = []
+    causes = []
+    for index, phase in enumerate(phases):
+        moment = T0 + dt.timedelta(minutes=index)
+        obs = dict(base, **phase)
+        obs["evidence_at"] = iso(moment)
+        snapshot = tracker.observe(moment, {"devin1": obs})
+        row = snapshot["builders"]["devin1"]
+        notices.append(bool(row["notify_director"]))
+        causes.append(row["cause"])
+    assert causes == ["unknown", "routing", "accessibility"]
+    assert sum(notices) == 1, notices
+    keys = [snap["builders"]["devin1"]["occurrence_key"] for snap in tracker.history]
+    assert len(set(keys)) == 1 and keys[0] is not None
+
+
+def test_distinct_later_episode_earns_new_notice():
+    tracker = BuilderIdleTracker("dev", POLICY)
+    for episode in ("ep-a", "ep-b"):
+        moment = T0 + dt.timedelta(minutes=len(tracker.history) * 5)
+        obs = {"refusal": True, "episode": episode,
+               "idle_since": iso(moment - dt.timedelta(minutes=30)),
+               "evidence_at": iso(moment), "status": "idle"}
+        snapshot = tracker.observe(moment, {"devin1": obs})
+        assert snapshot["builders"]["devin1"]["notify_director"] is True
+
+
+def test_occurrence_keys_restart_stable_under_identical_evidence_replay():
+    def replay():
+        tracker = BuilderIdleTracker("dev", POLICY)
+        keys = []
+        for minute in range(3):
+            moment = T0 + dt.timedelta(minutes=minute)
+            obs = {"reachable": True, "queued_eligible": False,
+                   "evidence_at": iso(moment), "status": "idle",
+                   "idle_since": iso(T0 - dt.timedelta(minutes=30))}
+            snapshot = tracker.observe(moment, {"devin1": dict(obs)})
+            keys.append(snapshot["builders"]["devin1"]["occurrence_key"])
+        return keys
+
+    assert replay() == replay()
+    assert replay()[0] is not None
+
+
+def test_assigned_but_idle_is_honest_unknown_not_no_work():
+    observation = {"reachable": True, "queued_eligible": True, "assigned": True,
+                   "evidence_at": iso(T0), "status": "idle",
+                   "idle_since": iso(T0 - dt.timedelta(minutes=30))}
+    cause, detail = builder_idle.classify_idle(observation)
+    assert cause == "unknown"
+    assert "assigned" in detail
