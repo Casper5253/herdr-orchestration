@@ -4,7 +4,6 @@ import json
 import os
 import re
 import subprocess
-import time
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -12,8 +11,6 @@ from typing import Any
 from hx import cloud_worker, host
 
 CLOUD_PANE_KEYS = ("enter", "esc", "ctrl+u", "ctrl+o", "q")
-CLOUD_FOOTER_ATTEMPTS = 6
-CLOUD_FOOTER_RETRY_SECONDS = 0.5
 _CLOUD_FOOTER_LINE = re.compile(r"^Cloud\s+\N{MIDDLE DOT}\s*(.*)$")
 _CLOUD_FOOTER_MODE = re.compile(r"^([A-Za-z][\w-]*)\b")
 _CLOUD_FREE_FOOTER = re.compile(
@@ -70,14 +67,14 @@ def cloud_footer_state(screen: str) -> str:
 
 
 def cloud_footer_problem(screen: str) -> str | None:
-    state = cloud_footer_state(screen)
-    if state == "free":
-        return None
-    if state == "absent":
-        return "live pane does not yet show the Cloud Free footer"
-    if state == "nonfree":
+    """Only a footer that names another mode counts against a slot.
+
+    The resumed session id is what makes a slot Free (creator, 22 Dec, Q-2458);
+    tips, a sleeping session or a cut screen say nothing about billing.
+    """
+    if cloud_footer_state(screen) == "nonfree":
         return "live view does not show the Cloud Free footer; latest footer is not Free"
-    return "live pane footer is unreadable; Cloud Free footer unproven"
+    return None
 
 
 def _cloud_pane_identity_problem(detail: dict[str, Any], member: host.Member) -> str | None:
@@ -135,10 +132,8 @@ def cloud_pane_problem(detected: host.Host, member: host.Member, spec: dict,
     try:
         screen = detected.read_address(member["address"], 12)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-        return f"could not verify live Free slot {spec['slot']}"
-    if not isinstance(screen, str):
-        return "live pane footer is unreadable; Cloud Free footer unproven"
-    return cloud_footer_problem(screen)
+        return None
+    return cloud_footer_problem(screen) if isinstance(screen, str) else None
 
 
 def _attachment_context(slot: str, role: str, own: host.Member, policy: dict) -> tuple[dict, dict]:
@@ -221,35 +216,14 @@ def attach_command(slot: str, terminal: str, reservation: str | None = None,
     def validate_holder(address: str, expected: str | None) -> host.Member:
         if address != member["address"] or expected != member["name"]:
             raise cloud_worker.WorkerSlotRefusal("slot reservation belongs to another pane")
-        for attempt in range(CLOUD_FOOTER_ATTEMPTS):
-            if not reservation_current():
-                raise cloud_worker.WorkerSlotRefusal(
-                    "slot reservation changed before the Cloud Free footer was ready")
-            problem = cloud_pane_binding_problem(detected, member, spec, roster)
-            if problem:
-                raise cloud_worker.WorkerSlotRefusal(problem)
-            try:
-                screen = detected.read_address(member["address"], 12)
-            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-                raise cloud_worker.WorkerSlotRefusal(
-                    f"could not verify live Free slot {spec['slot']}") from exc
-            if not isinstance(screen, str):
-                raise cloud_worker.WorkerSlotRefusal(
-                    "live pane footer is unreadable; Cloud Free footer unproven")
-            state = cloud_footer_state(screen)
-            if state == "free":
-                if not reservation_current():
-                    raise cloud_worker.WorkerSlotRefusal(
-                        "slot reservation changed before the Cloud Free footer was ready")
-                problem = cloud_pane_binding_problem(detected, member, spec, roster)
-                if problem:
-                    raise cloud_worker.WorkerSlotRefusal(problem)
-                return member
-            problem = cloud_footer_problem(screen)
-            if state != "absent" or attempt + 1 == CLOUD_FOOTER_ATTEMPTS:
-                raise cloud_worker.WorkerSlotRefusal(problem or "Cloud Free footer unproven")
-            time.sleep(CLOUD_FOOTER_RETRY_SECONDS)
-        raise AssertionError("bounded cloud footer retry ended without a result")
+        if not reservation_current():
+            raise cloud_worker.WorkerSlotRefusal("slot reservation changed before the slot was attached")
+        problem = cloud_pane_problem(detected, member, spec, roster)
+        if problem:
+            raise cloud_worker.WorkerSlotRefusal(problem)
+        if not reservation_current():
+            raise cloud_worker.WorkerSlotRefusal("slot reservation changed before the slot was attached")
+        return member
 
     slot = entry["slot"]
     if reservation is None and entry["status"] == "attaching":
