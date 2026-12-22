@@ -46,6 +46,10 @@ DELIVERY_WAIT_SECONDS = 2.0
 UNCONFIRMED_LONG_CHARS = 1000
 # The pointer must stay inside the transport bound that the probe showed works.
 POINTER_MAX_CHARS = 280
+# Longer messages reach Codex as a pointer to their record. A Codex that is
+# streaming takes a paste in slowly: on 22 Dec 1,399 characters were still
+# partly unread after 20 s, and the next messages piled up behind them.
+CODEX_TYPED_MAX_CHARS = 300
 UNSENT_REASONS = frozenset({
     "blocked", "finished", "unavailable", "status_mismatch", "not_found",
     "machine_unknown", "invalid_params", "config", "stalled",
@@ -1155,7 +1159,7 @@ def _deliver(
         pointer = (
             isinstance(detected, host.HcHost)
             and destination["kind"] == "codex"
-            and len(body) > UNCONFIRMED_LONG_CHARS
+            and len(body) > CODEX_TYPED_MAX_CHARS
         )
         if pointer:
             short = _pointer_message(sender, path, marker=marker)
@@ -1289,6 +1293,9 @@ def _deliver(
                     pass
             raise
         state, reason = _delivery_state(result)
+        if (state != "pending" and destination["kind"] == "codex" and not marker
+                and isinstance(detected, host.HcHost)):
+            detected.submit_staged(destination, sender_member, text)
         outcome = _OUTCOME_WORDS.get(state, "uncertain")
         receipt_evidence: dict[str, object] = {
             "sent_turn": result.get("turn"), "session_id": destination.get("session_id"), "samples": []}

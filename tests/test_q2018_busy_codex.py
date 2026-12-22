@@ -99,6 +99,14 @@ class BusyAstra(host.HcHost):
         frame = f"{self.history}{self.queue}› {draft}\n\n{FOOTER}"
         return host.ReadText(frame, complete=True, how="screen")
 
+    def read_address(self, address, lines):
+        assert address == "t8m"
+        return self.read("dev-astra", lines)
+
+    def _member_at(self, address):
+        assert address == "t8m"
+        return self.astra.copy()
+
     def send_checked(self, name, text, **kwargs):
         if self.before_transport:
             self.before_transport()

@@ -1,0 +1,126 @@
+"""Q-2448: a message to Codex is two steps, the text and then Enter on its own."""
+
+import subprocess
+
+import pytest
+
+from hx import host, say
+from test_q2018_busy_codex import record, scenario  # noqa: F401  a live v1 Codex seat
+
+STATUS = "  gpt-6.3-astra medium · ~\\repo · Read brief\n"
+FOOTER = "\n\n" + STATUS + "  tab to queue message · esc to interrupt\n"
+EMPTY = "• Working (3m)\n\n› Ask Codex to do anything" + FOOTER
+TEXT = "[team from dev-lead] Read C:/repo/.hx/briefs/Q-1.md and do exactly that."
+SENDER = {"address": "t1", "name": "dev-lead"}
+
+
+def staged(text=TEXT, who="t1 dev-lead", before="", after="", footer=FOOTER):
+    body = f'{before}<hc from="{who}">{text}</hc>{after}'
+    rows = [body[i:i + 40] for i in range(0, len(body), 40)]
+    return "• Working (3m)\n\n› " + "\n  ".join(rows) + footer
+
+
+def seat(**changes):
+    return {"address": "t9", "created_ms": 5, "pid": 7, "kind": "codex", "team": "dev", "role": "astra",
+            "session_id": "s1", "status": "working", "turn": 3, **changes}
+
+
+class Pane(host.HcHost):
+    def __init__(self, *screens, live=None):
+        self.screens, self.live, self.keys = list(screens), live or seat(), []
+
+    def read_address(self, address, lines=200):
+        assert address == "t9"
+        return self.screens.pop(0) if len(self.screens) > 1 else self.screens[0]
+
+    def _member_at(self, address):
+        return self.live
+
+    def _run(self, *args, **_):
+        self.keys.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    def submit(self, text=TEXT):
+        self.submit_staged(seat(), SENDER, text)
+        return self.keys
+
+
+ONE_ENTER = [("keys", "t9", "enter")]
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch, request):
+    if "scenario" not in request.fixturenames:
+        monkeypatch.setattr(host.time, "sleep", lambda _: None)
+
+
+@pytest.mark.parametrize("who", ["t1", "t1 dev-lead"])
+def test_our_staged_message_gets_exactly_one_enter(who):
+    assert Pane(staged(who=who)).submit() == ONE_ENTER
+
+
+def test_an_empty_composer_is_no_proof_the_message_went_in():
+    assert Pane(EMPTY, EMPTY, staged()).submit() == ONE_ENTER
+
+
+def test_a_paste_that_arrives_in_parts_is_waited_out():
+    assert Pane('› <hc from="t1 dev-lead">[team fr' + FOOTER, staged()).submit() == ONE_ENTER
+
+
+def test_a_message_already_in_the_transcript_gets_no_enter():
+    assert Pane(staged(footer="\n\n") + EMPTY).submit() == []
+
+
+@pytest.mark.parametrize("screen", [
+    staged(before="my own draft, do not send "),
+    staged(after=" and my own words"),
+    staged(who="t2 dev-sol1"),
+    staged(text="Another message that ends in " + TEXT[-60:]),
+    "› my own draft" + FOOTER,
+    "› [Pasted Content 1228 chars]" + FOOTER,
+    staged(footer="\n\n"),
+    staged(footer="\n\n" + STATUS + "\n  Allow this command?\n  1. Yes\n  2. No\n"),
+    staged(footer="\n\n  Switch model?\n  Yes\n" + FOOTER),
+    "› 1. Yes, run it\n  2. No\n",
+    "",
+])
+def test_anything_but_exactly_our_message_is_never_submitted(screen):
+    assert Pane(screen).submit() == []
+
+
+@pytest.mark.parametrize("change", [
+    {"session_id": "s2"}, {"pid": 8}, {"created_ms": 6}, {"kind": "opencode"}, {"role": "sol1"},
+    {"team": "other"}, {"status": "blocked"}, {"status": "error"}, {"pid": None}])
+def test_a_pane_that_changed_hands_or_waits_on_a_prompt_gets_no_enter(change):
+    assert Pane(staged(), live=seat(**change)).submit() == []
+
+
+def test_a_new_codex_that_just_got_its_session_id_is_the_same_seat():
+    pane = Pane(staged())
+    pane.submit_staged(seat(session_id=None), SENDER, TEXT)
+    assert pane.keys == ONE_ENTER
+
+
+def test_a_failed_read_ends_quietly():
+    pane = Pane(staged())
+    pane.read_address = lambda *_: (_ for _ in ()).throw(RuntimeError("no screen"))
+    assert pane.submit() == []
+
+
+def test_hx_say_uses_the_separate_enter(scenario, monkeypatch):  # noqa: F811
+    hc = scenario("submit")
+    calls = []
+    monkeypatch.setattr(type(hc), "submit_staged", lambda self, *args: calls.append(args), raising=False)
+    hc.dispatch("Continue with unit two.")
+    (before, sender, text), = calls
+    assert (before["address"], sender["address"]) == ("t8m", "t24")
+    assert text == hc.calls[0] == "[team from dev-lead] Continue with unit two."
+
+
+def test_a_long_message_is_typed_as_a_pointer_to_its_record(scenario):  # noqa: F811
+    hc = scenario("long")
+    body = "STATUS: done. WHY: " + "every finding is written out here. " * 10 + "END"
+    _, path = hc.dispatch(body)
+    typed, = hc.calls
+    assert len(typed) <= say.POINTER_MAX_CHARS and str(path.resolve()) in typed
+    assert record(path)["body"] == body
