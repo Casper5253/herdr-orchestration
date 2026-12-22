@@ -332,8 +332,8 @@
       "swe-2-1-max"
     ],
     "permission_mode": "accept-edits",
-    "max_concurrent": 2,
-    "local_stage_peak_gb": 0.5,
+    "max_concurrent": 4,
+    "local_stage_peak_gb": 1.5,
     "cloud": {
       "enabled": true,
       "target_running": 2,
@@ -350,7 +350,7 @@
       "note": "Creator, 7 Dec 2026: Devin extended its free SWE models for the foreseeable future ('should remain free forever, or at least until further notice'), so ends_at is a far placeholder, not a known end. After that, or if the live model list stops tagging the model Free, hx refuses Devin runs. Extending ends_at needs renewed pricing verification and the user's approval."
     },
     "note": "2026-11-26 creator correction: Devin moved to SWE-2.1, free for about two weeks, so leverage Devin SWE-2.1 and OpenCode equally while the promotion lasts, then OpenCode with deepseek-v4.1-flash first is the default and Devin is not routed. routing_balance holds the rule; Lightning variants are paid and never allowed. models maps effort low/medium/high to swe-2-1-xhigh and max to swe-2-1-max (xhigh for everything, max for deeper thinking and review).",
-    "max_concurrent_note": "2026-12-17: the creator confirmed two local sessions ran alongside two Free cloud sessions on 16 Dec. hx caps the local pool at two and excludes verified attached Free cloud panes. The 17 Dec board had the cloud panes at 38 and 26 MB. Local admission leaves at least 1.2 GiB free after the stage budget and active local reservations. The default 0.5 GiB budget rounds up a 275 MiB sampled peak from one successful tool-free SWE-2.1 local print run. Set local_stage_peak_gb to the measured peak for work that adds build or browser memory.",
+    "max_concurrent_note": "2026-12-22 (Q-2465): the creator asked to try more agents (\"Can we try and see if we can run more agents? I thought this mostly used RAM\"), so the local cap goes from two to four. Measured that day: 14.2 GiB free with eight seats open. The stage budget goes to 1.5 GiB, a cautious estimate for work with builds and browsers, not a measured peak. Earlier note: 2026-12-17: the creator confirmed two local sessions ran alongside two Free cloud sessions on 16 Dec. hx caps the local pool at two and excludes verified attached Free cloud panes. The 17 Dec board had the cloud panes at 38 and 26 MB. Local admission leaves at least 1.2 GiB free after the stage budget and active local reservations. The default 0.5 GiB budget rounds up a 275 MiB sampled peak from one successful tool-free SWE-2.1 local print run. Set local_stage_peak_gb to the measured peak for work that adds build or browser memory.",
     "compact_note": "2026-11-09 live-verified on the worker pane: /compact drops the footer 63% to 7% and keeps the session's brief; it needs a second Enter when the command menu stages it, which hx send_slash now handles. /compact is the recovery command for every provider; /clear stays a manual reset through context.reset_commands."
   },
   "profiles": {
