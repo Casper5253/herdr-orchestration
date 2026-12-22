@@ -264,6 +264,9 @@ def _steering_receipt(detected: host.Host, member: host.Member, name: str,
             if (_codex_queue_is_ours(screen, text, sender)
                     and _codex_pop_followup(detected, live, name, screen, staged, key)
                     and host._codex_holds_message(str(detected.read(name, 60)), text, sender)):
+                live = _host_member(detected, name)
+                if not host._same_terminal(member, live):
+                    return "uncertain", "receiver changed during steer"
                 entered = True
                 if not detected.press(live, "enter"):
                     return "uncertain", "steer Enter press failed"
@@ -450,9 +453,8 @@ def _submission_evidence(
     key, word = host._submit_key(screen, kind)
     observed = _host_member(detected, name)
     if kind == "codex" and sender is not None and receiver is not None:
-        opening = re.match(r'<hc from="([^" ]+)', staged or "")
-        if opening and opening[1] != sender.get("address"):
-            return "uncertain", "composer holds another seat's message"
+        if not host._codex_holds_message(screen, text, sender, bare=True):
+            return "uncertain", "composer holds something other than this message"
         if not host._same_terminal(receiver, observed):
             return "uncertain", "receiver changed during submission check"
     if member["status"] not in ("idle", "done", "working"):
