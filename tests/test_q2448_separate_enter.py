@@ -14,10 +14,22 @@ TEXT = "[team from dev-lead] Read C:/repo/.hx/briefs/Q-1.md and do exactly that.
 SENDER = {"address": "t1", "name": "dev-lead"}
 
 
+def wrapped(envelope, width=40):
+    rows, line = [], ""
+    for word in envelope.split(" "):
+        while len(word) > width:
+            word, rest = word[:width], word[width:]
+            rows, line = rows + ([line] if line else []) + [word], ""
+            word = rest
+        if line and len(line) + 1 + len(word) > width:
+            rows, line = rows + [line], word
+        else:
+            line = f"{line} {word}" if line else word
+    return "› " + "\n  ".join(rows + [line])
+
+
 def staged(text=TEXT, who="t1 dev-lead", before="", after="", footer=FOOTER):
-    body = f'{before}<hc from="{who}">{text}</hc>{after}'
-    rows = [body[i:i + 40] for i in range(0, len(body), 40)]
-    return "• Working (3m)\n\n› " + "\n  ".join(rows) + footer
+    return "• Working (3m)\n\n" + wrapped(f'{before}<hc from="{who}">{text}</hc>{after}') + footer
 
 
 def seat(**changes):
@@ -60,7 +72,7 @@ def test_our_staged_message_gets_exactly_one_enter(who):
 
 
 def test_a_scrolled_up_pane_still_gets_its_enter():
-    assert Pane(staged(footer="\n\n" + STATUS + "  esc latest      2 warnings · f2 to view\n")).submit() == ONE_ENTER
+    assert Pane(staged(footer="\n\n" + STATUS + "  esc latest      ⚠ 2 warnings · f2 to view\n")).submit() == ONE_ENTER
 
 
 def test_an_empty_composer_is_no_proof_the_message_went_in():
@@ -84,6 +96,8 @@ def test_a_message_already_in_the_transcript_gets_no_enter():
     "› [Pasted Content 1228 chars]" + FOOTER,
     staged(footer="\n\n"),
     staged(footer="\n\n" + STATUS + "\n  Allow this command?\n  1. Yes\n  2. No\n"),
+    staged(text=TEXT.replace("exactly that", "exactlythat")),
+    staged(footer="\n\n" + STATUS + "  Allow this command? esc to interrupt\n  Yes - esc to interrupt\n"),
     staged(footer="\n\n  Switch model?\n  Yes\n" + FOOTER),
     "› 1. Yes, run it\n  2. No\n",
     "",
@@ -111,12 +125,56 @@ def test_a_failed_read_ends_quietly():
     assert pane.submit() == []
 
 
+def test_an_old_copy_in_the_transcript_does_not_end_the_wait():
+    old = staged(footer="\n\n") + EMPTY
+    pane = Pane(old, staged(footer="\n\n") + staged())
+    pane.submit_staged(seat(), SENDER, TEXT, old)
+    assert pane.keys == ONE_ENTER
+
+
+FOREIGN = '<hc from="t77 dev-other">[team from dev-lead] Continue with unit two.</hc>'
+
+
+def test_another_seats_same_words_in_the_box_get_no_enter_and_no_receipt(scenario):  # noqa: F811
+    hc = scenario("foreign-draft")
+    hc.on_transport = lambda: setattr(hc, "draft", FOREIGN)
+    code, path = hc.dispatch("Continue with unit two.")
+    assert (hc.keys, code, record(path)["delivered"]) == ([], 1, False)
+
+
+def test_another_seats_same_words_in_the_transcript_are_no_receipt(scenario):  # noqa: F811
+    hc = scenario("foreign-history")
+    hc.on_transport = lambda: setattr(hc, "history", f"› {FOREIGN}\n\n")
+    code, path = hc.dispatch("Continue with unit two.")
+    assert (hc.keys, code, record(path)["delivered"]) == ([], 1, False)
+
+
+def test_a_seat_replaced_during_the_send_gets_no_enter(scenario):  # noqa: F811
+    hc = scenario("replaced")
+
+    def replace():
+        hc.astra.update(session_id="replacement", pid=999, created_ms=999)
+        hc.draft = '<hc from="t24 dev-lead">[team from dev-lead] Continue with unit two.</hc>'
+
+    hc.on_transport = replace
+    code, path = hc.dispatch("Continue with unit two.")
+    assert (hc.keys, code, record(path)["delivered"]) == ([], 1, False)
+
+
+def test_our_own_message_in_the_transcript_is_the_receipt(scenario):  # noqa: F811
+    hc = scenario("own-history")
+    own = '<hc from="t24 dev-lead">[team from dev-lead] Continue with unit two.</hc>'
+    hc.on_transport = lambda: setattr(hc, "history", f"› {own}\n\n")
+    code, path = hc.dispatch("Continue with unit two.")
+    assert (hc.keys, code, record(path)["receipt"]) == ([], 0, "steered")
+
+
 def test_hx_say_uses_the_separate_enter(scenario, monkeypatch):  # noqa: F811
     hc = scenario("submit")
     calls = []
     monkeypatch.setattr(type(hc), "submit_staged", lambda self, *args: calls.append(args), raising=False)
     hc.dispatch("Continue with unit two.")
-    (before, sender, text), = calls
+    (before, sender, text, _), = calls
     assert (before["address"], sender["address"]) == ("t8m", "t24")
     assert text == hc.calls[0] == "[team from dev-lead] Continue with unit two."
 
