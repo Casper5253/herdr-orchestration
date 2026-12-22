@@ -183,6 +183,11 @@ def test_cloud_section_carves_out_only_the_private_branch_workflow():
         assert command in worker_commands
 
 
+def _denied(text: str) -> str:
+    assert "Denied for you" in text
+    return text.split("Denied for you", 1)[1]
+
+
 def test_verified_attached_free_cloud_pane_gets_no_repeated_message_policy(cloud_host, monkeypatch):
     detected = cloud_host.host
     text = say._prompt_policy_line(detected, detected.members["dev-cloud2"], cloud_host.policy, detected.members)
@@ -251,19 +256,28 @@ def test_local_devin_pane_gets_the_laptop_rules_pointer(cloud_host):
     assert "Private cloud/<item>-<slug>" not in text
 
 
-def test_unmatched_attachment_is_refused_without_a_verified_rules_source(cloud_host):
+def test_unmatched_attachment_keeps_the_local_policy(cloud_host):
     _registry(cloud_host.registry, holder_terminal="t-other", holder_name="dev-sol2")
     detected = cloud_host.host
-    assert say.say("cloud2", "New brief: unmatched pane check") == 1
-    assert detected.sent == []
+    assert say.say("cloud2", "New brief: unmatched pane check") == 0
+    name, text, _ = detected.sent[0]
+    assert name == "dev-cloud2"
+    denied = _denied(text)
+    for command in ("`git clone`", "`git fetch`", "`git checkout`", "`git switch`", "`git commit`"):
+        assert command in denied
+    assert "Private cloud/<item>-<slug>" not in text
 
 
-def test_forged_cloud_role_on_a_local_devin_process_is_refused_without_local_rules(cloud_host):
+def test_forged_cloud_role_on_a_local_devin_process_keeps_the_local_policy(cloud_host):
     detected = cloud_host.host
     detected.members["dev-cloud2"]["process_mode"] = "local"
     detected.members["dev-cloud2"]["devin_resume_fingerprint"] = None
-    assert say.say("cloud2", "New brief: forged role check") == 1
-    assert detected.sent == []
+    assert say.say("cloud2", "New brief: forged role check") == 0
+    name, text, _ = detected.sent[0]
+    assert name == "dev-cloud2"
+    denied = _denied(text)
+    assert "`git clone`" in denied and "`git commit`" in denied
+    assert "Private cloud/<item>-<slug>" not in text
 
 
 def test_forged_cloud_role_on_another_provider_is_refused(cloud_host):
