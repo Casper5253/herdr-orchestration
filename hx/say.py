@@ -1449,14 +1449,16 @@ def has_report_since_brief(worker: str, lead: str) -> bool:
     return bool(reports) and max(reports) >= max(briefs)
 
 
-def notify(target: str, text: str) -> tuple[str, str | None]:
+def notify(target: str, text: str, *,
+           expected_destination: host.Member | None = None) -> tuple[str, str | None]:
     detected = host.detect()
     if detected is None:
         raise ValueError("hx notice runs only in a team host")
     sender_member = detected.own()
     if not sender_member:
         raise ValueError("hx notice has no live sender identity")
-    return _notify_as(detected, sender_member, target, text)
+    return _notify_as(detected, sender_member, target, text,
+                      expected_destination=expected_destination)
 
 
 def _notify_as(detected: host.Host, sender_member: host.Member, target: str, text: str,
@@ -1487,7 +1489,14 @@ def _notify_as(detected: host.Host, sender_member: host.Member, target: str, tex
             if not admitted:
                 return "pending", reason or "advisory held without delivery admission"
             return _notify_handoff_advisory(detected, name, destination, text, before_send=before_advisory_send)
-        return _delivery_state(detected.send_checked(name, text))
+        if expected_destination is None:
+            return _delivery_state(detected.send_checked(name, text))
+        # A name can move to another seat between the check above and the send.
+        try:
+            return _delivery_state(detected.send_checked(
+                name, text, expected_member=expected_destination))
+        except host.SendNotAttempted as exc:
+            return "pending", f"notice not sent: {exc}"
     finally:
         if admitted:
             _release_delivery(name, holder)

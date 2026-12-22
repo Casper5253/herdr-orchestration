@@ -108,7 +108,7 @@ def capture_notify(monkeypatch, outcomes=None):
     calls = []
     outcomes = outcomes or {}
 
-    def notify(target, text):
+    def notify(target, text, *, expected_destination=None):
         calls.append((target, text))
         outcome = outcomes.get(target, ("delivered", None))
         if isinstance(outcome, list):
@@ -451,3 +451,48 @@ def test_a_positive_pending_stall_alert_can_retry_without_duplicating_delivery(t
 
     run_stalls(fake, state, log, incident_path, 32 * 60)
     assert [target for target, _text in fake.sent] == ["dev-astra", "dev-astra"]
+
+
+class SwappedSeat(FakeHost):
+    """The director's name moves to another terminal just before the send."""
+
+    def __init__(self, members, replacement):
+        super().__init__(members)
+        self.replacement = replacement
+        self.commands = []
+
+    def _member_named(self, name):
+        return self.replacement
+
+    def _send_address(self, name):
+        return self.replacement["address"]
+
+    def _run(self, *args, **_kwargs):
+        self.commands.append(args)
+        raise OSError("no transport in tests")
+
+    send_checked = host.HcHost.send_checked
+
+
+def notify_during_swap(monkeypatch, replacement):
+    target = member("dev-sol-orch", "done")
+    fake = SwappedSeat([member("dev-lead", address="t-lead"), target], replacement)
+    monkeypatch.setattr(team_watch.say.host, "detect", lambda: fake)
+    monkeypatch.setattr(team_watch.say, "_admit_delivery", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(team_watch.say, "_release_delivery", lambda *a, **k: None)
+    monkeypatch.setattr(team_watch.say, "resolve", lambda *a, **k: ("dev-sol-orch", target))
+    monkeypatch.setattr(team_watch.say, "_host_member", lambda *a, **k: target)
+    return fake, team_watch._notify_watch_target(fake, target, "a worker stopped")
+
+
+def test_notice_never_reaches_the_seat_that_took_over_the_name(monkeypatch):
+    other = member("dev-sol-orch", "done", address="t-other", session="other", created=200)
+    fake, (outcome, reason) = notify_during_swap(monkeypatch, other)
+    assert fake.commands == []
+    assert outcome == "pending"
+    assert "receiver changed" in reason
+
+
+def test_notice_still_goes_to_the_same_seat(monkeypatch):
+    fake, _ = notify_during_swap(monkeypatch, member("dev-sol-orch", "done"))
+    assert [command[:2] for command in fake.commands] == [("send", "t-sol-orch")]
