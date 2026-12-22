@@ -114,42 +114,91 @@ def _codex_placeholder_only(text: str) -> bool:
     return row == 0 or not lines[row - 1].strip()
 
 
-_CODEX_BUSY_HINT = re.compile(r"tab to queue message|esc to interrupt|esc latest|\? for shortcuts|f2 to view")
+# A row under the status line may hold key hints and nothing else.
+_CODEX_HINT = (r"(?:tab to queue message|esc to interrupt|esc latest|← for agents|\? for shortcuts"
+               r"|⚠ \d+ warnings?|f2 to view)")
+_CODEX_HINT_ROW = re.compile(rf"\s*{_CODEX_HINT}(?:[\s·]+{_CODEX_HINT})*\s*")
 
 
-def _codex_holds_message(screen: str, text: str, sender: str, name: str) -> bool:
+def _wraps_to(rows: list[str], envelope: str) -> bool:
+    """Whether these screen rows are exactly this text, wrapped by the pane.
+
+    Spaces inside a row must match. Only at a row break may the screen have
+    dropped white space, because that is all that wrapping can do.
+    """
+    at = 0
+    for index, row in enumerate(rows):
+        row = row.rstrip()
+        if index:
+            while at < len(envelope) and envelope[at].isspace() and not row.startswith(envelope[at]):
+                at += 1
+        if not envelope.startswith(row, at):
+            return False
+        at += len(row)
+    return at == len(envelope)
+
+
+def _codex_envelopes(text: str, sender: Member) -> tuple[str, ...]:
+    address, name = str(sender.get("address") or ""), str(sender.get("name") or "")
+    if not address or not text.strip():
+        return ()
+    return tuple(f'<hc from="{who}">{text}</hc>' for who in (address, f"{address} {name}"))
+
+
+def _codex_prompt_blocks(lines: list[str]) -> list[list[str]]:
+    """Every `› ` block on the screen as rows without their two column gutter."""
+    blocks: list[list[str]] = []
+    for line in lines:
+        if line.startswith("› "):
+            blocks.append([line[2:]])
+        elif blocks and blocks[-1] and (line.startswith("  ") or not line.strip()):
+            blocks[-1].append(line[2:])
+        elif blocks:
+            blocks.append([])
+    trimmed = []
+    for block in blocks:
+        while block and not block[-1].strip():
+            block = block[:-1]
+        if block:
+            trimmed.append(block)
+    return trimmed
+
+
+def _codex_holds_message(screen: str, text: str, sender: Member) -> bool:
     """True when the whole Codex composer is exactly our own message.
 
-    Everything from the prompt glyph to the status line must equal the envelope
-    hc typed, sender included, and only key hints may follow the status line.
-    A draft around our text, another seat's message, a folded paste, a dialog or
-    a screen without its status line is never ours.
+    Everything from the prompt glyph to the status line must be the envelope hc
+    typed, sender included, and only key hints may follow the status line. A
+    draft around our text, another seat's message, a folded paste, a dialog or a
+    screen without its status line is never ours.
     """
     lines = (screen or "").rstrip().splitlines()
     status = next((i for i in range(len(lines) - 1, -1, -1) if _CODEX_STATUS_LINE.search(lines[i])), None)
-    if status is None or not sender or not text.strip():
-        return False
-    if any(line.strip() and not _CODEX_BUSY_HINT.search(line) for line in lines[status + 1:]):
+    if status is None or any(line.strip() and not _CODEX_HINT_ROW.fullmatch(line) for line in lines[status + 1:]):
         return False
     start = next((i for i in range(status - 1, -1, -1) if lines[i].startswith("› ")), None)
-    if start is None:
+    if start is None or any(line.strip() and not line.startswith("  ") for line in lines[start + 1:status]):
         return False
-    rows = [lines[start][2:]]
-    for line in lines[start + 1:status]:
-        if line.strip() and not line.startswith("  "):
-            return False
-        rows.append(line)
-    held = "".join("".join(rows).split())
-    return held in {"".join(f'<hc from="{who}">{text}</hc>'.split())
-                    for who in (sender, f"{sender} {name}")}
+    held = _codex_prompt_blocks(lines[start:status])
+    return len(held) == 1 and any(_wraps_to(held[0], envelope) for envelope in _codex_envelopes(text, sender))
 
 
-def _codex_history_shows(screen: str, text: str) -> bool:
-    """Whether our own message already sits in the transcript above the composer."""
+def _codex_own_inputs(screen: str, text: str, sender: Member) -> int:
+    """How often our exact message, from our terminal, sits in the transcript."""
     lines = (screen or "").rstrip().splitlines()
-    start = next((i for i in range(len(lines) - 1, -1, -1)
-                  if lines[i].lstrip().startswith("›")), 0)
-    return "".join(text.split())[-60:] + "</hc>" in "".join("".join(lines[:start]).split())
+    composer = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith("›")), 0)
+    envelopes = _codex_envelopes(text, sender)
+    return sum(any(_wraps_to(block, envelope) for envelope in envelopes)
+               for block in _codex_prompt_blocks(lines[:composer]))
+
+
+def _same_terminal(before: Member, live: Member | None) -> bool:
+    """Whether this is still the terminal, process and session we sent to."""
+    return bool(
+        live
+        and all(before.get(field) == live.get(field) for field in _TERMINAL_FIELDS)
+        # A new Codex gets its session id only after its first message.
+        and before.get("session_id") in (None, live.get("session_id")))
 
 
 def _codex_composer_empty(screen: str) -> bool:
@@ -1528,7 +1577,7 @@ class HcHost:
     def _member_at(self, address: str) -> Member:
         return hc_member(self._detail(address))
 
-    def submit_staged(self, before: Member, sender: Member, text: str) -> None:
+    def submit_staged(self, before: Member, sender: Member, text: str, before_screen: str = "") -> None:
         """Submit a message Codex still holds: a pause, then one Enter on its own.
 
         `hc send` writes the text and Enter in one go. Codex reads that Enter as
@@ -1539,6 +1588,7 @@ class HcHost:
         """
         address = str(before["address"])
         deadline = time.monotonic() + CODEX_ENTER_DEADLINE
+        seen = _codex_own_inputs(before_screen, text, sender)
         time.sleep(CODEX_ENTER_PAUSE)
         for _ in range(CODEX_ENTER_LOOKS):
             try:
@@ -1546,14 +1596,12 @@ class HcHost:
                 live = self._member_at(address)
                 if (time.monotonic() > deadline or live["status"] in ("blocked", "error")
                         or not live.get("pid") or not live.get("created_ms")
-                        or any(before.get(field) != live.get(field) for field in _TERMINAL_FIELDS)
-                        # A new Codex gets its session id only after its first message.
-                        or before.get("session_id") not in (None, live.get("session_id"))):
+                        or not _same_terminal(before, live)):
                     return
-                if _codex_holds_message(screen, text, str(sender["address"]), str(sender["name"])):
+                if _codex_holds_message(screen, text, sender):
                     self._run("keys", address, "enter", timeout=15)
                     return
-                if _codex_composer_empty(screen) and _codex_history_shows(screen, text):
+                if _codex_composer_empty(screen) and _codex_own_inputs(screen, text, sender) > seen:
                     return
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 return

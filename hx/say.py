@@ -301,8 +301,8 @@ def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
 
 
 def _steering_receipt(detected: host.Host, member: host.Member, name: str,
-                      text: str, before: str) -> tuple[str, str | None]:
-    return say_receipts._steering_receipt(detected, member, name, text, before)
+                      text: str, before: str, sender: host.Member) -> tuple[str, str | None]:
+    return say_receipts._steering_receipt(detected, member, name, text, before, sender)
 
 
 def _exact_codex_draft(screen: str, text: str, sender: host.Member) -> bool:
@@ -338,10 +338,12 @@ def _submission_evidence(
     before_screen: str = "",
     steer: bool = False,
     observe_only: bool = False,
+    sender: host.Member | None = None,
+    receiver: host.Member | None = None,
 ) -> tuple[str, str | None]:
     return say_receipts._submission_evidence(
         detected, name, result, text, sent_ms, status_before, evidence,
-        before_screen, steer, observe_only)
+        before_screen, steer, observe_only, sender, receiver)
 
 
 def _resume_uncertain(
@@ -1295,7 +1297,7 @@ def _deliver(
         state, reason = _delivery_state(result)
         if (state != "pending" and destination["kind"] == "codex" and not marker
                 and isinstance(detected, host.HcHost)):
-            detected.submit_staged(destination, sender_member, text)
+            detected.submit_staged(destination, sender_member, text, before_screen)
         outcome = _OUTCOME_WORDS.get(state, "uncertain")
         receipt_evidence: dict[str, object] = {
             "sent_turn": result.get("turn"), "session_id": destination.get("session_id"), "samples": []}
@@ -1337,7 +1339,8 @@ def _deliver(
             if not isinstance(detected, host.HerdrHost):
                 outcome, receipt_reason = _submission_evidence(
                     detected, name, result, text, sent_ms, status_before,
-                    receipt_evidence, before_screen, steer=steer_busy)
+                    receipt_evidence, before_screen, steer=steer_busy,
+                    sender=sender_member, receiver=destination)
                 if outcome == "pending":
                     state = "pending"
                     reason = receipt_reason or "paste still staged"
