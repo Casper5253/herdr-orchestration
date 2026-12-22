@@ -384,6 +384,9 @@ def _submission_evidence(
     evidence["samples"] = []
     if member is None:
         return "uncertain", "no composer identified"
+    # Judge the seat we sent to before looking at what runs there now.
+    if receiver is not None and receiver["kind"] == "codex" and not host._same_terminal(receiver, member):
+        return "uncertain", "receiver changed during submission check"
     kind = str(member["kind"])
     if kind not in host._COMPOSER_KINDS:
         if not _await_advance(detected, name, result["turn"], SUBMIT_POLL_SECONDS):

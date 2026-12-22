@@ -206,8 +206,9 @@ def test_a_long_message_is_typed_as_a_pointer_to_its_record(scenario):  # noqa: 
     assert record(path)["body"] == body
 
 
-def test_a_replacements_turn_is_no_receipt_for_an_idle_seat(scenario, monkeypatch):  # noqa: F811
-    hc = scenario("idle-replaced")
+@pytest.mark.parametrize("kind", ["codex", "claude"])
+def test_a_replacements_turn_is_no_receipt_for_an_idle_seat(scenario, kind):  # noqa: F811
+    hc = scenario(f"idle-replaced-{kind}")
     hc.astra.update(status="idle")
 
     def run(*args, **_):
@@ -215,7 +216,7 @@ def test_a_replacements_turn_is_no_receipt_for_an_idle_seat(scenario, monkeypatc
             hc.keys.extend(args[2:])
         else:
             hc.calls.append(args[2])
-            hc.astra.update(session_id="replacement", pid=999, created_ms=999, turn=8, status="working")
+            hc.astra.update(session_id="replacement", pid=999, created_ms=999, turn=8, status="working", kind=kind)
         return subprocess.CompletedProcess(args, 0, '{"started":true,"status":"idle","turn":7}')
 
     hc._run = run
