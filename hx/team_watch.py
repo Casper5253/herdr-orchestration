@@ -161,7 +161,7 @@ def _notify_watch_target(detected: host.Host, target: host.Member,
             or current.get("status") != target.get("status")):
         return "pending", "receiver changed before conditional send"
     try:
-        outcome, reason = say.notify(str(target["name"]), text)
+        outcome, reason = say.notify(str(target["name"]), text, expected_destination=target)
     except Exception as exc:
         return "uncertain", str(exc)
     if outcome not in {"delivered", "pending", "accepted", "uncertain"}:

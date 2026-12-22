@@ -1300,7 +1300,7 @@ def test_team_watch_drains_the_real_q1914_queued_busy_replay(fake, capsys, tmp_p
     notices = []
     monkeypatch.setattr(
         team_watch.say, "notify",
-        lambda target, text: notices.append((target, text)) or ("delivered", None))
+        lambda target, text, **_: notices.append((target, text)) or ("delivered", None))
     events = []
     rc = team_watch.watch(
         "dev", interval=1.0, timeout=30, detected=fake,

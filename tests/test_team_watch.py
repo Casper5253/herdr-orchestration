@@ -47,7 +47,7 @@ class FakeController:
 def isolated_incident_state(tmp_path, monkeypatch):
     path = tmp_path / "team-incidents.json"
     monkeypatch.setattr(team_watch.team_stalls, "_incident_state_path", lambda: path)
-    monkeypatch.setattr(team_watch.say, "notify", lambda target, text: ("delivered", None))
+    monkeypatch.setattr(team_watch.say, "notify", lambda target, text, **_: ("delivered", None))
     monkeypatch.setattr(team_watch.say, "retry_pending_for",
                         lambda detected, name: {"considered": 0, "delivered": 0})
 
@@ -268,7 +268,7 @@ def test_a_devin_stop_on_a_blocked_command_notifies_the_director(monkeypatch):
     notices = []
     monkeypatch.setattr(
         team_watch.say, "notify",
-        lambda target, text: notices.append((target, text)) or ("delivered", None))
+        lambda target, text, **_: notices.append((target, text)) or ("delivered", None))
     rc, events = _watch(hc, FakeController(), [
         lambda: hc.members["dev-devin"].update(status="idle")])
     assert rc == 0
@@ -286,7 +286,7 @@ def test_a_devin_stop_with_a_report_since_the_brief_is_only_a_finish_notice(monk
     notices = []
     monkeypatch.setattr(
         team_watch.say, "notify",
-        lambda target, text: notices.append((target, text)) or ("delivered", None))
+        lambda target, text, **_: notices.append((target, text)) or ("delivered", None))
     _watch(hc, FakeController(), [
         lambda: hc.members["dev-devin"].update(status="idle")])
     assert len(notices) == 1
@@ -304,7 +304,7 @@ def test_a_blocked_line_only_changes_the_notice_for_devin(monkeypatch):
     notices = []
     monkeypatch.setattr(
         team_watch.say, "notify",
-        lambda target, text: notices.append((target, text)) or ("delivered", None))
+        lambda target, text, **_: notices.append((target, text)) or ("delivered", None))
     _watch(hc, FakeController(), [
         lambda: hc.members["dev-codex"].update(status="idle")])
     assert len(notices) == 1
@@ -329,7 +329,7 @@ def test_an_ambiguous_or_accepted_notice_is_never_retried(monkeypatch, terminal_
     monkeypatch.setattr(team_watch.say, "has_report_since_brief", lambda worker, lead: False)
     attempts = []
 
-    def notify(target, text):
+    def notify(target, text, *, expected_destination=None):
         attempts.append((target, text))
         return terminal_outcome, "receipt boundary"
 
@@ -348,7 +348,7 @@ def test_a_notice_exception_is_held_as_uncertain_not_replayed(monkeypatch):
     monkeypatch.setattr(team_watch.say, "has_report_since_brief", lambda worker, lead: False)
     attempts = []
 
-    def notify(target, text):
+    def notify(target, text, *, expected_destination=None):
         attempts.append((target, text))
         raise RuntimeError("transport outcome unknown")
 
@@ -372,7 +372,7 @@ def test_a_positive_pending_notice_no_send_can_retry_until_delivered(monkeypatch
     outcomes = iter([("pending", "blocked"), ("delivered", None)])
     attempts = []
 
-    def notify(target, text):
+    def notify(target, text, *, expected_destination=None):
         attempts.append((target, text))
         return next(outcomes)
 
@@ -393,7 +393,7 @@ def test_a_replaced_source_retires_a_pending_notice_without_resend(monkeypatch):
     outcomes = iter([("pending", "blocked"), ("delivered", None)])
     attempts = []
 
-    def notify(target, text):
+    def notify(target, text, *, expected_destination=None):
         attempts.append((target, text))
         return next(outcomes)
 
@@ -426,7 +426,7 @@ def test_a_newer_turn_on_the_same_address_retires_a_pending_notice(monkeypatch):
     outcomes = iter([("pending", "blocked"), ("delivered", None)])
     attempts = []
 
-    def notify(target, text):
+    def notify(target, text, *, expected_destination=None):
         attempts.append((target, text))
         return next(outcomes)
 
