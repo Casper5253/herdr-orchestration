@@ -67,20 +67,30 @@ def no_waiting(monkeypatch, request):
 
 
 @pytest.mark.parametrize("who", ["t1", "t1 dev-lead"])
-def test_our_staged_message_gets_exactly_one_enter(who):
-    assert Pane(staged(who=who)).submit() == ONE_ENTER
+def test_our_staged_message_gets_one_enter(who):
+    assert Pane(staged(who=who), EMPTY).submit() == ONE_ENTER
+
+
+def test_an_enter_taken_as_a_line_break_gets_one_more_and_never_a_third():
+    broken = staged(footer="\n" + FOOTER)
+    assert Pane(staged(), broken, EMPTY).submit() == ONE_ENTER * 2
+    assert Pane(staged(), broken).submit() == ONE_ENTER * 2
+
+
+def test_no_second_enter_when_something_else_took_the_box():
+    assert Pane(staged(), "› my own draft" + FOOTER).submit() == ONE_ENTER
 
 
 def test_a_scrolled_up_pane_still_gets_its_enter():
-    assert Pane(staged(footer="\n\n" + STATUS + "  esc latest      ⚠ 2 warnings · f2 to view\n")).submit() == ONE_ENTER
+    assert Pane(staged(footer="\n\n" + STATUS + "  esc latest      ⚠ 2 warnings · f2 to view\n"), EMPTY).submit() == ONE_ENTER
 
 
 def test_an_empty_composer_is_no_proof_the_message_went_in():
-    assert Pane(EMPTY, EMPTY, staged()).submit() == ONE_ENTER
+    assert Pane(EMPTY, EMPTY, staged(), EMPTY).submit() == ONE_ENTER
 
 
 def test_a_paste_that_arrives_in_parts_is_waited_out():
-    assert Pane('› <hc from="t1 dev-lead">[team fr' + FOOTER, staged()).submit() == ONE_ENTER
+    assert Pane('› <hc from="t1 dev-lead">[team fr' + FOOTER, staged(), EMPTY).submit() == ONE_ENTER
 
 
 def test_a_message_already_in_the_transcript_gets_no_enter():
@@ -114,7 +124,7 @@ def test_a_pane_that_changed_hands_or_waits_on_a_prompt_gets_no_enter(change):
 
 
 def test_a_new_codex_that_just_got_its_session_id_is_the_same_seat():
-    pane = Pane(staged())
+    pane = Pane(staged(), EMPTY)
     pane.submit_staged(seat(session_id=None), SENDER, TEXT)
     assert pane.keys == ONE_ENTER
 
@@ -127,7 +137,7 @@ def test_a_failed_read_ends_quietly():
 
 def test_an_old_copy_in_the_transcript_does_not_end_the_wait():
     old = staged(footer="\n\n") + EMPTY
-    pane = Pane(old, staged(footer="\n\n") + staged())
+    pane = Pane(old, staged(footer="\n\n") + staged(), EMPTY)
     pane.submit_staged(seat(), SENDER, TEXT, old)
     assert pane.keys == ONE_ENTER
 
