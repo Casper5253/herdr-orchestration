@@ -13,6 +13,7 @@ from hx import cloud_worker, host
 CLOUD_PANE_KEYS = ("enter", "esc", "ctrl+u", "ctrl+o", "q")
 _CLOUD_FOOTER_LINE = re.compile(r"^Cloud\s+\N{MIDDLE DOT}\s*(.*)$")
 _CLOUD_FOOTER_MODE = re.compile(r"^([A-Za-z][\w-]*)\b")
+_CLOUD_OTHER_MODE = re.compile(r"\bmetered\b|/\s+pro\b", re.IGNORECASE)
 _CLOUD_FREE_FOOTER = re.compile(
     r"Free(?:\s+\(powered by [A-Za-z0-9._-]+\))?"
     r"(?:\s+(?:Alt\+Enter for multiline prompts|ctrl\+v to paste image in clipboard|"
@@ -55,7 +56,9 @@ def cloud_footer_state(screen: str) -> str:
             continue
         mode = _CLOUD_FOOTER_MODE.match(footer.group(1))
         latest = mode.group(1).casefold() if mode else "unknown"
-        if latest == "free" and not _CLOUD_FREE_FOOTER.fullmatch(footer.group(1).strip()):
+        if latest == "free" and _CLOUD_OTHER_MODE.search(footer.group(1)):
+            latest = "metered"
+        elif latest == "free" and not _CLOUD_FREE_FOOTER.fullmatch(footer.group(1).strip()):
             latest = "unknown"
     if latest is None:
         return "absent"
@@ -223,6 +226,10 @@ def attach_command(slot: str, terminal: str, reservation: str | None = None,
             raise cloud_worker.WorkerSlotRefusal(problem)
         if not reservation_current():
             raise cloud_worker.WorkerSlotRefusal("slot reservation changed before the slot was attached")
+        # The session is the proof of Free, so the pane must still hold it after the screen read.
+        problem = cloud_pane_binding_problem(detected, member, spec, roster)
+        if problem:
+            raise cloud_worker.WorkerSlotRefusal(problem)
         return member
 
     slot = entry["slot"]
