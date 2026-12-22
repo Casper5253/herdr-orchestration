@@ -416,12 +416,12 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
                   *, task_id: str | None = None, session_id: str | None = None,
                   expires_at: str | None = None, supersedes: str | None = None,
                   control: bool = False, unverified_sender: str | None = None,
-                  now: bool = False, auto_supersede: bool = False,
+                  now: bool = False, topic: str | None = None,
                   message_id: str | None = None, cloud_repo: str | None = None) -> Path:
     return say_outbox._write_outbox(
         sender_key, sender, target, body, text, task_id=task_id, session_id=session_id,
         expires_at=expires_at, supersedes=supersedes, control=control,
-        unverified_sender=unverified_sender, now=now, auto_supersede=auto_supersede,
+        unverified_sender=unverified_sender, now=now, topic=topic,
         message_id=message_id, cloud_repo=cloud_repo)
 
 
@@ -709,14 +709,23 @@ def _delivery_state(result: host.SendResult) -> tuple[str, str | None]:
     return "uncertain", str(reason or "delivery not confirmed")
 
 
-def _pointer_message(sender: str, path: Path, *, marker: str | None = None) -> str | None:
+def _pointer_message(sender: str, path: Path, *, marker: str | None = None,
+                     title: str = "") -> str | None:
     try:
         record = path.resolve()
     except OSError:
         return None
     text = (f"{marker} Read {record}." if marker
             else with_header(sender, f"Long report ready. Read {record}."))
-    return text if len(text) <= POINTER_MAX_CHARS else None
+    if len(text) > POINTER_MAX_CHARS:
+        return None
+    if title and not marker:
+        title = " ".join(title.split())
+        title = re.sub(r"^\[team(?: report)? from [^\]]+\]\s*", "", title)
+        allowance = POINTER_MAX_CHARS - len(text) - 3
+        if allowance > 0 and title:
+            text = text.replace("Long report ready.", f"Long report ready: {title[:allowance]}.", 1)
+    return text
 
 
 def _admit_delivery(
@@ -915,6 +924,65 @@ def _record_outcome(path: Path, where: str, state: str,
     return state, note, (where, state)
 
 
+def _batchable(record: dict, sender: host.Member) -> bool:
+    body = record.get("body")
+    return (record.get("sender") == sender["name"]
+            and record.get("sender_key") == _sender_key(sender)
+            and not any(record.get(field) for field in
+                        ("supersedes", "now", "control", "unverified_sender", "batch_messages"))
+            and _ordinary_followup(body) and _purpose(body, sender) == "ordinary")
+
+
+def _claim_batch(path, current, sender, destination, policy, roster, ram, detected, work, claimed):
+    """Claim compatible ordinary messages, individually rechecking delivery gates."""
+    if not _batchable(current, sender):
+        return []
+    key = _sender_key(sender)
+    messages = [(path, current)]
+    current_order = (current["created_at"], path.name)
+    for other_path, record, state in records_for(key):
+        if other_path == path or not record or state not in RETRYABLE_STATES:
+            continue
+        if not _batchable(record, sender) or any(record.get(field) != current.get(field)
+                                               for field in ("target", "session_id", "task_id")):
+            continue
+        order = (str(record.get("created_at") or ""), other_path.name)
+        claim = _claim(other_path)
+        if claim == "busy" and order < current_order:
+            return None
+        if claim != "claimed":
+            continue
+        claimed.append(other_path)
+        record = _read_record(other_path)
+        if (not record or _record_state(record) not in RETRYABLE_STATES
+                or not _batchable(record, sender)
+                or any(record.get(field) != current.get(field)
+                       for field in ("target", "session_id", "task_id"))):
+            continue
+        if not context._timestamp(record.get("created_at")):
+            continue
+        body = record["body"]
+        action, _ = _classify_sweep(other_path, record, _record_state(record),
+                                    lead_target=not work, policy=policy)
+        if action != "resend":
+            continue
+        if work and _obsolete_state(other_path, key, record, destination, policy):
+            continue
+        if _v1_route_refusal(sender, destination, body, policy, roster or {}):
+            continue
+        if _v1_admission(sender, destination, body, policy, roster or {}, (ram or {}).get("free_gb")):
+            continue
+        try:
+            with_header(sender["name"], body)
+            _validate_report_owner(body, destination, policy, roster)
+            if work:
+                _validate_brief_for_receiver(body, destination, policy, detected, roster=roster)
+        except (ValueError, briefs.BriefError):
+            continue
+        messages.append((other_path, record))
+    return sorted(messages, key=lambda item: (item[1]["created_at"], item[0].name))
+
+
 def _deliver(
     detected: host.Host,
     sender_member: host.Member,
@@ -927,6 +995,7 @@ def _deliver(
     retry: bool = False,
     roster: dict[str, host.Member] | None = None,
     ram: dict | None = None,
+    allow_batch: bool = True,
 ) -> tuple[str, str | None, tuple[str, str]]:
     sender = sender_member["name"]
     try:
@@ -944,6 +1013,8 @@ def _deliver(
     lead_report_intent = False
     delivery_agent: str | None = None
     delivery_holder: str | None = None
+    batch_claims: list[Path] = []
+    batch_paths: list[Path] = []
     try:
         current = _read_record(path)
         if current is None:
@@ -1146,7 +1217,7 @@ def _deliver(
             and len(body) > CODEX_TYPED_MAX_CHARS
         )
         if pointer:
-            short = _pointer_message(sender, path, marker=marker)
+            short = _pointer_message(sender, path, marker=marker, title=body.splitlines()[0])
             if short is None:
                 return _record_outcome(path, where, "pending", "pointer too long")
             text = short
@@ -1254,6 +1325,26 @@ def _deliver(
                 state, note = transition
                 _write_state(path, state, note=note)
                 return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
+        if allow_batch and lead_seat and steering and not force and not control and not line and not marker:
+            messages = _claim_batch(path, current, sender_member, destination, policy,
+                                    roster, ram, detected, work, batch_claims)
+            if messages is None:
+                return _record_outcome(path, where, "pending", "older message delivery in flight")
+            if len(messages) > 1:
+                bodies = [record["body"] for _, record in messages]
+                combined = " ".join(with_header(sender, body) for body in bodies)
+                if len(combined) > CODEX_TYPED_MAX_CHARS:
+                    combined = _pointer_message(sender, path, title=f"{len(bodies)} queued messages. Read batch_messages in order. " + bodies[0])
+                    if combined is None or "batch_messages" not in combined:
+                        return _record_outcome(path, where, "pending", "batch pointer too long")
+                if combined is not None:
+                    text = combined
+                    batch_paths = [other_path for other_path, _ in messages if other_path != path]
+                    _write_state(path, "uncertain", text=text, batch_messages=bodies,
+                                 note="batch transport intent; do not retry")
+                    for other_path in batch_paths:
+                        _write_state(other_path, "uncertain", batch_id=path.stem,
+                                     note="batch transport intent; do not retry")
         sent_ms = int(time.time() * 1000)
         transport_started = True
         try:
@@ -1263,7 +1354,9 @@ def _deliver(
             transport_started = False
             # Provably never sent (vanished target, missing hc): pending again.
             try:
-                _write_state(path, "pending", note=str(exc))
+                _write_state(path, "pending", note=str(exc), batch_messages=None)
+                for other_path in batch_paths:
+                    _write_state(other_path, "pending", note=str(exc), batch_id=None)
             except OSError:
                 pass
             return "pending", str(exc), (where, "pending")
@@ -1362,6 +1455,9 @@ def _deliver(
                             if field != "turn")):
                 receipt_evidence["cloud_task_binding"] = bound
                 receipt_evidence["cloud_policy_digest"] = published_policy_digest
+        if batch_paths and state != "delivered":
+            state, outcome = "uncertain", "uncertain"
+            note = reason or "batch delivery unconfirmed; do not retry"
         # Keep the claim until the outcome is durable: releasing it first lets a
         try:
             _write_state(path, state, note=note, receipt=outcome,
@@ -1381,6 +1477,9 @@ def _deliver(
                 release = False
                 return "uncertain", "outcome write failed; claim retained", (where, "uncertain")
             return "uncertain", "outcome write failed", (where, "uncertain")
+        for other_path in batch_paths:
+            _write_state(other_path, state, note=note, receipt=outcome,
+                         receipt_evidence=receipt_evidence)
         if (parent_at_dispatch and parent_at_dispatch["address"] == sender_member["address"]
                 and state == "delivered" and type(result["turn"]) is int):
             check = {
@@ -1411,6 +1510,8 @@ def _deliver(
                     pass
         raise
     finally:
+        for other_path in batch_claims:
+            _release_claim(other_path)
         if delivery_agent is not None and delivery_holder is not None:
             _release_delivery(delivery_agent, delivery_holder)
         if release:
@@ -1648,7 +1749,9 @@ def _flush_queued_busy_for(detected: host.Host, sender_member: host.Member,
 def say(target: str | None, message: str, *, force: bool = False,
         control: bool = False, task: str | None = None, ttl: float | None = None,
         supersedes: str | None = None, delivery_id: str | None = None, now: bool = False,
-        cloud_repo: str | None = None) -> int:
+        cloud_repo: str | None = None, topic: str | None = None) -> int:
+    if topic is not None and not topic.strip():
+        raise ValueError("--topic must be nonempty")
     if os.environ.get("HX_OCRUN_SENDER"):
         raise ValueError("one-off workers report through their final message; hx say cannot use the caller identity")
     if not target:
@@ -1712,7 +1815,6 @@ def say(target: str | None, message: str, *, force: bool = False,
         text = f"{marker} {text}"
     key = _sender_key(sender_member)
     lead_seat = _v1_codex_lead(detected, destination, policy, roster)
-    auto_supersede = lead_seat and marker is None and _ordinary_followup(message)
     _validate_report_owner(message, destination, policy, roster)
     if not force and not _is_lead(destination, policy):
         _validate_brief_for_receiver(message, destination, policy, detected, roster=roster)
@@ -1747,11 +1849,11 @@ def say(target: str | None, message: str, *, force: bool = False,
                              task_id=task, session_id=destination.get("session_id"),
                              expires_at=expires_at, supersedes=supersedes,
                              control=bool(control or force), unverified_sender=marker,
-                             message_id=delivery_id, now=now, auto_supersede=auto_supersede,
+                             message_id=delivery_id, now=now, topic=topic,
                              cloud_repo=cloud_repo)
     if supersedes:
         _cancel_superseded(_sender_key(sender_member), sender, name, supersedes, path.stem)
-    if auto_supersede and (replacement := _read_record(path)):
+    if topic and marker is None and (replacement := _read_record(path)):
         for old_path, old, state in records_for(key):
             if state in RETRYABLE_STATES and old and _replaces_followup(old, replacement):
                 _cancel_superseded(key, sender, name, old_path.stem, path.stem, automatic=replacement)

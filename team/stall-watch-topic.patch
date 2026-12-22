@@ -1,0 +1,11 @@
+--- a/stall_watch.py
++++ b/stall_watch.py
+@@ -263,7 +263,7 @@
+            f"hc read {addr}, gate it, and give it the next unit so it is never idle.")
+     try:
+         hx = shutil.which("hx") or shutil.which("hx.cmd") or "hx"
+-        r = subprocess.run([hx, "say", owner, msg], capture_output=True, text=True,
++        r = subprocess.run([hx, "say", "--topic", f"stall:{name}", owner, msg], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=90)
+     except Exception as e:  # never let an alert kill the watch
+         log({"type": "error", "where": "tell_owner", "error": str(e)[:200]})

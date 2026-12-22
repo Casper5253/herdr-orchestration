@@ -123,7 +123,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
                   *, task_id: str | None = None, session_id: str | None = None,
                   expires_at: str | None = None, supersedes: str | None = None,
                   control: bool = False, unverified_sender: str | None = None,
-                  now: bool = False, auto_supersede: bool = False,
+                  now: bool = False, topic: str | None = None,
                   message_id: str | None = None, cloud_repo: str | None = None) -> Path:
     directory = _outbox_dir(sender_key)
     directory.mkdir(parents=True, exist_ok=True)
@@ -151,7 +151,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
         **({"brief_fingerprints": brief_fingerprints} if brief_fingerprints else {}),
         "supersedes": supersedes,
         **({"now": True} if now else {}),
-        **({"auto_supersede": True} if auto_supersede else {}),
+        **({"topic": topic} if topic else {}),
         **({"cloud_repo": cloud_repo} if cloud_repo else {}),
         "control": bool(control),
         "unverified_sender": unverified_sender,

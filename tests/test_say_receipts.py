@@ -1828,12 +1828,12 @@ def test_new_v1_brief_stays_held_even_if_marked_control(v1_steering, monkeypatch
     assert hc.sent == []
 
 
-def test_v1_auto_supersession_cancels_only_held_followups_in_the_same_scope(v1_steering, capsys):
+def test_v1_topic_supersession_cancels_only_held_followups_in_the_same_scope(v1_steering, capsys):
     hc = v1_steering
     sender = hc.members["dev-codex"]
     key = say._sender_key(sender)
-    def held(body, *, target="dev-sol2", task=None, session_id=None):
-        path = say._write_outbox(key, sender["name"], target, body, body, task_id=task, session_id=session_id)
+    def held(body, *, target="dev-sol2", task=None, session_id=None, topic="timing"):
+        path = say._write_outbox(key, sender["name"], target, body, body, task_id=task, session_id=session_id, topic=topic)
         say._write_state(path, "queued-busy")
         return path
     old = held("Old timing")
@@ -1847,14 +1847,16 @@ def test_v1_auto_supersession_cancels_only_held_followups_in_the_same_scope(v1_s
     other = say._write_outbox("dev__cloud2", "dev-cloud2", "dev-sol2", "Different sender", "Different sender")
     say._write_state(other, "queued-busy")
     distinct.append(other)
-    text = "[team from dev-codex] Updated timing"
+    compatible = [held("Different topic", topic="other"), held("No topic", topic=None)]
+    text = "[team from dev-codex] Different topic [team from dev-codex] No topic [team from dev-codex] Updated timing"
     hc.on_send = lambda name: hc.views.update({
         name: f'\u203a <hc from="t9">{text}</hc>\n\n{_CODEX_IDLE_EMPTY}',
     })
-    assert say.say("sol2", "Updated timing") == 0
+    assert say.say("sol2", "Updated timing", topic="timing") == 0
     assert capsys.readouterr().out.endswith("steered\n")
     assert say._record_state(say._read_record(old)) == "cancelled"
     assert all(say._record_state(say._read_record(path)) == "queued-busy" for path in distinct)
+    assert all(say._record_state(say._read_record(path)) == "delivered" for path in compatible)
 
 
 def test_team_lead_can_steer_a_brief_to_busy_sol2(v1_steering, monkeypatch, capsys):
@@ -1891,3 +1893,55 @@ def test_unrelated_lead_brief_and_cloud_notice_do_not_supersede():
                  body="[team from dev-lead] dev-cloud1 (t11q) ended turn 17 and is idle. Its report is on its own screen, it cannot hx say. Read it now with hc read t11q, gate it, and give it the next unit so it is never idle.",
                  state="delivered", delivered=True, auto_supersede=True)
     assert not say._replaces_followup(older, newer)
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_v1_batches_pending_messages_in_order_once(v1_steering, monkeypatch, confirmed):
+    hc = v1_steering
+    sender = hc.members["dev-lead"]
+    monkeypatch.setattr(hc, "own", lambda: sender)
+    key = say._sender_key(sender)
+    bodies = ["Earlier instruction for another subject.", "Second instruction.", "Cloud ended turn 17."]
+    for body in bodies[:2]:
+        path = say._write_outbox(key, sender["name"], "dev-sol2", body, say.with_header(sender["name"], body))
+        say._write_state(path, "queued-busy")
+    expected = " ".join(say.with_header(sender["name"], body) for body in bodies)
+    if confirmed:
+        hc.on_send = lambda name: hc.views.update({
+            name: f'\u203a <hc from="t24">{expected}</hc>\n\n{_CODEX_IDLE_EMPTY}',
+        })
+    assert say.say("sol2", bodies[2], topic="stall:cloud2") == (0 if confirmed else 1)
+    assert hc.sent == [("dev-sol2", expected)]
+    records = say._all_records(key)
+    assert len(records) == 3
+    assert all(say._record_state(record) == ("delivered" if confirmed else "uncertain") for record in records)
+    say.retry_pending()
+    assert hc.sent == [("dev-sol2", expected)]
+
+
+def test_long_report_pointer_includes_title(tmp_path):
+    pointer = say._pointer_message("dev-lead", tmp_path / "report.json", title="Q-2554 supersession report")
+    assert "Q-2554 supersession report" in pointer
+    assert len(pointer) <= say.POINTER_MAX_CHARS
+
+
+def test_v1_long_batch_pointer_preserves_all_bodies(v1_steering, monkeypatch):
+    hc = v1_steering
+    sender = hc.members["dev-lead"]
+    monkeypatch.setattr(hc, "own", lambda: sender)
+    key = say._sender_key(sender)
+    bodies = ["Earlier brief " + "x" * 350, "Cloud ended turn 17."]
+    path = say._write_outbox(key, sender["name"], "dev-sol2", bodies[0], say.with_header(sender["name"], bodies[0]))
+    say._write_state(path, "queued-busy")
+    def echo(name):
+        wire = hc.sent[-1][1]
+        hc.views[name] = f'\u203a <hc from="t24">{wire}</hc>\n\n{_CODEX_IDLE_EMPTY}'
+    hc.on_send = echo
+    assert say.say("sol2", bodies[1], topic="stall:cloud2") == 0
+    assert len(hc.sent) == 1
+    assert "batch_messages" in hc.sent[0][1]
+    records = say._all_records(key)
+    assert any(record.get("batch_messages") == bodies for record in records)
+    assert all(say._record_state(record) == "delivered" for record in records)
+    say.retry_pending()
+    assert len(hc.sent) == 1

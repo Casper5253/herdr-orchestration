@@ -372,7 +372,10 @@ def _newer_delivered_equivalent(record: dict, sender_key: str | None = None, *,
 def _replaces_followup(older: dict, newer: dict) -> bool:
     if _equivalent_delivered_intent(older, newer):
         return True
-    if (not newer.get("auto_supersede") or newer.get("unverified_sender")
+    if (not isinstance(newer.get("topic"), str) or not newer["topic"].strip()
+            or older.get("topic") != newer["topic"]
+            or older.get("control") or newer.get("control")
+            or older.get("unverified_sender") or newer.get("unverified_sender")
             or not _ordinary_followup(older.get("body", older.get("text")))
             or not _ordinary_followup(newer.get("body", newer.get("text")))):
         return False
