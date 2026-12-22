@@ -383,18 +383,55 @@ def _committed_section(text: str) -> list[str]:
     return rows
 
 
+_HEX_TOKEN = re.compile(r"[0-9a-fA-F]{7,40}")
+_SAFE_TASK_ID = re.compile(r"[A-Za-z0-9_.-]+")
+_LEDGER_REV = re.compile(r"^ledger_rev: (\d+)\s*$", re.MULTILINE)
+
+
+def git_commit_resolver(cwd: str | None = None) -> Callable[[str], str | None]:
+    """Resolve a checkpoint hash token to its exact full commit sha in the repo.
+
+    Malformed (non-hex or under 7 characters), unresolvable and ambiguous
+    tokens all resolve to None — git itself refuses ambiguous short hashes,
+    so a resolved value is always one exact commit.
+    """
+    def resolve(token: str) -> str | None:
+        if not isinstance(token, str) or not _HEX_TOKEN.fullmatch(token):
+            return None
+        try:
+            completed = spawn.run(
+                ["git", "-C", cwd or os.getcwd(), "rev-parse", "--verify", "--quiet",
+                 f"{token}^{{commit}}"],
+                capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if completed.returncode != 0:
+            return None
+        sha = completed.stdout.strip()
+        return sha if len(sha) == 40 else None
+    return resolve
+
+
 def task_proofs(
     tasks: list[dict[str, Any]],
     checkpoints_dir: Any,
+    resolve: Callable[[str], str | None] | None = None,
 ) -> dict[str, dict[str, set[str]]]:
-    """Durable task-to-commit proof per ref: shas and exact subjects a done task's
+    """Durable task-to-commit proof per ref: exact full shas a done task's own
     completion checkpoint records as committed (base..HEAD) on its owned files.
 
-    A done ledger task alone proves nothing about any later commit that happens
-    to name the same ref — only the checkpoint written at close-out ties the
-    two together. A missing or unreadable checkpoint means no proof.
+    A proof is valid only when every link holds: the task is closed done, names
+    the ref explicitly in its jotarium field, the checkpoint file is present at
+    the scoped path for the exact task id, its header names that same id, and
+    its ledger_rev matches the task's current revision (any later mutation
+    makes it stale). Hash tokens resolve through git to exact commits;
+    malformed, short, ambiguous or unresolvable tokens are ignored. Anything
+    absent, stale or ambiguous yields no proof, never a guess.
     """
     proven: dict[str, dict[str, set[str]]] = {}
+    if checkpoints_dir is None or resolve is None:
+        return proven
     for task in tasks:
         if task.get("status") != "done":
             continue
@@ -402,38 +439,45 @@ def task_proofs(
         if not refs:
             continue
         task_id = str(task.get("id") or "")
-        if not task_id or checkpoints_dir is None:
+        if not task_id or not _SAFE_TASK_ID.fullmatch(task_id):
             continue
+        base = Path(checkpoints_dir)
+        path = base / f"{task_id}.md"
         try:
-            text = (Path(checkpoints_dir) / f"{task_id}.md").read_text(encoding="utf-8")
+            if path.resolve().parent != base.resolve():
+                continue
+            text = path.read_text(encoding="utf-8")
         except (OSError, ValueError):
             continue
+        lines = text.splitlines()
+        if not lines or lines[0].strip() != f"# Checkpoint: {task_id}":
+            continue
+        rev_match = _LEDGER_REV.search(text)
+        task_rev = task.get("rev")
+        if (rev_match is None or not isinstance(task_rev, int) or isinstance(task_rev, bool)
+                or int(rev_match.group(1)) != task_rev):
+            continue
         shas: set[str] = set()
-        subjects: set[str] = set()
         for line in _committed_section(text):
-            sha, _, subject = line.partition(" ")
+            token = line.partition(" ")[0]
+            sha = resolve(token)
             if sha:
                 shas.add(sha)
-            if subject.strip():
-                subjects.add(subject.strip())
+        if not shas:
+            continue
         for ref in refs:
-            entry = proven.setdefault(ref, {"shas": set(), "subjects": set()})
+            entry = proven.setdefault(ref, {"shas": set()})
             entry["shas"].update(shas)
-            entry["subjects"].update(subjects)
     return proven
 
 
 def _proof_for(ref: str, commit: dict[str, Any], proven: dict[str, Any] | None) -> bool:
+    """Exact full commit identity only — subject text never stands in for a hash."""
     entry = (proven or {}).get(ref)
     if not isinstance(entry, dict):
         return False
     sha = str(commit.get("sha") or "")
-    for known in entry.get("shas") or ():
-        known = str(known)
-        if sha and known and (sha.startswith(known) or known.startswith(sha)):
-            return True
-    subject = str(commit.get("subject") or "").strip()
-    return bool(subject) and subject in (entry.get("subjects") or set())
+    return bool(sha) and sha in (entry.get("shas") or set())
 
 
 def _effort_missing(item: dict[str, Any]) -> list[str]:
@@ -637,7 +681,7 @@ def audited_items(query: Callable[[str, dict[str, Any]], dict[str, Any]]) -> lis
 def landed_commits(cwd: str | None = None) -> list[dict[str, Any]]:
     try:
         completed = spawn.run(
-            ["git", "-C", cwd or os.getcwd(), "log", "main", "--since=14.days", "--format=%h%x09%cI%x09%s"],
+            ["git", "-C", cwd or os.getcwd(), "log", "main", "--since=14.days", "--format=%H%x09%cI%x09%s"],
             capture_output=True,
             text=True,
             timeout=TIMEOUT_SECONDS,
@@ -669,7 +713,7 @@ def audit(client: JotariumClient | None = None) -> dict[str, Any]:
     landed = landed_commits()
     repo_root = getattr(active_ledger, "repo_root", None)
     checkpoints = Path(repo_root) / ".hx" / "checkpoints" if repo_root else None
-    proven = task_proofs(tasks, checkpoints)
+    proven = task_proofs(tasks, checkpoints, resolve=git_commit_resolver())
     flagged, covered = find_unattended(details, tasks, live, landed, proven=proven)
     groups: dict[str, list[str]] = {}
     for row in flagged:
