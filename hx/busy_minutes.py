@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from hx import ledger, reconcile
+from hx import ledger, reconcile, team_structure
 
 TIER_ORDER = ("leads", "pod_leads", "workers")
 TIER_TARGETS = {"leads": 20, "pod_leads": 20, "workers": 60}
@@ -45,6 +45,32 @@ ROLE_KINDS = {
     "opencode": "opencode",
     "ocrun": "ocrun",
 }
+def _configured_builder_kinds(policy: dict[str, Any] | None = None) -> dict[str, str]:
+    if policy is None:
+        try:
+            from hx import usage
+            policy = usage.load_policy()
+        except Exception:
+            return {}
+    return {
+        role: str(spec["kind"])
+        for role, spec in team_structure.builder_seats(policy).items()
+    }
+
+
+def _role_tiers(policy: dict[str, Any] | None = None) -> dict[str, str]:
+    tiers = dict(ROLE_TIERS)
+    for role in _configured_builder_kinds(policy):
+        tiers[role] = "workers"
+    return tiers
+
+
+def _role_kinds(policy: dict[str, Any] | None = None) -> dict[str, str]:
+    kinds = dict(ROLE_KINDS)
+    kinds.update(_configured_builder_kinds(policy))
+    return kinds
+
+
 SOURCE_SEMANTICS = {
     "claude": "user transcript input starts a turn; the last non-tool assistant transcript event before the next input or transcript end is the end",
     "codex": "user_message or user response_item starts a turn; the last assistant response_item before the next input or transcript end is the end",
@@ -123,7 +149,7 @@ def _safe_reason(value: Any) -> str:
 
 def _public_seat_name(value: Any) -> str:
     seat = str(value or "")
-    return seat if seat in ROLE_TIERS or seat.startswith("<") else "<unclassified>"
+    return seat if seat in _role_tiers() or seat.startswith("<") else "<unclassified>"
 
 
 def _coverage_entry(row: dict[str, Any]) -> dict[str, str]:
@@ -691,8 +717,8 @@ def _actual_provider(worker: dict[str, Any]) -> str:
     return _PROVIDER_ALIASES.get(raw, "")
 
 
-def _provider_matches(role: str, worker: dict[str, Any]) -> bool:
-    expected = ROLE_KINDS.get(role, "")
+def _provider_matches(role: str, worker: dict[str, Any], kinds: dict[str, str] | None = None) -> bool:
+    expected = (kinds or _role_kinds()).get(role, "")
     actual = _actual_provider(worker)
     if expected == "devin-cloud":
         return actual == "devin"
@@ -707,13 +733,14 @@ def valid_logical_identity(value: Any) -> bool:
     role = value.get("role")
     name = value.get("name")
     address = value.get("address")
-    if not valid_team_label(team) or not isinstance(role, str) or role not in ROLE_TIERS:
+    kinds = _role_kinds()
+    if not valid_team_label(team) or not isinstance(role, str) or role not in _role_tiers():
         return False
     if not isinstance(name, str) or name != f"{team}-{role}":
         return False
     if not isinstance(address, str) or not address:
         return False
-    return _provider_matches(role, value)
+    return _provider_matches(role, value, kinds)
 
 
 def valid_member_identity(value: Any) -> bool:
@@ -738,10 +765,13 @@ def roster_from_workers(
 ) -> dict[str, dict[str, Any]]:
     # The v1 seats exist even when currently offline. A missing live row cannot
     # prove that the seat did no work earlier in the reporting day.
+    tiers = _role_tiers()
+    kinds = _role_kinds()
     static_roles = ("lead", "astra", "astra-deep", "sol1", "sol2", "cloud1", "cloud2")
+    policy_roles = tuple(role for role in kinds if role not in ROLE_KINDS)
     roster: dict[str, dict[str, Any]] = {
-        role: {"tier": ROLE_TIERS[role], "kind": ROLE_KINDS[role], "session_id": None}
-        for role in static_roles
+        role: {"tier": tiers[role], "kind": kinds[role], "session_id": None}
+        for role in (*static_roles, *policy_roles)
     }
     opencode_known_unclaimed = flying is not None and not flying.get("holder") and not flying.get("unknown")
     if not opencode_known_unclaimed:
@@ -759,20 +789,20 @@ def roster_from_workers(
         name = str(worker.get("name") or "")
         if not role and name.endswith("-astra-deep"):
             role = "astra-deep"
-        if role not in ROLE_TIERS or role == "ocrun":
+        if role not in tiers or role == "ocrun":
             continue
         if role == "opencode" and opencode_known_unclaimed:
             continue
         if name != f"{trusted_team}-{role}":
             continue
-        if not _provider_matches(role, worker):
+        if not _provider_matches(role, worker, kinds):
             continue
         session = worker.get("session_id")
         if session is not None and not _valid_session_id(session):
             continue
         row = {
-            "tier": ROLE_TIERS[role],
-            "kind": ROLE_KINDS[role],
+            "tier": tiers[role],
+            "kind": kinds[role],
             "session_id": session if isinstance(session, str) else None,
             "name": name,
             "cwd": str(worker.get("cwd") or ""),

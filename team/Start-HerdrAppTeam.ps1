@@ -17,6 +17,7 @@ param(
     [string]$Lead,
     [switch]$Muse,
     [switch]$DeepAstra,
+    [ValidateSet('medium','high','xhigh')][string]$DeepAstraEffort = 'high',
     [switch]$DryRun
 )
 
@@ -86,6 +87,8 @@ $v1Config = @{
     Cloud2Slot = 'DEVIN-CLOUD-01'
     AstraModel = 'gpt-6.3-astra'
     AstraEffort = 'medium'
+    DeepAstraModel = 'gpt-6.3-astra'
+    DeepAstraEffort = 'high'
     SolModel = if ($policy.codex -and $policy.codex.strong_model) { [string]$policy.codex.strong_model } else { 'gpt-6.2-sol' }
 }
 if ($policy.team_v1) {
@@ -94,9 +97,45 @@ if ($policy.team_v1) {
     if ($policy.team_v1.cloud1 -and $policy.team_v1.cloud1.slot) { $v1Config.Cloud1Slot = [string]$policy.team_v1.cloud1.slot }
     if ($policy.team_v1.cloud2 -and $policy.team_v1.cloud2.slot) { $v1Config.Cloud2Slot = [string]$policy.team_v1.cloud2.slot }
     if ($policy.team_v1.astra -and $policy.team_v1.astra.space) { $v1Config.LeadsSpace = [string]$policy.team_v1.astra.space }
+    if ($policy.team_v1.'astra-deep' -and $policy.team_v1.'astra-deep'.model) { $v1Config.DeepAstraModel = [string]$policy.team_v1.'astra-deep'.model }
+    if ($policy.team_v1.'astra-deep' -and $policy.team_v1.'astra-deep'.effort) { $v1Config.DeepAstraEffort = [string]$policy.team_v1.'astra-deep'.effort }
     if ($policy.team_v1.sol1 -and $policy.team_v1.sol1.space) { $v1Config.Pod1Space = [string]$policy.team_v1.sol1.space }
     if ($policy.team_v1.sol2 -and $policy.team_v1.sol2.space) { $v1Config.Pod2Space = [string]$policy.team_v1.sol2.space }
     if ($policy.team_v1.opencode -and $policy.team_v1.opencode.space) { $v1Config.OpenCodeSpace = [string]$policy.team_v1.opencode.space }
+}
+if ($PSBoundParameters.ContainsKey('DeepAstraEffort')) { $v1Config.DeepAstraEffort = $DeepAstraEffort }
+if ($v1Config.DeepAstraEffort -notin @('medium','high','xhigh')) {
+    throw 'team_v1.astra-deep.effort must be medium, high, or xhigh.'
+}
+
+$v1Builders = [ordered]@{}
+if ($policy.team_v1) {
+    foreach ($property in @($policy.team_v1.PSObject.Properties)) {
+        $spec = $property.Value
+        if ($spec -isnot [pscustomobject] -or -not $spec.PSObject.Properties['parent'] -or $spec.PSObject.Properties['slot']) { continue }
+        $role = [string]$property.Name
+        if ($role -notmatch '^[a-z0-9][a-z0-9-]*$') {
+            throw "team_v1 builder seat name '$role' is not a valid hc role label."
+        }
+        if ($spec.PSObject.Properties['role'] -and [string]$spec.role -ne $role) {
+            throw "team_v1 builder seat $role has mismatched role '$($spec.role)'."
+        }
+        $kind = [string]$spec.kind
+        if ($kind -notin @('devin','opencode')) {
+            throw "team_v1 builder seat $role has unknown kind '$kind'; expected devin or opencode."
+        }
+        $pod = [string]$spec.pod
+        $parent = [string]$spec.parent
+        if ($pod -notin @('1','2') -or $parent -ne "sol$pod") {
+            throw "team_v1 builder seat $role needs pod 1 or 2 and the matching parent sol$pod."
+        }
+        $parentSpec = $policy.team_v1.$parent
+        if (-not $parentSpec -or [string]$parentSpec.kind -ne 'codex') {
+            throw "team_v1 builder seat $role parent $parent is not a configured Codex Sol."
+        }
+        $space = if ($spec.space) { [string]$spec.space } elseif ($parentSpec.space) { [string]$parentSpec.space } else { "Pod $pod" }
+        $v1Builders[$role] = @{ Role = $role; Kind = $kind; Pod = $pod; Parent = $parent; Space = $space }
+    }
 }
 
 function Format-Command([string[]]$Argv, [switch]$RedactSession) {
@@ -143,6 +182,7 @@ $hostTools = @{
     hx = Resolve-HxTool
 }
 $script:PlannedSessionSecrets = @()
+$script:plannedBuilderAnchorSizes = @{}
 
 function Protect-OutputText([AllowNull()][string]$Text, [string[]]$Secrets) {
     foreach ($secret in $Secrets) {
@@ -293,6 +333,47 @@ function Get-TerminalsInSpace($Space) {
     return $list
 }
 
+function Get-TerminalSize([string]$Terminal) {
+    $detail = $null
+    if (-not $DryRun) {
+        $out = & $hostTools.hc get $Terminal --json | Out-String
+        if ($LASTEXITCODE -eq 0) {
+            try { $detail = $out | ConvertFrom-Json } catch { $detail = $null }
+        }
+    } elseif ($script:details -and $script:details.ContainsKey($Terminal)) {
+        $detail = $script:details[$Terminal]
+    }
+    if ($detail -and $detail.cols -gt 0 -and $detail.rows -gt 0) {
+        return [pscustomobject]@{ Cols = [int]$detail.cols; Rows = [int]$detail.rows }
+    }
+    return $null
+}
+
+function Get-BuilderPlace([string]$Anchor) {
+    $size = Get-TerminalSize $Anchor
+    if ($script:plannedBuilderAnchorSizes.ContainsKey($Anchor)) {
+        $planned = $script:plannedBuilderAnchorSizes[$Anchor]
+        if ($size) {
+            $size = [pscustomobject]@{
+                Cols = [Math]::Min($size.Cols, $planned.Cols)
+                Rows = [Math]::Min($size.Rows, $planned.Rows)
+            }
+        } else {
+            $size = $planned
+        }
+    }
+    if ($size -and $size.Cols -ge 80 -and $size.Rows -ge 40) {
+        $script:plannedBuilderAnchorSizes[$Anchor] = [pscustomobject]@{
+            Cols = $size.Cols; Rows = [Math]::Floor($size.Rows / 2)
+        }
+        return 'down'
+    }
+    if ($size -and -not $script:plannedBuilderAnchorSizes.ContainsKey($Anchor)) {
+        $script:plannedBuilderAnchorSizes[$Anchor] = $size
+    }
+    return 'tab'
+}
+
 function Place-AppTerminal([string]$Terminal, [string]$Place) {
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     while ($true) {
@@ -328,6 +409,7 @@ if ($lead -notin $panes) { throw "Lead $lead has no app pane." }
 if ($Structure -eq 'v1') {
     $leanFlags = '-c mcp_servers.codedb.enabled=false -c mcp_servers.davinci_resolve.enabled=false -c plugins.computer-use@openai-bundled.enabled=false -c plugins.unified-computer-use@openai-bundled.enabled=false'
     $astraCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.AstraModel) -c model_reasoning_effort=$($v1Config.AstraEffort) $leanFlags"
+    $deepAstraCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.DeepAstraModel) -c model_reasoning_effort=$($v1Config.DeepAstraEffort) $leanFlags"
     $solCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.SolModel) $leanFlags"
     $roles = [ordered]@{
         astra = @{
@@ -363,8 +445,47 @@ if ($Structure -eq 'v1') {
     if ($DeepAstra) {
         $roles['astra-deep'] = @{
             Cwd = $Project
-            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $astraCommand)
+            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $deepAstraCommand)
             Provider = 'codex'; Pod = $null; Slot = $null; Space = $v1Config.LeadsSpace; RootSpace = $false; Cloud = $false
+        }
+    }
+    $v1DevinBuilderRoles = @($v1Builders.Keys | Where-Object { $v1Builders[$_].Kind -eq 'devin' })
+    $skipDevinBuilders = $false
+    if ($v1DevinBuilderRoles.Count -gt 0) {
+        . (Join-Path $dir 'DevinModelGate.ps1')
+        $devinUsability = Get-DevinUsability -Policy $policy
+        if (-not $devinUsability.Usable) {
+            if ($devinUsability.Kind -eq 'expired') {
+                Write-Output 'skipping local devin builder panes: SWE-2.1 promotion ended'
+                $skipDevinBuilders = $true
+                $v1DevinBuilderRoles = @()
+            } elseif ($devinUsability.Kind -eq 'disabled') {
+                throw 'policy.devin.enabled must be true.'
+            } else {
+                throw 'policy.devin.promo.ends_at must be a valid timestamp with an explicit time zone; re-verify pricing and get approval before starting a Devin pane.'
+            }
+        }
+        if (-not $skipDevinBuilders) {
+            $devinModel = $policy.devin.models.medium
+            if (-not $devinModel) { throw 'policy.devin.models.medium is not set.' }
+        }
+    }
+    foreach ($builderRole in $v1Builders.Keys) {
+        $builder = $v1Builders[$builderRole]
+        if ($builder.Kind -eq 'devin' -and $skipDevinBuilders) { continue }
+        $builderCwd = if ($builder.Pod -eq '1') { $Pod1Project } else { $Project }
+        $builderState = Join-Path $env:USERPROFILE ".herdr-team\state\$Team-$builderRole"
+        if ($builder.Kind -eq 'devin') {
+            $builderArgv = @('devin', '--model', $devinModel, '--config', (Join-Path $builderState 'config.json'),
+                '--permission-mode', 'dangerous', '--export', (Join-Path $builderState 'transcript.json'))
+        } else {
+            $builderArgv = @('powershell', '-NoLogo', '-NoExit', '-Command',
+                "`$env:OPENCODE_CONFIG='$opencodeConfig'; opencode -m $opencodeModel")
+        }
+        $roles[$builderRole] = @{
+            Cwd = $builderCwd; Argv = $builderArgv; Provider = $builder.Kind; Pod = $builder.Pod
+            Slot = $null; Space = $builder.Space; RootSpace = $false; Cloud = $false
+            Parent = $builder.Parent; Builder = $true; State = $builderState
         }
     }
 } else {
@@ -414,6 +535,21 @@ function Get-ProviderKind($Detail) {
     }
 }
 
+function Get-DevinArgvModel([string[]]$Argv) {
+    $models = @()
+    for ($i = 0; $i -lt $Argv.Count; $i++) {
+        if ($Argv[$i] -eq '--model') {
+            if ($i + 1 -ge $Argv.Count -or -not $Argv[$i + 1] -or $Argv[$i + 1].StartsWith('-')) { return $null }
+            $models += $Argv[$i + 1]
+            $i++
+        } elseif ($Argv[$i] -like '--model=*') {
+            $models += $Argv[$i].Substring('--model='.Length)
+        }
+    }
+    if ($models.Count -ne 1 -or -not $models[0]) { return $null }
+    return $models[0]
+}
+
 # A -Lead that already holds a worker role would be silently stripped of it; refuse first.
 $leadDetail = $details[$lead]
 if (-not $leadDetail) { throw "Lead $lead is not a live hc terminal." }
@@ -460,6 +596,14 @@ foreach ($role in $roles.Keys) {
         }
         if ($spec.Slot -and $detail.labels.slot -and [string]$detail.labels.slot -ne [string]$spec.Slot) {
             throw "Conflicting live terminal $address ($name); expected slot=$($spec.Slot). Correct it before retrying."
+        }
+        if ($spec.Builder -and $spec.Provider -eq 'devin') {
+            $argv = @($detail.argv | ForEach-Object { [string]$_ })
+            $program = if ($argv.Count -gt 0) { [IO.Path]::GetFileNameWithoutExtension($argv[0]) } else { '' }
+            $argvModel = Get-DevinArgvModel $argv
+            if ($program -ne 'devin' -or $argvModel -cne $devinModel -or $argv -ccontains '--cloud') {
+                throw "Conflicting live terminal $address ($name); expected a local Devin launch with exactly --model $devinModel. Correct it before retrying."
+            }
         }
         $live[$role] = $address
     }
@@ -573,6 +717,7 @@ for ($n = 2; $takenNames.ContainsKey($museLaunchName); $n++) { $museLaunchName =
 $watcherOnly = $false
 if (-not $PSBoundParameters.ContainsKey('Structure') -and $Muse) {
     $v1RoleProvider = @{ astra = 'codex'; 'astra-deep' = 'codex'; sol1 = 'codex'; sol2 = 'codex'; cloud1 = 'devin'; cloud2 = 'devin' }
+    foreach ($builderRole in $v1Builders.Keys) { $v1RoleProvider[$builderRole] = $v1Builders[$builderRole].Kind }
     # Positive canonical ownership requires team + role labels with provider confirmation.
     # Anything v1-shaped short of that — a teamless role label, a mismatched provider, or
     # a bare v1 worker name — is an ambiguity hint: names may indicate ambiguity, never
@@ -627,8 +772,15 @@ if (-not $PSBoundParameters.ContainsKey('Structure') -and $Muse) {
 if ($Structure -eq 'flat' -and -not $watcherOnly -and $devinInPlan -and -not $live.ContainsKey('devin')) {
     Assert-DevinModelFree -Policy $policy -Model $devinModel
 }
+if ($Structure -eq 'v1' -and -not $watcherOnly -and $v1DevinBuilderRoles.Count -gt 0) {
+    $configuredLocalDevin = @($v1DevinBuilderRoles | Where-Object { $roles.Contains($_) })
+    if ($configuredLocalDevin.Count -gt 0) { Assert-DevinModelFree -Policy $policy -Model $devinModel }
+}
 
-if (-not $watcherOnly) { Invoke-Planned @('hc', 'label', $lead, "team=$Team", "role=$leadRole") | Out-Null }
+$leadIdentityCorrect = $leadDetail.labels.team -eq $Team -and $leadDetail.labels.role -eq $leadRole
+if (-not $watcherOnly -and -not $leadIdentityCorrect) {
+    Invoke-Planned @('hc', 'label', $lead, "team=$Team", "role=$leadRole") | Out-Null
+}
 
 # Exactly one Muse watcher starts after the lead identity exists. It deliberately has no
 # --outlive-parent: hc ends this child when the lead terminal ends.
@@ -741,7 +893,17 @@ if ($Structure -eq 'v1') {
             Write-Output "already live $($live[$role])"
             continue
         }
-        $runArgv = @('hc', 'run', '--bg', '--outlive-parent', '--name', $name, '--cwd', $spec.Cwd,
+        if ($spec.Builder -and $spec.Provider -eq 'devin' -and -not $DryRun) {
+            New-Item -ItemType Directory -Force $spec.State | Out-Null
+            Copy-Item (Join-Path $dir 'devin-pane.config.json') (Join-Path $spec.State 'config.json') -Force
+        }
+        $runArgv = @('hc', 'run', '--bg', '--outlive-parent')
+        if ($spec.Parent -and -not $spec.Cloud) {
+            $parentAddress = $live[$spec.Parent]
+            if (-not $parentAddress) { throw "Cannot start $role without live parent $($spec.Parent)." }
+            $runArgv += @('--parent', $parentAddress)
+        }
+        $runArgv += @('--name', $name, '--cwd', $spec.Cwd,
             '--label', "team=$Team", '--label', "role=$role")
         if ($spec.Pod) { $runArgv += @('--label', "pod=$($spec.Pod)") }
         if ($role -eq 'opencode') { $runArgv += @('--label', 'flying=1') }
@@ -777,8 +939,8 @@ if ($Structure -eq 'v1') {
     }
 
     $podSpaces = @(
-        @{ Name = $v1Config.Pod1Space; Root = 'sol1'; Cloud = 'cloud1' },
-        @{ Name = $v1Config.Pod2Space; Root = 'sol2'; Cloud = 'cloud2' }
+        @{ Name = $v1Config.Pod1Space; Root = 'sol1'; Cloud = 'cloud1'; Builders = @($v1Builders.Keys | Where-Object { $v1Builders[$_].Pod -eq '1' -and $roles.Contains($_) }) },
+        @{ Name = $v1Config.Pod2Space; Root = 'sol2'; Cloud = 'cloud2'; Builders = @($v1Builders.Keys | Where-Object { $v1Builders[$_].Pod -eq '2' -and $roles.Contains($_) }) }
     )
     foreach ($pod in $podSpaces) {
         $rootTerminal = $live[$pod.Root]
@@ -829,6 +991,22 @@ if ($Structure -eq 'v1') {
                 Wait-AppPane $cloudTerminal
                 Write-Output "$($pod.Cloud) $cloudTerminal placed in right"
             }
+        }
+        foreach ($builderRole in @($pod.Builders)) {
+            if (-not $live.ContainsKey($builderRole)) { continue }
+            $builderTerminal = $live[$builderRole]
+            if ($builderTerminal -in $panes) {
+                Write-Output "$builderRole $builderTerminal already has a pane"
+                continue
+            }
+            $builderAnchor = $rootTerminal
+            if ($roles[$builderRole].Provider -eq 'opencode' -and $cloudTerminal) { $builderAnchor = $cloudTerminal }
+            $builderPlace = Get-BuilderPlace $builderAnchor
+            Wait-AppPane $builderAnchor
+            Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $builderAnchor) | Out-Null
+            Place-AppTerminal $builderTerminal $builderPlace
+            Wait-AppPane $builderTerminal
+            Write-Output "$builderRole $builderTerminal placed in $builderPlace"
         }
     }
 
