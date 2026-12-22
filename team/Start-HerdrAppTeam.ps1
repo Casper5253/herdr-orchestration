@@ -895,9 +895,8 @@ if ($Structure -eq 'v1') {
             Write-Output "already live $($live[$role])"
             continue
         }
-        if ($spec.Builder -and $spec.Provider -eq 'devin' -and -not $DryRun) {
-            New-Item -ItemType Directory -Force $spec.State | Out-Null
-            Copy-Item (Join-Path $dir 'devin-pane.config.json') (Join-Path $spec.State 'config.json') -Force
+        if ($spec.Builder -and $spec.Provider -eq 'devin') {
+            Invoke-Planned @('hx', 'devin-rules', 'init', $name) | Out-Null
         }
         $runArgv = @('hc', 'run', '--bg', '--outlive-parent')
         if ($spec.Parent -and -not $spec.Cloud) {
@@ -1068,10 +1067,7 @@ foreach ($role in $roles.Keys) {
     }
     $name = $launchNames[$role]
     if ($role -eq 'devin') {
-        if (-not $DryRun) {
-            New-Item -ItemType Directory -Force $devinState | Out-Null
-            Copy-Item (Join-Path $dir 'devin-pane.config.json') (Join-Path $devinState 'config.json') -Force
-        }
+        Invoke-Planned @('hx', 'devin-rules', 'init', $name) | Out-Null
     }
     $spec = $roles[$role]
     $runArgv = @('hc', 'run', '--bg', '--outlive-parent', '--name', $name, '--cwd', $spec.Cwd,

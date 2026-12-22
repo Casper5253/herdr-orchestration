@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, board, boundary, busy_minutes, check, checkpoint, cloud, cloud_env, cloud_worker, context, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, opencode_db, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, busy_minutes, check, checkpoint, cloud, cloud_env, cloud_worker, context, devin, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, opencode_db, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -327,6 +327,10 @@ def _build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser(
         "ocrun",
         help="Headless OpenCode worker wrapper with silent-failure detection.",
+    )
+    subparsers.add_parser(
+        "devin-rules",
+        help="Write local Devin pane standing-rules files from their enforcing configs.",
     )
     background = subparsers.add_parser("bg", help="Start a background command and print its PID.")
     background.add_argument("argv", nargs=argparse.REMAINDER, metavar="COMMAND")
@@ -670,10 +674,11 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"hx: {exc}", file=sys.stderr)
             return 1
-    if args_list and args_list[0] in {"route", "ocrun", "doctor", "profile", "check", "heavy", "next", "muse", "test-quality", "opencode-db"}:
+    if args_list and args_list[0] in {"route", "ocrun", "doctor", "profile", "check", "heavy", "next", "muse", "test-quality", "opencode-db", "devin-rules"}:
         handler = {
             "route": route.main,
             "ocrun": ocrun.main,
+            "devin-rules": devin.devin_rules_main,
             "doctor": doctor.main,
             "opencode-db": opencode_db.main,
             "profile": profile.main,

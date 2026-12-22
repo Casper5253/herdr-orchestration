@@ -124,18 +124,15 @@ def _over_pace(name: str, body: str) -> bool:
 
 
 def _denied_line_for(destination: host.Member) -> str:
-    """The deny line for a Devin pane target, or "" for anything else.
+    """The standing-rules pointer for a local Devin pane target, or "" for anything else.
 
-    A denied call cancels a Devin pane's turn and panes get no run preamble,
-    so the pane's own deny list rides on the message. The kind comes from the
-    validated Member; any failure reading the config leaves the message unchanged.
+    A denied call cancels a Devin pane's turn and panes get no run preamble. The
+    pointer is safe only while it names a current file generated from the pane's
+    enforcing config, so generation failures propagate and the send is refused.
     """
-    try:
-        if destination["kind"] != devin.PROVIDER:
-            return ""
-        return devin.pane_denied_line(destination["name"])
-    except (OSError, ValueError, TypeError, KeyError, RuntimeError, AttributeError, subprocess.SubprocessError):
+    if destination["kind"] != devin.PROVIDER:
         return ""
+    return devin.pane_denied_line(destination["name"])
 
 
 def _cloud_prompt_policy_applies(
@@ -180,9 +177,7 @@ def _prompt_policy_line(
     roster: dict[str, host.Member] | None,
 ) -> str:
     if _cloud_prompt_policy_applies(detected, destination, policy, roster):
-        line = devin.cloud_pane_denied_line()
-        if line:
-            return line
+        return ""
     return _denied_line_for(destination)
 
 
@@ -1118,8 +1113,8 @@ def _deliver(
                             current.update(pin)
                         cloud_line = cloud_brief.control_policy()
                     else:
-                        cloud_line = devin.cloud_pane_denied_line() or _denied_line_for(destination)
-                wire = f"{text} {cloud_line or ''}"
+                        raise ValueError("cloud work requires a published brief carrying the cloud policy")
+                wire = text if not cloud_line else f"{text} {cloud_line}"
                 if cloud_brief.too_long(wire):
                     raise ValueError("cloud message too long including boundary policy; prepare and publish a brief, then use hx cloud worker send --published-ref")
         except (ValueError, KeyError) as exc:
@@ -1151,9 +1146,13 @@ def _deliver(
             if worker_status == "unknown":
                 hold = "worker state unreadable"
                 return _record_outcome(path, where, "uncertain", hold)
-        line = "" if published_cloud else cloud_line
-        if line is None:
-            line = _prompt_policy_line(detected, destination, policy, roster)
+        try:
+            line = "" if published_cloud else cloud_line
+            if line is None:
+                line = _prompt_policy_line(detected, destination, policy, roster)
+        except (ValueError, KeyError) as exc:
+            note = f"refused: {exc}"
+            return _record_outcome(path, where, "failed", note)
         if line:
             text += " " + line
         if marker:

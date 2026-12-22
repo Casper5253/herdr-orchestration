@@ -46,6 +46,13 @@ function hc {
     if ($args.Count -ge 1 -and $args[0] -eq 'run') {
         $nameIndex = [array]::IndexOf($args, '--name')
         $requestedName = $args[$nameIndex + 1]
+        if ($requestedName -match '^dev-devin[0-9]*$') {
+            $state = Join-Path $env:USERPROFILE (".herdr-team\state\" + $requestedName)
+            if (-not (Test-Path (Join-Path $state 'config.json')) -or
+                    -not (Test-Path (Join-Path $state 'command-rules.md'))) {
+                throw "$requestedName started before cold config/rules initialization"
+            }
+        }
         $roster = Get-Content -Raw $HcLsFile | ConvertFrom-Json
         if (@($roster.terminals | Where-Object { $_.state -eq 'live' -and $_.name -eq $requestedName }).Count) {
             throw "live name already in use: $requestedName"
@@ -90,6 +97,14 @@ function hx {
     }
     if ($args.Count -ge 3 -and $args[0] -eq 'cloud' -and $args[1] -eq 'worker' -and $args[2] -eq 'attach') {
         '{"ok":true}'
+        return
+    }
+    if ($args.Count -ge 3 -and $args[0] -eq 'devin-rules' -and $args[1] -eq 'init') {
+        $state = Join-Path $env:USERPROFILE (".herdr-team\state\" + $args[2])
+        New-Item -ItemType Directory -Force $state | Out-Null
+        'stub enforcing config' | Set-Content (Join-Path $state 'config.json')
+        'stub generated rules' | Set-Content (Join-Path $state 'command-rules.md')
+        $global:LASTEXITCODE = 0
         return
     }
     throw "unexpected hx invocation: $($args -join ' ')"
@@ -388,6 +403,8 @@ def test_dry_run_one_missing_role(stage):
     runs = [line for line in lines if line.startswith("hc run ")]
     assert len(runs) == 1
     assert runs[0].startswith("hc run --bg --outlive-parent --name dev-devin")
+    assert "hx devin-rules init dev-devin" in lines
+    assert not (stage.home / ".herdr-team" / "state" / "dev-devin" / "command-rules.md").exists()
     keeps = [line for line in lines if line.startswith("herdr-app do terminal.keep")]
     assert keeps == ["herdr-app do terminal.keep --terminal t-new-devin --place down"]
 
@@ -419,6 +436,8 @@ def test_live_run_places_the_grid(stage):
     assert devin_argv[devin_argv.index("--permission-mode") + 1] == "dangerous"
     # The pane writes setup state into its config, so it gets a fresh template copy.
     assert (stage.home / ".herdr-team" / "state" / "dev-devin" / "config.json").exists()
+    assert (stage.home / ".herdr-team" / "state" / "dev-devin" / "command-rules.md").read_text(
+        encoding="utf-8").strip() == "stub generated rules"
     dos = [c for c in calls if c[0] == "do"]
     assert dos == [
         ["do", "pane.focus", "--terminal", "t1"],
@@ -1000,6 +1019,10 @@ def test_v1_builders_missing_start_beside_their_sol_in_dry_run(stage):
     assert "--permission-mode dangerous" in devin_run
     assert r".herdr-team\state\dev-devin1\config.json" in devin_run
     assert "devin --cloud" not in devin_run
+    assert "hx devin-rules init dev-devin1" in lines
+    assert "hx devin-rules init dev-devin2" in lines
+    assert not (stage.home / ".herdr-team" / "state" / "dev-devin1" / "command-rules.md").exists()
+    assert not (stage.home / ".herdr-team" / "state" / "dev-devin2" / "command-rules.md").exists()
     for role in ("opencode1", "opencode2"):
         run = next(line for line in runs if f" --name dev-{role} " in line)
         assert f"$env:OPENCODE_DB=(hx opencode-db {role});" in run

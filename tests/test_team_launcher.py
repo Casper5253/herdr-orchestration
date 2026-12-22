@@ -280,12 +280,30 @@ $env:USERPROFILE = $HomePath
 $env:HX_POLICY_PATH = $PolicyPath
 $global:LASTEXITCODE = 0
 function herdr {
+    if ($args.Count -ge 3 -and $args[0] -eq 'agent' -and $args[1] -eq 'start' -and $args[2] -eq 'dev-devin') {
+        $state = Join-Path $env:USERPROFILE '.herdr-team\state\dev-devin'
+        if (-not (Test-Path (Join-Path $state 'config.json')) -or
+                -not (Test-Path (Join-Path $state 'command-rules.md'))) {
+            throw 'devin started before cold config/rules initialization'
+        }
+    }
     ConvertTo-Json -Compress -InputObject @($args) | Add-Content -LiteralPath $Recording
     '{"result":{"root_pane":{"pane_id":"fake-lead"},"pane":{"pane_id":"fake-worker"}}}'
 }
 function devin {
     '{"families":[{"variants":[{"model_uid":"swe-2-1-xhigh","cost_tier":"Free"}]}]}'
     $global:LASTEXITCODE = 0
+}
+function hx {
+    if ($args.Count -ge 3 -and $args[0] -eq 'devin-rules' -and $args[1] -eq 'init') {
+        $state = Join-Path $env:USERPROFILE (".herdr-team\state\" + $args[2])
+        New-Item -ItemType Directory -Force $state | Out-Null
+        'stub enforcing config' | Set-Content (Join-Path $state 'config.json')
+        'stub generated rules' | Set-Content (Join-Path $state 'command-rules.md')
+        $global:LASTEXITCODE = 0
+        return
+    }
+    throw "unexpected hx invocation: $($args -join ' ')"
 }
 try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.Message; exit 1 }
 ''', encoding="utf-8")
@@ -323,3 +341,14 @@ def test_legacy_devin_launch_refuses_an_unusable_policy(tmp_path, case, devin_po
     assert result.returncode == 1, case + result.stdout + result.stderr
     assert message in result.stdout
     assert calls == []
+
+
+def test_legacy_devin_launch_initializes_config_and_rules(tmp_path):
+    policy = _legacy_policy({})
+    result, calls = _run_legacy_devin_launch(tmp_path, policy)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(call[:3] == ["agent", "start", "dev-devin"] for call in calls)
+    state = tmp_path / "home" / ".herdr-team" / "state" / "dev-devin"
+    assert (state / "config.json").exists()
+    assert (state / "command-rules.md").read_text(encoding="utf-8").strip() == "stub generated rules"

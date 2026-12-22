@@ -85,8 +85,8 @@ if ($Devin) {
     # The pane writes setup state (org id, shell setup, theme) into its config, so it gets a fresh copy
     # of the template on every launch.
     $devinState = Join-Path $env:USERPROFILE ".herdr-team\state\$Team-devin"
-    New-Item -ItemType Directory -Force $devinState | Out-Null
-    Copy-Item (Join-Path $dir 'devin-pane.config.json') (Join-Path $devinState 'config.json') -Force
+    $rulesOut = & hx devin-rules init "$Team-devin" 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "hx devin-rules init $Team-devin failed: $rulesOut" }
     $devinPane = (Invoke-Herdr pane split $right --direction down --cwd $Project --no-focus).result.pane.pane_id
     & herdr agent start "$Team-devin" --kind devin --pane $devinPane --timeout 120000 -- --model $devinModel --config "$devinState\config.json" --permission-mode accept-edits --export "$devinState\transcript.json"
 }

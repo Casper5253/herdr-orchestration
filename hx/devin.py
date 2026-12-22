@@ -22,6 +22,7 @@ and hx routes to the other pools.
 
 from __future__ import annotations
 
+import argparse
 import datetime
 from decimal import Decimal
 import errno
@@ -614,37 +615,448 @@ def _pane_deny_line(commands: str, other: str) -> str:
     return line + "."
 
 
+PANE_RULES_FILE = "command-rules.md"
+_PANE_RULES_SCHEMA = "hx-devin-command-rules-v1"
+_PANE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+
+class PaneRulesError(ValueError):
+    """A local pane's enforcing config cannot produce a current rules file."""
+
+
+class PaneRulesAuthorizationError(PaneRulesError):
+    """The current seat may not manually write another pane's rules file."""
+
+
+def _valid_pane_name(name: str) -> str:
+    if not isinstance(name, str) or not _PANE_NAME.fullmatch(name):
+        raise PaneRulesError("local Devin pane name is missing or unsafe")
+    return name
+
+
+def pane_rules_path(name: str) -> Path:
+    return state_dir() / _valid_pane_name(name) / PANE_RULES_FILE
+
+
+def _pane_config_path(name: str) -> Path:
+    return state_dir() / _valid_pane_name(name) / "config.json"
+
+
+def _parse_pane_config(raw: str, path: Path) -> dict[str, Any]:
+    try:
+        config = json.loads(_strip_json_comments(raw))
+    except json.JSONDecodeError as exc:
+        raise PaneRulesError(f"local Devin pane config is malformed: {path}") from exc
+    if not isinstance(config, dict):
+        raise PaneRulesError(f"local Devin pane config is malformed: {path}")
+    return config
+
+
+def _load_pane_config(name: str) -> dict[str, Any]:
+    path = _pane_config_path(name)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PaneRulesError(f"local Devin pane config is missing or unreadable: {path}") from exc
+    except UnicodeDecodeError as exc:
+        raise PaneRulesError(f"local Devin pane config is malformed: {path}") from exc
+    return _parse_pane_config(raw, path)
+
+
+def _strict_permission_lists(config: dict[str, Any], name: str) -> tuple[list[str], list[str]]:
+    permissions = config.get("permissions")
+    if not isinstance(permissions, dict):
+        raise PaneRulesError(f"local Devin pane config has no permissions object: {_pane_config_path(name)}")
+    allow = permissions.get("allow")
+    deny = permissions.get("deny")
+    if (not isinstance(allow, list) or not isinstance(deny, list)
+            or any(not isinstance(rule, str) or not rule.strip() for rule in allow + deny)):
+        raise PaneRulesError(f"local Devin pane permissions are malformed: {_pane_config_path(name)}")
+    return list(allow), list(deny)
+
+
+def _permissions_digest(allow: list[str], deny: list[str]) -> str:
+    canonical = json.dumps({"allow": allow, "deny": deny}, ensure_ascii=False,
+                           sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _markdown_rules(rules: list[str]) -> list[str]:
+    return [f"- `{rule}`" for rule in rules] or ["_None._"]
+
+
+def render_pane_rules(name: str, config: dict[str, Any]) -> str:
+    """Render only the safe permission subset of a pane's enforcing config."""
+    _valid_pane_name(name)
+    allow, deny = _strict_permission_lists(config, name)
+    command_rules = [rule for rule in deny if re.fullmatch(r"Exec\(.*\)", rule.strip())]
+    other_rules = [rule for rule in deny if rule not in command_rules]
+    lines = [
+        f"# Devin command rules for `{name}`",
+        "",
+        f"<!-- {_PANE_RULES_SCHEMA} permissions-sha256:{_permissions_digest(allow, deny)} -->",
+        "",
+        "Generated from `config.json` in this pane state directory. The config remains the enforcement",
+        "boundary; this file copies only `permissions.allow` and `permissions.deny`, exactly and in order.",
+        "Read it when the session starts and immediately after compaction. If it is missing, stale, or",
+        "inconsistent, do not guess the rules: ask the lead to regenerate them with",
+        f"`hx devin-rules write {name}`.",
+        "",
+        "## `permissions.allow` (exact, in order)",
+        "",
+        *_markdown_rules(allow),
+        "",
+        "## `permissions.deny` command rules (exact, in order)",
+        "",
+        "`Exec(...)` entries are denied command prefixes.",
+        "",
+        *_markdown_rules(command_rules),
+        "",
+        "## Other `permissions.deny` rules (exact, in order)",
+        "",
+        *_markdown_rules(other_rules),
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temp.open("xb") as handle:
+            handle.write(data)
+        os.replace(temp, path)
+    finally:
+        try:
+            temp.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    _atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def write_pane_rules(name: str, *, dry_run: bool = False) -> dict[str, Any]:
+    """Create or refresh one pane rules file from its current enforcing config."""
+    path = pane_rules_path(name)
+    expected = render_pane_rules(name, _load_pane_config(name))
+    try:
+        current = path.read_text(encoding="utf-8")
+    except OSError:
+        current = None
+    changed = current != expected
+    written = False
+    if changed and not dry_run:
+        try:
+            _atomic_write_text(path, expected)
+        except OSError as exc:
+            raise PaneRulesError(f"local Devin command rules could not be written: {path}") from exc
+        written = True
+    return {
+        "name": name,
+        "path": str(path),
+        "changed": changed,
+        "written": written,
+        "dry_run": dry_run,
+    }
+
+
+def configured_pane_names() -> list[str]:
+    try:
+        children = list(state_dir().iterdir())
+    except OSError:
+        return []
+    return sorted(child.name for child in children
+                  if child.is_dir() and _PANE_NAME.fullmatch(child.name)
+                  and (child / "config.json").is_file())
+
+
 def pane_denied_line(name: str) -> str:
-    """The deny list ``hx say`` appends to a message for a Devin pane, as one line.
+    """The short standing-rules pointer ``hx say`` appends for a local Devin pane.
 
-    A pane gets no run preamble, and a denied call cancels its turn, so the
-    deny list travels on the message instead. It comes from the pane's live
-    config (``<state>/<name>/config.json``, written by the launcher); the
-    boundary manifest is the fallback, since every pane config is generated
-    from it. ``""`` means send unchanged: a message must never fail because
-    the deny list could not be read.
+    The file is regenerated atomically whenever the enforcing config's permission
+    fields differ from it. Missing or malformed config raises ``PaneRulesError``;
+    callers must refuse the send rather than falling back to a copied deny list.
     """
-    try:
-        commands, other = _denied_lists(
-            json.loads(_strip_json_comments((state_dir() / name / "config.json").read_text(encoding="utf-8")))
-        )
-        if not commands and not other:
-            return ""
-        return _pane_deny_line(commands, other)
-    except Exception:
-        pass
-    try:
-        from hx import boundary
+    result = write_pane_rules(name)
+    return f"Your command rules: {result['path']}"
 
-        commands, other = boundary.devin_deny_lists("pane")
-    except Exception:
-        return ""
-    if not commands and not other:
-        return ""
-    return _pane_deny_line(
-        ", ".join(f"`{cmd}`" for cmd in commands),
-        ", ".join(f"`{rule}`" for rule in other),
-    )
+
+def _manual_rules_policy() -> dict[str, Any]:
+    try:
+        from hx import usage
+
+        policy = usage.load_policy()
+    except Exception as exc:
+        raise PaneRulesAuthorizationError("pane rules authorization could not load the team policy") from exc
+    if not isinstance(policy, dict):
+        raise PaneRulesAuthorizationError("pane rules authorization found a malformed team policy")
+    return policy
+
+
+def _verified_rules_caller() -> tuple[host.Member, dict[str, host.Member], dict[str, Any]]:
+    if os.environ.get("HX_OCRUN_SENDER"):
+        raise PaneRulesAuthorizationError("one-off workers cannot manually regenerate pane rules")
+    try:
+        detected = host.detect()
+        own = detected.own() if detected is not None else None
+    except Exception as exc:
+        raise PaneRulesAuthorizationError(f"pane rules authorization could not verify the caller: {exc}") from exc
+    if not isinstance(own, dict):
+        raise PaneRulesAuthorizationError("pane rules authorization requires a verified team terminal")
+    team = str(own.get("team") or "")
+    role = str(own.get("role") or "")
+    name = str(own.get("name") or "")
+    if (not host.HC_LABEL.fullmatch(team) or not host.HC_LABEL.fullmatch(role)
+            or name != f"{team}-{role}" or own.get("kind") == "unknown"):
+        raise PaneRulesAuthorizationError("pane rules authorization found an ambiguous caller identity")
+    try:
+        roster = detected.team(team + "-")
+    except Exception as exc:
+        raise PaneRulesAuthorizationError(f"pane rules authorization could not verify the live roster: {exc}") from exc
+    if not isinstance(roster, dict):
+        raise PaneRulesAuthorizationError("pane rules authorization found a malformed live roster")
+    live_own = roster.get(name)
+    if not isinstance(live_own, dict) or not host._same_bound_member(own, live_own):
+        raise PaneRulesAuthorizationError("pane rules authorization could not match the caller in the live roster")
+    for field in ("address", "session_id"):
+        value = own.get(field)
+        if not value:
+            continue
+        holders = [member_name for member_name, member in roster.items()
+                   if isinstance(member, dict) and member.get(field) == value]
+        if len(holders) != 1 or holders[0] != name:
+            raise PaneRulesAuthorizationError(f"pane rules authorization found a non-unique caller {field}")
+    return own, roster, _manual_rules_policy()
+
+
+def _team_scoped_role(name: str, team: str) -> str:
+    prefix = team + "-"
+    if not name.startswith(prefix):
+        raise PaneRulesAuthorizationError(f"pane {name} is outside the caller team {team}")
+    role = name[len(prefix):]
+    if not host.HC_LABEL.fullmatch(role):
+        raise PaneRulesAuthorizationError(f"pane {name} has an ambiguous role")
+    return role
+
+
+def _local_builder_spec(policy: dict[str, Any], role: str) -> dict[str, Any]:
+    seats = policy.get("team_v1") or {}
+    spec = seats.get(role) if isinstance(seats, dict) else None
+    if (isinstance(spec, dict) and spec.get("kind") == PROVIDER and spec.get("parent")
+            and spec.get("pod") and not spec.get("slot")):
+        return spec
+    return {}
+
+
+def _configured_local_rules_role(policy: dict[str, Any], role: str) -> bool:
+    seats = policy.get("team_v1") or {}
+    if isinstance(seats, dict) and role in seats:
+        return bool(_local_builder_spec(policy, role))
+    return role == "devin"
+
+
+def _authorized_rules_seat(own: host.Member, role: str, policy: dict[str, Any], *,
+                           target_exists: bool) -> bool:
+    caller = str(own.get("role") or "")
+    if caller == str(policy.get("lead_role") or "lead"):
+        return True
+    if target_exists:
+        return False
+    spec = _local_builder_spec(policy, role)
+    return bool(spec and caller == str(spec.get("parent") or ""))
+
+
+def _validated_live_rules_target(name: str, role: str, team: str, target: host.Member,
+                                 policy: dict[str, Any]) -> None:
+    seats = policy.get("team_v1") or {}
+    spec = seats.get(role) if isinstance(seats, dict) else {}
+    if isinstance(spec, dict) and spec.get("slot"):
+        raise PaneRulesAuthorizationError(f"pane {name} is a cloud seat, not a local Devin pane")
+    if (target.get("name") != name or target.get("team") != team or target.get("role") != role):
+        raise PaneRulesAuthorizationError(f"live roster identity for {name} is ambiguous")
+    if target.get("kind") != PROVIDER:
+        raise PaneRulesAuthorizationError(f"live pane {name} is not a Devin pane")
+    if "process_mode" in target and target.get("process_mode") != "local":
+        raise PaneRulesAuthorizationError(f"live pane {name} is not a verified local Devin process")
+
+
+def _authorize_manual_rules_write(name: str, own: host.Member, roster: dict[str, host.Member],
+                                  policy: dict[str, Any]) -> None:
+    team = str(own["team"])
+    role = _team_scoped_role(name, team)
+    target = roster.get(name)
+    if not _authorized_rules_seat(own, role, policy, target_exists=target is not None):
+        raise PaneRulesAuthorizationError(f"{own['name']} cannot manually regenerate rules for {name}")
+    if target is not None:
+        if not isinstance(target, dict):
+            raise PaneRulesAuthorizationError(f"live roster identity for {name} is malformed")
+        _validated_live_rules_target(name, role, team, target, policy)
+        return
+    if not _configured_local_rules_role(policy, role):
+        raise PaneRulesAuthorizationError(
+            f"pane {name} is not a configured local Devin builder seat; refusing launcher initialization")
+    _strict_permission_lists(_load_pane_config(name), name)
+
+
+def _policy_scoped_rules_identity(name: str, policy: dict[str, Any]) -> tuple[str, str]:
+    team, role = host._split_name(name, policy=policy)
+    if (not host.HC_LABEL.fullmatch(team) or not host.HC_LABEL.fullmatch(role)
+            or name != f"{team}-{role}"):
+        raise PaneRulesAuthorizationError(f"pane {name} has an ambiguous team or role")
+    return team, role
+
+
+def _roster_if_host_available(team: str) -> dict[str, host.Member] | None:
+    try:
+        detected = host.detect()
+    except Exception as exc:
+        raise PaneRulesAuthorizationError(
+            f"cold pane initialization could not verify the live host: {exc}") from exc
+    if detected is None:
+        return None
+    team_reader = getattr(detected, "team", None)
+    if not callable(team_reader):
+        raise PaneRulesAuthorizationError("cold pane initialization found a malformed live host")
+    try:
+        roster = team_reader(team + "-")
+    except Exception as exc:
+        raise PaneRulesAuthorizationError(
+            f"cold pane initialization could not verify the live roster: {exc}") from exc
+    if not isinstance(roster, dict):
+        raise PaneRulesAuthorizationError("cold pane initialization found a malformed live roster")
+    return roster
+
+
+def _authorize_cold_rules_init(name: str, policy: dict[str, Any]) -> None:
+    if os.environ.get("HX_OCRUN_SENDER"):
+        raise PaneRulesAuthorizationError("one-off workers cannot initialize pane rules")
+    _valid_pane_name(name)
+    team, role = _policy_scoped_rules_identity(name, policy)
+    if not _configured_local_rules_role(policy, role):
+        raise PaneRulesAuthorizationError(
+            f"pane {name} is not a configured local Devin builder seat; refusing cold initialization")
+    roster = _roster_if_host_available(team)
+    if roster is not None and name in roster:
+        raise PaneRulesAuthorizationError(f"pane {name} is already live; refusing cold initialization")
+
+
+def initialize_pane_rules(name: str, *, dry_run: bool = False) -> dict[str, Any]:
+    """Initialize a cold pane's exact enforcing config and its generated rules file."""
+    _authorize_cold_rules_init(name, _manual_rules_policy())
+    template = pane_config_template()
+    try:
+        template_bytes = template.read_bytes()
+    except OSError as exc:
+        raise PaneRulesError(f"local Devin pane config template is missing or unreadable: {template}") from exc
+    try:
+        template_text = template_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise PaneRulesError(f"local Devin pane config template is malformed: {template}") from exc
+    template_config = _parse_pane_config(template_text, template)
+    expected_rules = render_pane_rules(name, template_config)
+    config_path = _pane_config_path(name)
+    rules_path = pane_rules_path(name)
+    try:
+        current_config = config_path.read_bytes()
+    except OSError:
+        current_config = None
+    try:
+        current_rules = rules_path.read_text(encoding="utf-8")
+    except OSError:
+        current_rules = None
+    config_changed = current_config != template_bytes
+    rules_changed = current_rules != expected_rules
+    config_written = False
+    rules_written = False
+    if not dry_run:
+        # The seat may have started while the template was read.
+        _authorize_cold_rules_init(name, _manual_rules_policy())
+        if config_changed:
+            try:
+                _atomic_write_bytes(config_path, template_bytes)
+            except OSError as exc:
+                raise PaneRulesError(f"local Devin pane config could not be initialized: {config_path}") from exc
+            config_written = True
+        try:
+            enforcing_bytes = config_path.read_bytes()
+        except OSError as exc:
+            raise PaneRulesError(f"local Devin pane config could not be verified: {config_path}") from exc
+        if enforcing_bytes != template_bytes:
+            raise PaneRulesError(f"local Devin pane config changed during cold initialization: {config_path}")
+        if rules_changed:
+            try:
+                _atomic_write_text(rules_path, expected_rules)
+            except OSError as exc:
+                raise PaneRulesError(f"local Devin command rules could not be written: {rules_path}") from exc
+            rules_written = True
+    return {
+        "name": name,
+        "path": str(rules_path),
+        "config_path": str(config_path),
+        "changed": config_changed or rules_changed,
+        "written": config_written or rules_written,
+        "dry_run": dry_run,
+        "config_changed": config_changed,
+        "config_written": config_written,
+        "rules_changed": rules_changed,
+        "rules_written": rules_written,
+    }
+
+
+def _authorize_manual_rules_writes(names: list[str]) -> tuple[host.Member, dict[str, host.Member], dict[str, Any]]:
+    own, roster, policy = _verified_rules_caller()
+    for name in names:
+        _valid_pane_name(name)
+        _authorize_manual_rules_write(name, own, roster, policy)
+    return own, roster, policy
+
+
+def devin_rules_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="hx devin-rules")
+    parser.add_argument("action", choices=["write", "init"])
+    parser.add_argument("names", nargs="*")
+    parser.add_argument("--all", action="store_true", help="write rules for every configured pane state on your team")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    args = parser.parse_args(argv)
+    if args.all and args.names:
+        parser.error("--all cannot be combined with pane names")
+    if args.action == "init":
+        if args.all or len(args.names) != 1:
+            parser.error("init names exactly one cold local Devin pane")
+    elif not args.all and not args.names:
+        parser.error("name at least one configured local Devin pane or use --all")
+    try:
+        if args.action == "init":
+            rows = [initialize_pane_rules(args.names[0], dry_run=args.dry_run)]
+        else:
+            if args.all:
+                own, roster, policy = _verified_rules_caller()
+                prefix = str(own["team"]) + "-"
+                names = [name for name in configured_pane_names()
+                         if name.startswith(prefix) and host.HC_LABEL.fullmatch(name[len(prefix):])]
+                if not names:
+                    raise PaneRulesAuthorizationError("no configured local Devin pane states belong to the caller team")
+                for name in names:
+                    _authorize_manual_rules_write(name, own, roster, policy)
+            else:
+                names = list(args.names)
+                _authorize_manual_rules_writes(names)
+            rows = [write_pane_rules(name, dry_run=args.dry_run) for name in names]
+    except PaneRulesError as exc:
+        print(f"hx devin-rules: {exc}", file=sys.stderr)
+        return 1
+    if args.as_json:
+        print(json.dumps(rows, indent=2))
+    else:
+        for row in rows:
+            action = "would write" if args.dry_run and row["changed"] else (
+                "written" if row["written"] else "unchanged")
+            print(f"{row['name']}: {action} {row['path']}")
+    return 0
 
 
 def cloud_pane_denied_line() -> str:
