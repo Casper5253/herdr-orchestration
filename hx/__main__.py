@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, board, boundary, busy_minutes, check, checkpoint, cloud, cloud_env, cloud_worker, context, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, busy_minutes, check, checkpoint, cloud, cloud_env, cloud_worker, context, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, opencode_db, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -417,6 +417,7 @@ def _build_parser() -> argparse.ArgumentParser:
     balance_parser.add_argument("--json", action="store_true", dest="as_json")
     balance_parser.set_defaults(func=lambda args: balance.command(as_json=args.as_json))
     subparsers.add_parser("doctor", help="Read-only drift report: policy vs live adapters.")
+    subparsers.add_parser("opencode-db", help="Print and register the database file of an OpenCode builder pane.")
     subparsers.add_parser("profile", help="Show a rendered worker config for a named execution profile.")
     context_parser = subparsers.add_parser("context", help="Session context decisions and recovery.")
     context_sub = context_parser.add_subparsers(dest="context_command", required=True)
@@ -669,11 +670,12 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"hx: {exc}", file=sys.stderr)
             return 1
-    if args_list and args_list[0] in {"route", "ocrun", "doctor", "profile", "check", "heavy", "next", "muse", "test-quality"}:
+    if args_list and args_list[0] in {"route", "ocrun", "doctor", "profile", "check", "heavy", "next", "muse", "test-quality", "opencode-db"}:
         handler = {
             "route": route.main,
             "ocrun": ocrun.main,
             "doctor": doctor.main,
+            "opencode-db": opencode_db.main,
             "profile": profile.main,
             "check": check.main,
             "heavy": check.heavy_main,

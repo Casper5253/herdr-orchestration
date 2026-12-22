@@ -467,3 +467,27 @@ def test_visible_opencode_run_and_queries_use_the_same_isolated_db(
     envs = [env for argv, env in calls if argv[:2] in (["opencode", "session"], ["opencode", "export"])]
     assert len(envs) == 2
     assert all(env is not None and env.get("OPENCODE_DB") == db_path for env in envs)
+
+
+def test_a_builder_pane_gets_its_own_registered_database(tmp_path, monkeypatch, capsys):
+    from hx import __main__ as cli
+
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("HX_OPENCODE_DB", str(tmp_path / "shared.db"))
+    monkeypatch.chdir(tmp_path)
+    paths = {}
+    for seat in ("opencode1", "opencode2", "opencode1"):
+        assert cli.main(["opencode-db", seat]) == 0
+        path = capsys.readouterr().out.strip()
+        assert paths.setdefault(seat, path) == path
+    assert len(set(paths.values())) == 2 and str(tmp_path / "shared.db") not in paths.values()
+    assert {row["seat"] for row in opencode_db.isolated_store_records()} == {"opencode1", "opencode2"}
+
+
+@pytest.mark.parametrize("seat", ["opencode", "devin1", "nobody"])
+def test_only_opencode_builder_panes_get_one(seat, tmp_path, monkeypatch):
+    from hx import __main__ as cli
+
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
+    assert cli.main(["opencode-db", seat]) != 0
+    assert not (tmp_path / "state").exists()

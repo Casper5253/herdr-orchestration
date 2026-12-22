@@ -1000,6 +1000,10 @@ def test_v1_builders_missing_start_beside_their_sol_in_dry_run(stage):
     assert "--permission-mode dangerous" in devin_run
     assert r".herdr-team\state\dev-devin1\config.json" in devin_run
     assert "devin --cloud" not in devin_run
+    for role in ("opencode1", "opencode2"):
+        run = next(line for line in runs if f" --name dev-{role} " in line)
+        assert f"$env:OPENCODE_DB=(hx opencode-db {role});" in run
+        assert run.index("OPENCODE_DB") < run.index("opencode -m ")
     keeps = [line for line in lines if line.startswith("herdr-app do terminal.keep")]
     assert keeps == [
         "herdr-app do terminal.keep --terminal t-new-devin1 --place down",
