@@ -186,7 +186,7 @@ def test_manual_rules_write_denies_an_unknown_caller(tmp_path, monkeypatch):
 def test_manual_rules_write_denies_a_nonlead(tmp_path, monkeypatch):
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
     _write_config(tmp_path)
-    worker = _auth_member("dev-opencode", role="opencode", kind="opencode", address="t8")
+    worker = _auth_member("dev-opencode1", role="opencode1", kind="opencode", address="t8")
     target = _auth_member("dev-devin", kind=devin.PROVIDER, address="t9", process_mode="local")
     _install_rules_host(monkeypatch, worker, [worker, target], {
         "team_prefix": "dev-", "lead_role": "claude", "team_v1": {},
@@ -452,7 +452,7 @@ def test_cold_launch_init_resets_stale_config_for_a_fresh_replacement_pane(tmp_p
 def test_launcher_initialization_still_denies_a_nonlead(tmp_path, monkeypatch):
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
     _write_config(tmp_path, "dev-devin2")
-    worker = _auth_member("dev-opencode", role="opencode", kind="opencode", address="t8")
+    worker = _auth_member("dev-opencode1", role="opencode1", kind="opencode", address="t8")
     _install_rules_host(monkeypatch, worker, [worker], _v1_rules_policy())
 
     assert main(["devin-rules", "write", "dev-devin2"]) == 1
@@ -488,7 +488,7 @@ def test_devin_rules_write_all_stays_inside_the_caller_team(tmp_path, monkeypatc
 def test_no_caller_controlled_launcher_flag_bypasses_manual_authorization(tmp_path, monkeypatch):
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
     _write_config(tmp_path, "dev-devin2")
-    worker = _auth_member("dev-opencode", role="opencode", kind="opencode", address="t8")
+    worker = _auth_member("dev-opencode1", role="opencode1", kind="opencode", address="t8")
     _install_rules_host(monkeypatch, worker, [worker], _v1_rules_policy())
 
     assert main(["devin-rules", "write", "dev-devin2", "--launcher"]) != 0
@@ -499,7 +499,7 @@ def test_no_caller_controlled_launcher_flag_bypasses_manual_authorization(tmp_pa
 def test_internal_automatic_regeneration_does_not_use_manual_caller_authorization(tmp_path, monkeypatch):
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path))
     _write_config(tmp_path)
-    worker = _auth_member("dev-opencode", role="opencode", kind="opencode", address="t8")
+    worker = _auth_member("dev-opencode1", role="opencode1", kind="opencode", address="t8")
     monkeypatch.setattr(host, "detect", lambda: RulesHost(worker, [worker]))
 
     line = devin.pane_denied_line("dev-devin")

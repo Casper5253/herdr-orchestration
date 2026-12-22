@@ -184,7 +184,7 @@ def test_policy_can_hold_on_the_weekly_window_again():
 
 
 def test_v1_seats_use_the_correct_quota_pools():
-    assert pace.pool_for_worker("dev-astra") == "codex"
+    assert pace.pool_for_worker("dev-sol-orch") == "codex"
     assert pace.pool_for_worker("dev-sol1") == "codex"
     assert pace.pool_for_worker("dev-sol2") == "codex"
     assert pace.pool_for_worker("dev-cloud1", "devin") == "cloud"

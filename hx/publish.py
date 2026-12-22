@@ -15,12 +15,13 @@ from typing import Any
 
 HERDR_REPO = "github.com/Casper5253/herdr-orchestration"
 DEFAULT_ROLES = frozenset({
-    "lead", "astra", "astra-deep", "sol1", "cloud1", "sol2", "cloud2", "opencode",
+    "lead", "sol-orch", "astra-deep", "sol1", "cloud1", "sol2", "cloud2",
+    "opencode1", "opencode2",
 })
 DEFAULT_POLICY: dict[str, Any] = {
     "team": "dev",
     "lead_role": "lead",
-    "astra_role": "astra",
+    "coordinator_role": "sol-orch",
     "herdr_repo": HERDR_REPO,
     "team_repos": frozenset({HERDR_REPO}),
     "roles": DEFAULT_ROLES,
@@ -271,7 +272,8 @@ def evaluate(
 
     if ref.lower() in PROTECTED_REFS:
         expected_role = (
-            conf["lead_role"] if canonical == conf["herdr_repo"] else conf["astra_role"]
+            conf["lead_role"] if canonical == conf["herdr_repo"]
+            else conf.get("coordinator_role") or conf.get("astra_role") or "sol-orch"
         )
         if role != expected_role:
             return _refuse(

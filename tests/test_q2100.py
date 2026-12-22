@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import briefs, fly, host, say, say_intent, say_receipts, seat_memory, team_structure, usage
+from hx import briefs, host, say, say_intent, say_receipts, seat_memory, team_structure, usage
 
 
 CODEX_STATUS = "  gpt-6.2-sol medium · 91% context left"
@@ -11,12 +11,12 @@ CODEX_EMPTY = f"› \n\n{CODEX_STATUS}\n"
 DEVIN_EMPTY = "❭ Guide Devin while it works\n" + "─" * 20 + "\nSWE-2 High · accept edits"
 OPENCODE_EMPTY = "┃  \nBuild · opencode"
 TERMINALS = {
-    "lead": "t5n", "astra": "t8m", "sol1": "t8n", "sol2": "t8r",
-    "cloud1": "t8p", "cloud2": "t8s", "opencode": "t8w", "astra-deep": "t8t",
+    "lead": "t5n", "sol-orch": "t8m", "sol1": "t8n", "sol2": "t8r",
+    "cloud1": "t8p", "cloud2": "t8s", "astra-deep": "t8t",
 }
 KINDS = {
-    "lead": "claude", "astra": "codex", "sol1": "codex", "sol2": "codex",
-    "cloud1": "devin", "cloud2": "devin", "opencode": "opencode", "astra-deep": "codex",
+    "lead": "claude", "sol-orch": "codex", "sol1": "codex", "sol2": "codex",
+    "cloud1": "devin", "cloud2": "devin", "astra-deep": "codex",
 }
 
 

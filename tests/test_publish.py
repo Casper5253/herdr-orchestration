@@ -14,10 +14,10 @@ MAIN_REF = "refs/heads/main"
 POLICY = {
     "team": "dev",
     "lead_role": "lead",
-    "astra_role": "astra",
+    "coordinator_role": "sol-orch",
     "herdr_repo": HERDR,
     "team_repos": (HERDR, TODO),
-    "roles": ("lead", "astra", "sol1", "cloud1", "sol2", "cloud2", "opencode"),
+    "roles": ("lead", "sol-orch", "astra-deep", "sol1", "cloud1", "sol2", "cloud2", "opencode1", "opencode2"),
     "remote": "origin",
     "trusted_ownership_sources": ("task-ledger",),
     "trusted_fast_forward_sources": ("remote-tracking",),
@@ -198,7 +198,7 @@ def test_ownership_evidence_must_bind_the_exact_repo(canonical):
 @pytest.mark.parametrize("canonical", [TODO, HERDR])
 def test_fast_forward_evidence_must_bind_the_exact_repo(canonical):
     other_repo = HERDR if canonical == TODO else TODO
-    role = "lead" if canonical == HERDR else "astra"
+    role = "lead" if canonical == HERDR else "sol-orch"
     evidence = _fast_forward(repo=other_repo)
     result = publish.evaluate(
         _request(ref=MAIN_REF, role=role, canonical=canonical, fast_forward=evidence),
@@ -371,9 +371,9 @@ def test_opus_lead_publishes_herdr_main_master_with_matching_tracking_base():
     assert result["ref"] == ref
 
 
-def test_astra_publishes_other_project_main_with_confirmed_fast_forward():
+def test_sol_orch_publishes_other_project_main_with_confirmed_fast_forward():
     result = publish.evaluate(
-        _request(ref=MAIN_REF, role="astra", canonical=TODO),
+        _request(ref=MAIN_REF, role="sol-orch", canonical=TODO),
         POLICY,
     )
 
@@ -384,7 +384,7 @@ def test_astra_publishes_other_project_main_with_confirmed_fast_forward():
 
 
 @pytest.mark.parametrize("role,canonical", [
-    ("astra", HERDR),
+    ("sol-orch", HERDR),
     ("sol2", HERDR),
     ("cloud2", HERDR),
     ("lead", TODO),

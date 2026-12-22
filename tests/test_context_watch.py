@@ -26,9 +26,9 @@ def watch(tmp_path, monkeypatch):
     led = ledger.Ledger(repo_root=tmp_path, ledger_path=tmp_path / "ledger.json",
                         leases_path=tmp_path / "leases.json", lock_path=tmp_path / "lock")
     policy = {"lead_role": "lead", "context": {
-        "lead_peer": "astra", "boundary_thresholds": {"codex": .60, "claude": .60},
+        "lead_peer": "sol-orch", "boundary_thresholds": {"codex": .60, "claude": .60},
         "compact_wait_seconds": 0, "min_interval_min": 20}}
-    seats = {m["name"]: m for m in [member("lead", "t1", "claude"), member("astra", "t2"),
+    seats = {m["name"]: m for m in [member("lead", "t1", "claude"), member("sol-orch", "t2"),
                                      member("sol2", "t3"), member("astra-deep", "t4")]}
     path = tmp_path / ".hx" / "checkpoints" / "lead.md"
     path.parent.mkdir(parents=True)
@@ -38,7 +38,7 @@ def watch(tmp_path, monkeypatch):
                         screens={"t1": "─────────\n❯ \n─────────\n   ready",
                                  "t2": "› Ask Codex to do anything\n gpt-6",
                                  "t3": "› \ngpt-6", "t4": "› \ngpt-6"},
-                        levels={"lead-sid": .71, "astra-sid": .65, "sol2-sid": .93, "astra-deep-sid": .2})
+                        levels={"lead-sid": .71, "sol-orch-sid": .65, "sol2-sid": .93, "astra-deep-sid": .2})
 
     def sample(sid):
         return {"session_id": sid, "utilisation": s.levels[sid],
@@ -71,20 +71,20 @@ def watch(tmp_path, monkeypatch):
     return s
 
 
-def test_one_pass_covers_astra_and_sol2_and_only_logs_confirmed_numbers(watch):
+def test_one_pass_covers_sol_orch_and_sol2_and_only_logs_confirmed_numbers(watch):
     watch.seats["dev-sol2"]["status"] = "idle"
     watch.run()
     assert watch.keys == ["t2", "t3"]
     assert watch.events == [
-        dict(type="compacted", seat="dev-astra", turn=8, before=.65, after=.14),
+        dict(type="compacted", seat="dev-sol-orch", turn=8, before=.65, after=.14),
         dict(type="compacted", seat="dev-sol2", turn=8, before=.93, after=.14)]
-    watch.levels.update({"astra-sid": .9, "sol2-sid": .9})
+    watch.levels.update({"sol-orch-sid": .9, "sol2-sid": .9})
     watch.run()
     assert watch.keys == ["t2", "t3"]
 
 
-def test_only_astra_compacts_the_idle_lead_and_reconciles_pending(watch):
-    watch.caller = "dev-astra"
+def test_only_sol_orch_compacts_the_idle_lead_and_reconciles_pending(watch):
+    watch.caller = "dev-sol-orch"
     watch.run(peer=True)
     assert watch.keys == ["t1"]
     assert watch.events == [dict(type="compacted", seat="dev-lead", turn=8, before=.71, after=.14)]
@@ -95,7 +95,7 @@ def test_only_astra_compacts_the_idle_lead_and_reconciles_pending(watch):
 
 
 @pytest.mark.parametrize("role,peer", [("lead", True), ("sol2", False), ("sol2", True),
-                                        ("astra-deep", True), ("astra", False)])
+                                        ("astra-deep", True), ("sol-orch", False)])
 def test_wrong_owner_never_gets_keys(watch, role, peer):
     watch.caller = "dev-" + role
     watch.run(peer)
@@ -107,7 +107,7 @@ def test_wrong_owner_never_gets_keys(watch, role, peer):
                                          ("session_id", "sol2-sid"), ("team", "other")])
 def test_recheck_at_dispatch_catches_changes(watch, field, value):
     watch.levels["sol2-sid"] = .1
-    watch.on_read = lambda: watch.seats["dev-astra"].update({field: value})
+    watch.on_read = lambda: watch.seats["dev-sol-orch"].update({field: value})
     watch.run()
     assert not watch.keys
 
@@ -132,7 +132,7 @@ def test_incomplete_screen_does_not_spend_the_watch_budget(watch):
 
 @pytest.mark.parametrize("problem", ["busy", "draft", "missing", "rewrite", "switched owner"])
 def test_lead_peer_requires_unchanged_handoff_and_ready_composer(watch, problem):
-    watch.caller = "dev-astra"
+    watch.caller = "dev-sol-orch"
     if problem == "busy":
         watch.seats["dev-lead"]["status"] = "working"
     elif problem == "draft":
@@ -153,17 +153,17 @@ def test_unproven_completion_is_held_without_redispatch_or_sensitive_log(watch):
     watch.run()
     watch.run()
     assert watch.keys == ["t2"]
-    assert watch.events == [dict(type="compact-unknown", seat="dev-astra", turn=8, before=.65)]
-    assert json.loads(watch.led.leases_path.read_text())["sessions"]["astra-sid"]["state"] == "compact-unknown"
+    assert watch.events == [dict(type="compact-unknown", seat="dev-sol-orch", turn=8, before=.65)]
+    assert json.loads(watch.led.leases_path.read_text())["sessions"]["sol-orch-sid"]["state"] == "compact-unknown"
 
 
 @pytest.mark.parametrize("role,change", [("lead", "handoff"), ("lead", "pending"),
-                                         ("astra", "handoff"), ("astra", "turn")])
+                                         ("sol-orch", "handoff"), ("sol-orch", "turn")])
 def test_changes_after_reservation_cannot_dispatch(watch, role, change):
     watch.levels["sol2-sid"] = .1
     peer = role == "lead"
     if peer:
-        watch.caller = "dev-astra"
+        watch.caller = "dev-sol-orch"
     root = watch.led.repo_root
     seat = "dev-" + role
     checkpoint = watch.path if peer else root / ".hx" / "watch-checkpoints" / (seat + ".md")
@@ -188,7 +188,7 @@ def test_changes_after_reservation_cannot_dispatch(watch, role, change):
 
 
 def test_only_a_complete_structured_lead_handoff_can_dispatch(watch):
-    watch.caller = "dev-astra"
+    watch.caller = "dev-sol-orch"
     watch.path.write_text("## Objective\nPlace the release")
     watch.run(peer=True)
     assert not watch.keys
@@ -200,7 +200,7 @@ def test_only_a_complete_structured_lead_handoff_can_dispatch(watch):
 
 
 def test_malformed_handoff_cannot_borrow_the_next_heading(watch):
-    watch.caller = "dev-astra"
+    watch.caller = "dev-sol-orch"
     watch.path.write_text("Live: release\nSeats: assigned\nIn flight:\nCreator: do later")
     watch.run(peer=True)
     assert not watch.keys
@@ -208,7 +208,7 @@ def test_malformed_handoff_cannot_borrow_the_next_heading(watch):
 
 def test_active_work_below_pressure_is_retained(watch):
     watch.levels["sol2-sid"] = .1
-    watch.led.add_task("existing", "Ongoing", "dev-astra", ["owned.py"], base_commit="base")
+    watch.led.add_task("existing", "Ongoing", "dev-sol-orch", ["owned.py"], base_commit="base")
     watch.run()
     assert not watch.keys
     assert not (watch.led.repo_root / ".hx" / "watch-checkpoints").exists()
@@ -218,9 +218,9 @@ def test_active_work_below_pressure_is_retained(watch):
 def test_native_keys_and_fresh_provider_evidence(watch, monkeypatch, peer):
     """Keep the real slash transport, replacing only the terminal process."""
     watch.levels["sol2-sid"] = .1
-    addr, target = ("t1", "dev-lead") if peer else ("t2", "dev-astra")
+    addr, target = ("t1", "dev-lead") if peer else ("t2", "dev-sol-orch")
     if peer:
-        watch.caller = "dev-astra"
+        watch.caller = "dev-sol-orch"
     transport = host.HcHost()
     keys = []
 
@@ -253,7 +253,7 @@ def test_native_keys_and_fresh_provider_evidence(watch, monkeypatch, peer):
 @pytest.fixture
 def foreground(watch, monkeypatch):
     """Same foreground process across passes, including turns with no idle seats."""
-    watch.caller = "dev-astra"
+    watch.caller = "dev-sol-orch"
     watch.current = True
     watch.ready = {"t1": 8}
     watch.sleeps = []
@@ -474,8 +474,8 @@ def test_default_late_read_budget_covers_one_minute_without_resending(watch, mon
         delays.append(seconds)
         assert len(delays) <= 3
         if sum(delays) == 60:
-            watch.seats["dev-astra"]["turn"] += 1
-            watch.levels["astra-sid"] = .23
+            watch.seats["dev-sol-orch"]["turn"] += 1
+            watch.levels["sol-orch-sid"] = .23
 
     monkeypatch.setattr(context, "_send_slash", uncertain)
     monkeypatch.setattr(context, "time", SimpleNamespace(monotonic=lambda: sum(delays), sleep=delay))
@@ -490,9 +490,9 @@ def test_watch_logs_delayed_proof_under_original_reservation(watch, monkeypatch,
     """The host can settle before it reports a turn or publishes the new count."""
     watch.policy["context"]["watch_recheck_seconds"] = 5
     watch.levels["sol2-sid"] = .1
-    role, address, before = ("lead", "t1", .71) if peer else ("astra", "t2", .65)
+    role, address, before = ("lead", "t1", .71) if peer else ("sol-orch", "t2", .65)
     if peer:
-        watch.caller = "dev-astra"
+        watch.caller = "dev-sol-orch"
     sid = role + "-sid"
 
     def send(target, command):
@@ -532,20 +532,20 @@ def test_delayed_sample_never_overrides_an_unproven_outcome(watch, monkeypatch, 
     def delay(seconds):
         delays.append(seconds)
         assert len(delays) == 1
-        watch.levels["astra-sid"] = .65 if issue == "no-drop" else .23
+        watch.levels["sol-orch-sid"] = .65 if issue == "no-drop" else .23
         if issue == "other-session":
-            watch.seats["dev-astra"]["session_id"] = "sol2-sid"
+            watch.seats["dev-sol-orch"]["session_id"] = "sol2-sid"
         if issue == "busy":
-            watch.seats["dev-astra"]["status"] = "working"
+            watch.seats["dev-sol-orch"]["status"] = "working"
         if issue == "stale":
             monkeypatch.setattr(context, "telemetry", lambda *args: dict(
-                session_id="astra-sid", utilisation=.23, sampled_at=old))
+                session_id="sol-orch-sid", utilisation=.23, sampled_at=old))
 
     monkeypatch.setattr(context, "time", SimpleNamespace(monotonic=lambda: 0, sleep=delay))
     watch.run()
     assert watch.keys == ["t2"] and delays == [5]
-    assert watch.events == [dict(type="compact-unknown", seat="dev-astra", turn=8, before=.65)]
-    lease = json.loads(watch.led.leases_path.read_text())["sessions"]["astra-sid"]
+    assert watch.events == [dict(type="compact-unknown", seat="dev-sol-orch", turn=8, before=.65)]
+    lease = json.loads(watch.led.leases_path.read_text())["sessions"]["sol-orch-sid"]
     assert lease["state"] == "compact-unknown"
 
 
@@ -556,18 +556,18 @@ def test_codex_provider_proof_is_distinct_from_permission_to_resume_dispatch(
     """A later Codex count can appear only after work resumes. Keep busy seats held."""
     watch.policy["context"]["watch_recheck_seconds"] = 5
     watch.seats["dev-sol2"]["status"] = "working"
-    watch.seats["dev-astra"]["cwd"] = str(tmp_path)
+    watch.seats["dev-sol-orch"]["cwd"] = str(tmp_path)
     monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(tmp_path))
     monkeypatch.setattr(context, "telemetry", _REAL_TELEMETRY)
     before = context._now().isoformat()
-    path = tmp_path / "rollout-astra-sid.jsonl"
+    path = tmp_path / "rollout-sol-orch-sid.jsonl"
 
     def count(value):
         return dict(type="event_msg", timestamp=context._now().isoformat(), payload=dict(
             type="token_count", info=dict(model_context_window=1000,
                                           last_token_usage=dict(input_tokens=value))))
 
-    meta = dict(type="session_meta", payload=dict(id="astra-sid", cwd=str(tmp_path)))
+    meta = dict(type="session_meta", payload=dict(id="sol-orch-sid", cwd=str(tmp_path)))
     path.write_text("\n".join(map(json.dumps, [meta, count(665)])))
 
     def send(member, command):
@@ -579,7 +579,7 @@ def test_codex_provider_proof_is_distinct_from_permission_to_resume_dispatch(
 
     def publish():
         if case != "same-turn":
-            watch.seats["dev-astra"]["status"] = "working"
+            watch.seats["dev-sol-orch"]["status"] = "working"
         stamp = before if case == "old-marker" else context._now().isoformat()
         if case == "wrong-directory":
             meta["payload"]["cwd"] = str(tmp_path / "other")
@@ -588,7 +588,7 @@ def test_codex_provider_proof_is_distinct_from_permission_to_resume_dispatch(
 
     def delay(seconds):
         if case == "changed-after-drop":
-            watch.seats["dev-astra"]["session_id"] = "other"
+            watch.seats["dev-sol-orch"]["session_id"] = "other"
         else:
             publish()
 
@@ -596,7 +596,7 @@ def test_codex_provider_proof_is_distinct_from_permission_to_resume_dispatch(
     monkeypatch.setattr(context, "time", SimpleNamespace(monotonic=lambda: 0, sleep=delay))
     watch.run()
     assert watch.keys == ["t2"]
-    held = json.loads(watch.led.leases_path.read_text())["sessions"].get("astra-sid")
+    held = json.loads(watch.led.leases_path.read_text())["sessions"].get("sol-orch-sid")
     if case == "same-turn":
         assert held is None
     else:

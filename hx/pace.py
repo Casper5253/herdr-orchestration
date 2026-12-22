@@ -475,11 +475,11 @@ def pool_for_worker(worker: Any, kind: str | None = None) -> str | None:
         return "cloud"
     if kind in POOL_ORDER:
         return kind
-    if name.lower().endswith("-astra-deep"):
+    if name.lower().endswith("-sol-orch") or name.lower().endswith("-astra-deep"):
         return "codex"
     if role.startswith("devin"):
         return "devin"
-    if role in ("astra", "luna", "sol1", "sol2"):
+    if role in ("sol-orch", "luna", "sol1", "sol2"):
         return "codex"
     return role if role in ("claude", "codex", "opencode") else None
 

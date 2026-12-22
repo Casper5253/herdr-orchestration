@@ -20,9 +20,10 @@ from __future__ import annotations
 import datetime as dt
 import json
 import time
+from pathlib import Path
 from typing import Any
 
-from hx import context, devin, host, say, usage
+from hx import context, devin, host, say, team_stalls, usage
 
 SETTLED = frozenset({"idle", "done", "blocked", "error"})
 BUSY = frozenset({"working", "unknown"})
@@ -68,34 +69,6 @@ def _member_generation(member: host.Member) -> tuple[str, Any, Any]:
             member.get("created_ms"), member.get("session_id"))
 
 
-def _notice_source(member: host.Member, status: str) -> dict[str, Any]:
-    return {
-        "address": str(member.get("address") or ""),
-        "created_ms": member.get("created_ms"),
-        "session_id": member.get("session_id"),
-        "status": status,
-        "turn": _member_turn(member),
-    }
-
-
-def _notice_source_current(member: host.Member | None, source: dict[str, Any] | None) -> bool:
-    if member is None or source is None:
-        return False
-    status = str(member.get("status") or "unknown")
-    if status not in SETTLED | BUSY:
-        status = "unknown"
-    if status != source["status"]:
-        return False
-    if str(member.get("address") or "") != source["address"]:
-        return False
-    if _member_turn(member) != source["turn"]:
-        return False
-    for key in ("created_ms", "session_id"):
-        if member.get(key) != source.get(key):
-            return False
-    return True
-
-
 def _decision(controller: context.Controller, name: str) -> dict[str, Any]:
     try:
         result = controller.decide(name)
@@ -136,6 +109,90 @@ def _deliver_pending(detected: host.Host, name: str) -> dict[str, Any]:
         return {"error": str(exc)}
 
 
+def _finish_notice(name: str, status: str, turn: Any) -> str:
+    suffix = f" after turn {turn}" if isinstance(turn, int) and not isinstance(turn, bool) else ""
+    return f"[hx] finished: {name} is {status}{suffix}."
+
+
+def _open_watch_incident(path: Path, *, team: str, name: str,
+                         member: host.Member, status: str, notice: str | None,
+                         now: float) -> tuple[str | None, str | None]:
+    text = notice if notice is not None else _finish_notice(name, status, _member_turn(member))
+    kind = "blocked-command" if notice is not None else "finish"
+    try:
+        key, _record, _created = team_stalls.open_incident(
+            path, kind=kind, team=team, name=name, member=member,
+            text=text, now=now, status=status)
+        return key, None
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _watch_incident_active(detected: host.Host, roster: dict[str, host.Member]):
+    def active(record: dict[str, Any]) -> tuple[str, str]:
+        worker = str(record.get("worker") or "")
+        try:
+            member = detected.info(worker)
+        except Exception:
+            if roster.get(worker) is not None:
+                return "unknown", "source-unverified"
+            return "resolved", "source-missing"
+        if member is None:
+            if roster.get(worker) is not None:
+                return "unknown", "source-unverified"
+            return "resolved", "source-missing"
+        identity = record.get("identity")
+        if not isinstance(identity, dict) or not team_stalls.incident_identity_matches(identity, member):
+            return "resolved", "source-changed"
+        source_status = str(member.get("status") or "")
+        if source_status in team_stalls.WATCH_UNRESOLVED_STATUSES:
+            return "active", "active"
+        if source_status == "unknown":
+            return "unknown", "source-unverified"
+        return "resolved", "source-changed"
+    return active
+
+
+def _notify_watch_target(detected: host.Host, target: host.Member,
+                         text: str) -> tuple[str, str | None]:
+    current = say._host_member(detected, str(target["name"]))
+    if (not host._same_bound_member(target, current)
+            or current.get("turn") != target.get("turn")
+            or current.get("status") != target.get("status")):
+        return "pending", "receiver changed before conditional send"
+    try:
+        outcome, reason = say.notify(str(target["name"]), text)
+    except Exception as exc:
+        return "uncertain", str(exc)
+    if outcome not in {"delivered", "pending", "accepted", "uncertain"}:
+        return "uncertain", reason or "delivery not confirmed"
+    return outcome, reason
+
+
+def _incident_retrying(path: Path, team: str, now: float) -> bool:
+    try:
+        state = team_stalls._load_incident_state(path)
+    except Exception:
+        return True
+    for record in state["incidents"].values():
+        if (not isinstance(record, dict) or record.get("team") != team
+                or record.get("kind") not in team_stalls.WATCH_INCIDENT_KINDS
+                or record.get("resolved_at") is not None):
+            continue
+        notices = record.get("notices") if isinstance(record.get("notices"), dict) else {}
+        director = notices.get("director") if isinstance(notices.get("director"), dict) else {}
+        if str(director.get("state") or "unsent") in {"unsent", "pending", "sending"}:
+            return True
+        opened = record.get("opened_at")
+        chief = notices.get("chief") if isinstance(notices.get("chief"), dict) else {}
+        chief_state = str(chief.get("state") or "unsent")
+        if (isinstance(opened, (int, float)) and not isinstance(opened, bool)
+                and now - float(opened) >= team_stalls.INCIDENT_ESCALATION_SECONDS
+                and chief_state in {"unsent", "pending", "sending"}):
+            return True
+    return False
+
+
 def watch(
     team: str | None = None,
     *,
@@ -146,6 +203,8 @@ def watch(
     emit=None,
     sleep=time.sleep,
     clock=time.monotonic,
+    wall_clock=time.time,
+    incident_state_path: Path | None = None,
 ) -> int:
     if emit is None:
         emit = lambda line: print(line, flush=True)
@@ -161,18 +220,39 @@ def watch(
         team = str(own["team"])
     own_name = str(own["name"]) if own else None
     prefix = team.rstrip("-")
-    lead = usage.lead_name(getattr(controller, "policy", None) or {}, prefix + "-")
+    policy = getattr(controller, "policy", None) or {}
+    lead = usage.lead_name(policy, prefix + "-")
+    incident_file = (Path(incident_state_path) if incident_state_path is not None
+                     else team_stalls._incident_state_path())
 
     seen: dict[str, dict[str, Any]] = {}
     retried: set[str] = set()
     delivery_retried: set[str] = set()
-    notices: list[dict[str, Any]] = []
+    transport_failed = False
     event_seen = False
     deadline = clock() + timeout if timeout else None
+
+    def emit_incident(row: dict[str, Any]) -> None:
+        nonlocal transport_failed
+        if row.get("type") == "incident-resolved":
+            notices = row.get("notices") if isinstance(row.get("notices"), dict) else {}
+            director = notices.get("director") if isinstance(notices.get("director"), dict) else {}
+            if str(director.get("state") or "unsent") in {"unsent", "pending", "sending"}:
+                transport_failed = True
+                emit(json.dumps({"type": "notice-held", "name": row.get("name"),
+                                 "outcome": "stale-source",
+                                 "reason": "source identity changed before retry"}))
+            return
+        if row.get("type") == "incident-notice" and row.get("target_kind") == "director":
+            return
+        if row.get("type") == "notice-held":
+            transport_failed = True
+        emit(json.dumps(row))
     while True:
         members = detected.team(prefix) or {}
         events: list[dict[str, Any]] = []
         pending: list[tuple[str, dict[str, Any]]] = []
+        deferred_deliveries: list[tuple[dict[str, Any], str]] = []
         for name, member in members.items():
             if name == own_name or name == lead:
                 continue
@@ -217,7 +297,14 @@ def watch(
                     notice = _blocked_notice(detected, name, member, lead)
                     if notice:
                         event["notice"] = notice
-                        event["_notice_source"] = _notice_source(member, status)
+                    incident_key, incident_error = _open_watch_incident(
+                        incident_file, team=prefix, name=name, member=member,
+                        status=status, notice=notice, now=wall_clock())
+                    if incident_key is not None:
+                        event["incident"] = incident_key
+                    elif incident_error:
+                        transport_failed = True
+                        event["incident_error"] = incident_error
                 if delivery is not None:
                     event["delivery"] = delivery
                 recovery_key = (name, generation)
@@ -228,7 +315,7 @@ def watch(
                     if decision.get("action") in COMPACT_ACTIONS:
                         pending.append((name, decision))
                     else:
-                        event["delivery"] = _deliver_pending(detected, name)
+                        deferred_deliveries.append((event, name))
                 events.append(event)
         for name in list(seen):
             if name in members or name == own_name:
@@ -243,15 +330,35 @@ def watch(
                 "at": dt.datetime.now(dt.timezone.utc).isoformat(),
             })
             del seen[name]
+        now_wall = wall_clock()
+        recipient_members = dict(members)
+        for role in {team_stalls.watch_director_role(policy),
+                     team_stalls.watch_chief_role(policy)}:
+            if not role:
+                continue
+            recipient_name = f"{prefix}-{role}"
+            fresh = say._host_member(detected, recipient_name)
+            if fresh is None:
+                recipient_members.pop(recipient_name, None)
+            else:
+                recipient_members[recipient_name] = fresh
+        try:
+            team_stalls.reconcile_incidents(
+                incident_file, team=prefix, members=recipient_members,
+                policy=policy, now=now_wall,
+                kinds=team_stalls.WATCH_INCIDENT_KINDS,
+                active=_watch_incident_active(detected, members),
+                send=lambda target, text: _notify_watch_target(detected, target, text),
+                emit=emit_incident)
+        except Exception as exc:
+            transport_failed = True
+            emit(json.dumps({"type": "incident-state-error", "reason": str(exc)}))
+        for event, name in deferred_deliveries:
+            event["delivery"] = _deliver_pending(detected, name)
         if events:
             event_seen = True
             for event in events:
-                source = event.pop("_notice_source", None)
                 emit(json.dumps(event))
-                notice = event.get("notice")
-                if notice:
-                    notices.append({"name": event["name"], "notice": notice,
-                                    "source": source, "held": False})
             for name, decision in pending:
                 recovery = {
                     "type": "recovery",
@@ -263,32 +370,9 @@ def watch(
                 if result.get("action") == "compacted":
                     recovery["delivery"] = _deliver_pending(detected, name)
                 emit(json.dumps(recovery))
-        for item in notices[:]:
-            if item["held"]:
-                continue
-            name, notice = item["name"], item["notice"]
-            if not _notice_source_current(say._host_member(detected, name), item["source"]):
-                item["held"] = True
-                emit(json.dumps({"type": "notice-held", "name": name,
-                                 "outcome": "stale-source",
-                                 "reason": "source identity changed before retry"}))
-                continue
-            try:
-                outcome, reason = say.notify(lead, notice)
-            except Exception as exc:
-                outcome, reason = "uncertain", str(exc)
-            if outcome == "delivered":
-                notices.remove(item)
-            elif outcome == "pending":
-                # ``say.notify`` uses pending only for a positive pre-send refusal.
-                emit(json.dumps({"type": "notice-pending", "name": name,
-                                 "outcome": outcome, "reason": reason}))
-            else:
-                item["held"] = True
-                emit(json.dumps({"type": "notice-held", "name": name,
-                                 "outcome": outcome, "reason": reason}))
-        if event_seen and not any(not item["held"] for item in notices):
-            return 1 if notices else 0
+        retrying = _incident_retrying(incident_file, prefix, now_wall)
+        if event_seen and not retrying:
+            return 1 if transport_failed else 0
         if deadline is not None and clock() >= deadline:
-            return 1 if notices else 0
+            return 1 if transport_failed or retrying else 0
         sleep(interval)

@@ -16,7 +16,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Any
 
-from hx import checkpoint, host, ledger, opencode_db, usage
+from hx import checkpoint, host, ledger, opencode_db, team_structure, usage
 
 
 class _RetainContext(ValueError):
@@ -908,8 +908,9 @@ def telemetry(agent: host.Member, policy: dict[str, Any]) -> dict[str, Any]:
             return unknown
         elif agent.get("kind") == "opencode":
             shared_db = usage.default_opencode_db_path()
-            role = agent.get("role")
-            if role in {"opencode", "opencode1", "opencode2"}:
+            role = str(agent.get("role") or "")
+            builder = team_structure.builder_seats(policy).get(role, {})
+            if builder.get("kind") == "opencode":
                 candidates = [opencode_db.seat_db_path(role, shared_db, policy=policy)]
             elif opencode_db.isolated_db_paths():
                 candidates = opencode_db.session_db_paths(sid, shared_db)

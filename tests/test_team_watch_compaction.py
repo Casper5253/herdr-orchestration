@@ -4,13 +4,31 @@ import json
 
 from hx import host, say, team_watch
 
+import pytest
+
+
+POLICY = {
+    "lead_role": "lead",
+    "team_prefix": "dev-",
+    "seat_name_compound_roles": ["sol-orch"],
+    "coordinator": {"role": "sol-orch"},
+    "context": {"pressure_threshold": .75},
+}
+
+
+@pytest.fixture(autouse=True)
+def isolated_watch_notices(monkeypatch, tmp_path):
+    monkeypatch.setattr(team_watch.team_stalls, "_incident_state_path",
+                        lambda: tmp_path / "team-incidents.json")
+    monkeypatch.setattr(team_watch.say, "notify", lambda target, text: ("delivered", None))
+
 
 def _member(name, status="idle", address="t1", turn=7):
-    team, role = name.rsplit("-", 1)
+    team, role = host._split_name(name, policy=POLICY)
     return host.Member(name=name, team=team, role=role, kind="codex",
                        status=status, cwd="C:\\repo", address=address,
                        session_id=f"ses-{name}", session_reason=None,
-                       focused=None, turn=turn)
+                       focused=None, turn=turn, created_ms=100, pid=1100)
 
 
 class FakeHost:
@@ -19,6 +37,8 @@ class FakeHost:
         self.members = dict(members or {})
         if owner not in self.members:
             self.members[owner] = _member(owner, "working", "t1")
+        self.members.setdefault(
+            "dev-sol-orch", _member("dev-sol-orch", "working", "t55", turn=3))
 
     def own(self):
         return self.members[self.owner]
@@ -26,10 +46,13 @@ class FakeHost:
     def team(self, prefix):
         return {n: m for n, m in self.members.items() if m["team"] == prefix}
 
+    def info(self, name):
+        return self.members[name]
+
 
 class FakeController:
     def __init__(self):
-        self.policy = {"context": {"pressure_threshold": .75}}
+        self.policy = dict(POLICY)
         self.decisions = []
         self.compact_calls = []
         self.watch_calls = []

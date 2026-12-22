@@ -54,7 +54,7 @@ def test_unknown_usage_fails_open(monkeypatch):
     assert not say._over_pace("dev-codex", BRIEF)
 
 
-@pytest.mark.parametrize("worker", ["dev-codex", "dev-astra"])
+@pytest.mark.parametrize("worker", ["dev-codex", "dev-sol-orch"])
 @pytest.mark.parametrize("slot", ["primary", "secondary"])
 def test_weekly_only_rollout_paces_briefs_on_weekly_reset(tmp_path, monkeypatch, capsys, slot, worker):
     now = dt.datetime(2026, 12, 16, 10, tzinfo=dt.timezone.utc)

@@ -1,4 +1,4 @@
-"""Regular watch with a flying seat, real telemetry decoding and fake terminals."""
+"""Regular watch with a local OpenCode builder pane, telemetry decoding and fake terminals."""
 import datetime as dt
 import json
 import sqlite3
@@ -7,11 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from hx import checkpoint, context, context_watch, host, ledger, usage
+from hx import checkpoint, context, context_watch, host, ledger, opencode_db, usage
 
 
 IDLE = "  ┃\n  ┃\n  ┃  Build · DeepSeek V4.1 Flash 1214 OpenCode Go\n  ╹" + "▀" * 72 + "\n  project"
-NAME = "dev-opencode"
+NAME = "dev-opencode1"
 
 
 @pytest.fixture
@@ -25,17 +25,19 @@ def seat(tmp_path, monkeypatch):
     monkeypatch.setenv("HX_PROJECT_ROOT", str(root))
     monkeypatch.setenv("HX_COMPACT_GUARD_PATH", str(state / "guard.json"))
     monkeypatch.setenv("HX_HERDR_PREFIX", "dev-")
-    db = tmp_path / "local.db"
-    monkeypatch.setenv("HX_OPENCODE_DB", str(db))
+    shared_db = tmp_path / "local.db"
+    monkeypatch.setenv("HX_OPENCODE_DB", str(shared_db))
     s = SimpleNamespace(ready={"t8w": 33}, screen=IDLE, complete=True, events=[], keys=[], reads=[], post=.12,
                         now=dt.datetime(2026, 12, 19, 13, tzinfo=dt.timezone.utc), state=state,
                         led=ledger.Ledger(repo_root=root, ledger_path=root / ".hx" / "ledger.json",
                                           leases_path=state / "leases.json", lock_path=root / ".hx" / "lock"),
                         policy=usage.load_policy(), hc=host.HcHost("t1"))
     s.policy["context"]["compact_wait_seconds"] = 0
+    db = opencode_db.seat_db_path("opencode1", shared_db, policy=s.policy)
+    db.parent.mkdir(parents=True, exist_ok=True)
     assert s.policy["context"]["boundary_thresholds"]["opencode"] == .4
     s.raw = dict(address="t8w", state="live", status=dict(app="opencode", state="idle"),
-                 labels=dict(team="dev", role="opencode", flying="1", held_by="dev-sol2", task="Q-123"),
+                 labels=dict(team="dev", role="opencode1", task="Q-123"),
                  created_ms=100, pid=10, turn=33, cwd=str(root))
     s.binding = bindings / "t8w.json"
     s.binding.write_text(json.dumps(dict(v=2, terminal="t8w", terminal_created_ms=100,
@@ -85,7 +87,7 @@ def seat(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("fraction", [.51, .80, .84])
-def test_flying_seat_with_no_registered_work_uses_a_watch_checkpoint(seat, fraction):
+def test_opencode_builder_with_no_registered_work_uses_a_watch_checkpoint(seat, fraction):
     seat.publish(fraction)
     seat.run()
     assert seat.keys == ["/compact", "enter"]
@@ -116,7 +118,7 @@ def test_late_idle_1904_releases_only_the_watch_request_once(seat):
     assert json.loads(before)["test-session"]["tasks"]["watch"]["failed"] is True
     pending = seat.led.repo_root / ".hx" / "outbox" / "dev__sol1" / "pending.json"
     pending.parent.mkdir(parents=True)
-    payload = b'{"id":"pending","target":"dev-opencode","state":"pending","body":"Q-2148"}'
+    payload = b'{"id":"pending","target":"dev-opencode1","state":"pending","body":"Q-2148"}'
     pending.write_bytes(payload)
     other = {"state": "held", "agent": "dev-sol1"}
     seat.led.mutate_leases(lambda data: data["sessions"].update(unrelated=other))

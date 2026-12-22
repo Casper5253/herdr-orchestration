@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from hx import busy_minutes, fly, host
+from hx import busy_minutes, host
 
 
 def owner_detail(name="dev-sol2", *, team="dev", role="sol2", address="t-own"):
@@ -69,37 +69,29 @@ def install_hc_owner(monkeypatch, detail, *, rows=None, ancestry=True):
         return "foreign-session", "synthetic"
 
     monkeypatch.setattr(host, "_hc_binding", binding)
-    flying_calls = []
-
-    def flying(*args):
-        flying_calls.append(args)
-        return {"holder": None, "unknown": False}
-
-    monkeypatch.setattr(fly, "status", flying)
-    return adapter, binding_calls, flying_calls
+    return adapter, binding_calls
 
 
-def assert_untrusted_without_dependent_reads(adapter, binding_calls, flying_calls):
+def assert_untrusted_without_dependent_reads(adapter, binding_calls):
     assert busy_minutes.verified_own_team() is None
     roster = busy_minutes.load_roster()
     assert binding_calls == []
     assert adapter.run_calls == []
-    assert flying_calls == []
     assert all(not spec.get("session_id") for spec in roster.values())
 
 
 def test_contradictory_raw_owner_never_normalizes_or_reads_binding(monkeypatch):
-    adapter, binding_calls, flying_calls = install_hc_owner(
+    adapter, binding_calls = install_hc_owner(
         monkeypatch, owner_detail("other-sol2"), ancestry=True)
 
-    assert_untrusted_without_dependent_reads(adapter, binding_calls, flying_calls)
+    assert_untrusted_without_dependent_reads(adapter, binding_calls)
 
 
 def test_failed_owner_ancestry_never_reads_binding_in_rejection_diagnostic(monkeypatch):
-    adapter, binding_calls, flying_calls = install_hc_owner(
+    adapter, binding_calls = install_hc_owner(
         monkeypatch, owner_detail("dev-sol2"), ancestry=False)
 
-    assert_untrusted_without_dependent_reads(adapter, binding_calls, flying_calls)
+    assert_untrusted_without_dependent_reads(adapter, binding_calls)
 
 
 @pytest.mark.parametrize("mutate", [
@@ -118,13 +110,13 @@ def test_failed_owner_ancestry_never_reads_binding_in_rejection_diagnostic(monke
 def test_missing_or_malformed_owner_proof_is_untrusted_before_binding(monkeypatch, mutate):
     detail = owner_detail()
     mutate(detail)
-    adapter, binding_calls, flying_calls = install_hc_owner(monkeypatch, detail, ancestry=True)
+    adapter, binding_calls = install_hc_owner(monkeypatch, detail, ancestry=True)
 
-    assert_untrusted_without_dependent_reads(adapter, binding_calls, flying_calls)
+    assert_untrusted_without_dependent_reads(adapter, binding_calls)
 
 
 def test_valid_raw_owner_authorizes_actual_roster_binding(monkeypatch):
-    adapter, binding_calls, flying_calls = install_hc_owner(
+    adapter, binding_calls = install_hc_owner(
         monkeypatch, owner_detail(), ancestry=True)
 
     team = busy_minutes.verified_own_team()
@@ -133,7 +125,6 @@ def test_valid_raw_owner_authorizes_actual_roster_binding(monkeypatch):
     assert team == "dev"
     assert binding_calls == ["dev-sol2"]
     assert adapter.run_calls == [("ls", "--json")]
-    assert len(flying_calls) == 1
     assert roster["sol2"]["session_id"] == "foreign-session"
     assert roster["sol2"]["address"] == "t-own"
 
@@ -141,7 +132,7 @@ def test_valid_raw_owner_authorizes_actual_roster_binding(monkeypatch):
 def test_hyphenated_team_and_compound_role_owner_control(monkeypatch):
     detail = owner_detail(
         "dev-team-astra-deep", team="dev-team", role="astra-deep")
-    adapter, binding_calls, flying_calls = install_hc_owner(
+    adapter, binding_calls = install_hc_owner(
         monkeypatch, detail, ancestry=True)
 
     assert busy_minutes.verified_own_team() == "dev-team"
@@ -154,7 +145,7 @@ def test_hyphenated_team_and_compound_role_owner_control(monkeypatch):
 def test_contradictory_hyphenated_compound_owner_is_rejected_before_binding(monkeypatch):
     detail = owner_detail(
         "other-team-astra-deep", team="dev-team", role="astra-deep")
-    adapter, binding_calls, flying_calls = install_hc_owner(
+    adapter, binding_calls = install_hc_owner(
         monkeypatch, detail, ancestry=True)
 
-    assert_untrusted_without_dependent_reads(adapter, binding_calls, flying_calls)
+    assert_untrusted_without_dependent_reads(adapter, binding_calls)

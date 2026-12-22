@@ -111,7 +111,7 @@ def test_isolated_db_path_is_stable_per_run_and_scoped_by_worktree(tmp_path: Pat
     assert first.name == "opencode.db"
 
 
-def test_seat_paths_are_stable_and_distinct_while_the_flying_seat_stays_shared(
+def test_seat_paths_are_stable_and_distinct_and_every_seat_is_isolated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     state = tmp_path / "state"
@@ -125,8 +125,7 @@ def test_seat_paths_are_stable_and_distinct_while_the_flying_seat_stays_shared(
     assert one == opencode_db.seat_db_path("opencode1", shared)
     assert one != two
     assert one.is_relative_to(state / "opencode-ocrun" / "seats")
-    assert opencode_db.seat_db_path("opencode", shared) == shared
-    assert opencode_db.begin_seat_store("opencode", cwd=cwd, shared_path=shared) is None
+    assert opencode_db.seat_db_path("opencode", shared).is_relative_to(state / "opencode-ocrun" / "seats")
     off = {"ocrun": {"opencode_isolated_db": False}}
     assert opencode_db.seat_db_path("opencode1", shared, policy=off) == shared
     assert opencode_db.begin_seat_store("opencode1", cwd=cwd, shared_path=shared, policy=off) is None
@@ -134,7 +133,7 @@ def test_seat_paths_are_stable_and_distinct_while_the_flying_seat_stays_shared(
     record = opencode_db.begin_seat_store("opencode1", cwd=cwd, shared_path=shared)
     assert record is not None
     _make_store_db(one, "ses_seat_one", cost=2.0, input_tokens=100)
-    _make_store_db(shared, "ses_flying", cost=1.0, input_tokens=900)
+    _make_store_db(shared, "ses_legacy", cost=1.0, input_tokens=900)
     assert opencode_db.session_db_paths("ses_seat_one", shared) == [one]
 
     monkeypatch.setenv("HX_OPENCODE_DB", str(shared))

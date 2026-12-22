@@ -406,15 +406,12 @@ function renderHierarchy(layout) {
  panel.classList.toggle('hidden', !layout);
  if (!layout) return;
  const ram = typeof layout.free_gb === 'number' ? layout.free_gb.toFixed(2) + ' GB free RAM' : 'Free RAM unavailable';
- const fly = layout.flying || {};
- const owner = fly.unknown ? 'holder unavailable' : fly.holder ? fly.holder + (fly.task ? ' / ' + fly.task : '') : 'available';
  const spaces = layout.spaces.map(space => '<div class="team-space"><h3>' + esc(space.name) + '</h3>' + space.seats.map(seat => {
    const memory = typeof seat.resident_bytes === 'number' ? Math.round(seat.resident_bytes / 1048576) + ' MB' : '';
    return '<div class="team-seat"><span>' + esc(seat.role + (seat.slot ? ' / ' + seat.slot : ''))
      + '</span><span class="muted">' + esc(memory || seat.status) + '</span></div>';
  }).join('') + '</div>').join('');
- setHtml(panel, '<div class="panelhead"><strong>' + esc(ram) + '</strong><span class="sub">Flying seat: '
-   + esc(owner) + '</span></div><div class="team-spaces">' + spaces + '</div>');
+ setHtml(panel, '<div class="panelhead"><strong>' + esc(ram) + '</strong></div><div class="team-spaces">' + spaces + '</div>');
 }
 function renderCurrent(){
  const board = lastBoard || {generated_at: '', agents: [], workers: [], headless_runs: [], history: []};

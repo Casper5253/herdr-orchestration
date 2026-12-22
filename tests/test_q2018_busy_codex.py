@@ -31,21 +31,21 @@ def expect(observed, required):
 
 def seat(role, address, pid):
     return host.Member(
-        name=f"dev-{role}", team="dev", role=role, kind="codex" if role == "astra" else "claude",
+        name=f"dev-{role}", team="dev", role=role, kind="codex" if role == "sol-orch" else "claude",
         status="working", address=address, turn=7, pid=pid, created_ms=123456,
-        session_id=SID if role == "astra" else "synthetic-lead", session_reason="v2 binding",
+        session_id=SID if role == "sol-orch" else "synthetic-lead", session_reason="v2 binding",
         focused=False, cwd="synthetic",
     )
 
 
-class BusyAstra(host.HcHost):
+class BusySolOrch(host.HcHost):
     """Use real conditional send checks. Stop at the hc process boundary."""
 
     def __init__(self, root):
         super().__init__("t24")
         self.root = root
         self.lead = seat("lead", "t24", 41)
-        self.astra = seat("astra", "t8m", 42)
+        self.sol_orch = seat("sol-orch", "t8m", 42)
         self.outbox = root / ".hx" / "outbox" / "dev__lead"
         self.log = root / "sessions" / f"rollout-2026-12-19T12-00-00-{SID}.jsonl"
         self.log.parent.mkdir(parents=True, exist_ok=True)
@@ -85,7 +85,7 @@ class BusyAstra(host.HcHost):
         return self.lead.copy()
 
     def all_members(self):
-        return [self.own(), self.astra.copy()]
+        return [self.own(), self.sol_orch.copy()]
 
     def team(self, prefix):
         return {m["name"]: m for m in self.all_members() if m["name"].startswith(prefix)}
@@ -101,11 +101,11 @@ class BusyAstra(host.HcHost):
 
     def read_address(self, address, lines):
         assert address == "t8m"
-        return self.read("dev-astra", lines)
+        return self.read("dev-sol-orch", lines)
 
     def _member_at(self, address):
         assert address == "t8m"
-        return self.astra.copy()
+        return self.sol_orch.copy()
 
     def send_checked(self, name, text, **kwargs):
         if self.before_transport:
@@ -138,7 +138,7 @@ class BusyAstra(host.HcHost):
 
     def dispatch(self, body=BODY):
         before = set(self.outbox.glob("*.json"))
-        code = say.say("astra", body)
+        code = say.say("sol-orch", body)
         path, = set(self.outbox.glob("*.json")) - before
         assert record(path)["id"] == path.stem
         return code, path
@@ -160,7 +160,7 @@ def scenario(monkeypatch, tmp_path):
 
     def new(name):
         root = tmp_path / name
-        hc = BusyAstra(root)
+        hc = BusySolOrch(root)
         for key, path in (("PROJECT_ROOT", root), ("STATE_DIR", root / "state"),
                           ("CODEX_SESSIONS_DIR", root / "sessions"), ("LEASES_PATH", root / "leases.json"),
                           ("LEASES_LOCK_PATH", root / "leases.lock")):
@@ -175,7 +175,7 @@ def scenario(monkeypatch, tmp_path):
 
 @pytest.mark.xfail(strict=True, raises=DeliveryGap,
                    reason="Q-2018: a stripped draft can trigger a second Enter after transport")
-def test_busy_astra_enter_becomes_newline_no_second_key(scenario, capsys):
+def test_busy_sol_orch_enter_becomes_newline_no_second_key(scenario, capsys):
     hc = scenario("newline")
 
     def early_enter():
@@ -235,7 +235,7 @@ def test_delayed_auto_submit_wins_while_draft_still_visible(scenario):
         hc.on_transport = lambda: setattr(hc, "draft", ENVELOPE)
         hc.on_settle = hc.accept
         code, path = hc.dispatch()
-        assert hc.calls == [TEXT] and hc.astra["turn"] == 7
+        assert hc.calls == [TEXT] and hc.sol_orch["turn"] == 7
         outcomes.append((code, hc.on_settle is None, record(path).get("receipt"), hc.keys))
     expect(outcomes, [(0, True, "steered", [])] * 2)
 
@@ -253,7 +253,7 @@ def test_screen_echo_turn_and_started_cannot_receipt_a_steer(scenario):
             if case == "echo":
                 hc.echo()
             elif case == "turn":
-                hc.astra["turn"] += 1
+                hc.sol_orch["turn"] += 1
             elif case == "queue":
                 hc.queue = queue
 
@@ -279,11 +279,11 @@ def test_busy_steer_fences_target_and_ledger_before_send(scenario, monkeypatch):
     for field, value in (("created_ms", 123457), ("pid", 43), ("session_id", "replacement"),
                          ("role", "sol"), ("team", "other"), ("kind", "claude"), ("turn", 8)):
         hc = scenario(field)
-        hc.before_transport = lambda key=field, new=value: hc.astra.update({key: new})
+        hc.before_transport = lambda key=field, new=value: hc.sol_orch.update({key: new})
         check(hc, field)
 
     hc = scenario("legacy")
-    hc.astra["session_reason"] = "v1 binding accepted by the pid rule"
+    hc.sol_orch["session_reason"] = "v1 binding accepted by the pid rule"
     check(hc, "legacy")
 
     admit = ledger.Ledger.admit_delivery
@@ -309,7 +309,7 @@ def test_busy_steer_fences_target_and_ledger_before_send(scenario, monkeypatch):
         check(hc, "ledger")
 
     def replace_after_send():
-        hc.astra["created_ms"] += 1
+        hc.sol_orch["created_ms"] += 1
         hc.accept()
         hc.echo()
 
@@ -482,7 +482,7 @@ def test_late_proof_closes_original_uncertain_once(scenario, capsys):
         assert sum(path.stem in line and no_resend_warning(line) for line in lines) <= 1
         assert not record(path)["delivered"]
         if case == "reroute":
-            hc.astra["session_id"] = "replacement"
+            hc.sol_orch["session_id"] = "replacement"
         elif case == "expired":
             expired = dict(record(path), expires_at="2000-01-01T00:00:00+00:00")
             path.write_text(json.dumps(expired), encoding="utf-8")

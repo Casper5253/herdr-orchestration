@@ -69,10 +69,6 @@ def db_path_for_owner(
             raise ValueError("an isolated OpenCode run path requires cwd")
         return isolated_root(state_dir) / _worktree_scope(cwd) / name / DB_NAME
     if owner_kind == "seat":
-        if name == "opencode":
-            if shared_path is None:
-                raise ValueError("the flying opencode seat requires its shared database path")
-            return Path(shared_path).expanduser().resolve()
         return isolated_root(state_dir) / "seats" / name / DB_NAME
     raise ValueError(f"unknown isolated OpenCode owner kind: {owner_kind!r}")
 
@@ -172,7 +168,7 @@ def begin_seat_store(
     state_dir: Path | str | None = None,
     policy: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    if seat == "opencode" or not isolated_enabled(policy):
+    if not isolated_enabled(policy):
         return None
     path = seat_db_path(seat, shared_path, state_dir=state_dir, policy=policy)
     return begin_store(
