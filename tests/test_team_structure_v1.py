@@ -153,6 +153,12 @@ def test_cloud_pane_must_resume_the_mapped_free_slot(monkeypatch):
     assert team_structure.cloud_pane_problem(live, member, spec, roster) is None
     live.screen = "Cloud \N{MIDDLE DOT} Metered"
     assert "Free footer" in team_structure.cloud_pane_problem(live, member, spec, roster)
+    # Q-2458: the registered session proves Free; a tip, an old screen or no screen does not veto it.
+    for screen in ("Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)   Press Ctrl+O to view the full thinking trace",
+                   "Cloud \N{MIDDLE DOT} Free (powered by SWE-9)   a tip nobody has seen yet",
+                   "scrolled up to an old answer", "", None):
+        live.screen = screen
+        assert team_structure.cloud_pane_problem(live, member, spec, roster) is None
     live.argv[-1] = "wrong-resume"
     assert "must resume Free slot" in team_structure.cloud_pane_problem(live, member, spec, roster)
     live.argv[-1] = "example-only"
