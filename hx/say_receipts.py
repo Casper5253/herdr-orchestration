@@ -19,6 +19,14 @@ def _host_member(detected: host.Host, name: str) -> host.Member | None:
         return None
 
 
+def _member_before_deadline(detected: host.Host, name: str, deadline: float) -> host.Member | None:
+    while True:
+        member = _host_member(detected, name)
+        if member is not None or time.monotonic() >= deadline:
+            return member
+        time.sleep(POLL_INTERVAL_SECONDS)
+
+
 def _host_status(detected: host.Host, name: str) -> str:
     member = _host_member(detected, name)
     return str(member["status"]) if member else "unknown"
@@ -246,24 +254,75 @@ def _codex_last_queued_is_ours(screen: str, text: str, sender: host.Member) -> b
     return False
 
 
-def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
-                        screen: str, staged: str | None, text: str, sender: host.Member) -> bool:
-    """Take our own last queued message back into the composer of the same seat."""
+def _codex_pop_followup_state(
+    detected: host.Host,
+    member: host.Member,
+    name: str,
+    screen: str,
+    staged: str | None,
+    text: str,
+    sender: host.Member,
+    *,
+    deadline: float | None = None,
+) -> tuple[str, host.Member | None]:
     key = _codex_input_key(text)
     queue = _codex_followups(screen)
     if (not queue or queue[-1] != key or queue.count(key) != 1 or staged is None
             or not host._composer_empty(staged, "codex")
             or not _codex_last_queued_is_ours(screen, text, sender)):
-        return False
+        return "no", None
     live = _host_member(detected, name)
-    if not host._same_terminal(member, live) or live["status"] != "working":
-        return False
+    if live is None:
+        return "missing", None
+    if not host._same_terminal(member, live):
+        return "changed", live
+    if live["status"] != "working":
+        return "no", live
     if not detected.press(live, "shift+left"):
-        return False
+        return "no", live
     after, draft = _read_composer(detected, name, "codex")
-    return (draft is not None and host._codex_holds_message(after, text, sender)
-            and _codex_followups(after) == queue[:-1]
-            and host._same_terminal(member, _host_member(detected, name)))
+    if not (draft is not None and host._codex_holds_message(after, text, sender)
+            and _codex_followups(after) == queue[:-1]):
+        return "no", live
+    live = (_member_before_deadline(detected, name, deadline) if deadline is not None
+            else _host_member(detected, name))
+    if live is None:
+        return "missing", None
+    if not host._same_terminal(member, live):
+        return "changed", live
+    return "popped", live
+
+
+def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
+                        screen: str, staged: str | None, text: str, sender: host.Member,
+                        *, deadline: float | None = None) -> bool:
+    """Take our own last queued message back into the composer of the same seat."""
+    state, _ = _codex_pop_followup_state(
+        detected, member, name, screen, staged, text, sender, deadline=deadline)
+    return state == "popped"
+
+
+def _exact_draft_same_terminal(
+    detected: host.Host,
+    member: host.Member,
+    name: str,
+    text: str,
+    sender: host.Member,
+    deadline: float,
+) -> tuple[str, host.Member | None]:
+    while True:
+        screen, _ = _read_composer(detected, name, "codex")
+        exact = host._codex_holds_message(screen, text, sender)
+        live = _host_member(detected, name)
+        if live is not None and not host._same_terminal(member, live):
+            return "changed", live
+        if not exact:
+            return "draft", live
+        if live is not None:
+            return "same", live
+        if time.monotonic() >= deadline:
+            return "missing", None
+        time.sleep(POLL_INTERVAL_SECONDS)
 
 
 def _steering_receipt(detected: host.Host, member: host.Member, name: str,
@@ -281,20 +340,32 @@ def _steering_receipt(detected: host.Host, member: host.Member, name: str,
     while True:
         screen, staged = _read_composer(detected, name, "codex")
         live = _host_member(detected, name)
-        if not host._same_terminal(member, live):
+        if live is not None and not host._same_terminal(member, live):
             return "uncertain", "receiver changed during steer"
-        if host._codex_own_inputs(screen, text, sender) > previous:
+        if live is not None and host._codex_own_inputs(screen, text, sender) > previous:
             return "steered", None
-        if not entered and live["status"] == "working" and not already_queued:
-            if (_codex_pop_followup(detected, member, name, screen, staged, text, sender)
-                    and host._codex_holds_message(str(detected.read(name, 60)), text, sender)):
-                live = _host_member(detected, name)
-                if not host._same_terminal(member, live):
+        if live is not None and not entered and live["status"] == "working" and not already_queued:
+            pop, _ = _codex_pop_followup_state(
+                detected, member, name, screen, staged, text, sender, deadline=deadline)
+            if pop == "changed":
+                return "uncertain", "receiver changed during steer"
+            if pop == "missing":
+                live = None
+            elif pop == "popped":
+                final, observed = _exact_draft_same_terminal(
+                    detected, member, name, text, sender, deadline)
+                if final == "changed":
                     return "uncertain", "receiver changed during steer"
-                entered = True
-                if not detected.press(live, "enter"):
-                    return "uncertain", "steer Enter press failed"
+                if final == "missing":
+                    live = None
+                elif final == "same" and observed is not None:
+                    live = observed
+                    entered = True
+                    if not detected.press(live, "enter"):
+                        return "uncertain", "steer Enter press failed"
         if time.monotonic() >= deadline:
+            if live is None:
+                return "uncertain", "receiver observation missing during steer"
             return "uncertain", "no same-turn submission evidence"
         time.sleep(POLL_INTERVAL_SECONDS)
 
@@ -375,12 +446,14 @@ def _idle_codex_receipt(
     while True:
         screen, staged = _read_composer(detected, name, "codex")
         observed = _host_member(detected, name)
-        if not _same_codex_terminal(before, observed):
+        if observed is not None and not _same_codex_terminal(before, observed):
             break
-        if (staged is not None and host._composer_empty(staged, "codex")
+        if (observed is not None and staged is not None and host._composer_empty(staged, "codex")
                 and host._codex_own_inputs(screen, text, sender) > previous):
             return "submitted", None
         if time.monotonic() >= deadline:
+            if observed is None:
+                return "uncertain", "receiver observation missing after idle draft Enter"
             break
         time.sleep(POLL_INTERVAL_SECONDS)
     return "uncertain", "no submission evidence after idle draft Enter"
@@ -405,11 +478,13 @@ def _codex_receipt(detected: host.HcHost, name: str, receiver: host.Member, send
             "status": observed.get("status") if observed else "missing",
             "composer": "unknown" if staged is None else
             "empty" if host._composer_empty(staged, "codex") else "staged"})
-        if not host._same_terminal(receiver, observed):
+        if observed is not None and not host._same_terminal(receiver, observed):
             return "uncertain", "receiver changed during submission check"
-        if host._codex_own_inputs(screen, text, sender) > previous:
+        if observed is not None and host._codex_own_inputs(screen, text, sender) > previous:
             return "submitted", None
         if time.monotonic() >= deadline:
+            if observed is None:
+                return "uncertain", "receiver observation missing during submission check"
             return "uncertain", "our message is not in the Codex transcript"
         time.sleep(POLL_INTERVAL_SECONDS)
 
@@ -432,9 +507,11 @@ def _submission_evidence(
     evidence["sent_turn"] = result["turn"]
     evidence["samples"] = []
     if member is None:
-        return "uncertain", "no composer identified"
+        if receiver is None or receiver["kind"] != "codex":
+            return "uncertain", "no composer identified"
+        member = receiver
     # Judge the seat we sent to before looking at what runs there now.
-    if receiver is not None and receiver["kind"] == "codex" and not host._same_terminal(receiver, member):
+    elif receiver is not None and receiver["kind"] == "codex" and not host._same_terminal(receiver, member):
         return "uncertain", "receiver changed during submission check"
     kind = str(member["kind"])
     if kind not in host._COMPOSER_KINDS:
@@ -461,8 +538,14 @@ def _submission_evidence(
                   "empty" if host._composer_empty(staged, kind) else "staged"}
         evidence["samples"].append(sample)
         # A replacement's turn says nothing about a message sent to the old seat.
-        if kind == "codex" and receiver is not None and not host._same_terminal(receiver, observed):
+        if (kind == "codex" and receiver is not None and observed is not None
+                and not host._same_terminal(receiver, observed)):
             return "uncertain", "receiver changed during submission check"
+        if kind == "codex" and receiver is not None and observed is None:
+            if time.monotonic() >= deadline:
+                return "uncertain", "receiver observation missing during submission check"
+            time.sleep(POLL_INTERVAL_SECONDS)
+            continue
         # A busy OpenCode pane keeps its turn; its plugin's message ack is the proof.
         if (kind == "opencode"
                 and host.chat_ack_received(str(member["address"]), text, since_ms=sent_ms)):
@@ -510,6 +593,12 @@ def _submission_evidence(
     key, word = host._submit_key(screen, kind)
     observed = _host_member(detected, name)
     if kind == "codex" and sender is not None and receiver is not None:
+        while observed is None and time.monotonic() < deadline:
+            time.sleep(POLL_INTERVAL_SECONDS)
+            screen, staged = _read_composer(detected, name, kind)
+            observed = _host_member(detected, name)
+        if observed is None:
+            return "uncertain", "receiver observation missing during submission check"
         if not host._codex_holds_message(screen, text, sender, bare=True):
             return "uncertain", "composer holds something other than this message"
         if not host._same_terminal(receiver, observed):
