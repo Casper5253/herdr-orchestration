@@ -205,8 +205,8 @@ def test_change_during_final_absence_recheck_never_releases(stranded, fake, monk
             if change == "lead":
                 bind(fake.terminals["t1"], "changed-lead-session")
             else:
-                with path.open("a", encoding="utf-8") as stream:
-                    stream.write(json.dumps(dict(claim, id="e" * 32)) + "\n")
+                with path.open("ab") as stream:
+                    stream.write(json.dumps(dict(claim, id="e" * 32)).encode() + b"\n")
         raise host.TerminalNotFound("hc terminal t7 does not exist")
 
     monkeypatch.setattr(host.HcHost, "_detail", changing)
