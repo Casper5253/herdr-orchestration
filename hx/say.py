@@ -1348,7 +1348,11 @@ def _deliver(
                     state = "uncertain"
                     reason = receipt_reason or "sent; no submission evidence"
         note = reason
-        if state == "uncertain" and not steering and not idle_codex and not isinstance(detected, host.HerdrHost):
+        # Codex is left alone here: submit_staged owned its Enter, and an empty
+        # composer or a new turn says nothing about our message.
+        hc_codex = isinstance(detected, host.HcHost) and destination["kind"] == "codex"
+        if (state == "uncertain" and not steering and not idle_codex and not hc_codex
+                and not isinstance(detected, host.HerdrHost)):
             resumed = _resume_uncertain(
                 detected, where, name, result["turn"],
                 _resubmit_wait_seconds(policy), receipt_evidence)

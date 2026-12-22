@@ -323,8 +323,9 @@ def _idle_codex_receipt(
         return "uncertain", "unverified idle receiver"
     screen, staged = _read_composer(detected, name, "codex")
     live = _host_member(detected, name)
-    if (_same_codex_terminal(before, live) and _turn_advanced(live, before.get("turn"))
-            and staged is not None and host._composer_empty(staged, "codex")):
+    previous = host._codex_own_inputs(previous_screen, text, sender)
+    # A new turn can be anyone's. Only our own message in the transcript is proof.
+    if _same_codex_terminal(before, live) and host._codex_own_inputs(screen, text, sender) > previous:
         return "submitted", None
     if not claim_enter or not before.get("session_id") or staged is None or not _exact_codex_draft(screen, text, sender):
         return "uncertain", "no exact idle draft submission evidence"
@@ -347,22 +348,50 @@ def _idle_codex_receipt(
     except (OSError, ValueError, subprocess.SubprocessError):
         return "uncertain", "idle draft Enter could not be confirmed"
 
-    previous = host._codex_own_inputs(previous_screen, text, sender)
     deadline = time.monotonic() + SUBMIT_POLL_SECONDS
     while True:
         screen, staged = _read_composer(detected, name, "codex")
         observed = _host_member(detected, name)
         if not _same_codex_terminal(before, observed):
             break
-        if staged is not None and host._composer_empty(staged, "codex") and (
-            _turn_advanced(observed, before["turn"])
-            or host._codex_own_inputs(screen, text, sender) > previous
-        ):
+        if (staged is not None and host._composer_empty(staged, "codex")
+                and host._codex_own_inputs(screen, text, sender) > previous):
             return "submitted", None
         if time.monotonic() >= deadline:
             break
         time.sleep(POLL_INTERVAL_SECONDS)
     return "uncertain", "no submission evidence after idle draft Enter"
+
+
+def _codex_receipt(detected: host.HcHost, name: str, receiver: host.Member, sender: host.Member,
+                   text: str, before_screen: str, evidence: dict[str, object]) -> tuple[str, str | None]:
+    """Watch, never type: did our own message reach the Codex we sent it to?
+
+    HcHost.submit_staged already owned the one Enter. The only proof is our
+    exact envelope, new in the transcript or waiting in the follow-up queue of
+    the same terminal, process and session.
+    """
+    previous = host._codex_own_inputs(before_screen, text, sender)
+    was_queued = _codex_queue_is_ours(before_screen, text, sender)
+    deadline = time.monotonic() + SUBMIT_POLL_SECONDS
+    while True:
+        screen, staged = _read_composer(detected, name, "codex")
+        observed = _host_member(detected, name)
+        evidence["samples"].append({
+            "at_ms": int(time.time() * 1000), "session_id": observed.get("session_id") if observed else None,
+            "turn": observed.get("turn") if observed else None,
+            "status": observed.get("status") if observed else "missing",
+            "composer": "unknown" if staged is None else
+            "empty" if host._composer_empty(staged, "codex") else "staged"})
+        if not host._same_terminal(receiver, observed):
+            return "uncertain", "receiver changed during submission check"
+        if host._codex_own_inputs(screen, text, sender) > previous:
+            return "submitted", None
+        if not was_queued and _codex_queue_is_ours(screen, text, sender):
+            return "queued", None
+        if time.monotonic() >= deadline:
+            return "uncertain", "our message is not in the Codex transcript"
+        time.sleep(POLL_INTERVAL_SECONDS)
 
 
 def _submission_evidence(
@@ -397,6 +426,8 @@ def _submission_evidence(
         if sender is None or receiver is None:
             return "uncertain", "no verified sender and receiver for this steer"
         return _steering_receipt(detected, receiver, name, text, before_screen, sender)
+    if kind == "codex" and isinstance(detected, host.HcHost) and sender is not None and receiver is not None:
+        return _codex_receipt(detected, name, receiver, sender, text, before_screen, evidence)
     queued_before = (status_before if status_before != "unknown" else result["status"]) == "working"
     deadline = time.monotonic() + SUBMIT_POLL_SECONDS
     while True:

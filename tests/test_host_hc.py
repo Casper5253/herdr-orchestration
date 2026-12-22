@@ -88,6 +88,7 @@ class FakeHc:
         }
         self.runs: list[list[str]] = []
         self.sent: list[tuple[str, str]] = []
+        self.taken: dict[str, str] = {}  # what each Codex shows as received
         self.keys: list[list[str]] = []
         self.replies: list[dict] = []
         self.read_payload: dict | None = None
@@ -133,6 +134,7 @@ class FakeHc:
                 if self.advance and isinstance(reply, dict):
                     # The receiver takes its next turn: hc get turn outranks the
                     self.terminals[address]["turn"] = (reply.get("turn") or 0) + 1
+                    self.taken[address] = f'› <hc from="{os.environ["HC_TERMINAL_ID"]}">{argv[3]}</hc>\n\n'
             return _completed(json.dumps(reply))
         if command == "read":
             address = self._lookup(argv[2])
@@ -145,7 +147,8 @@ class FakeHc:
             app = ((self.terminals[address].get("status") or {}).get("app") or "")
             payload = self.read_payload or {
                 "how": "screen", "complete": True,
-                "text": _EMPTY_COMPOSER.get(app, "pane text")}
+                "text": (self.taken.get(address, "") if app == "codex" else "")
+                + _EMPTY_COMPOSER.get(app, "pane text")}
             if "--json" in argv:
                 return _completed(json.dumps(payload))
             return _completed(str(payload["text"]))
