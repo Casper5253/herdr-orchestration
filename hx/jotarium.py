@@ -268,6 +268,43 @@ def _new_card_after(item: dict[str, Any], at: datetime) -> str | None:
     return "Needs-you card opened after the send-back"
 
 
+def live_worker_after(assignee: object, live: list[dict[str, Any]], at: datetime) -> str | None:
+    """A live assignee worker with independently demonstrable POST-direction evidence.
+
+    Presence alone proves nothing about direction given at ``at``: a worker live
+    continuously since before the send-back may never have seen it. Coverage
+    requires the member record to carry a parseable timestamp strictly after the
+    direction instant — session creation (``created_ms``, epoch milliseconds) or
+    an ISO activity field. No timestamp evidence means no coverage, so the stale
+    follow-up surfaces; that is the safe direction for creator direction.
+    """
+    if not isinstance(assignee, str) or not assignee.startswith("agent:"):
+        return None
+    name = assignee.split(":", 1)[1].strip().lower()
+    if not name:
+        return None
+    for member in live:
+        labels = {
+            str(member.get("name") or "").lower(),
+            str(member.get("role") or "").lower(),
+        }
+        if name not in labels:
+            continue
+        evidence_at = None
+        created_ms = member.get("created_ms")
+        if isinstance(created_ms, (int, float)) and not isinstance(created_ms, bool):
+            evidence_at = datetime.fromtimestamp(created_ms / 1000, tz=timezone.utc)
+        else:
+            for field in ("active_at", "last_active_at", "since", "started_at", "at"):
+                parsed = _instant(member.get(field))
+                if parsed is not None:
+                    evidence_at = parsed
+                    break
+        if evidence_at is not None and evidence_at > at:
+            return str(member.get("name") or name)
+    return None
+
+
 def send_back_coverage(
     item: dict[str, Any],
     review: dict[str, Any],
@@ -284,7 +321,7 @@ def send_back_coverage(
     card = _new_card_after(item, at)
     if card is not None:
         return card
-    worker = live_worker(item.get("assignee"), live)
+    worker = live_worker_after(item.get("assignee"), live, at)
     return f"live worker {worker}" if worker is not None else None
 
 
@@ -471,13 +508,63 @@ def task_proofs(
     return proven
 
 
-def _proof_for(ref: str, commit: dict[str, Any], proven: dict[str, Any] | None) -> bool:
-    """Exact full commit identity only — subject text never stands in for a hash."""
+def _proof_for(ref: str, commit: dict[str, Any], proven: dict[str, Any] | None,
+               reverted: set[str] | None = None) -> bool:
+    """Exact full commit identity only — subject text never stands in for a hash.
+
+    ``reverted`` is the outcome of the mainline revert-metadata scan: a set of
+    proof shas invalidated by a later commit carrying ``This reverts commit
+    <sha>`` (git's own immutable revert metadata). A proof sha in that set never
+    closes. ``None`` means the scan is unavailable or unreliable — degraded
+    history — and no closure is claimed at all: better one false review than one
+    false proof. Object existence alone is never closure evidence.
+    """
+    if reverted is None:
+        return False
     entry = (proven or {}).get(ref)
     if not isinstance(entry, dict):
         return False
     sha = str(commit.get("sha") or "")
-    return bool(sha) and sha in (entry.get("shas") or set())
+    if not sha or sha in reverted:
+        return False
+    return sha in (entry.get("shas") or set())
+
+
+def reverted_shas(cwd: str | None, shas: set[str]) -> set[str] | None:
+    """Proof shas invalidated by a later mainline commit's own revert metadata.
+
+    Scans ``git log main`` bodies for exact ``This reverts commit <sha>`` lines —
+    metadata git itself writes on `git revert`, never message-text interpretation.
+    Returns None when history is missing or unreliable (no main, git error,
+    malformed output): degraded, and callers must treat closure as unprovable.
+    """
+    if not shas:
+        return set()
+    try:
+        completed = spawn.run(
+            ["git", "-C", cwd or os.getcwd(), "log", "main", "--since=14.days",
+             "--format=%H%x1f%B%x1e"],
+            capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    found: set[str] = set()
+    for record in completed.stdout.split("\x1e"):
+        record = record.strip("\n")
+        if "\x1f" not in record:
+            continue
+        _sha, _, body = record.partition("\x1f")
+        for line in body.splitlines():
+            line = line.strip()
+            if not line.startswith("This reverts commit "):
+                continue
+            token = line[len("This reverts commit "):].rstrip(".").strip()
+            for sha in shas:
+                if token == sha:
+                    found.add(sha)
+    return found
 
 
 def _effort_missing(item: dict[str, Any]) -> list[str]:
@@ -506,6 +593,7 @@ def find_unattended(
     landed: list[dict[str, Any]] | None = None,
     now: datetime | None = None,
     proven: dict[str, Any] | None = None,
+    reverted: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     now = now or _utcnow()
     open_tasks: dict[str, list[str]] = {}
@@ -554,7 +642,7 @@ def find_unattended(
             commit = landed_by_ref[ref]
             subject = str(commit.get("subject") or "")
             revert = bool(_REVERT_SUBJECT.search(subject))
-            proof = _proof_for(ref, commit, proven) and not revert
+            proof = _proof_for(ref, commit, proven, reverted=reverted) and not revert
             flagged.append(
                 {
                     "ref": ref,
@@ -714,7 +802,13 @@ def audit(client: JotariumClient | None = None) -> dict[str, Any]:
     repo_root = getattr(active_ledger, "repo_root", None)
     checkpoints = Path(repo_root) / ".hx" / "checkpoints" if repo_root else None
     proven = task_proofs(tasks, checkpoints, resolve=git_commit_resolver())
-    flagged, covered = find_unattended(details, tasks, live, landed, proven=proven)
+    proof_shas = {sha for entry in proven.values() for sha in entry.get("shas", set())}
+    reverted = reverted_shas(None, proof_shas)
+    degraded: list[str] = []
+    if reverted is None:
+        degraded.append("mainline revert history unavailable or unreliable; closure evidence degraded to review")
+    flagged, covered = find_unattended(details, tasks, live, landed, proven=proven,
+                                       reverted=reverted)
     groups: dict[str, list[str]] = {}
     for row in flagged:
         groups.setdefault(str(row.get("class") or "unattended"), []).append(row["ref"])
@@ -726,6 +820,7 @@ def audit(client: JotariumClient | None = None) -> dict[str, Any]:
         "flagged": flagged,
         "covered": covered,
         "groups": groups,
+        "degraded": degraded,
     }
 
 
