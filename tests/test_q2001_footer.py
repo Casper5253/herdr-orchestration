@@ -104,36 +104,22 @@ def _slot(registry):
     return json.loads(registry.read_text(encoding="utf-8"))["slots"][0]
 
 
-def test_absent_free_footer_retries_the_same_verified_pane_until_ready(tmp_path, monkeypatch, capsys):
-    registry, reservation, state = _reserved_pane(
-        tmp_path, monkeypatch, capsys, ["", "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)"])
-    assert main(_attach_args()) == 0
-    attached = json.loads(capsys.readouterr().out)
-    assert attached["status"] == "attached"
-    assert attached["holder_terminal"] == "t-cloud2"
-    assert state["reads"] == 2
-    assert _slot(registry)["attach_reservation"] == reservation
-
-
-def test_a_stale_free_row_outside_the_footer_position_is_not_proof(tmp_path, monkeypatch, capsys):
-    stale = ("prior output\nCloud · Free (powered by SWE-2.1)\n"
-             "later output\nstill later\nlatest output\nbottom")
-    registry, reservation, state = _reserved_pane(
-        tmp_path, monkeypatch, capsys, [stale, "Cloud · Free (powered by SWE-2.1)"])
+@pytest.mark.parametrize("screen", [
+    "",
+    None,
+    ValueError("malformed read"),
+    "prior output\nCloud · Free (powered by SWE-2.1)\nlater output\nstill later\nlatest output\nbottom",
+    "Cloud · Free (powered by SWE-2.1)\nUse Shift+Tab to cycle permission modes,\nor a wrapped tip\nUpdate available!",
+    "Cloud · Free ctrl+v to paste image",
+    "Cloud · Free (powered by SWE-2.1)   See all keyboard shortcuts: /shortcuts",
+])
+def test_the_registered_session_attaches_whatever_the_screen_shows(tmp_path, monkeypatch, capsys, screen):
+    """Q-2458: the session id proves Free; only a screen that names another mode stops it."""
+    registry, reservation, state = _reserved_pane(tmp_path, monkeypatch, capsys, [screen])
     assert main(_attach_args()) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "attached"
-    assert state["reads"] == 2
+    assert state["reads"] == 1 and state["details"] == 2
     assert _slot(registry)["attach_reservation"] == reservation
-
-
-def test_absent_free_footer_retry_is_bounded(tmp_path, monkeypatch, capsys):
-    registry, reservation, state = _reserved_pane(tmp_path, monkeypatch, capsys, [""])
-    assert main(_attach_args()) == 1
-    assert state["reads"] == 6
-    entry = _slot(registry)
-    assert entry["status"] == "attaching"
-    assert entry["reservation"] == reservation
-    assert "holder_terminal" not in entry
 
 
 @pytest.mark.parametrize("mode", ["Metered", "Pro"])
@@ -295,16 +281,6 @@ def test_a_disappeared_pane_during_footer_wait_fails_closed(tmp_path, monkeypatc
     assert entry["reservation"] == reservation
 
 
-@pytest.mark.parametrize("screen", [None, ValueError("malformed read")])
-def test_a_malformed_footer_read_is_refused_without_retry(tmp_path, monkeypatch, capsys, screen):
-    registry, reservation, state = _reserved_pane(tmp_path, monkeypatch, capsys, [screen])
-    assert main(_attach_args()) == 1
-    assert state["reads"] == 1
-    entry = _slot(registry)
-    assert entry["status"] == "attaching"
-    assert entry["reservation"] == reservation
-
-
 def test_fresh_provider_conflict_after_free_footer_is_refused(tmp_path, monkeypatch, capsys):
     registry, reservation, state = _reserved_pane(
         tmp_path, monkeypatch, capsys, ["Cloud \N{MIDDLE DOT} Free"],
@@ -322,7 +298,6 @@ def test_fresh_provider_conflict_after_free_footer_is_refused(tmp_path, monkeypa
     "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1) / Pro",
     "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1) ctrl+v to paste image in clipboard / Metered",
     "Cloud \N{MIDDLE DOT} Pro ctrl+v to paste image in clipboard",
-    "Cloud \N{MIDDLE DOT} Free ctrl+v to paste image",
 ])
 def test_ambiguous_free_billing_footer_is_refused(tmp_path, monkeypatch, capsys, screen):
     registry, reservation, state = _reserved_pane(tmp_path, monkeypatch, capsys, [screen])
