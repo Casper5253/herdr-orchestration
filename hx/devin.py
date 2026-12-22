@@ -773,13 +773,32 @@ def configured_pane_names() -> list[str]:
                   and (child / "config.json").is_file())
 
 
+def _manifest_denied_line() -> str:
+    try:
+        from hx import boundary
+
+        commands, other = boundary.devin_deny_lists("pane")
+    except Exception:
+        return ""
+    if not commands and not other:
+        return ""
+    return _pane_deny_line(
+        ", ".join(f"`{cmd}`" for cmd in commands),
+        ", ".join(f"`{rule}`" for rule in other),
+    )
+
+
 def pane_denied_line(name: str) -> str:
     """The short standing-rules pointer ``hx say`` appends for a local Devin pane.
 
     The file is regenerated atomically whenever the enforcing config's permission
-    fields differ from it. Missing or malformed config raises ``PaneRulesError``;
+    fields differ from it. A malformed config raises ``PaneRulesError``;
     callers must refuse the send rather than falling back to a copied deny list.
     """
+    if not _pane_config_path(name).exists():
+        # No enforcing config of its own (a cloud seat, or a pane from before the rules file):
+        # the message carries the manifest list, because a send must not fail over a missing file.
+        return _manifest_denied_line()
     result = write_pane_rules(name)
     return f"Your command rules: {result['path']}"
 

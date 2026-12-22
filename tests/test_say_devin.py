@@ -77,9 +77,10 @@ def test_devin_target_gets_a_short_rules_pointer_from_its_state_config(tmp_path:
         assert rule in rules
 
 
-def test_missing_state_config_refuses_the_local_pane_send(sent: list[list[str]]) -> None:
-    assert main(["say", "devin", "hi"]) == 1
-    assert sent == []
+def test_missing_state_config_still_sends_with_the_manifest_list(sent: list[list[str]]) -> None:
+    assert main(["say", "devin", "hi"]) == 0
+    assert "Denied for you" in sent[0][4]
+    assert devin.PANE_RULES_FILE not in sent[0][4]
 
 
 def test_unreadable_state_config_refuses_the_local_pane_send(tmp_path: Path, sent: list[list[str]]) -> None:
