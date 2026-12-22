@@ -26,6 +26,9 @@ def lines(*rows):
     lines(CLOUD + "                                     Press Ctrl+O to view the full", "thinking trace", RATING, UPDATE),
     lines(CLOUD, "Press Ctrl+P to open command", "palette", UPDATE),
     lines(CLOUD, "Press Ctrl+O to view the full", "thinking trace", UPDATE),
+    lines(CLOUD, "Press Ctrl+O to view the full thinking", "trace", UPDATE),
+    lines(CLOUD, "Press Ctrl+O to view the", "full thinking trace", UPDATE),
+    lines(CLOUD, "Press Ctrl+O to view", "the full thinking trace", UPDATE),
     lines(CLOUD, "Press Ctrl+K to clear", UPDATE),
     lines(CLOUD, UPDATE),
 ])
@@ -59,6 +62,9 @@ def test_live_footer_below_the_composer_rule_is_real_screen_structure():
     (lines(CLOUD, "Press P to view", "Metered mode", UPDATE), "unknown"),
     (lines(CLOUD, "Press P to view", "other output", UPDATE), "unknown"),
     (lines(CLOUD, "Press Ctrl+P to view", "other output", UPDATE), "unknown"),
+    (lines(CLOUD, "Press Ctrl+K to clear", "Metered", UPDATE), "unknown"),
+    (lines(CLOUD, TRACE_TIP, "Metered", UPDATE), "unknown"),
+    (lines(CLOUD, TRACE_TIP, "Pro", UPDATE), "unknown"),
     (lines(CLOUD, "PressCtrl+Ptoopenpalette", UPDATE), "unknown"),
     (lines(CLOUD, "Press alt+↑/alt+↓ to rate a response (thumbs up/down", UPDATE), "unknown"),
 ])

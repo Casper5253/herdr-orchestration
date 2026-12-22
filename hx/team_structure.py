@@ -46,11 +46,13 @@ _CLOUD_SHORTCUT_TIP = re.compile(
     re.IGNORECASE,
 )
 _CLOUD_TIP_BILLING_WORD = re.compile(r"(?<![\w])(?:free|pro|metered|paid|billing)(?![\w])", re.IGNORECASE)
-# A continuation is accepted only for a short, otherwise ambiguous action fragment;
-# arbitrary prose after a complete tip must remain unknown rather than being folded in.
-_CLOUD_MIN_COMPLETE_TIP_ACTION_CHARS = 12
+# One soft-wrap continuation is accepted only when the recombined tip stays concise;
+# longer or unrelated rows remain footer evidence failures.
+_CLOUD_MIN_WRAPPED_TIP_ACTION_CHARS = 12
 _CLOUD_MAX_TIP_CONTINUATION_CHARS = 32
-_CLOUD_MAX_TIP_CONTINUATION_WORDS = 2
+_CLOUD_MAX_TIP_CONTINUATION_WORDS = 4
+_CLOUD_MAX_TIP_ACTION_WORDS = 5
+_CLOUD_CONTINUATION_FUNCTION_WORDS = {"a", "an", "and", "for", "or", "the", "to"}
 
 def _without_spaces(text: str) -> str:
     return re.sub(r"\s+", "", text)
@@ -76,7 +78,8 @@ def _shortcut_tip_action(text: str) -> str | None:
     if match is None:
         return None
     action = match.group("action")
-    if (not _balanced_tip_action(action) or _CLOUD_TIP_BILLING_WORD.search(action)):
+    if (not _balanced_tip_action(action) or len(action.split()) > _CLOUD_MAX_TIP_ACTION_WORDS
+            or _CLOUD_TIP_BILLING_WORD.search(action)):
         return None
     return action
 
@@ -106,14 +109,13 @@ def _shortcut_tip_span(rows: list[str], pos: int) -> int:
             not second or _CLOUD_UPDATE_LINE.fullmatch(second) or _valid_shortcut_tip(second)
         )
         combined_action = _shortcut_tip_action(rows[pos].strip() + " " + rows[pos + 1].strip())
-        first_complete = (
-            first_action is not None
-            and len(_without_spaces(first_action)) >= _CLOUD_MIN_COMPLETE_TIP_ACTION_CHARS
+        first_fragment_plausible = (
+            first_action is None or len(first_action.split()) >= 2
+            or (second.split() and second.split()[0].casefold() in _CLOUD_CONTINUATION_FUNCTION_WORDS)
         )
-        first_fragment_plausible = first_action is None or len(first_action.split()) >= 2
         if (combined_action is not None
-                and len(_without_spaces(combined_action)) >= _CLOUD_MIN_COMPLETE_TIP_ACTION_CHARS
-                and not first_complete and first_fragment_plausible
+                and len(_without_spaces(combined_action)) >= _CLOUD_MIN_WRAPPED_TIP_ACTION_CHARS
+                and first_fragment_plausible
                 and not second_has_structure and _plausible_tip_continuation(second)):
             return 2
     return 1 if first_action is not None else 0
