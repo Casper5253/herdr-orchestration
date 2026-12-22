@@ -12,7 +12,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from hx import devin, host, opencode_go, paths
+from hx import devin, host, opencode_db, opencode_go, paths
 from hx.host import TEAM_AGENT
 
 READY = frozenset({"idle", "done"})
@@ -285,6 +285,9 @@ def _local_opencode_usage(
 ) -> dict[str, Any]:
     if db_path is None:
         db_path = default_opencode_db_path()
+        scan_paths = opencode_db.all_db_paths(db_path)
+    else:
+        scan_paths = [Path(db_path)]
     if now is None:
         now = _utcnow()
 
@@ -305,10 +308,12 @@ def _local_opencode_usage(
 
     def unknown(error: str) -> dict[str, Any]:
         return {"tag": "unknown", "sample_age_seconds": None, "plan": plan_name,
-                "db_path": str(db_path), "pool": {"tag": "unknown", "windows": windows},
+                "db_path": str(db_path), "db_paths": [str(path) for path in scan_paths],
+                "pool": {"tag": "unknown", "windows": windows},
                 "models": model_state, "available": "unknown", "error": error}
 
-    if not db_path.exists():
+    existing_paths = [path for path in scan_paths if path.exists()]
+    if not existing_paths:
         return unknown("opencode.db not found")
 
     window_starts = {name: int(_window_start(name, now).timestamp() * 1000) for name in deltas}
@@ -319,53 +324,67 @@ def _local_opencode_usage(
     spend_since_reading = {name: 0.0 for name in deltas}
     newest_overall_ms = 0
 
-    try:
-        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-            source = "message AS m"
-            session_index = conn.execute(
-                "SELECT 1 FROM pragma_index_list('message') WHERE name = 'message_session_time_created_id_idx'"
-            ).fetchone()
-            if session_index:
-                # The index starts with session_id. Enumerate keys from the
-                # covering index, then seek directly to each session's window.
-                source = ("(SELECT DISTINCT session_id FROM message) AS s "
-                          "CROSS JOIN message AS m ON m.session_id IS s.session_id")
-            rows = conn.execute(
-                f"""
-                SELECT m.time_created, json_extract(m.data, '$.modelID'), json_quote(json_extract(m.data, '$.cost')),
-                       CASE WHEN m.time_created >= :error_cutoff THEN json_extract(m.data, '$.finish') END,
-                       CASE WHEN m.time_created >= :error_cutoff THEN json_quote(json_extract(m.data, '$.error')) END
-                FROM {source}
-                WHERE m.time_created BETWEEN :cutoff AND :now
-                  AND json_extract(m.data, '$.role') = 'assistant'
-                ORDER BY m.time_created, m.rowid
-                """,
-                {"error_cutoff": error_cutoff_ms, "cutoff": cutoff_ms, "now": int(now_ms)},
-            )
-            for ts_ms, model_id, raw_cost, finish, raw_error in rows:
-                # Preserve Python's float rounding and ordered accumulation.
-                cost = float((json.loads(raw_cost) if raw_cost is not None else None) or 0.0)
-                if not math.isfinite(cost) or cost < 0:
-                    raise ValueError("invalid assistant message cost")
-                model_id = model_id or "unknown-model"
-                state = model_state.setdefault(model_id, {
-                    "windows": {name: {"spend": 0.0} for name in deltas},
-                    "last_error": None, "newest_ms": 0})
-                state["newest_ms"] = max(state["newest_ms"], ts_ms)
-                newest_overall_ms = max(newest_overall_ms, ts_ms)
-                error_text = _is_error_message(finish, json.loads(raw_error) if raw_error is not None else None)
-                if error_text:
-                    state["last_error"] = {"text": error_text,
-                        "age_seconds": int((now_ms - ts_ms) / 1000)}
-                for name, start in window_starts.items():
-                    if ts_ms >= start:
-                        windows[name]["spend"] += cost
-                        state["windows"][name]["spend"] += cost
-                if reading and ts_ms >= reading["at_ms"]:
-                    for name in spend_since_reading:
-                        spend_since_reading[name] += cost
-    except Exception as exc:
-        return unknown(f"database read failed: {exc}")
+    rows: list[tuple[Any, ...]] = []
+    read_errors: list[str] = []
+    sequence = 0
+    for scan_path in existing_paths:
+        try:
+            with closing(sqlite3.connect(scan_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                source = "message AS m"
+                session_index = conn.execute(
+                    "SELECT 1 FROM pragma_index_list('message') WHERE name = 'message_session_time_created_id_idx'"
+                ).fetchone()
+                if session_index:
+                    # The index starts with session_id. Enumerate keys from the
+                    # covering index, then seek directly to each session's window.
+                    source = ("(SELECT DISTINCT session_id FROM message) AS s "
+                              "CROSS JOIN message AS m ON m.session_id IS s.session_id")
+                cursor = conn.execute(
+                    f"""
+                    SELECT m.time_created, json_extract(m.data, '$.modelID'), json_quote(json_extract(m.data, '$.cost')),
+                           CASE WHEN m.time_created >= :error_cutoff THEN json_extract(m.data, '$.finish') END,
+                           CASE WHEN m.time_created >= :error_cutoff THEN json_quote(json_extract(m.data, '$.error')) END
+                    FROM {source}
+                    WHERE m.time_created BETWEEN :cutoff AND :now
+                      AND json_extract(m.data, '$.role') = 'assistant'
+                    ORDER BY m.time_created, m.rowid
+                    """,
+                    {"error_cutoff": error_cutoff_ms, "cutoff": cutoff_ms, "now": int(now_ms)},
+                )
+                for row in cursor:
+                    sequence += 1
+                    rows.append((*row, sequence))
+        except Exception as exc:
+            read_errors.append(f"{scan_path}: {exc}")
+    if read_errors:
+        return unknown("database read failed: " + "; ".join(read_errors))
+
+    rows.sort(key=lambda row: (row[0], row[-1]))
+    for ts_ms, model_id, raw_cost, finish, raw_error, _sequence in rows:
+        # Preserve Python's float rounding and ordered accumulation.
+        try:
+            cost = float((json.loads(raw_cost) if raw_cost is not None else None) or 0.0)
+        except (TypeError, ValueError):
+            return unknown("database read failed: invalid assistant message cost")
+        if not math.isfinite(cost) or cost < 0:
+            return unknown("database read failed: invalid assistant message cost")
+        model_id = model_id or "unknown-model"
+        state = model_state.setdefault(model_id, {
+            "windows": {name: {"spend": 0.0} for name in deltas},
+            "last_error": None, "newest_ms": 0})
+        state["newest_ms"] = max(state["newest_ms"], ts_ms)
+        newest_overall_ms = max(newest_overall_ms, ts_ms)
+        error_text = _is_error_message(finish, json.loads(raw_error) if raw_error is not None else None)
+        if error_text:
+            state["last_error"] = {"text": error_text,
+                "age_seconds": int((now_ms - ts_ms) / 1000)}
+        for name, start in window_starts.items():
+            if ts_ms >= start:
+                windows[name]["spend"] += cost
+                state["windows"][name]["spend"] += cost
+        if reading and ts_ms >= reading["at_ms"]:
+            for name in spend_since_reading:
+                spend_since_reading[name] += cost
 
     for win in windows.values():
         cap = win["cap"]
@@ -392,6 +411,7 @@ def _local_opencode_usage(
         "newest_message_age_seconds": int((now_ms - newest_overall_ms) / 1000) if newest_overall_ms else None,
         "plan": plan_name,
         "db_path": str(db_path),
+        "db_paths": [str(path) for path in existing_paths],
         "pool": {"tag": "estimated", "windows": windows},
         "models": model_state,
         "available": available,

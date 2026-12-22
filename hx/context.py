@@ -16,7 +16,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Any
 
-from hx import checkpoint, host, ledger, usage
+from hx import checkpoint, host, ledger, opencode_db, usage
 
 
 class _RetainContext(ValueError):
@@ -907,20 +907,32 @@ def telemetry(agent: host.Member, policy: dict[str, Any]) -> dict[str, Any]:
                 return _sample(sid, parsed[0], parsed[1], _now().isoformat())
             return unknown
         elif agent.get("kind") == "opencode":
-            with sqlite3.connect(usage.default_opencode_db_path().resolve().as_uri() + "?mode=ro", uri=True) as conn:
-                rows = conn.execute("SELECT time_created, data FROM message WHERE session_id = ? ORDER BY time_created DESC", (sid,))
-                for created, raw in rows:
-                    data = json.loads(raw)
-                    if data.get("role") != "assistant":
-                        continue
-                    tokens = data.get("tokens") or {}
-                    if (tokens.get("input") == 0 and (tokens.get("cache") or {}).get("read", 0) == 0
-                            and not data.get("finish") and not (data.get("time") or {}).get("completed")):
-                        continue
-                    model = data.get("modelID")
-                    limit = policy.get("context_limits", {}).get(model)
-                    timestamp = dt.datetime.fromtimestamp(created / 1000, dt.timezone.utc).isoformat()
-                    return _sample(sid, tokens.get("input") + (tokens.get("cache") or {}).get("read", 0), limit, timestamp)
+            shared_db = usage.default_opencode_db_path()
+            role = agent.get("role")
+            if role in {"opencode", "opencode1", "opencode2"}:
+                candidates = [opencode_db.seat_db_path(role, shared_db, policy=policy)]
+            elif opencode_db.isolated_db_paths():
+                candidates = opencode_db.session_db_paths(sid, shared_db)
+            else:
+                candidates = [shared_db]
+            for db_path in candidates:
+                try:
+                    with sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True) as conn:
+                        rows = conn.execute("SELECT time_created, data FROM message WHERE session_id = ? ORDER BY time_created DESC", (sid,))
+                        for created, raw in rows:
+                            data = json.loads(raw)
+                            if data.get("role") != "assistant":
+                                continue
+                            tokens = data.get("tokens") or {}
+                            if (tokens.get("input") == 0 and (tokens.get("cache") or {}).get("read", 0) == 0
+                                    and not data.get("finish") and not (data.get("time") or {}).get("completed")):
+                                continue
+                            model = data.get("modelID")
+                            limit = policy.get("context_limits", {}).get(model)
+                            timestamp = dt.datetime.fromtimestamp(created / 1000, dt.timezone.utc).isoformat()
+                            return _sample(sid, tokens.get("input") + (tokens.get("cache") or {}).get("read", 0), limit, timestamp)
+                except (OSError, sqlite3.Error):
+                    continue
     except (OSError, ValueError, TypeError, sqlite3.Error):
         pass
     return unknown

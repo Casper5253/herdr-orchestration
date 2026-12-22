@@ -149,7 +149,7 @@ def test_visible_unprofiled_run_carries_the_baseline_config(
     launched: list[Path] = []
     monkeypatch.setattr(ocrun, "launch_visible", lambda script: launched.append(script) or True)
     monkeypatch.setattr(ocrun, "wait_for_done", lambda done, timeout: False)
-    monkeypatch.setattr(ocrun, "find_session_by_title", lambda title, cwd=None: None)
+    monkeypatch.setattr(ocrun, "find_session_by_title", lambda title, cwd=None, **kwargs: None)
 
     result = ocrun.run(
         "read TEAM.md",
