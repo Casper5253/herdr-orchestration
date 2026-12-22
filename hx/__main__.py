@@ -67,6 +67,7 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
                         help="With --dry-run, scan this outbox root read-only.")
     parser.add_argument("--task", help="Ledger task this worker brief belongs to; a closed task cancels delivery. Reports to the lead are never cancelled.")
     parser.add_argument("--ttl", type=float, help="Worker brief lifetime in seconds (default from policy say.work_ttl_seconds). Pending retries also have a separate age limit.")
+    parser.add_argument("--topic", help="Explicit subject key for replacing older pending messages on the same topic.")
     parser.add_argument("--supersedes", help="Id of the outbox record this message replaces.")
 
     def run(args: argparse.Namespace) -> int:
@@ -101,7 +102,7 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
             record_id = None if args.pending is True else args.pending
             return say.retry_pending(record_id=record_id, list_only=args.list_only, force=args.force)
         return say.say(args.target, " ".join(args.message), force=args.force, control=args.control,
-                       task=args.task, ttl=args.ttl, supersedes=args.supersedes, now=args.now)
+                       task=args.task, ttl=args.ttl, supersedes=args.supersedes, now=args.now, topic=args.topic)
 
     parser.set_defaults(func=run)
 

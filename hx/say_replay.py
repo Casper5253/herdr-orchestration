@@ -203,7 +203,8 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
             print(pending_line)
             continue
         outcome, reason, (where, word) = _deliver(
-            detected, sender_member, target, body, path, retry=True, force=force)
+            detected, sender_member, target, body, path, retry=True, force=force,
+            allow_batch=record_id is None)
         if outcome == "expired":
             if reason is not None:
                 print(f"Expired {message_id} -> {where}: {reason}")
