@@ -25,6 +25,14 @@ def _allocate(roster, pod):
     return fly.allocate(roster["dev-lead"], roster["dev-opencode"], pod, "lead")
 
 
+def test_builder_seats_come_from_policy_not_a_fixed_list():
+    policy = usage.load_policy()
+    assert set(team_structure.builder_seats(policy)) == {"devin1", "opencode1", "devin2", "opencode2"}
+    assert team_structure.builder_seats(policy)["devin1"]["parent"] == "sol1"
+    custom = {"team_v1": {"sol1": {"kind": "codex"}, "maker": {"kind": "opencode", "pod": "1", "parent": "sol1"}}}
+    assert set(team_structure.builder_seats(custom)) == {"maker"}
+
+
 def test_conflicting_live_and_stale_claims_have_one_winner():
     roster = _roster()
     flying = roster["dev-opencode"]
@@ -95,6 +103,10 @@ def test_pid_reuse_and_other_seats_do_not_inflate_memory():
 
 def test_board_hierarchy_records_ram_and_shows_flying_owner(monkeypatch):
     roster = _roster()
+    for role in ("devin1", "opencode1", "devin2", "opencode2"):
+        roster[f"dev-{role}"] = {"team": "dev", "role": role, "name": f"dev-{role}", "address": f"t-{role}",
+                                  "terminal": f"t-{role}", "status": "idle", "session_id": f"session-{role}",
+                                  "created_ms": 1234}
     _allocate(roster, "pod2")
     fly.change("claim", roster["dev-sol2"], roster["dev-opencode"], "Q-1954", "lead")
     monkeypatch.setattr(usage, "free_memory_gb", lambda: 1.85)
@@ -104,9 +116,12 @@ def test_board_hierarchy_records_ram_and_shows_flying_owner(monkeypatch):
     assert hierarchy["free_gb"] == 1.85
     assert hierarchy["flying"]["holder"] == "dev-sol2"
     assert {space["name"]: [seat["role"] for seat in space["seats"]] for space in hierarchy["spaces"]} == {
-        "Leads": ["lead", "astra"], "Pod 1": ["sol1", "cloud1"],
-        "Pod 2": ["sol2", "cloud2"], "OpenCode": ["opencode"],
+        "Leads": ["lead", "astra", "astra-deep"],
+        "Pod 1": ["sol1", "cloud1", "devin1", "opencode1"],
+        "Pod 2": ["sol2", "cloud2", "devin2", "opencode2"], "OpenCode": ["opencode"],
     }
+    pod1 = next(space for space in hierarchy["spaces"] if space["name"] == "Pod 1")
+    assert {seat["role"]: seat["status"] for seat in pod1["seats"]}["devin1"] == "idle"
     samples = Path(seat_memory.team_structure.state_dir(), "seat-memory.jsonl").read_text().splitlines()
     assert json.loads(samples[0])["source"] == "board"
 

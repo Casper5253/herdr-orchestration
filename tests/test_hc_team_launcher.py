@@ -52,8 +52,12 @@ function hc {
         }
         $n = 10
         if (Test-Path $CounterFile) { $n = [int](Get-Content $CounterFile -Raw).Trim() }
-        ($n + 1) | Set-Content $CounterFile
-        '{"address":"t' + $n + '","name":"new"}'
+        do {
+            $address = "t$n"
+            $n++
+        } while (@($roster.terminals | Where-Object { $_.address -eq $address }).Count -gt 0)
+        $n | Set-Content $CounterFile
+        '{"address":"' + $address + '","name":"new"}'
         return
     }
 }
@@ -82,6 +86,10 @@ function herdr-app {
 function hx {
     if ($args.Count -ge 3 -and $args[0] -eq 'muse' -and $args[1] -eq 'status' -and $args[2] -eq '--json') {
         Get-Content -Raw $HxStatusFile
+        return
+    }
+    if ($args.Count -ge 3 -and $args[0] -eq 'cloud' -and $args[1] -eq 'worker' -and $args[2] -eq 'attach') {
+        '{"ok":true}'
         return
     }
     throw "unexpected hx invocation: $($args -join ' ')"
@@ -114,7 +122,7 @@ def _hc_ls(*members):
         "hidden_finished": 0,
         "terminals": [
             {"address": "t1", "name": None, "state": "live", "agent": "claude-code",
-             "status": {"app": "claude-code", "state": "done"}},
+             "status": {"app": "claude-code", "state": "done"}, "cols": 240, "rows": 60},
             *[
                 {"address": addr, "name": name, "state": "live", "agent": name.rsplit("-", 1)[-1]}
                 for addr, name in members
@@ -779,7 +787,7 @@ def _v1_worker(addr, name, role, provider, cwd, **labels):
     return {
         "address": addr, "name": name, "state": "live", "agent": provider,
         "cwd": str(cwd), "labels": base,
-        "status": {"app": provider, "state": "done"}, "argv": argv,
+        "status": {"app": provider, "state": "done"}, "argv": argv, "cols": 80, "rows": 40,
     }
 
 
@@ -822,6 +830,64 @@ def _v1_attached_registry(stage):
          "billing_mode": "free", "status": "attached", "terminal": "t11"},
         {"slot": "DEVIN-CLOUD-02", "session_id": "fake-session-02-secret",
          "billing_mode": "free", "status": "attached", "terminal": "t9"},
+    )
+
+
+def _v1_builder_policy(stage, builders=None):
+    builders = builders if builders is not None else [
+        {"role": "devin1", "kind": "devin", "pod": "1", "parent": "sol1", "space": "Pod 1"},
+        {"role": "opencode1", "kind": "opencode", "pod": "1", "parent": "sol1", "space": "Pod 1"},
+        {"role": "devin2", "kind": "devin", "pod": "2", "parent": "sol2", "space": "Pod 2"},
+        {"role": "opencode2", "kind": "opencode", "pod": "2", "parent": "sol2", "space": "Pod 2"},
+    ]
+    policy = json.loads(stage.policy.read_text(encoding="utf-8"))
+    team = {
+        "astra": {"kind": "codex", "model": "gpt-6.3-astra", "space": "Leads"},
+        "sol1": {"kind": "codex", "space": "Pod 1", "cloud": "cloud1"},
+        "cloud1": {"kind": "devin", "space": "Pod 1", "slot": "DEVIN-CLOUD-02", "parent": "sol1"},
+        "sol2": {"kind": "codex", "space": "Pod 2", "cloud": "cloud2"},
+        "cloud2": {"kind": "devin", "space": "Pod 2", "slot": "DEVIN-CLOUD-01", "parent": "sol2"},
+        "opencode": {"kind": "opencode", "space": "OpenCode"},
+    }
+    for builder in builders:
+        team[builder["role"]] = {key: value for key, value in builder.items() if key != "role"}
+    policy["team_v1"] = team
+    stage.policy.write_text(json.dumps(policy), encoding="utf-8")
+
+
+def _v1_builder_members(stage):
+    members = [
+        _v1_worker("t14", "dev-devin1", "devin1", "devin", stage.pod1, pod="1"),
+        _v1_worker("t15", "dev-opencode1", "opencode1", "opencode", stage.pod1, pod="1"),
+        _v1_worker("t16", "dev-devin2", "devin2", "devin", stage.project, pod="2"),
+        _v1_worker("t17", "dev-opencode2", "opencode2", "opencode", stage.project, pod="2"),
+    ]
+    for member in members:
+        role = member["labels"]["role"]
+        if role not in {"devin1", "devin2"}:
+            continue
+        state = stage.home / ".herdr-team" / "state" / f"dev-{role}"
+        member["argv"] = [
+            "devin", "--model", POLICY["devin"]["models"]["medium"],
+            "--config", str(state / "config.json"),
+            "--permission-mode", "dangerous",
+            "--export", str(state / "transcript.json"),
+        ]
+    return members
+
+
+def _v1_builder_roster(stage):
+    roster = _v1_full_roster(stage)
+    roster["terminals"].extend(_v1_builder_members(stage))
+    return roster
+
+
+def _v1_builder_app(stage):
+    return _v1_app_ls(
+        ("sp-leads", "Leads", str(stage.home), ("t1", "t7")),
+        ("sp-pod1", "Pod 1", str(stage.pod1), ("t8", "t9", "t14", "t15")),
+        ("sp-pod2", "Pod 2", str(stage.project), ("t10", "t11", "t16", "t17")),
+        ("sp-opencode", "OpenCode", str(stage.project), ("t12",)),
     )
 
 
@@ -910,6 +976,207 @@ def test_v1_dry_run_prints_full_layout_without_real_session_ids(stage):
     assert calls == [["ls", "--json"], ["ls"], ["get", "t1", "--json"]]
 
 
+def test_v1_builders_missing_start_beside_their_sol_in_dry_run(stage):
+    _v1_builder_policy(stage)
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+
+    proc, _ = stage.run(_v1_full_roster(stage), structure="v1")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    runs = [line for line in lines if line.startswith("hc run ")]
+    assert len(runs) == 4
+    for role, parent, cwd in (
+        ("devin1", "t8", stage.pod1), ("opencode1", "t8", stage.pod1),
+        ("devin2", "t10", stage.project), ("opencode2", "t10", stage.project),
+    ):
+        run = next(line for line in runs if f" --name dev-{role} " in line)
+        assert f"--parent {parent}" in run
+        assert f"--cwd {cwd}" in run
+        assert f"--label role={role}" in run
+    devin_run = next(line for line in runs if " --name dev-devin1 " in line)
+    assert "-- devin --model swe-2-1-xhigh" in devin_run
+    assert "--permission-mode dangerous" in devin_run
+    assert r".herdr-team\state\dev-devin1\config.json" in devin_run
+    assert "devin --cloud" not in devin_run
+    keeps = [line for line in lines if line.startswith("herdr-app do terminal.keep")]
+    assert keeps == [
+        "herdr-app do terminal.keep --terminal t-new-devin1 --place down",
+        "herdr-app do terminal.keep --terminal t-new-opencode1 --place down",
+        "herdr-app do terminal.keep --terminal t-new-devin2 --place down",
+        "herdr-app do terminal.keep --terminal t-new-opencode2 --place down",
+    ]
+    assert "herdr-app do pane.focus --terminal t8" in lines
+    assert "herdr-app do pane.focus --terminal t9" in lines
+    assert "herdr-app do pane.focus --terminal t10" in lines
+    assert "herdr-app do pane.focus --terminal t11" in lines
+
+
+def test_v1_builders_all_live_rerun_starts_and_places_nothing(stage):
+    _v1_builder_policy(stage)
+    stage.app_ls.write_text(json.dumps(_v1_builder_app(stage)))
+    _v1_attached_registry(stage)
+
+    proc, calls = stage.run(_v1_builder_roster(stage), structure="v1", dry=False, muse=False)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    assert not [line for line in lines if line.startswith("hc run ")]
+    assert not [line for line in lines if line.startswith("herdr-app do terminal.keep")]
+    for role, terminal in (("devin1", "t14"), ("opencode1", "t15"), ("devin2", "t16"), ("opencode2", "t17")):
+        assert f"{role} {terminal} already has a pane" in lines
+    assert not [c for c in calls if c[0] in {"run", "label", "do", "kill"}]
+
+
+def test_v1_unknown_builder_kind_is_refused_before_anything_starts(stage):
+    _v1_builder_policy(stage, builders=[
+        {"role": "badbuilder", "kind": "claude", "pod": "1", "parent": "sol1", "space": "Pod 1"},
+    ])
+    stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
+
+    proc, calls = stage.run(_hc_ls(), structure="v1", dry=False)
+
+    assert proc.returncode != 0
+    assert "unknown kind 'claude'" in proc.stdout
+    assert calls == []
+
+
+def test_v1_paid_devin_builder_model_is_refused_before_mutation(stage):
+    _v1_builder_policy(stage)
+    stage.models.write_text(json.dumps(PAID_MODELS))
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+
+    proc, calls = stage.run(_v1_full_roster(stage), structure="v1", dry=False)
+
+    assert proc.returncode != 0, proc.stdout
+    assert "not Free" in proc.stdout or "unavailable" in proc.stdout
+    assert not [c for c in calls if c[0] in {"run", "label", "do"}]
+
+
+@pytest.mark.parametrize("argv", [
+    ["devin", "--model", "swe-2-1-max", "--permission-mode", "dangerous"],
+    ["devin", "--permission-mode", "dangerous"],
+    ["devin", "--model", "swe-2-1-xhigh", "--model", "swe-2-1-max", "--permission-mode", "dangerous"],
+    ["devin", "--cloud", "-r", "fake-session-02-secret", "--model", "swe-2-1-xhigh"],
+])
+def test_v1_live_devin_builder_model_conflict_is_refused_before_mutation(stage, argv):
+    _v1_builder_policy(stage)
+    stage.app_ls.write_text(json.dumps(_v1_builder_app(stage)))
+    _v1_attached_registry(stage)
+    roster = _v1_builder_roster(stage)
+    member = next(m for m in roster["terminals"] if m.get("name") == "dev-devin1")
+    member["argv"] = argv
+
+    proc, calls = stage.run(roster, structure="v1", dry=False, muse=False)
+
+    assert proc.returncode != 0, proc.stdout
+    assert "exactly --model swe-2-1-xhigh" in proc.stdout
+    assert not [c for c in calls if c[0] in {"run", "label", "do", "kill"}]
+
+
+def test_v1_live_devin_builder_still_requires_a_free_configured_model(stage):
+    _v1_builder_policy(stage)
+    stage.models.write_text(json.dumps(PAID_MODELS))
+    stage.app_ls.write_text(json.dumps(_v1_builder_app(stage)))
+    _v1_attached_registry(stage)
+
+    proc, calls = stage.run(_v1_builder_roster(stage), structure="v1", dry=False, muse=False)
+
+    assert proc.returncode != 0, proc.stdout
+    assert "not Free" in proc.stdout or "unavailable" in proc.stdout
+    assert not [c for c in calls if c[0] in {"run", "label", "do", "kill"}]
+
+
+def test_v1_astra_and_deep_astra_models_and_efforts_are_independent(stage):
+    policy = json.loads(stage.policy.read_text(encoding="utf-8"))
+    policy["team_v1"] = {
+        "astra": {"kind": "codex", "model": "gpt-6.3-astra-main", "effort": "medium", "space": "Leads"},
+        "astra-deep": {"kind": "codex", "model": "gpt-6.3-astra-deep", "effort": "xhigh", "space": "Leads"},
+    }
+    stage.policy.write_text(json.dumps(policy), encoding="utf-8")
+    stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
+
+    proc, _ = stage.run(_hc_ls(), structure="v1", deep_astra=True)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    astra_run = next(line for line in lines if line.startswith("hc run --bg --outlive-parent --name dev-astra "))
+    deep_run = next(line for line in lines if line.startswith("hc run --bg --outlive-parent --name dev-astra-deep "))
+    assert "-m gpt-6.3-astra-main" in astra_run
+    assert "-c model_reasoning_effort=medium" in astra_run
+    assert "-m gpt-6.3-astra-deep" in deep_run
+    assert "-c model_reasoning_effort=xhigh" in deep_run
+
+
+def test_v1_small_pod_panes_put_builders_in_tabs(stage):
+    _v1_builder_policy(stage)
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+    roster = _v1_full_roster(stage)
+    for terminal in roster["terminals"]:
+        terminal["cols"] = 60
+        terminal["rows"] = 30
+
+    proc, _ = stage.run(roster, structure="v1")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    keeps = [line for line in proc.stdout.splitlines() if line.startswith("herdr-app do terminal.keep")]
+    assert keeps == [
+        "herdr-app do terminal.keep --terminal t-new-devin1 --place tab",
+        "herdr-app do terminal.keep --terminal t-new-opencode1 --place tab",
+        "herdr-app do terminal.keep --terminal t-new-devin2 --place tab",
+        "herdr-app do terminal.keep --terminal t-new-opencode2 --place tab",
+    ]
+
+
+def test_v1_cold_launch_without_anchor_geometry_puts_builders_in_tabs(stage):
+    _v1_builder_policy(stage)
+    stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
+    stage.set_registry()
+
+    proc, _ = stage.run(_hc_ls(), structure="v1", muse=False)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    keeps = [
+        line for line in lines
+        if line.startswith("herdr-app do terminal.keep")
+        and any(f"--terminal t-new-{role} " in line for role in ("devin1", "opencode1", "devin2", "opencode2"))
+    ]
+    assert len(keeps) == 4
+    assert all(line.endswith("--place tab") for line in keeps)
+
+
+@pytest.mark.parametrize("rows,expected", [
+    (42, ["down", "tab", "tab"]),
+    (100, ["down", "down", "tab"]),
+])
+@pytest.mark.parametrize("dry", [True, False])
+def test_v1_repeated_builders_on_one_anchor_use_tabs_after_the_split_floor(stage, dry, rows, expected):
+    _v1_builder_policy(stage, builders=[
+        {"role": "devin1", "kind": "devin", "pod": "1", "parent": "sol1", "space": "Pod 1"},
+        {"role": "maker1", "kind": "devin", "pod": "1", "parent": "sol1", "space": "Pod 1"},
+        {"role": "mender1", "kind": "devin", "pod": "1", "parent": "sol1", "space": "Pod 1"},
+    ])
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+    roster = _v1_full_roster(stage)
+    sol = next(m for m in roster["terminals"] if m.get("name") == "dev-sol1")
+    sol.update(cols=100, rows=rows)
+
+    proc, calls = stage.run(roster, structure="v1", dry=dry, muse=False)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    if dry:
+        keeps = [line for line in proc.stdout.splitlines() if line.startswith("herdr-app do terminal.keep")]
+        places = [line.rsplit(" ", 1)[-1] for line in keeps]
+    else:
+        places = [c[-1] for c in calls if c[:2] == ["do", "terminal.keep"]]
+    assert places == expected
+
+
 def test_v1_default_roster_omits_deep_astra(stage):
     stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
 
@@ -935,7 +1202,7 @@ def test_v1_deep_astra_flag_adds_the_opt_in_seat_in_leads(stage):
     assert "--label role=astra-deep" in deep_run
     assert f"--cwd {stage.project}" in deep_run
     assert "-m gpt-6.3-astra" in deep_run
-    assert "-c model_reasoning_effort=medium" in deep_run
+    assert "-c model_reasoning_effort=high" in deep_run
     for flag in (
         "-c mcp_servers.codedb.enabled=false",
         "-c mcp_servers.davinci_resolve.enabled=false",
@@ -1033,7 +1300,7 @@ def test_v1_repeated_dry_run_reuses_everything_and_adopts_cloud_panes(stage):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     out = proc.stdout
     lines = out.splitlines()
-    assert "hc label t1 team=dev role=lead" in lines
+    assert "hc label t1 team=dev role=lead" not in lines
     assert any(line.startswith("hc run ") for line in lines) is False
     assert not [line for line in lines if line.startswith("herdr-app do ")]
     assert "hx cloud worker attach DEVIN-CLOUD-02 --terminal t9 --json" in lines
@@ -1269,7 +1536,7 @@ def test_q2403_explicit_flat_on_v1_roster_keeps_legacy_behavior(stage):
     runs = [line for line in lines if line.startswith("hc run ")]
     names = {line.split("--name ", 1)[1].split(" ", 1)[0] for line in runs}
     assert "dev-codex" in names and "dev-devin" in names
-    assert "hc label t1 team=dev role=lead" in lines
+    assert "hc label t1 team=dev role=lead" not in lines
 
 
 # --- Q-2404: Windows-gate correction findings on the watcher-only path --------

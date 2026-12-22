@@ -14,10 +14,12 @@ OPENCODE_EMPTY = "┃  \nBuild · opencode"
 TERMINALS = {
     "lead": "t5n", "astra": "t8m", "sol1": "t8n", "sol2": "t8r",
     "cloud1": "t8p", "cloud2": "t8s", "opencode": "t8w", "astra-deep": "t8t",
+    "devin1": "t91", "opencode1": "t92", "devin2": "t93", "opencode2": "t94",
 }
 KINDS = {
     "lead": "claude", "astra": "codex", "sol1": "codex", "sol2": "codex",
     "cloud1": "devin", "cloud2": "devin", "opencode": "opencode", "astra-deep": "codex",
+    "devin1": "devin", "opencode1": "opencode", "devin2": "devin", "opencode2": "opencode",
 }
 
 
@@ -141,6 +143,14 @@ def test_v1_owner_reports():
             return True
         if sender_role == "cloud2" and destination_role == "sol2":
             return True
+        if sender_role in {"devin1", "opencode1"} and destination_role == "sol1":
+            return True
+        if sender_role == "sol1" and destination_role in {"devin1", "opencode1"}:
+            return True
+        if sender_role in {"devin2", "opencode2"} and destination_role == "sol2":
+            return True
+        if sender_role == "sol2" and destination_role in {"devin2", "opencode2"}:
+            return True
         if pair in ({"astra", "astra-deep"}, {"lead", "astra-deep"}):
             return True
         return False
@@ -159,9 +169,48 @@ def test_v1_owner_reports():
     assert checked == (len(TERMINALS) - 1) ** 2
 
 
-def purpose(sender_role, destination_role, text):
+def purpose(sender_role, destination_role, text="coordinate the next step"):
     rows = roster()
     return route(rows[f"dev-{sender_role}"], rows[f"dev-{destination_role}"], text)
+
+
+def test_v1_builder_routes_are_parent_sol_only_both_ways():
+    assert purpose("sol1", "devin1") is None
+    assert purpose("devin1", "sol1") is None
+    assert purpose("sol1", "opencode1") is None
+    assert purpose("opencode1", "sol1") is None
+    assert purpose("sol2", "devin2") is None
+    assert purpose("devin2", "sol2") is None
+    assert purpose("sol2", "opencode2") is None
+    assert purpose("opencode2", "sol2") is None
+    assert purpose("sol2", "devin1")
+    assert purpose("devin1", "sol2")
+    assert purpose("lead", "devin1")
+    assert purpose("astra", "opencode2")
+    assert purpose("devin1", "opencode1")
+    rows = roster()
+    policy = usage.load_policy()
+    assert say._expected_report_owner(rows["dev-devin1"], policy, rows) == "sol1"
+    assert say._expected_report_owner(rows["dev-opencode2"], policy, rows) == "sol2"
+
+
+def test_v1_builder_routes_follow_policy_roles_not_fixed_names():
+    policy = copy.deepcopy(usage.load_policy())
+    spec = policy["team_v1"].pop("devin1")
+    spec["kind"] = "opencode"
+    policy["team_v1"]["maker1"] = spec
+    rows = roster()
+    maker = host.Member(
+        name="dev-maker1", team="dev", role="maker1", kind="opencode", status="idle",
+        cwd="C:\repo", address="t-maker", session_id="session-maker",
+        session_reason="synthetic verified binding", focused=None, turn=4,
+        created_ms=199, pid=5199,
+    )
+    refusal = say._v1_route_refusal(rows["dev-sol1"], maker, "coordinate", policy, rows)
+    assert refusal is None
+    assert say._v1_route_refusal(maker, rows["dev-sol1"], "coordinate", policy, rows) is None
+    assert say._v1_route_refusal(rows["dev-sol2"], maker, "coordinate", policy, rows)
+    assert say._v1_route_refusal(maker, rows["dev-sol2"], "coordinate", policy, rows)
 
 
 def test_v1_purpose_limited_report_routes():

@@ -4,10 +4,15 @@
   "seat_name_compound_roles": ["astra-deep"],
   "team_v1": {
     "astra": {"kind": "codex", "model": "gpt-6.3-astra", "space": "Leads"},
+    "astra-deep": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "space": "Leads"},
     "sol1": {"kind": "codex", "space": "Pod 1", "cloud": "cloud1"},
     "cloud1": {"kind": "devin", "space": "Pod 1", "slot": "DEVIN-CLOUD-02", "parent": "sol1"},
+    "devin1": {"kind": "devin", "pod": "1", "parent": "sol1", "space": "Pod 1"},
+    "opencode1": {"kind": "opencode", "pod": "1", "parent": "sol1", "space": "Pod 1"},
     "sol2": {"kind": "codex", "space": "Pod 2", "cloud": "cloud2"},
     "cloud2": {"kind": "devin", "space": "Pod 2", "slot": "DEVIN-CLOUD-01", "parent": "sol2"},
+    "devin2": {"kind": "devin", "pod": "2", "parent": "sol2", "space": "Pod 2"},
+    "opencode2": {"kind": "opencode", "pod": "2", "parent": "sol2", "space": "Pod 2"},
     "opencode": {"kind": "opencode", "space": "OpenCode"}
   },
   "check_min_free_memory_gb": 4.0,

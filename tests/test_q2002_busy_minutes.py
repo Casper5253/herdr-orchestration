@@ -251,10 +251,12 @@ def test_normal_cli_json_and_text_use_the_same_injected_aggregation(monkeypatch)
 def test_board_payload_and_cli_share_the_same_aggregation_result(monkeypatch):
     rows = []
     workers = []
-    all_roles = ("lead", "astra", "astra-deep", "sol1", "sol2", "cloud1", "cloud2", "opencode")
+    all_roles = ("lead", "astra", "astra-deep", "sol1", "sol2", "cloud1", "cloud2", "opencode",
+                     "devin1", "opencode1", "devin2", "opencode2")
     for role in all_roles:
         session = "synthetic-" + role
-        provider = {"lead": "claude", "cloud1": "devin", "cloud2": "devin", "opencode": "opencode"}.get(role, "codex")
+        provider = {"lead": "claude", "cloud1": "devin", "cloud2": "devin", "opencode": "opencode",
+                        "devin1": "devin", "opencode1": "opencode", "devin2": "devin", "opencode2": "opencode"}.get(role, "codex")
         workers.append({
             "name": "dev-" + role, "agent": provider, "terminal": "t-" + role,
             "cwd": "/nonexistent", "status": "idle", "turn": 1, "title": "",
@@ -563,6 +565,23 @@ def test_v1_roster_marks_static_offline_seats_as_unknown_coverage_not_zero():
     assert result["coverage"]["status"] == "incomplete"
     assert result["observed_minutes"] == 0
     assert result["coverage"]["zero_reliable"] is False
+
+
+def test_v1_roster_includes_policy_builder_seats_and_validates_live_identity():
+    seat_roster = busy_minutes.roster_from_workers([], {"holder": None, "task": None, "unknown": False})
+    for role, kind in (("devin1", "devin"), ("opencode1", "opencode"),
+                       ("devin2", "devin"), ("opencode2", "opencode")):
+        assert seat_roster[role]["tier"] == "workers"
+        assert seat_roster[role]["kind"] == kind
+
+    worker = {
+        "team": "dev", "role": "devin1", "name": "dev-devin1", "kind": "devin",
+        "address": "t-builder", "session_id": "builder-session", "cwd": "C:\repo",
+    }
+    live_roster = busy_minutes.roster_from_workers([worker], {"holder": None, "task": None, "unknown": False}, team="dev")
+    assert live_roster["devin1"]["name"] == "dev-devin1"
+    assert live_roster["devin1"]["session_id"] == "builder-session"
+    assert busy_minutes.valid_logical_identity(worker)
 
 
 def test_codex_trailing_tool_activity_after_intermediate_text_has_no_final_end(tmp_path):

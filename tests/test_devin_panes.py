@@ -641,15 +641,15 @@ def test_other_local_devin_panes_still_fill_the_cap_with_attached_cloud(
     cloud = _cloud_pane("t-cloud1", "dev-cloud1", {
         "name": "devin.exe", "argv": ["devin.exe", "--cloud", "-r", "session-secret-two"],
     })
-    local = _cloud_pane("t-local", "dev-devin", {
+    local = _cloud_pane("t-local", "dev-devin1", {
         "name": "devin.exe", "argv": ["devin.exe", "--model", "swe-2-1-xhigh"],
     })
     monkeypatch.setattr(hx_usage, "live_members", lambda: [cloud, local])
 
-    assert [s["name"] for s in devin.live_sessions([cloud, local])] == ["dev-devin"]
+    assert [s["name"] for s in devin.live_sessions([cloud, local])] == ["dev-devin1"]
     status = devin.usage(_policy(tmp_path, max_concurrent=1), now=NOW, agents=[cloud, local])
     assert status["status"] == "busy"
-    assert [s["name"] for s in status["live_sessions"]] == ["dev-devin"]
+    assert [s["name"] for s in status["live_sessions"]] == ["dev-devin1"]
     info = devin.new_slot_info(tmp_path, "local-run", MODEL)
     assert devin.acquire_slot(1, 60.0, info, now=NOW) is None
 

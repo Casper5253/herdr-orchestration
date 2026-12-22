@@ -7,11 +7,16 @@ An experiment, not a final design (Jotarium F-33, inside EXP-P01). Optimise acce
 | Space | Seat | Role label | Program | Repo (cwd) | Duty |
 |---|---|---|---|---|---|
 | Leads | Opus | `lead` | Claude Code | any | Co-leads Layer 1. Oversees Pod 2 and owns portfolio priorities, reserved publication/merge decisions and the final call. Talks to Casper. |
-| Leads | Astra | `astra` | Codex gpt-6.3-astra, medium | herdr-orchestration | Co-leads Layer 1. Oversees Pod 1, handles both pod report inboxes, critical reviews, systems design and longer-term proposals across pods. |
+| Leads | Astra | `astra` | Codex model and effort from `team_v1.astra` (default gpt-6.3-astra, medium) | herdr-orchestration | Co-leads Layer 1. Oversees Pod 1, handles both pod report inboxes, critical reviews, systems design and longer-term proposals across pods. |
+| Leads | Deep Astra | `astra-deep` | Codex model and effort from `team_v1.astra-deep` (default gpt-6.3-astra, high) | herdr-orchestration | Opt-in bounded deep design seat. Its model and effort are independent of Astra. |
 | Pod 1 | Sol 1 | `sol1` | Codex gpt-6.2-sol | todo-rpg (Jotarium) | Owns the pod's workstream end to end. |
 | Pod 1 | Devin Cloud 1 | `cloud1` | `devin --cloud -r` slot DEVIN-CLOUD-02 (Free) | cloud box | Implementation worker for Pod 1. |
+| Pod 1 | Devin Builder 1 | `devin1` | local `devin`, same Free model gate, pinned pane config and dangerous permission mode as the flat Devin pane | todo-rpg (Jotarium) | Policy-defined local implementation builder parented to Sol 1. Counts as one local Devin session against `devin.max_concurrent`. |
+| Pod 1 | OpenCode Builder 1 | `opencode1` | OpenCode deepseek-v4.1-flash | todo-rpg (Jotarium) | Policy-defined local builder parented to Sol 1. |
 | Pod 2 | Sol 2 | `sol2` | Codex gpt-6.2-sol | herdr-orchestration | Owns the pod's workstream end to end. |
 | Pod 2 | Devin Cloud 2 | `cloud2` | `devin --cloud -r` slot DEVIN-CLOUD-01 (Free) | cloud box | Implementation worker for Pod 2. |
+| Pod 2 | Devin Builder 2 | `devin2` | local `devin`, same Free model gate, pinned pane config and dangerous permission mode as the flat Devin pane | herdr-orchestration | Policy-defined local implementation builder parented to Sol 2. Counts as one local Devin session against `devin.max_concurrent`. |
+| Pod 2 | OpenCode Builder 2 | `opencode2` | OpenCode deepseek-v4.1-flash | herdr-orchestration | Policy-defined local builder parented to Sol 2. |
 | OpenCode | DeepSeek | `opencode` | OpenCode deepseek-v4.1-flash | absolute paths | Flying resource: overflow implementation, research, second opinions, stand-in for an unavailable worker. Its own space (OpenCode segfaults in small panes). |
 
 Team seats run Codex without the `codedb` and `davinci_resolve` MCP servers (`-c mcp_servers.codedb.enabled=false -c mcp_servers.davinci_resolve.enabled=false`): measured 17 Dec, a seat drops from about 1,000 MB to about 370 MB.
@@ -28,9 +33,9 @@ Creator, 18 Dec: "Leads (opus, astra) can communicate with eachother but not exc
 |---|---|---|
 | Opus | Astra, Sol 1, Sol 2 | a worker |
 | Astra | Opus, Sol 1, Sol 2 | a worker |
-| Sol 1 | Cloud 1; Astra (reports, merge requests, RELEASED/RAM); Sol 2 only for `DEFECT` | Cloud 2, ordinary coordination with Sol 2, Opus |
-| Sol 2 | Cloud 2; Astra (reports, merge requests, RELEASED/RAM); Opus only for reserved merge/publication or the recorded Pod2 allocator release exception | Cloud 1, ordinary coordination with Sol 1, ordinary Opus messages |
-| Cloud 1, Cloud 2 | their own Sol | anyone else |
+| Sol 1 | Cloud 1, Devin Builder 1, OpenCode Builder 1; Astra (reports, merge requests, RELEASED/RAM); Sol 2 only for `DEFECT` | Cloud 2, Pod 2 builders, ordinary coordination with Sol 2, Opus |
+| Sol 2 | Cloud 2, Devin Builder 2, OpenCode Builder 2; Astra (reports, merge requests, RELEASED/RAM); Opus only for reserved merge/publication or the recorded Pod2 allocator release exception | Cloud 1, Pod 1 builders, ordinary coordination with Sol 1, ordinary Opus messages |
+| Cloud 1, Cloud 2, Devin Builder 1/2, OpenCode Builder 1/2 | their own Sol | anyone else |
 | DeepSeek (`dev-opencode`) | the Sol that claimed it | anyone else; unclaimed it waits |
 | Deep Astra | Astra | anyone else |
 
@@ -119,6 +124,16 @@ Creator, 17 Dec: "we need to create an alley where we can enable astra to do the
 - Watching the cloud worker is the owning Sol's job (creator, 19 Dec: "how do we make sure the pod leads pick up on the cloud workers actions and messages. this is their responsibility"). Its report exists only on its own screen. Every cloud pane is a child of the lead's terminal, not of its Sol, so hc's turn-end note never reached the Sol (18 Dec: Cloud 2's finished report sat unread for hours). The lead's stall watch (`~/.herdr-team/stall_watch.py`) sends the owning Sol a ping the moment its cloud ends a turn. On that ping, and before the Sol ends any turn while its cloud works, Sol 1 runs `hc read dev-cloud1` and Sol 2 runs `hc read dev-cloud2`; the owning Sol gates the result and gives the next unit in the same turn. A cloud seat left idle is a Sol defect.
 - Fetch its branch locally, review the diff, run the targeted tests, then send the merge request. Never let a cloud test touch the real `~/.herdr-team` state or the live Jotarium.
 - Free mode only. The footer must read `Cloud · Free`. Never start a new cloud session in a slot's place; mark a dead slot unavailable and tell Astra. Astra asks Opus to open a Jotarium do card for Casper.
+
+## Policy-defined local builders
+
+`policy.json` `team_v1` is the inventory. A builder entry names its role in the seat key and describes `kind` (`devin` or `opencode`), `pod`, parent Sol and space. An unlisted builder does not exist; the launcher refuses an unknown kind before starting anything. The launcher starts only missing seats, leaves verified live seats and panes alone, and parents each builder process to its Sol. Builders brief and report through ordinary `hx say` only on the parent-Sol route; there is no claim or release lifecycle.
+
+A local Devin builder uses `team/devin-pane.config.json` copied into `~/.herdr-team/state/<team>-<role>/config.json`, `--permission-mode dangerous`, the same pricing and promotion gate as the flat Devin pane, and counts as a local Devin session in `devin.max_concurrent`. Paid Devin models stay refused.
+
+Builders tile inside their pod only when the measured target pane can split downward without dropping below 80 columns by 20 rows. Devin tiles below its Sol; an OpenCode builder tiles below the cloud-worker column when that column exists. Otherwise the builder gets its own tab in the pod space. This keeps OpenCode away from the measured 37-by-16 crash size.
+
+A builder's working folder is its pod repository and it may write only inside that folder. To hand it a separate worktree, the parent Sol creates or selects the worktree inside the pod repository owner's normal worktree location, then briefs the builder with that absolute path as the only write root. Example: `hx say devin2 'New brief: work only in C:/path/to/herdr-orchestration-Q-123; read the brief at <abs path> and do exactly that.'` The Sol remains responsible for checking that the brief names the worktree, the builder stays inside it, and no git write or merge is delegated.
 
 ## The flying DeepSeek seat
 

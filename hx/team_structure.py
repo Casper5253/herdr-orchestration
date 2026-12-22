@@ -25,6 +25,20 @@ _CLOUD_FREE_FOOTER = re.compile(
 )
 
 
+def builder_seats(policy: dict[str, Any]) -> dict[str, dict]:
+    seats = policy.get("team_v1") or {}
+    if not isinstance(seats, dict):
+        return {}
+    builders: dict[str, dict] = {}
+    for role, spec in seats.items():
+        if not isinstance(spec, dict) or spec.get("role") not in (None, role):
+            continue
+        if (spec.get("parent") and spec.get("pod") and not spec.get("slot")
+                and spec.get("kind") in {"devin", "opencode"}):
+            builders[str(role)] = spec
+    return builders
+
+
 def v1_seats(policy: dict[str, Any], roles: Iterable[str]) -> dict[str, dict]:
     seats = policy.get("team_v1") or {}
     if {"astra", "sol1", "sol2", "cloud1", "cloud2"}.intersection(roles):

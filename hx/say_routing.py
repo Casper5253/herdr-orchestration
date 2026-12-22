@@ -264,7 +264,7 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
     lead_role = str(policy.get("lead_role", "lead"))
     source = str(sender.get("role") or "")
     target = str(destination.get("role") or "")
-    known = {lead_role, "astra", "sol1", "sol2", "cloud1", "cloud2", "opencode", "astra-deep"}
+    known = {lead_role, "astra", "sol1", "sol2", "cloud1", "cloud2", "opencode", "astra-deep"} | set(specs)
     if source not in known or target not in known:
         return None
     if source == target:
@@ -301,11 +301,16 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
             return None
         return _route_error(sender, destination, f"the claiming Sol `{holder.rsplit('-', 1)[-1]}`")
 
-    if source in {"cloud1", "cloud2"}:
-        parent = str((specs.get(source) or {}).get("parent") or ("sol1" if source == "cloud1" else "sol2"))
-        if target == parent:
+    source_parent = str((specs.get(source) or {}).get("parent") or "")
+    if source_parent:
+        if target == source_parent:
             return None
-        return _route_error(sender, destination, f"`hx say {parent}`")
+        return _route_error(sender, destination, f"`hx say {source_parent}`")
+    target_parent = str((specs.get(target) or {}).get("parent") or "")
+    if target_parent:
+        if source == target_parent:
+            return None
+        return _route_error(sender, destination, f"the owning Sol `{target_parent}`")
 
     if source == "astra-deep" or target == "astra-deep":
         # Creator, 19 Dec (Q-2119): the lead routes deep Astra; Astra keeps the pods.
