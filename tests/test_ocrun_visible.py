@@ -100,7 +100,7 @@ def test_visible_run_writes_and_launches_script(
     assert "$host.ui.RawUI.WindowTitle = " + "'" + TITLE + "'" in script
     assert "opencode run -m 'opencode-go/glm-5.3-flash' --title 'vis-ok' --dir" in script
     assert "(Get-Content -Raw '" + str(script_path.parent / ocrun.VISIBLE_PROMPT_FILE) + "')" in script
-    assert "{ exit_code = $code } | ConvertTo-Json" in script
+    assert "{ exit_code = $code; database_lock = $databaseLock } | ConvertTo-Json" in script
 
     prompt = (script_path.parent / ocrun.VISIBLE_PROMPT_FILE).read_text(encoding="utf-8")
     assert prompt.endswith("count README lines please, 'quote' kept")

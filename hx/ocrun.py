@@ -53,6 +53,7 @@ from typing import Any
 from hx import briefs
 from hx import capability
 from hx import devin as devin_mod
+from hx import opencode_db
 from hx import paths
 from hx import spawn
 
@@ -102,6 +103,47 @@ def _one_off_env(sender: str, base: dict[str, str] | None = None) -> dict[str, s
         env.pop(key, None)
     env["HX_OCRUN_SENDER"] = sender
     return env
+
+
+def _prepare_isolated_opencode_store(
+    worker: str,
+    policy: dict[str, Any] | None,
+    cwd: Path,
+    run_title: str,
+    sender: str,
+    run_dir: Path,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if worker != "opencode" or not opencode_db.isolated_enabled(policy):
+        return None, None
+    try:
+        db_path = opencode_db.db_path_for(cwd, run_title)
+        record = opencode_db.begin_store(
+            db_path,
+            cwd=cwd,
+            run_title=run_title,
+            sender=sender,
+            run_dir=run_dir,
+        )
+    except (OSError, ValueError) as exc:
+        return None, {
+            "kind": "tool",
+            "reason": f"cannot allocate isolated OpenCode database: {exc}",
+        }
+    return record, None
+
+
+def _attach_isolated_store(result: dict[str, Any], record: dict[str, Any] | None) -> None:
+    if record is None:
+        return
+    result["opencode_db"] = record["db_path"]
+    if record.get("metadata_path"):
+        result["opencode_db_record"] = record["metadata_path"]
+    try:
+        completed = opencode_db.complete_store(record, result)
+    except OSError as exc:
+        result["opencode_db_record_error"] = str(exc)
+        return
+    result["opencode_db_record"] = completed["metadata_path"]
 
 
 def _identity_script(sender: str) -> list[str]:
@@ -161,6 +203,12 @@ QUOTA_MARKERS = (
     "global regions",
 )
 
+DATABASE_LOCK_MARKERS = (
+    "database is locked",
+    "database table is locked",
+    "sqlite_busy",
+)
+
 
 def _repo_root(cwd: Path | None = None) -> Path:
     if cwd is None:
@@ -202,8 +250,15 @@ def _strings(value: Any) -> list[str]:
     return found
 
 
+def database_lock_evidence(text: str | None) -> bool:
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in DATABASE_LOCK_MARKERS)
+
+
 def classify_error_text(text: str) -> str:
     lowered = (text or "").lower()
+    if database_lock_evidence(lowered):
+        return "database-lock"
     for marker in QUOTA_MARKERS:
         if marker in lowered:
             return "quota"
@@ -479,9 +534,12 @@ def write_run_script(
             "clear-host",
             *_identity_script(_sender("opencode", title)),
             *("$env:%s = %s" % (name, _ps(value)) for name, value in (env_vars or {}).items()),
-            "& %s" % " ".join(cmd_parts),
+            "$databaseLock = $false",
+            ("& %s 2>&1 | ForEach-Object { " % " ".join(cmd_parts)
+             + "if ($_ -is [System.Management.Automation.ErrorRecord] -and "
+             + "[string]$_ -match 'database is locked|database table is locked|sqlite_busy') { $databaseLock = $true }; $_ }"),
             "$code = $LASTEXITCODE",
-            "@{ exit_code = $code } | ConvertTo-Json | Set-Content -Encoding utf8 %s" % _ps(str(run_dir / VISIBLE_DONE_FILE)),
+            "@{ exit_code = $code; database_lock = $databaseLock } | ConvertTo-Json | Set-Content -Encoding utf8 %s" % _ps(str(run_dir / VISIBLE_DONE_FILE)),
             "Write-Host %s" % VISIBLE_DONE_MARKER,
         ]
     )
@@ -573,6 +631,7 @@ def find_session_by_title(
     title: str,
     cwd: Path | None = None,
     settle_seconds: float = 30.0,
+    env: dict[str, str] | None = None,
 ) -> str | None:
     """Newest opencode session whose title matches exactly (argv, no shell).
 
@@ -588,6 +647,7 @@ def find_session_by_title(
                 capture_output=True,
                 timeout=60,
                 cwd=None if cwd is None else str(cwd),
+                env=env,
             )
         except Exception:
             return None
@@ -604,7 +664,7 @@ def find_session_by_title(
         time.sleep(POLL_INTERVAL_S)
 
 
-def export_session_text(session_id: str | None) -> tuple[str | None, str | None]:
+def export_session_text(session_id: str | None, env: dict[str, str] | None = None) -> tuple[str | None, str | None]:
     if not session_id:
         return None, None
     try:
@@ -612,6 +672,7 @@ def export_session_text(session_id: str | None) -> tuple[str | None, str | None]
             ["opencode", "export", session_id],
             capture_output=True,
             timeout=300,
+            env=env,
         )
         return result.stdout.decode("utf-8", errors="replace"), None
     except Exception as exc:
@@ -1330,6 +1391,7 @@ def _detect_failure(
     timed_out: bool,
     terminated: bool,
     stop_reason: str | None = None,
+    stderr: str | None = None,
 ) -> dict[str, Any] | None:
     for reason in parsed["error_reasons"]:
         return {"kind": classify_error_text(reason), "reason": reason[:300]}
@@ -1343,6 +1405,9 @@ def _detect_failure(
             return {"kind": "tool", "reason": stop_reason or "timeout"}
         return {"kind": "tool", "reason": "termination-unconfirmed"}
     if exit_code not in (None, 0):
+        if database_lock_evidence(stderr):
+            detail = " ".join((stderr or "").split())[:280]
+            return {"kind": "database-lock", "reason": f"opencode database lock: {detail}"}
         return {"kind": "exit", "reason": f"opencode run exited {exit_code}"}
     if parsed["has_unresolved_tool_error"]:
         return {"kind": "tool", "reason": "unresolved tool error"}
@@ -1469,7 +1534,7 @@ def _outcome_result(
     return result
 
 
-def _unique_run_dir(cwd: Path, title: str | None) -> Path:
+def _unique_run_dir(cwd: Path, title: str | None, *, isolated_db: bool = False) -> Path:
     if cwd is None:
         cwd = _repo_root()
     else:
@@ -1481,7 +1546,7 @@ def _unique_run_dir(cwd: Path, title: str | None) -> Path:
         raise ValueError(f"invalid title: {title}")
     candidate = base / ".hx" / "runs" / slug
     index = 1
-    while candidate.exists() and index < 100:
+    while (candidate.exists() or (isolated_db and opencode_db.db_path_for(cwd, candidate.name).parent.exists())) and index < 100:
         index += 1
         candidate = base / ".hx" / "runs" / f"{slug}-{index}"
     return candidate
@@ -1599,12 +1664,28 @@ def _run_visible(args_kw: dict[str, Any], timeout: float) -> dict[str, Any]:
     pane_meta = args_kw.get("pane_meta")
 
     started = time.monotonic()
-    run_dir = _unique_run_dir(cwd, title)
+    policy = args_kw.get("policy")
+    if worker == "opencode" and opencode_db.isolated_enabled(policy):
+        run_dir = _claim_run_dir(cwd, title, isolated_db=True)
+    else:
+        run_dir = _unique_run_dir(cwd, title)
     run_title = run_dir.name
     sender = _sender(worker, run_title)
+    store_record, store_failure = _prepare_isolated_opencode_store(
+        worker, policy, cwd, run_title, sender, run_dir
+    )
+    if store_failure is not None:
+        result = _outcome_result(
+            store_failure, None, None, time.monotonic() - started, None, False, True, "visible", run_dir
+        )
+        result["worker"] = worker
+        result["sender"] = sender
+        result["effort"] = effort
+        result.update(pane_meta or {})
+        _append_outcome_entry(result, run_title, model, variant, cwd, task_id, decision_id, args_kw.get("routing_log"))
+        return result
     prompt = _report_prompt(prompt, sender)
     profile_name = args_kw.get("profile")
-    policy = args_kw.get("policy")
     permission_config: dict[str, Any] | None = None
     if worker == "codex":
         started_utc = _utcnow()
@@ -1622,11 +1703,15 @@ def _run_visible(args_kw: dict[str, Any], timeout: float) -> dict[str, Any]:
     else:
         started_utc = None
         rendered = _permission_config(worker, profile_name, cwd, policy)
-        env_vars = None
+        env_vars: dict[str, str] = {}
         if rendered is not None:
             config_path, permission_config = rendered
-            env_vars = {"OPENCODE_CONFIG": str(config_path)}
-        files = write_run_script(run_dir, prompt, model, variant, run_title, cwd, env_vars=env_vars)
+            env_vars["OPENCODE_CONFIG"] = str(config_path)
+        if store_record is not None:
+            env_vars["OPENCODE_DB"] = store_record["db_path"]
+        files = write_run_script(
+            run_dir, prompt, model, variant, run_title, cwd, env_vars=env_vars or None
+        )
 
     if not launch_visible(files["script"]):
         result = _outcome_result(
@@ -1645,6 +1730,7 @@ def _run_visible(args_kw: dict[str, Any], timeout: float) -> dict[str, Any]:
         result["effort"] = effort
         result["permission_config"] = permission_config
         result.update(pane_meta or {})
+        _attach_isolated_store(result, store_record)
         _append_outcome_entry(
             result,
             run_dir.name,
@@ -1660,10 +1746,12 @@ def _run_visible(args_kw: dict[str, Any], timeout: float) -> dict[str, Any]:
     finished = wait_for_done(files["done"], timeout)
     latency = time.monotonic() - started
     exit_code: int | None = None
+    database_lock = False
     if finished:
         try:
             done = json.loads(files["done"].read_text(encoding="utf-8-sig"))
             exit_code = int(done["exit_code"])
+            database_lock = done.get("database_lock") is True
         except Exception:
             exit_code = None
 
@@ -1681,10 +1769,20 @@ def _run_visible(args_kw: dict[str, Any], timeout: float) -> dict[str, Any]:
         )
     else:
         result = _finish_opencode_visible(
-            files, run_dir, cwd, exit_code, timed_out, latency, worker, run_title
+            files,
+            run_dir,
+            cwd,
+            exit_code,
+            timed_out,
+            latency,
+            worker,
+            run_title,
+            opencode_db_path=store_record["db_path"] if store_record is not None else None,
+            database_lock=database_lock,
         )
     result["worker"] = worker
     result["sender"] = sender
+    _attach_isolated_store(result, store_record)
     _save_report(result, result.get("final_message", ""), sender, run_dir)
     result["effort"] = effort
     result["permission_config"] = permission_config
@@ -1743,7 +1841,8 @@ def _finish_codex_visible(
     return result
 
 
-def _finish_opencode_visible(    files: dict[str, Path],
+def _finish_opencode_visible(
+    files: dict[str, Path],
     run_dir: Path,
     cwd: Path,
     exit_code: int | None,
@@ -1751,8 +1850,11 @@ def _finish_opencode_visible(    files: dict[str, Path],
     latency: float,
     worker: str,
     run_title: str,
+    opencode_db_path: str | None = None,
+    database_lock: bool = False,
 ) -> dict[str, Any]:
-    session_id = find_session_by_title(run_title, cwd=cwd)
+    query_env = opencode_db.child_env(opencode_db_path) if opencode_db_path else None
+    session_id = find_session_by_title(run_title, cwd=cwd, env=query_env)
     if session_id is None:
         parsed = None
         if timed_out:
@@ -1760,12 +1862,14 @@ def _finish_opencode_visible(    files: dict[str, Path],
         else:
             failure = {"kind": "tool", "reason": f"no session named {run_title}"}
     else:
-        payload, export_error = export_session_text(session_id)
+        payload, export_error = export_session_text(session_id, env=query_env)
         if payload:
             parsed = parse_export(payload)
         failure = _detect_failure(parsed or _blank_parsed(), exit_code, timed_out, not timed_out)
         if payload is None:
             failure = failure or {"kind": "tool", "reason": f"export failed: {export_error}"}
+    if exit_code not in (None, 0) and database_lock:
+        failure = {"kind": "database-lock", "reason": "OpenCode database lock reported by the process"}
     result = _outcome_result(
         failure,
         session_id,
@@ -1821,7 +1925,8 @@ def _append_outcome_entry(
     }
     for key in ("provider", "models_seen", "permission_config",
                 "pane_check", "pane_unfit", "pane_check_reason",
-                "route", "repo", "branch", "commit", "acus", "warning", "test_summary"):
+                "route", "repo", "branch", "commit", "acus", "warning", "test_summary",
+                "opencode_db", "opencode_db_record", "opencode_db_record_error"):
         if key in result:
             entry[key] = result[key]
     append_outcome(routing_log or default_routing_log(cwd), entry)
@@ -1977,9 +2082,11 @@ def _fingerprints(cwd: Path, rel_paths: set[str]) -> dict[str, tuple[int, int] |
     return fingerprints
 
 
-def _claim_run_dir(cwd: Path, title: str | None) -> Path:
+def _claim_run_dir(cwd: Path, title: str | None, *, isolated_db: bool = False) -> Path:
     for _ in range(100):
-        candidate = _unique_run_dir(cwd, title)
+        candidate = _unique_run_dir(cwd, title, isolated_db=isolated_db)
+        if isolated_db and opencode_db.db_path_for(cwd, candidate.name).parent.exists():
+            continue
         try:
             candidate.mkdir(parents=True)
             return candidate
@@ -2557,11 +2664,26 @@ def _run_headless(
     # OpenCode resolves --dir and OPENCODE_CONFIG after the child changes cwd.
     cwd = Path(args_kw["cwd"]).resolve()
     started = time.monotonic()
-    run_dir = _claim_run_dir(Path(cwd), title)
-    sender = _sender(worker, run_dir.name)
+    run_dir = _claim_run_dir(Path(cwd), title, isolated_db=opencode_db.isolated_enabled(policy))
+    run_title = run_dir.name
+    sender = _sender(worker, run_title)
+    store_record, store_failure = _prepare_isolated_opencode_store(
+        worker, policy, cwd, run_title, sender, run_dir
+    )
+    if store_failure is not None:
+        result = _outcome_result(
+            store_failure, None, None, time.monotonic() - started, None, False, True, "headless", run_dir
+        )
+        result["worker"] = worker
+        result["sender"] = sender
+        result.update(pane_meta or {})
+        _append_outcome_entry(result, title, model, variant, cwd, task_id, decision_id, routing_log)
+        return result
     prompt = _report_prompt(prompt, sender)
     cmd = build_command(prompt, model, variant, cwd, title)
     env, permission_config = _permission_env(worker, profile, cwd, policy)
+    if store_record is not None:
+        env = opencode_db.child_env(store_record["db_path"], env)
     watch = ActivityWatch(
         idle_timeout=idle_timeout_s,
         max_runtime=max_runtime_s,
@@ -2585,7 +2707,7 @@ def _run_headless(
 
     parsed = parse_events(out)
     failure = _detect_failure(
-        parsed, exit_code, timed_out, terminated, stop_reason=stop_state.get("reason")
+        parsed, exit_code, timed_out, terminated, stop_reason=stop_state.get("reason"), stderr=_err
     )
 
     result: dict[str, Any] = {
@@ -2613,6 +2735,8 @@ def _run_headless(
     if timed_out and not terminated:
         result["retry_safe"] = False
 
+    _attach_isolated_store(result, store_record)
+
     entry = {
         "kind": "outcome",
         "sender": sender,
@@ -2634,7 +2758,8 @@ def _run_headless(
         "session_id": result["session_id"],
         "permission_config": permission_config,
     }
-    for key in ("pane_check", "pane_unfit", "pane_check_reason", "progress_warning"):
+    for key in ("pane_check", "pane_unfit", "pane_check_reason", "progress_warning",
+                "opencode_db", "opencode_db_record", "opencode_db_record_error"):
         if key in result:
             entry[key] = result[key]
     append_outcome(routing_log or default_routing_log(cwd), entry)
