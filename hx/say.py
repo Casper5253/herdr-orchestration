@@ -1455,8 +1455,14 @@ def _deliver(
                             if field != "turn")):
                 receipt_evidence["cloud_task_binding"] = bound
                 receipt_evidence["cloud_policy_digest"] = published_policy_digest
+        batch_reset: dict = {}
         if batch_paths and state != "delivered":
-            state, outcome = "uncertain", "uncertain"
+            if _delivery_state(result)[0] == "pending":
+                # The host refused the text, so every message is still unsent.
+                state, outcome = "pending", "pending"
+                batch_reset = {"batch_messages": None, "batch_id": None}
+            else:
+                state, outcome = "uncertain", "uncertain"
             note = reason or "batch delivery unconfirmed; do not retry"
         # Keep the claim until the outcome is durable: releasing it first lets a
         try:
@@ -1464,7 +1470,7 @@ def _deliver(
                          receipt_evidence=receipt_evidence,
                          history_extra="acknowledged"
                          if state == "delivered" and result.get("started") is True
-                         else None)
+                         else None, **batch_reset)
         except OSError:
             if lead_report_intent:
                 # The intent write is already accepted; a failed outcome marker
@@ -1479,7 +1485,7 @@ def _deliver(
             return "uncertain", "outcome write failed", (where, "uncertain")
         for other_path in batch_paths:
             _write_state(other_path, state, note=note, receipt=outcome,
-                         receipt_evidence=receipt_evidence)
+                         receipt_evidence=receipt_evidence, **batch_reset)
         if (parent_at_dispatch and parent_at_dispatch["address"] == sender_member["address"]
                 and state == "delivered" and type(result["turn"]) is int):
             check = {

@@ -1945,3 +1945,29 @@ def test_v1_long_batch_pointer_preserves_all_bodies(v1_steering, monkeypatch):
     assert all(say._record_state(record) == "delivered" for record in records)
     say.retry_pending()
     assert len(hc.sent) == 1
+
+
+def test_v1_batch_the_host_refused_stays_pending_and_arrives_later(v1_steering, monkeypatch):
+    """The receiver ended its turn just before the send: nothing went in, so nothing may be lost."""
+    hc = v1_steering
+    sender = hc.members["dev-lead"]
+    monkeypatch.setattr(hc, "own", lambda: sender)
+    key = say._sender_key(sender)
+    bodies = ["Earlier instruction for another subject.", "Second instruction.", "Cloud ended turn 17."]
+    for body in bodies[:2]:
+        path = say._write_outbox(key, sender["name"], "dev-sol2", body, say.with_header(sender["name"], body))
+        say._write_state(path, "queued-busy")
+    accept = hc.send_checked
+    monkeypatch.setattr(hc, "send_checked", lambda name, text, **_: {
+        "started": False, "status": "idle", "turn": None, "ended": False, "reason": "status_mismatch"})
+    assert say.say("sol2", bodies[2], topic="stall:cloud2") == 1
+    records = say._all_records(key)
+    assert [say._record_state(record) for record in records] == ["pending"] * 3
+    assert not any(record.get("batch_messages") or record.get("batch_id") for record in records)
+
+    monkeypatch.setattr(hc, "send_checked", accept)
+    expected = " ".join(say.with_header(sender["name"], body) for body in bodies)
+    hc.on_send = lambda name: hc.views.update({
+        name: f'\u203a <hc from="t24">{hc.sent[-1][1]}</hc>\n\n{_CODEX_IDLE_EMPTY}'})
+    say.retry_pending()
+    assert hc.sent == [("dev-sol2", expected)]
