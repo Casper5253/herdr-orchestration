@@ -268,49 +268,20 @@ def _new_card_after(item: dict[str, Any], at: datetime) -> str | None:
     return "Needs-you card opened after the send-back"
 
 
-def live_worker_after(assignee: object, live: list[dict[str, Any]], at: datetime) -> str | None:
-    """A live assignee worker with independently demonstrable POST-direction evidence.
-
-    Presence alone proves nothing about direction given at ``at``: a worker live
-    continuously since before the send-back may never have seen it. Coverage
-    requires the member record to carry a parseable timestamp strictly after the
-    direction instant — session creation (``created_ms``, epoch milliseconds) or
-    an ISO activity field. No timestamp evidence means no coverage, so the stale
-    follow-up surfaces; that is the safe direction for creator direction.
-    """
-    if not isinstance(assignee, str) or not assignee.startswith("agent:"):
-        return None
-    name = assignee.split(":", 1)[1].strip().lower()
-    if not name:
-        return None
-    for member in live:
-        labels = {
-            str(member.get("name") or "").lower(),
-            str(member.get("role") or "").lower(),
-        }
-        if name not in labels:
-            continue
-        evidence_at = None
-        created_ms = member.get("created_ms")
-        if isinstance(created_ms, (int, float)) and not isinstance(created_ms, bool):
-            evidence_at = datetime.fromtimestamp(created_ms / 1000, tz=timezone.utc)
-        else:
-            for field in ("active_at", "last_active_at", "since", "started_at", "at"):
-                parsed = _instant(member.get(field))
-                if parsed is not None:
-                    evidence_at = parsed
-                    break
-        if evidence_at is not None and evidence_at > at:
-            return str(member.get("name") or name)
-    return None
-
-
 def send_back_coverage(
     item: dict[str, Any],
     review: dict[str, Any],
     items: list[dict[str, Any]],
     live: list[dict[str, Any]],
 ) -> str | None:
+    """Coverage of a creator send-back: only direction-bound evidence counts.
+
+    A follow-up item bound to the exact direction revision, a child item or a
+    Needs-you card created after the direction instant — nothing else. Session
+    presence, creation or activity timestamps never suppress a stale follow-up:
+    they are not evidence anyone addressed the direction. ``live`` is accepted
+    for interface stability and deliberately unused.
+    """
     at = review["instant"]
     follow_up = _follow_up_after(item, review, items)
     if follow_up is not None:
@@ -318,11 +289,7 @@ def send_back_coverage(
     child = _child_after(item, at)
     if child is not None:
         return child
-    card = _new_card_after(item, at)
-    if card is not None:
-        return card
-    worker = live_worker_after(item.get("assignee"), live, at)
-    return f"live worker {worker}" if worker is not None else None
+    return _new_card_after(item, at)
 
 
 def canonical_ref(value: object) -> str | None:
@@ -509,62 +476,113 @@ def task_proofs(
 
 
 def _proof_for(ref: str, commit: dict[str, Any], proven: dict[str, Any] | None,
-               reverted: set[str] | None = None) -> bool:
+               validated: set[str] | None = None) -> bool:
     """Exact full commit identity only — subject text never stands in for a hash.
 
-    ``reverted`` is the outcome of the mainline revert-metadata scan: a set of
-    proof shas invalidated by a later commit carrying ``This reverts commit
-    <sha>`` (git's own immutable revert metadata). A proof sha in that set never
-    closes. ``None`` means the scan is unavailable or unreliable — degraded
-    history — and no closure is claimed at all: better one false review than one
-    false proof. Object existence alone is never closure evidence.
+    ``validated`` is the outcome of the tree-integrity verification: the exact
+    set of proof shas demonstrably reachable from the trusted tip AND whose
+    changed paths survive unmodified in the current tree. ``None`` means the
+    verification itself is degraded (git error, missing or unreliable history)
+    and no closure is claimed at all — better one false review than one false
+    proof. Object existence or subject text alone is never closure evidence.
     """
-    if reverted is None:
+    if validated is None:
         return False
     entry = (proven or {}).get(ref)
     if not isinstance(entry, dict):
         return False
     sha = str(commit.get("sha") or "")
-    if not sha or sha in reverted:
-        return False
-    return sha in (entry.get("shas") or set())
+    return bool(sha) and sha in (entry.get("shas") or set()) and sha in validated
 
 
-def reverted_shas(cwd: str | None, shas: set[str]) -> set[str] | None:
-    """Proof shas invalidated by a later mainline commit's own revert metadata.
-
-    Scans ``git log main`` bodies for exact ``This reverts commit <sha>`` lines —
-    metadata git itself writes on `git revert`, never message-text interpretation.
-    Returns None when history is missing or unreliable (no main, git error,
-    malformed output): degraded, and callers must treat closure as unprovable.
-    """
-    if not shas:
-        return set()
+def _git_lines(args: list[str], cwd: str | None) -> list[str] | None:
     try:
         completed = spawn.run(
-            ["git", "-C", cwd or os.getcwd(), "log", "main", "--since=14.days",
-             "--format=%H%x1f%B%x1e"],
+            ["git", "-C", cwd or os.getcwd(), *args],
             capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
     if completed.returncode != 0:
         return None
-    found: set[str] = set()
-    for record in completed.stdout.split("\x1e"):
-        record = record.strip("\n")
-        if "\x1f" not in record:
+    return completed.stdout.splitlines()
+
+
+def _blob_at(revision: str, path: str, cwd: str | None) -> str | None:
+    """Exact blob id of path at revision, empty string when absent, None on error."""
+    lines = _git_lines(["rev-parse", "--verify", "--quiet", f"{revision}:{path}"], cwd)
+    if lines is None:
+        return ""
+    return lines[0].strip() if lines and lines[0].strip() else ""
+
+
+def _paths_of_commit(sha: str, cwd: str | None) -> list[tuple[str, str, str | None]] | None:
+    """(status, path, rename_source) tuples for every path a commit changed."""
+    lines = _git_lines(["diff-tree", "--root", "--no-commit-id", "--name-status", "-r", sha], cwd)
+    if lines is None:
+        return None
+    rows = []
+    for line in lines:
+        parts = line.split("\t")
+        if len(parts) < 2:
             continue
-        _sha, _, body = record.partition("\x1f")
-        for line in body.splitlines():
-            line = line.strip()
-            if not line.startswith("This reverts commit "):
-                continue
-            token = line[len("This reverts commit "):].rstrip(".").strip()
-            for sha in shas:
-                if token == sha:
-                    found.add(sha)
-    return found
+        status = parts[0]
+        if status.startswith("R") and len(parts) >= 3:
+            rows.append((status, parts[2], parts[1]))
+        elif status in {"M", "A", "D", "T"}:
+            rows.append((status, parts[1], None))
+    return rows
+
+
+def verify_proof_trees(cwd: str | None, shas: set[str], tip: str = "main") -> set[str] | None:
+    """Proof shas whose work demonstrably survives unmodified at the trusted tip.
+
+    For each sha: verified reachable (``merge-base --is-ancestor`` against the
+    existing trusted branch evidence — never a guessed branch), exact changed
+    paths extracted, and every path compared between the proof commit and the
+    current tip — modified/added paths must carry the identical blob, deleted
+    paths must stay absent, rename sources must stay absent and rename targets
+    identical. ANY changed path, ambiguous or empty diff evidence, or any git
+    error invalidates that sha. Returns None only when git itself is unusable —
+    globally degraded; individual sha failures simply exclude the sha.
+    """
+    if not shas:
+        return set()
+    probe = _git_lines(["rev-parse", "--verify", "--quiet", tip], cwd)
+    if probe is None or not probe:
+        return None
+    validated: set[str] = set()
+    for sha in sorted(shas):
+        try:
+            reachable = spawn.run(
+                ["git", "-C", cwd or os.getcwd(), "merge-base", "--is-ancestor", sha, tip],
+                capture_output=True, text=True, timeout=TIMEOUT_SECONDS, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if reachable.returncode != 0:
+            continue
+        rows = _paths_of_commit(sha, cwd)
+        if not rows:
+            # empty or unreadable diff evidence is incomplete evidence
+            continue
+        intact = True
+        for status, path, rename_source in rows:
+            after = _blob_at(sha, path, cwd)
+            current = _blob_at(tip, path, cwd)
+            if status == "D":
+                if current != "":
+                    intact = False
+                    break
+            elif not after or after != current:
+                intact = False
+                break
+            if rename_source is not None and _blob_at(tip, rename_source, cwd) != "":
+                intact = False
+                break
+        if intact:
+            validated.add(sha)
+    return validated
 
 
 def _effort_missing(item: dict[str, Any]) -> list[str]:
@@ -593,7 +611,7 @@ def find_unattended(
     landed: list[dict[str, Any]] | None = None,
     now: datetime | None = None,
     proven: dict[str, Any] | None = None,
-    reverted: set[str] | None = None,
+    validated: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     now = now or _utcnow()
     open_tasks: dict[str, list[str]] = {}
@@ -642,7 +660,7 @@ def find_unattended(
             commit = landed_by_ref[ref]
             subject = str(commit.get("subject") or "")
             revert = bool(_REVERT_SUBJECT.search(subject))
-            proof = _proof_for(ref, commit, proven, reverted=reverted) and not revert
+            proof = _proof_for(ref, commit, proven, validated=validated) and not revert
             flagged.append(
                 {
                     "ref": ref,
@@ -803,12 +821,12 @@ def audit(client: JotariumClient | None = None) -> dict[str, Any]:
     checkpoints = Path(repo_root) / ".hx" / "checkpoints" if repo_root else None
     proven = task_proofs(tasks, checkpoints, resolve=git_commit_resolver())
     proof_shas = {sha for entry in proven.values() for sha in entry.get("shas", set())}
-    reverted = reverted_shas(None, proof_shas)
+    validated = verify_proof_trees(None, proof_shas)
     degraded: list[str] = []
-    if reverted is None:
-        degraded.append("mainline revert history unavailable or unreliable; closure evidence degraded to review")
+    if validated is None:
+        degraded.append("git tree verification unavailable or unreliable; closure evidence degraded to review")
     flagged, covered = find_unattended(details, tasks, live, landed, proven=proven,
-                                       reverted=reverted)
+                                       validated=validated)
     groups: dict[str, list[str]] = {}
     for row in flagged:
         groups.setdefault(str(row.get("class") or "unattended"), []).append(row["ref"])

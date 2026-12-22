@@ -264,11 +264,14 @@ def test_an_old_card_does_not_answer_a_send_back() -> None:
     assert [row["ref"] for row in flagged] == ["Q-700"]
 
 
-def test_a_live_worker_answers_a_send_back() -> None:
+def test_a_live_worker_alone_never_answers_a_send_back() -> None:
+    # Final correction round: session presence/creation/activity timestamps are
+    # not evidence anyone addressed the direction — only revision-bound
+    # follow-up, child or card evidence counts. The item must surface instead.
     item = _card_item(resolved=[_resolved_card()], assignee="agent:dev-claude")
     flagged, covered = jotarium.find_unattended([item], [], [{"name": "dev-claude"}])
-    assert flagged == []
-    assert covered == [{"ref": "Q-700", "by": "live worker dev-claude"}]
+    assert any(row["ref"] == "Q-700" and row["class"] == "stale_followup" for row in flagged)
+    assert not any(row["ref"] == "Q-700" for row in covered)
 
 
 def test_timestamps_with_offsets_compare_as_instants() -> None:
@@ -795,7 +798,7 @@ def test_a_landed_item_with_durable_task_commit_proof_is_proof_backed() -> None:
     tasks = [{"id": "work-q-1", "title": "Q-1 work", "status": "done", "jotarium": "Q-1"}]
     proven = {"Q-1": {"shas": {FULL_SHA}}}
     flagged, _ = jotarium.find_unattended([_item("Q-1")], tasks, [], landed, proven=proven,
-                                          reverted=set())
+                                          validated={FULL_SHA})
     assert [row["ref"] for row in flagged] == ["Q-1"]
     assert flagged[0]["class"] == "proof_close"
     assert flagged[0]["action"] == jotarium.LANDED_ACTION
@@ -929,7 +932,7 @@ def test_the_audit_groups_flags_by_class(monkeypatch: pytest.MonkeyPatch) -> Non
          "subject": "Q-642: merge work", "refs": {"Q-642"}}])
     monkeypatch.setattr(jotarium, "task_proofs", lambda *_args, **_kwargs: {
         "Q-642": {"shas": {"abc1234"}}})
-    monkeypatch.setattr(jotarium, "reverted_shas", lambda *_args, **_kwargs: set())
+    monkeypatch.setattr(jotarium, "verify_proof_trees", lambda _cwd, shas, tip="main": set(shas))
     result = jotarium.audit(_Client(rows))
     assert result["groups"]["proof_close"] == ["Q-642"]
     assert result["groups"]["effort_default"] == ["Q-800"]
@@ -1062,7 +1065,7 @@ def test_end_to_end_proof_through_a_real_repo_and_checkpoint(
         f"{short_sha} Q-642: merge work\n\n### git diff --stat\n",
         encoding="utf-8")
 
-    monkeypatch.setattr(jotarium, "reverted_shas", lambda *_args, **_kwargs: set())
+    monkeypatch.setattr(jotarium, "verify_proof_trees", lambda _cwd, shas, tip="main": set(shas))
     result = jotarium.audit(_ItemClient(rows))
     proof_rows = [row for row in result["flagged"] if row.get("class") == "proof_close"]
     assert [row["ref"] for row in proof_rows] == ["Q-642"]
@@ -1070,84 +1073,79 @@ def test_end_to_end_proof_through_a_real_repo_and_checkpoint(
     assert len(proof_rows[0]["commit"]["sha"]) == 40
 
 
-# ------------------------------------------------------- proof hardening fixtures (F1/F2)
-# NOTE: written fixtures-first per brief; NOT yet executed in a compliant locked
-# environment on this machine (canonical venv pre-exists; reuse/delete prohibited).
+# ---------------------------------------- final hardening fixtures (unexecuted)
+# Written fixtures-first per brief; NOT executed in a compliant locked environment
+# on this machine (canonical venv pre-exists; reuse/delete prohibited).
 
 
-def test_f1_preexisting_live_worker_does_not_suppress_stale_followup():
-    """A worker continuously live since BEFORE the send-back is not post-direction
-    evidence; without independent proof of post-direction activity the item must
-    flag at the 30m wall."""
-    item = {
+def _rejected_item() -> dict:
+    return {
         "ref": "Q-1", "kind": "task", "status": "in_progress", "title": "x",
         "assignee": "agent:sol2",
         "acceptance": {"status": "rejected", "decidedAt": "2026-12-22T10:00:00Z", "revision": 3},
     }
-    live = [{"name": "sol2", "role": "sol2"}]  # no timestamp evidence at all
-    now = datetime(2026, 12, 22, 10, 45, tzinfo=timezone.utc)
-    flagged, _covered = find_unattended([item], [], live, now=now)
-    assert any(row["class"] == "stale_followup" for row in flagged), flagged
 
 
-def test_f1_worker_with_post_direction_timestamp_covers():
-    """Demonstrable post-direction evidence (session created after the send-back)
-    still counts as coverage."""
-    item = {
-        "ref": "Q-1", "kind": "task", "status": "in_progress", "title": "x",
-        "assignee": "agent:sol2",
-        "acceptance": {"status": "rejected", "decidedAt": "2026-12-22T10:00:00Z", "revision": 3},
-    }
+def test_final_unbound_new_session_never_suppresses_stale_followup():
+    """Session creation/presence/activity timestamps alone are never proof of
+    attention — even a session created after the direction does not cover it."""
     after_ms = int(datetime(2026, 12, 22, 10, 30, tzinfo=timezone.utc).timestamp() * 1000)
     live = [{"name": "sol2", "role": "sol2", "created_ms": after_ms}]
     now = datetime(2026, 12, 22, 10, 45, tzinfo=timezone.utc)
-    flagged, covered = find_unattended([item], [], live, now=now)
-    assert not any(row["class"] == "stale_followup" for row in flagged)
-    assert any("live worker" in str(row.get("by")) for row in covered)
-
-
-def test_f1_worker_with_pre_direction_timestamp_does_not_cover():
-    item = {
-        "ref": "Q-1", "kind": "task", "status": "in_progress", "title": "x",
-        "assignee": "agent:sol2",
-        "acceptance": {"status": "rejected", "decidedAt": "2026-12-22T10:00:00Z", "revision": 3},
-    }
-    before_ms = int(datetime(2026, 12, 22, 8, 0, tzinfo=timezone.utc).timestamp() * 1000)
-    live = [{"name": "sol2", "role": "sol2", "created_ms": before_ms}]
-    now = datetime(2026, 12, 22, 10, 45, tzinfo=timezone.utc)
-    flagged, _covered = find_unattended([item], [], live, now=now)
+    flagged, _covered = find_unattended([_rejected_item()], [], live, now=now)
     assert any(row["class"] == "stale_followup" for row in flagged), flagged
 
 
-def test_f2_revert_metadata_invalidates_proof_close():
-    """A later mainline commit whose body carries `This reverts commit <sha>`
-    invalidates proof for that sha even when its subject never names the ref."""
+def test_final_no_timestamp_also_flags():
+    live = [{"name": "sol2", "role": "sol2"}]
+    now = datetime(2026, 12, 22, 10, 45, tzinfo=timezone.utc)
+    flagged, _covered = find_unattended([_rejected_item()], [], live, now=now)
+    assert any(row["class"] == "stale_followup" for row in flagged), flagged
+
+
+def test_final_old_direction_without_bound_response_flags_at_wall():
+    item = _rejected_item()
+    item["acceptance"]["decidedAt"] = "2026-12-22T08:00:00Z"
+    now = datetime(2026, 12, 22, 10, 45, tzinfo=timezone.utc)
+    flagged, _covered = find_unattended([item], [], [], now=now)
+    assert any(row["class"] == "stale_followup" and row["untouchedMin"] >= 165 for row in flagged)
+
+
+def test_final_revision_bound_followup_still_covers():
+    item = _rejected_item()
+    follow = {"ref": "Q-2", "status": "todo", "createdAt": "2026-12-22T10:10:00Z",
+              "followUp": {"of": "Q-1", "revision": 3}}
+    now = datetime(2026, 12, 22, 10, 45, tzinfo=timezone.utc)
+    flagged, covered = find_unattended([item, follow], [], [], now=now)
+    assert not any(row["class"] == "stale_followup" and row["ref"] == "Q-1" for row in flagged)
+    assert any(row.get("ref") == "Q-1" for row in covered)
+
+
+def test_final_proof_requires_sha_in_validated_set():
     sha_work = "9f4e" + "0" * 36
     commit = {"sha": sha_work, "subject": "Q-1 pace gate", "date": "2026-12-22"}
     proven = {"Q-1": {"shas": {sha_work}}}
-    reverted = {sha_work}
-    assert _proof_for("Q-1", commit, proven, reverted=reverted) is False
+    assert _proof_for("Q-1", commit, proven, validated={sha_work}) is True
 
 
-def test_f2_unreverted_proof_still_closes():
+def test_final_manual_revert_means_sha_not_validated():
+    """A manual revert changes the proof commit's paths in the tip tree, so the
+    sha never enters the validated set — closure impossible without any metadata."""
     sha_work = "9f4e" + "0" * 36
     commit = {"sha": sha_work, "subject": "Q-1 pace gate", "date": "2026-12-22"}
     proven = {"Q-1": {"shas": {sha_work}}}
-    assert _proof_for("Q-1", commit, proven, reverted=set()) is True
+    assert _proof_for("Q-1", commit, proven, validated=set()) is False
 
 
-def test_f2_degraded_scan_never_claims_closure():
-    """Unavailable/unreliable revert history is degraded: reverted=None means the
-    scan could not run, so no closure is claimed — review, never proof_close."""
+def test_final_malformed_or_missing_scan_is_degraded_never_closure():
     sha_work = "9f4e" + "0" * 36
     commit = {"sha": sha_work, "subject": "Q-1 pace gate", "date": "2026-12-22"}
     proven = {"Q-1": {"shas": {sha_work}}}
-    assert _proof_for("Q-1", commit, proven, reverted=None) is False
+    assert _proof_for("Q-1", commit, proven, validated=None) is False
 
 
-def test_f2_revert_of_other_commit_does_not_invalidate():
+def test_final_proof_does_not_leak_across_refs_with_validation():
     sha_work = "9f4e" + "0" * 36
-    sha_other = "aa11" + "0" * 36
     commit = {"sha": sha_work, "subject": "Q-1 pace gate", "date": "2026-12-22"}
-    proven = {"Q-1": {"shas": {sha_work}}}
-    assert _proof_for("Q-1", commit, proven, reverted={sha_other}) is True
+    proven = {"Q-2": {"shas": {sha_work}}}
+    assert _proof_for("Q-1", commit, proven, validated={sha_work}) is False
