@@ -204,3 +204,21 @@ def test_a_long_message_is_typed_as_a_pointer_to_its_record(scenario):  # noqa: 
     typed, = hc.calls
     assert len(typed) <= say.POINTER_MAX_CHARS and str(path.resolve()) in typed
     assert record(path)["body"] == body
+
+
+def test_a_replacements_turn_is_no_receipt_for_an_idle_seat(scenario, monkeypatch):  # noqa: F811
+    hc = scenario("idle-replaced")
+    hc.astra.update(status="idle")
+
+    def run(*args, **_):
+        if args[0] == "keys":
+            hc.keys.extend(args[2:])
+        else:
+            hc.calls.append(args[2])
+            hc.astra.update(session_id="replacement", pid=999, created_ms=999, turn=8, status="working")
+        return subprocess.CompletedProcess(args, 0, '{"started":true,"status":"idle","turn":7}')
+
+    hc._run = run
+    code, path = hc.dispatch("Continue with unit two.")
+    assert len(hc.calls) == 1 and hc.keys == []
+    assert not record(path)["delivered"]

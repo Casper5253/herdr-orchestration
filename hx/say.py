@@ -1316,7 +1316,7 @@ def _deliver(
             if not idle_report and reason == "no exact idle draft submission evidence" and state == "delivered":
                 outcome, reason = _submission_evidence(
                     detected, name, result, text, sent_ms, status_before, receipt_evidence, before_screen,
-                    observe_only=True,
+                    observe_only=True, sender=sender_member, receiver=destination,
                 )
             state = "delivered" if outcome == "submitted" else "uncertain"
         if (idle_report and initial_recipient and initial_recipient["status"] in {"idle", "done"}
