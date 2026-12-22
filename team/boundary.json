@@ -500,6 +500,20 @@
       },
       {
         "comments": [
+          "# Creator 22 Dec: Codex seats press the three routine keys (keep model, submit, compact) without asking. Raw hc keys still asks."
+        ],
+        "decision": "allow",
+        "pattern": [
+          "python",
+          "-I",
+          [
+            "C:/Users/caspe/.herdr-team/seat_key.py",
+            "C:\\Users\\caspe\\.herdr-team\\seat_key.py"
+          ]
+        ]
+      },
+      {
+        "comments": [
           "# Lead compaction by Codex (15 Nov): only these exact commands against the lead terminal t2x."
         ],
         "decision": "allow",
