@@ -16,13 +16,91 @@ CLOUD_FOOTER_ATTEMPTS = 6
 CLOUD_FOOTER_RETRY_SECONDS = 0.5
 _CLOUD_FOOTER_LINE = re.compile(r"^Cloud\s+\N{MIDDLE DOT}\s*(.*)$")
 _CLOUD_FOOTER_MODE = re.compile(r"^([A-Za-z][\w-]*)\b")
-_CLOUD_FREE_FOOTER = re.compile(
-    r"Free(?:\s+\(powered by [A-Za-z0-9._-]+\))?"
-    r"(?:\s+(?:Alt\+Enter for multiline prompts|ctrl\+v to paste image in clipboard|"
-    r"Press alt\+m to switch between available models|"
-    r"ctrl\+o details(?:\s+\N{MIDDLE DOT}\s+alt\+t thinking)?|alt\+t thinking))?",
+_CLOUD_RATING_TIP = "Press alt+↑/alt+↓ to rate a response (thumbs up/down)"
+_CLOUD_TRACE_TIP = "Press Ctrl+O to view the full thinking trace"
+_CLOUD_UPDATE_LINE = re.compile(r"^Update v\d+(?:\.\d+){2,} available!$")
+_CLOUD_PAGER_LINE = re.compile(
+    r"\s*\d+/\d+\s+\N{MIDDLE DOT}\s+\d+%\s+j/k scroll\s+"
+    r"\N{MIDDLE DOT}\s+g/G top/bot\s+\N{MIDDLE DOT}\s+q exit\s*",
+)
+_CLOUD_FOOTER_WINDOW = 10
+_CLOUD_FREE_BILLING = re.compile(
+    r"Free(?:\s+\(powered by [A-Za-z0-9._-]+\))?",
     re.IGNORECASE,
 )
+_CLOUD_ROTATING_TIP = re.compile(
+    r"(?:Alt\+Enter for multiline prompts|ctrl\+v to paste image in clipboard|"
+    r"Press alt\+m to switch between available models|"
+    r"Press alt\+↑/alt\+↓ to rate a response \(thumbs up/down\)|"
+    r"Press Ctrl\+O to view the full thinking trace|"
+    r"ctrl\+o details(?:\s+\N{MIDDLE DOT}\s+alt\+t thinking)?|alt\+t thinking)",
+    re.IGNORECASE,
+)
+
+
+def _without_spaces(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+_CLOUD_RATING_COMPACT = _without_spaces(_CLOUD_RATING_TIP)
+
+
+def _rating_tip_span(rows: list[str], pos: int) -> int:
+    for width in (1, 2):
+        if pos + width <= len(rows):
+            text = "".join(row.strip() for row in rows[pos:pos + width])
+            if _without_spaces(text) == _CLOUD_RATING_COMPACT:
+                return width
+    return 0
+
+
+def _possible_footer_tail_line(row: str) -> bool:
+    stripped = row.strip()
+    if not stripped or stripped == _CLOUD_TRACE_TIP or _CLOUD_UPDATE_LINE.fullmatch(stripped):
+        return True
+    compact = _without_spaces(stripped)
+    return bool(compact) and (
+        _CLOUD_RATING_COMPACT.startswith(compact) or _CLOUD_RATING_COMPACT.endswith(compact)
+    )
+
+
+def _valid_footer_tail(rows: list[str]) -> bool:
+    pos = 0
+    rating = False
+    trace = False
+    while pos < len(rows):
+        row = rows[pos].strip()
+        if not row:
+            pos += 1
+            continue
+        if _CLOUD_UPDATE_LINE.fullmatch(row):
+            pos += 1
+            break
+        span = _rating_tip_span(rows, pos)
+        if span:
+            if rating:
+                return False
+            rating = True
+            pos += span
+            continue
+        if row == _CLOUD_TRACE_TIP:
+            if trace:
+                return False
+            trace = True
+            pos += 1
+            continue
+        return False
+    while pos < len(rows):
+        row = rows[pos].strip()
+        if not row:
+            pos += 1
+            continue
+        if row == _CLOUD_TRACE_TIP and not trace:
+            trace = True
+            pos += 1
+            continue
+        return False
+    return True
 
 
 def v1_seats(policy: dict[str, Any], roles: Iterable[str]) -> dict[str, dict]:
@@ -37,22 +115,32 @@ def state_dir() -> Path:
 
 
 def cloud_footer_state(screen: str) -> str:
-    latest: str | None = None
-    for line in screen.rstrip().splitlines()[-3:]:
-        footer = _CLOUD_FOOTER_LINE.match(line.strip())
-        if footer is None:
-            continue
-        mode = _CLOUD_FOOTER_MODE.match(footer.group(1))
-        latest = mode.group(1).casefold() if mode else "unknown"
-        if latest == "free" and not _CLOUD_FREE_FOOTER.fullmatch(footer.group(1).strip()):
-            latest = "unknown"
-    if latest is None:
-        return "absent"
-    if latest == "free":
-        return "free"
-    if latest == "unknown":
-        return "unknown"
-    return "nonfree"
+    rows = screen.rstrip().splitlines()
+    end = len(rows)
+    if end and _CLOUD_PAGER_LINE.fullmatch(rows[-1]):
+        end -= 1
+    for pos in range(end - 1, max(-1, end - _CLOUD_FOOTER_WINDOW), -1):
+        row = rows[pos].strip()
+        footer = _CLOUD_FOOTER_LINE.match(row)
+        if footer is not None:
+            if not _valid_footer_tail(rows[pos + 1:end]):
+                return "unknown"
+            body = footer.group(1).strip()
+            mode = _CLOUD_FOOTER_MODE.match(body)
+            latest = mode.group(1).casefold() if mode else "unknown"
+            if latest == "free":
+                billing = _CLOUD_FREE_BILLING.match(body)
+                suffix = body[billing.end():].strip() if billing else None
+                if billing is None or (suffix and not _CLOUD_ROTATING_TIP.fullmatch(suffix)):
+                    latest = "unknown"
+            if latest == "free":
+                return "free"
+            if latest == "unknown":
+                return "unknown"
+            return "nonfree"
+        if not _possible_footer_tail_line(row):
+            break
+    return "absent"
 
 
 def cloud_footer_problem(screen: str) -> str | None:
@@ -279,15 +367,9 @@ def cloud_keys_command(role: str, key: str) -> int:
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             raise ValueError(f"could not verify {role} view mode") from exc
         lines = screen.rstrip().splitlines()
-        latest_footer = next((line.strip() for line in reversed(lines[-3:])
-                              if re.match(r"^Cloud\s+\N{MIDDLE DOT}\s+", line.strip())), "")
-        if not re.match(r"^Cloud\s+\N{MIDDLE DOT}\s+Free\b", latest_footer):
+        if cloud_footer_state(screen) != "free":
             raise ValueError("live view does not show the Cloud Free footer")
-        pager = bool(lines and re.fullmatch(
-            r"\s*\d+/\d+\s+\N{MIDDLE DOT}\s+\d+%\s+j/k scroll\s+"
-            r"\N{MIDDLE DOT}\s+g/G top/bot\s+\N{MIDDLE DOT}\s+q exit\s*",
-            lines[-1],
-        ))
+        pager = bool(lines and _CLOUD_PAGER_LINE.fullmatch(lines[-1]))
         if key == "q" and not pager:
             raise ValueError("q requires an open pager")
         if key == "ctrl+o":

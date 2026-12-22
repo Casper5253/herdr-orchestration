@@ -346,3 +346,17 @@ def test_current_real_free_footer_variants_attach(tmp_path, monkeypatch, capsys,
     assert main(_attach_args(reservation)) == 0
     assert state["reads"] == 1 and state["details"] == 2
     assert _slot(registry)["holder_terminal"] == "t-cloud2"
+
+
+def test_live_v3000_wrapped_free_footer_attaches(tmp_path, monkeypatch, capsys):
+    screen = (
+        "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)                                     "
+        "Press Ctrl+O to view the full thinking trace\n"
+        "Press alt+↑/alt+↓ to rate a response (thumbs\n"
+        "up/down)\n"
+        "Update v3000.18.2 available!"
+    )
+    registry, reservation, state = _reserved_pane(tmp_path, monkeypatch, capsys, [screen])
+    assert main(_attach_args(reservation)) == 0
+    assert state["reads"] == 1 and state["details"] == 2
+    assert _slot(registry)["holder_terminal"] == "t-cloud2"

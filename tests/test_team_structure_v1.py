@@ -163,6 +163,8 @@ def test_cloud_pane_must_resume_the_mapped_free_slot(monkeypatch):
     ("sol2", "ctrl+o", "idle", "t-cloud2", "metered_truncated", "live view does not show the Cloud Free footer"),
     ("sol2", "q", "idle", "t-cloud2", "latest_free_pager", None),
     ("sol2", "ctrl+o", "idle", "t-cloud2", "latest_free_truncated", None),
+    ("sol2", "q", "idle", "t-cloud2", "live_pager", None),
+    ("sol2", "ctrl+o", "idle", "t-cloud2", "live_truncated", None),
     ("sol2", "q", "idle", "t-cloud2", "truncated", "requires an open pager"),
     ("sol2", "ctrl+o", "idle", "t-cloud2", "plain", "requires a truncated draft"),
     ("sol2", "q", "idle", "t-cloud2", "plain", "requires an open pager"),
@@ -193,6 +195,10 @@ def test_cloud_pane_keys_validate_authority_and_exact_attachment(
 
         def read_address(self, address, lines):
             footer = "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)"
+            live_footer = (footer + "\n"
+                           "Press alt+↑/alt+↓ to rate a response (thumbs\n"
+                           "up/down)\n"
+                           "Update v3000.18.2 available!")
             truncated = ("\u276d synthetic owned brief\n"
                          "[... 23 lines truncated (ctrl+o to expand) ...]\n"
                          "  final draft lines\n")
@@ -202,6 +208,8 @@ def test_cloud_pane_keys_validate_authority_and_exact_attachment(
                 "plain": empty + footer,
                 "truncated": truncated + footer,
                 "pager": truncated + footer + "\n" + pager,
+                "live_truncated": truncated + live_footer,
+                "live_pager": truncated + live_footer + "\n" + pager,
                 "metered_pager": truncated + footer + "\nCloud \N{MIDDLE DOT} Metered\n" + pager,
                 "metered_truncated": truncated + footer + "\nCloud \N{MIDDLE DOT} Metered",
                 "latest_free_pager": truncated + "Cloud \N{MIDDLE DOT} Metered\n" + footer + "\n" + pager,
