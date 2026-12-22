@@ -164,13 +164,14 @@ def _codex_prompt_blocks(lines: list[str]) -> list[list[str]]:
     return trimmed
 
 
-def _codex_holds_message(screen: str, text: str, sender: Member) -> bool:
+def _codex_holds_message(screen: str, text: str, sender: Member, *, bare: bool = False) -> bool:
     """True when the whole Codex composer is exactly our own message.
 
     Everything from the prompt glyph to the status line must be the envelope hc
     typed, sender included, and only key hints may follow the status line. A
     draft around our text, another seat's message, a folded paste, a dialog or a
-    screen without its status line is never ours.
+    screen without its status line is never ours. `bare` also takes the text
+    alone, which is how hc types it with `notes = false`.
     """
     lines = (screen or "").rstrip().splitlines()
     status = next((i for i in range(len(lines) - 1, -1, -1) if _CODEX_STATUS_LINE.search(lines[i])), None)
@@ -180,7 +181,8 @@ def _codex_holds_message(screen: str, text: str, sender: Member) -> bool:
     if start is None or any(line.strip() and not line.startswith("  ") for line in lines[start + 1:status]):
         return False
     held = _codex_prompt_blocks(lines[start:status])
-    return len(held) == 1 and any(_wraps_to(held[0], envelope) for envelope in _codex_envelopes(text, sender))
+    ours = _codex_envelopes(text, sender) + ((text,) if bare else ())
+    return len(held) == 1 and any(_wraps_to(held[0], form) for form in ours)
 
 
 def _codex_own_inputs(screen: str, text: str, sender: Member) -> int:

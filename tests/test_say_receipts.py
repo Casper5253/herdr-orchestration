@@ -71,11 +71,24 @@ def test_opencode_sidebar_does_not_hide_an_existing_draft(fake, capsys):
     assert fake.keys == []
 
 
+def test_a_different_codex_draft_gets_no_key_for_our_message(fake, capsys):
+    """Q-2448: this draft ends in our words but is a longer message of someone else."""
+    fake.members["dev-lead"].update(kind="codex", status="working")
+    fake.advance = False
+    other = (_Q572 / "codex-wrapped.txt").read_text(encoding="utf-8")
+    other = other.rsplit("\n", 2)[0] + "\n  tab to queue message\n"
+    views = iter([_CODEX_IDLE_EMPTY, _CODEX_IDLE_EMPTY, other])
+    fake.read = lambda *args: next(views, other)
+    fake.press = lambda member, *keys: fake.keys.append(list(keys)) or True
+    assert say.say("lead", "brief ends here") == 1
+    assert "something other than this message" in capsys.readouterr().out
+    assert fake.keys == []
+
+
 def test_delayed_wrapped_codex_paste_is_not_receipted_before_tab(fake, capsys):
     fake.members["dev-lead"].update(kind="codex", status="working")
     fake.advance = False
-    wrapped = (_Q572 / "codex-wrapped.txt").read_text(encoding="utf-8")
-    wrapped = wrapped.rsplit("\n", 2)[0] + "\n  tab to queue message\n"
+    wrapped = _CODEX_BUSY_STAGED.replace("[team from dev-codex] brief", "[team from dev-codex]\n  brief")
     views = iter([_CODEX_IDLE_EMPTY, _CODEX_IDLE_EMPTY, wrapped, _CODEX_BUSY_QUEUED])
     fake.read = lambda *args: next(views)
     fake.press = lambda member, *keys: fake.keys.append(list(keys)) or True

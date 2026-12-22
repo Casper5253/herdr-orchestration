@@ -161,6 +161,24 @@ def test_a_seat_replaced_during_the_send_gets_no_enter(scenario):  # noqa: F811
     assert (hc.keys, code, record(path)["delivered"]) == ([], 1, False)
 
 
+def test_a_seat_replaced_while_taking_back_our_queued_message_gets_no_enter(scenario):  # noqa: F811
+    hc = scenario("queue")
+    own = '<hc from="t24 dev-lead">[team from dev-lead] Preserve two words and continue.</hc>'
+    hc.on_transport = lambda: setattr(
+        hc, "queue", f"• Queued follow-up inputs\n  ↳ {own}\n    shift+← edit last queued message\n\n")
+    run = hc._run
+
+    def swap(*args, **kwargs):
+        done = run(*args, **kwargs)
+        if args[0] == "keys" and "shift+left" in args:
+            hc.astra.update(session_id="replacement", pid=999, created_ms=999)
+        return done
+
+    hc._run = swap
+    code, path = hc.dispatch()
+    assert "enter" not in hc.keys and code == 1 and not record(path)["delivered"]
+
+
 def test_our_own_message_in_the_transcript_is_the_receipt(scenario):  # noqa: F811
     hc = scenario("own-history")
     own = '<hc from="t24 dev-lead">[team from dev-lead] Continue with unit two.</hc>'
