@@ -16,8 +16,6 @@ CLOUD_FOOTER_ATTEMPTS = 6
 CLOUD_FOOTER_RETRY_SECONDS = 0.5
 _CLOUD_FOOTER_LINE = re.compile(r"^Cloud\s+\N{MIDDLE DOT}\s*(.*)$")
 _CLOUD_FOOTER_MODE = re.compile(r"^([A-Za-z][\w-]*)\b")
-_CLOUD_RATING_TIP = "Press alt+↑/alt+↓ to rate a response (thumbs up/down)"
-_CLOUD_TRACE_TIP = "Press Ctrl+O to view the full thinking trace"
 _CLOUD_UPDATE_LINE = re.compile(r"^Update v\d+(?:\.\d+){2,} available!$")
 _CLOUD_PAGER_LINE = re.compile(
     r"\s*\d+/\d+\s+\N{MIDDLE DOT}\s+\d+%\s+j/k scroll\s+"
@@ -29,80 +27,120 @@ _CLOUD_FREE_BILLING = re.compile(
     r"Free(?:\s+\(powered by [A-Za-z0-9._-]+\))?",
     re.IGNORECASE,
 )
-_CLOUD_ROTATING_TIP = re.compile(
+_CLOUD_LEGACY_ROTATING_TIP = re.compile(
     r"(?:Alt\+Enter for multiline prompts|ctrl\+v to paste image in clipboard|"
-    r"Press alt\+m to switch between available models|"
-    r"Press alt\+↑/alt\+↓ to rate a response \(thumbs up/down\)|"
-    r"Press Ctrl\+O to view the full thinking trace|"
     r"ctrl\+o details(?:\s+\N{MIDDLE DOT}\s+alt\+t thinking)?|alt\+t thinking)",
     re.IGNORECASE,
 )
+_CLOUD_SHORTCUT_KEY = (
+    r"[a-z0-9↑↓←→]+(?:\+[a-z0-9↑↓←→]+)*"
+    r"(?:/[a-z0-9↑↓←→]+(?:\+[a-z0-9↑↓←→]+)*)*"
+)
+_CLOUD_SHORTCUT_TIP = re.compile(
+    r"^press(?P<key>" + _CLOUD_SHORTCUT_KEY + r")to(?P<action>[a-z0-9.,;:'\"()\[\]{}!?/\\&%#@_+=-]{3,120})$",
+    re.IGNORECASE,
+)
+_CLOUD_TIP_PAID_SUFFIX = re.compile(r"/(?:metered|pro)$", re.IGNORECASE)
+# A continuation is accepted only for a short, otherwise ambiguous action fragment;
+# arbitrary prose after a complete tip must remain unknown rather than being folded in.
+_CLOUD_MIN_COMPLETE_TIP_ACTION_CHARS = 12
+_CLOUD_MAX_TIP_CONTINUATION_CHARS = 32
+_CLOUD_MAX_TIP_CONTINUATION_WORDS = 2
 
 
 def _without_spaces(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
-_CLOUD_RATING_COMPACT = _without_spaces(_CLOUD_RATING_TIP)
+def _balanced_tip_action(action: str) -> bool:
+    pairs = {')': '(', ']': '[', '}': '{'}
+    opens = set(pairs.values())
+    stack: list[str] = []
+    for char in action:
+        if char in opens:
+            stack.append(char)
+        elif char in pairs and (not stack or stack.pop() != pairs[char]):
+            return False
+    return not stack
 
 
-def _rating_tip_span(rows: list[str], pos: int) -> int:
-    for width in (1, 2):
-        if pos + width <= len(rows):
-            text = "".join(row.strip() for row in rows[pos:pos + width])
-            if _without_spaces(text) == _CLOUD_RATING_COMPACT:
-                return width
-    return 0
+def _shortcut_tip_action(text: str) -> str | None:
+    compact = _without_spaces(text)
+    if len(compact) > 140:
+        return None
+    match = _CLOUD_SHORTCUT_TIP.fullmatch(compact)
+    if match is None:
+        return None
+    action = match.group("action")
+    if (not action[0].isalnum() or not _balanced_tip_action(action)
+            or _CLOUD_TIP_PAID_SUFFIX.search(action)):
+        return None
+    return action
 
 
-def _possible_footer_tail_line(row: str) -> bool:
+def _valid_shortcut_tip(text: str) -> bool:
+    return _shortcut_tip_action(text) is not None
+
+
+def _tip_row_text(rows: list[str], pos: int, width: int) -> str:
+    return "".join(row.strip() for row in rows[pos:pos + width])
+
+
+def _plausible_tip_continuation(row: str) -> bool:
     stripped = row.strip()
-    if not stripped or stripped == _CLOUD_TRACE_TIP or _CLOUD_UPDATE_LINE.fullmatch(stripped):
-        return True
-    compact = _without_spaces(stripped)
-    return bool(compact) and (
-        _CLOUD_RATING_COMPACT.startswith(compact) or _CLOUD_RATING_COMPACT.endswith(compact)
-    )
+    return (bool(stripped) and len(stripped) <= _CLOUD_MAX_TIP_CONTINUATION_CHARS
+            and len(stripped.split()) <= _CLOUD_MAX_TIP_CONTINUATION_WORDS)
+
+
+def _shortcut_tip_span(rows: list[str], pos: int) -> int:
+    if pos >= len(rows):
+        return 0
+    first = rows[pos].strip()
+    first_action = _shortcut_tip_action(first)
+    if pos + 1 < len(rows):
+        second = rows[pos + 1].strip()
+        second_has_structure = bool(
+            not second or _CLOUD_UPDATE_LINE.fullmatch(second) or _valid_shortcut_tip(second)
+        )
+        combined_action = _shortcut_tip_action(_tip_row_text(rows, pos, 2))
+        first_complete = first_action is not None and len(first_action) >= _CLOUD_MIN_COMPLETE_TIP_ACTION_CHARS
+        if (combined_action is not None and len(combined_action) >= _CLOUD_MIN_COMPLETE_TIP_ACTION_CHARS
+                and not first_complete
+                and not second_has_structure and _plausible_tip_continuation(second)):
+            return 2
+    return 1 if first_action is not None else 0
 
 
 def _valid_footer_tail(rows: list[str]) -> bool:
     pos = 0
-    rating = False
-    trace = False
+    tips: set[str] = set()
+    update = False
     while pos < len(rows):
         row = rows[pos].strip()
         if not row:
             pos += 1
             continue
         if _CLOUD_UPDATE_LINE.fullmatch(row):
+            if update:
+                return False
+            update = True
             pos += 1
-            break
-        span = _rating_tip_span(rows, pos)
+            continue
+        span = _shortcut_tip_span(rows, pos)
         if span:
-            if rating:
+            compact = _without_spaces(_tip_row_text(rows, pos, span))
+            if compact in tips or len(tips) == 2:
                 return False
-            rating = True
+            tips.add(compact)
             pos += span
-            continue
-        if row == _CLOUD_TRACE_TIP:
-            if trace:
-                return False
-            trace = True
-            pos += 1
-            continue
-        return False
-    while pos < len(rows):
-        row = rows[pos].strip()
-        if not row:
-            pos += 1
-            continue
-        if row == _CLOUD_TRACE_TIP and not trace:
-            trace = True
-            pos += 1
             continue
         return False
     return True
 
+
+def _shortcut_suffix_tail_rows(suffix: str, rows: list[str]) -> int | None:
+    span = _shortcut_tip_span([suffix, *rows], 0)
+    return span - 1 if span else None
 
 def _has_footer_anchor(rows: list[str], pos: int) -> bool:
     previous = pos - 1
@@ -130,25 +168,36 @@ def cloud_footer_state(screen: str) -> str:
     for pos in range(end - 1, max(-1, end - _CLOUD_FOOTER_WINDOW), -1):
         row = rows[pos].strip()
         footer = _CLOUD_FOOTER_LINE.match(row)
-        if footer is not None:
-            if not _valid_footer_tail(rows[pos + 1:end]):
-                return "unknown"
-            body = footer.group(1).strip()
-            mode = _CLOUD_FOOTER_MODE.match(body)
-            latest = mode.group(1).casefold() if mode else "unknown"
-            if latest == "free":
-                billing = _CLOUD_FREE_BILLING.match(body)
-                suffix = body[billing.end():].strip() if billing else None
-                if (billing is None or (suffix and not _CLOUD_ROTATING_TIP.fullmatch(suffix))
-                        or not _has_footer_anchor(rows, pos)):
-                    latest = "unknown"
-            if latest == "free":
-                return "free"
-            if latest == "unknown":
-                return "unknown"
-            return "nonfree"
-        if not _possible_footer_tail_line(row):
-            break
+        if footer is None:
+            continue
+        body = footer.group(1).strip()
+        mode = _CLOUD_FOOTER_MODE.match(body)
+        latest = mode.group(1).casefold() if mode else "unknown"
+        anchored = _has_footer_anchor(rows, pos)
+        if latest == "free":
+            billing = _CLOUD_FREE_BILLING.match(body)
+            suffix = body[billing.end():].strip() if billing else None
+            consumed = 0
+            if billing is None:
+                latest = "unknown"
+            elif suffix:
+                if _CLOUD_LEGACY_ROTATING_TIP.fullmatch(suffix):
+                    consumed = 0
+                else:
+                    shortcut_rows = _shortcut_suffix_tail_rows(suffix, rows[pos + 1:end])
+                    if shortcut_rows is None:
+                        latest = "unknown"
+                    else:
+                        consumed = shortcut_rows
+            if latest == "free" and not _valid_footer_tail(rows[pos + 1 + consumed:end]):
+                return "unknown" if anchored else "absent"
+            if latest == "free" and not anchored:
+                latest = "unknown"
+        if latest == "free":
+            return "free"
+        if latest == "unknown":
+            return "unknown"
+        return "nonfree"
     return "absent"
 
 
