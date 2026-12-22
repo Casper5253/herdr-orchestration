@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -155,13 +156,11 @@ def cloud_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(say_routing, "_policy", lambda: policy)
     monkeypatch.setattr(say.seat_memory, "record", lambda *args: {"free_gb": 3.0})
     monkeypatch.setattr(say, "_under_pressure", lambda name: False)
+    local_state = tmp_path / "state" / "dev-devin"
+    local_state.mkdir(parents=True, exist_ok=True)
+    shutil.copy(devin.pane_config_template(), local_state / "config.json")
     state["host"] = CloudHc(_members(), _details())
     return SimpleNamespace(host=state["host"], registry=registry, policy=policy)
-
-
-def _denied(text: str) -> str:
-    assert "Denied for you" in text
-    return text.split("Denied for you", 1)[1]
 
 
 def test_cloud_section_carves_out_only_the_private_branch_workflow():
@@ -184,24 +183,27 @@ def test_cloud_section_carves_out_only_the_private_branch_workflow():
         assert command in worker_commands
 
 
-def test_verified_attached_free_cloud_pane_gets_cloud_prompt_policy(cloud_host):
+def test_verified_attached_free_cloud_pane_gets_no_repeated_message_policy(cloud_host, monkeypatch):
     detected = cloud_host.host
     text = say._prompt_policy_line(detected, detected.members["dev-cloud2"], cloud_host.policy, detected.members)
-    assert CLOUD_LINE and CLOUD_LINE == text
-    assert say.say("cloud2", "New brief: do the scoped cloud check") == 1
-    assert detected.sent == []
-    assert "Private cloud/<item>-<slug> task branch" in text
-    assert "Allowed: `git clone`, `git fetch`, `git checkout`, `git switch`, `git add`, `git commit`, `git push origin cloud/`." in text
-    denied = _denied(text)
-    for allowed in ("`git clone`", "`git fetch`", "`git checkout`", "`git switch`", "`git commit`"):
-        assert allowed not in denied
-    for denied_rule in (
-        "`git push origin main`", "`git checkout main`", "`git switch main`",
-        "`git checkout -f`", "`git commit --amend`", "`git reset`", "`git rebase`",
-        "`git filter-branch`", "`gh`", "`npm publish`", "`curl`", "`ssh`",
-    ):
-        assert denied_rule in denied
-    assert "Also denied:" in denied
+    assert text == ""
+    _published_brief_git(monkeypatch)
+    assert say.say("cloud2", _Q2089_POINTER) == 0
+    assert len(detected.sent) == 1
+    assert CLOUD_LINE not in detected.sent[0][1]
+    assert "Private cloud/<item>-<slug> task branch" not in detected.sent[0][1]
+
+
+@pytest.mark.parametrize("body", [
+    "New brief: do the scoped cloud check",
+    "New task: do the scoped cloud check",
+    "Follow up: do the scoped cloud check",
+    "A short ordinary prompt for the current cloud task.",
+    "Control: continue Q-2090",
+])
+def test_cloud_work_without_a_published_brief_is_refused(cloud_host, body):
+    assert say.say("cloud2", body) == 1
+    assert cloud_host.host.sent == []
 
 
 @pytest.mark.parametrize("flags", [{"control": True}, {"force": True}])
@@ -236,39 +238,32 @@ def test_cloud_published_pointer_and_policy_are_rechecked_on_retry(cloud_host, m
     assert len(calls) == 8
 
 
-def test_local_devin_pane_keeps_the_laptop_deny_line(cloud_host):
+def test_local_devin_pane_gets_the_laptop_rules_pointer(cloud_host):
     detected = cloud_host.host
     assert say.say("devin", "New brief: local pane work") == 0
     name, text, _ = detected.sent[0]
     assert name == "dev-devin"
-    denied = _denied(text)
-    for command in ("`git clone`", "`git fetch`", "`git checkout`", "`git switch`", "`git commit`", "`git push`"):
-        assert command in denied
+    assert devin.PANE_RULES_FILE in text
+    prefix = "[team from dev-sol2] New brief: local pane work"
+    assert text.startswith(prefix)
+    assert len(text[len(prefix):].strip()) < 300
+    assert "Denied for you" not in text
     assert "Private cloud/<item>-<slug>" not in text
 
 
-def test_unmatched_attachment_keeps_the_local_policy(cloud_host):
+def test_unmatched_attachment_is_refused_without_a_verified_rules_source(cloud_host):
     _registry(cloud_host.registry, holder_terminal="t-other", holder_name="dev-sol2")
     detected = cloud_host.host
-    assert say.say("cloud2", "New brief: unmatched pane check") == 0
-    name, text, _ = detected.sent[0]
-    assert name == "dev-cloud2"
-    denied = _denied(text)
-    for command in ("`git clone`", "`git fetch`", "`git checkout`", "`git switch`", "`git commit`"):
-        assert command in denied
-    assert "Private cloud/<item>-<slug>" not in text
+    assert say.say("cloud2", "New brief: unmatched pane check") == 1
+    assert detected.sent == []
 
 
-def test_forged_cloud_role_on_a_local_devin_process_keeps_the_local_policy(cloud_host):
+def test_forged_cloud_role_on_a_local_devin_process_is_refused_without_local_rules(cloud_host):
     detected = cloud_host.host
     detected.members["dev-cloud2"]["process_mode"] = "local"
     detected.members["dev-cloud2"]["devin_resume_fingerprint"] = None
-    assert say.say("cloud2", "New brief: forged role check") == 0
-    name, text, _ = detected.sent[0]
-    assert name == "dev-cloud2"
-    denied = _denied(text)
-    assert "`git clone`" in denied and "`git commit`" in denied
-    assert "Private cloud/<item>-<slug>" not in text
+    assert say.say("cloud2", "New brief: forged role check") == 1
+    assert detected.sent == []
 
 
 def test_forged_cloud_role_on_another_provider_is_refused(cloud_host):
@@ -392,10 +387,9 @@ def test_q2137_bound_pause_remains_available_without_revalidating_legacy_brief(c
     assert calls == []
 
 
-def test_q2089_short_body_still_refused_when_boundary_overflows(cloud_host, capsys):
-    assert say.say("cloud2", "A short task that still has the long boundary suffix.") == 1
+def test_q2089_short_cloud_follow_up_requires_a_published_brief(cloud_host):
+    assert say.say("cloud2", "A short follow-up for the current cloud task.") == 1
     assert cloud_host.host.sent == []
-    assert "including boundary policy" in capsys.readouterr().out
 
 
 def test_q2089_published_pointer_wrong_attachment_refuses(cloud_host, monkeypatch):

@@ -21,6 +21,9 @@ Run each as one plain command. No pipes, `;`, `&&`, variables or subshells, beca
 
 Don't block on long work with `--wait`. Send the brief, carry on or end your turn, and the assignee reports back with a prompt. If a send or wait times out, run `get`/`read` first. Never resend blindly. If a target is `blocked`, it is waiting for the user: never send keys, tell the lead.
 
+## Local Devin standing command rules
+If you are a local Devin pane, read `~/.herdr-team/state/<team>-<role>/command-rules.md` when the session starts and immediately after compaction; `hx say` messages may repeat that short path. The file is generated from the pane's enforcing config and copies only its permission rules. If it is missing, stale or unreadable, do not guess the rules or ask for the long list in a message: report the problem to the lead. Cloud Devins instead follow the cloud policy in their published brief; one-off Devin runs keep the rules in their run preamble.
+
 ## Brief (lead to assignee, ≤10 lines)
 `[team from dev-X] TASK: … FILES: <files or worktree you own> ACCEPT: <test command> SKILLS: <optional pstack skill or poteto-mode playbook> REPORT TO: dev-X`
 

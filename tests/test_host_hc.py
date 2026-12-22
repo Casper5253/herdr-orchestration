@@ -14,7 +14,7 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from hx import host, say, say_intent, say_outbox, say_receipts, usage
+from hx import devin, host, say, say_intent, say_outbox, say_receipts, usage
 from hx.__main__ import main
 
 
@@ -745,22 +745,27 @@ def test_pending_retry_refuses_a_mismatched_sender(fake: FakeHc, tmp_path: Path)
     assert fake.sent == []
 
 
-def test_pending_retry_refreshes_the_devin_deny_line(fake: FakeHc, tmp_path: Path) -> None:
+def test_pending_retry_regenerates_the_devin_rules_file(fake: FakeHc, tmp_path: Path) -> None:
     config = tmp_path / "state" / "dev-devin"
     config.mkdir(parents=True)
-    (config / "config.json").write_text(json.dumps({"permissions": {"deny": [
-        "Exec(git push)"]}}), encoding="utf-8")
+    (config / "config.json").write_text(json.dumps({"permissions": {
+        "allow": ["read", "exec"], "deny": ["Exec(git push)"]
+    }}), encoding="utf-8")
     fake.terminals["t9"]["status"] = {"app": "devin", "state": "blocked"}
     assert main(["say", "devin", "status?"]) == 1
     assert fake.sent == []
 
-    (config / "config.json").write_text(json.dumps({"permissions": {"deny": [
-        "Exec(custom-tool --x)"]}}), encoding="utf-8")
+    (config / "config.json").write_text(json.dumps({"permissions": {
+        "allow": ["read", "exec"], "deny": ["Exec(custom-tool --x)"]
+    }}), encoding="utf-8")
     fake.terminals["t9"]["status"] = {"app": "devin", "state": "idle"}
     assert main(["say", "--pending"]) == 0
     text = fake.sent[0][1]
-    assert "`custom-tool --x`" in text
-    assert "`git push`" not in text
+    assert devin.PANE_RULES_FILE in text
+    assert "Denied for you" not in text
+    rules = (config / devin.PANE_RULES_FILE).read_text(encoding="utf-8")
+    assert "`Exec(custom-tool --x)`" in rules
+    assert "`Exec(git push)`" not in rules
 
 
 def test_pending_retry_sends_to_the_address_not_the_stored_name(fake: FakeHc, tmp_path: Path) -> None:

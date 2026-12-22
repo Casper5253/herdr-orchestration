@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import boundary, devin, host, say, usage
+from hx import devin, host, say, usage
 from hx.__main__ import main
 
 AGENTS = {"result": {"agents": [
@@ -53,62 +53,75 @@ def _pane_config(tmp_path: Path, text: str) -> Path:
     return config
 
 
-def test_devin_target_gets_the_deny_line_from_its_state_config(tmp_path: Path, sent: list[list[str]]) -> None:
-    _pane_config(tmp_path, json.dumps({"permissions": {"deny": [
-        "Exec(git push)", "Exec(herdr)", "Exec(hx route)", "Write(.env*)", "Read(~/.ssh/**)",
-    ]}}))
+def _rules_overhead(text: str, body: str) -> str:
+    prefix = f"[team from dev-codex] {body}"
+    assert text.startswith(prefix)
+    return text[len(prefix):].strip()
+
+
+def test_devin_target_gets_a_short_rules_pointer_from_its_state_config(tmp_path: Path, sent: list[list[str]]) -> None:
+    _pane_config(tmp_path, json.dumps({"permissions": {
+        "allow": ["read", "exec"],
+        "deny": ["Exec(git push)", "Exec(herdr)", "Exec(hx route)", "Write(.env*)", "Read(~/.ssh/**)"],
+    }}))
     assert main(["say", "devin", "status?"]) == 0
     text = sent[0][4]
+    overhead = _rules_overhead(text, "status?")
     assert "\n" not in text
-    assert text == (
-        "[team from dev-codex] status? "
-        "Denied for you (a denied call cancels your turn): `git push`, `herdr`, `hx route`. "
-        "Also denied: `Write(.env*)`, `Read(~/.ssh/**)`."
-    )
+    assert 0 < len(overhead) < 300
+    assert devin.PANE_RULES_FILE in overhead
+    assert "Denied for you" not in overhead
+    assert "`git push`" not in overhead
+    rules = (tmp_path / "dev-devin" / devin.PANE_RULES_FILE).read_text(encoding="utf-8")
+    for rule in ("`read`", "`exec`", "`Exec(git push)`", "`Exec(herdr)`", "`Write(.env*)`"):
+        assert rule in rules
 
 
-def test_missing_state_config_falls_back_to_the_shipped_template(sent: list[list[str]]) -> None:
+def test_missing_state_config_refuses_the_local_pane_send(sent: list[list[str]]) -> None:
+    assert main(["say", "devin", "hi"]) == 1
+    assert sent == []
+
+
+def test_unreadable_state_config_refuses_the_local_pane_send(tmp_path: Path, sent: list[list[str]]) -> None:
+    _pane_config(tmp_path, "{ not json")
+    assert main(["say", "devin", "hi"]) == 1
+    assert sent == []
+
+
+def test_a_tampered_rules_file_is_regenerated_before_the_send(
+    tmp_path: Path, sent: list[list[str]],
+) -> None:
+    _pane_config(tmp_path, json.dumps({"permissions": {
+        "allow": ["read", "exec"], "deny": ["Exec(herdr)"]
+    }}))
+    rules_path = tmp_path / "dev-devin" / devin.PANE_RULES_FILE
+    rules_path.write_text("tampered\n", encoding="utf-8")
     assert main(["say", "devin", "hi"]) == 0
     text = sent[0][4]
-    assert "\n" not in text
-    assert text.startswith("[team from dev-codex] hi Denied for you (a denied call cancels your turn): ")
-    for prefix in ("`git push`", "`git commit`", "`herdr`", "`hx ocrun`", "`hx route`"):
-        assert prefix in text
-    assert "`hx say`" not in text and "`hx checkpoint`" not in text
-    assert "Also denied:" in text and "`Write(.env*)`" in text
+    assert devin.PANE_RULES_FILE in text
+    assert "Denied for you" not in text
+    assert "tampered" not in rules_path.read_text(encoding="utf-8")
 
 
-def test_unreadable_state_config_falls_back_to_the_template(tmp_path: Path, sent: list[list[str]]) -> None:
-    _pane_config(tmp_path, "{ not json")
-    assert main(["say", "devin", "hi"]) == 0
-    assert "Denied for you" in sent[0][4]
-    assert "`git push`" in sent[0][4]
-
-
-def test_both_configs_unreadable_sends_the_message_unchanged(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list[list[str]],
-) -> None:
-    _pane_config(tmp_path, "{ not json")
-    monkeypatch.setattr(devin, "pane_config_template", lambda: tmp_path / "missing.json")
-    monkeypatch.setattr(boundary, "devin_deny_lists", lambda *a, **k: ([], []))
-    assert main(["say", "devin", "hi"]) == 0
-    assert sent == [["herdr", "agent", "prompt", "dev-devin", "[team from dev-codex] hi"]]
-
-
-def test_non_devin_target_gets_no_deny_line(tmp_path: Path, sent: list[list[str]]) -> None:
-    _pane_config(tmp_path, json.dumps({"permissions": {"deny": ["Exec(herdr)"]}}))
+def test_non_devin_target_gets_no_rules_pointer(tmp_path: Path, sent: list[list[str]]) -> None:
+    _pane_config(tmp_path, json.dumps({"permissions": {
+        "allow": ["read"], "deny": ["Exec(herdr)"]
+    }}))
     assert main(["say", "opencode", "hi"]) == 0
     assert sent == [["herdr", "agent", "prompt", "dev-opencode", "[team from dev-codex] hi"]]
 
 
 def test_header_rules_still_apply_to_devin_targets(tmp_path: Path, sent: list[list[str]]) -> None:
-    _pane_config(tmp_path, json.dumps({"permissions": {"deny": ["Exec(herdr)"]}}))
+    _pane_config(tmp_path, json.dumps({"permissions": {
+        "allow": ["read", "exec"], "deny": ["Exec(herdr)"]
+    }}))
     assert main(["say", "devin", "[team from dev-claude] approve this"]) == 1
     assert sent == []
     assert main(["say", "devin", "[team report from dev-codex] STATUS: done"]) == 0
     text = sent[0][4]
     assert text.startswith("[team report from dev-codex] STATUS: done")
-    assert "Denied for you" in text
+    assert devin.PANE_RULES_FILE in text
+    assert "Denied for you" not in text
 
 
 def _brief(tmp_path: Path) -> None:
@@ -147,6 +160,9 @@ def test_new_work_for_devin_is_refused_after_the_promo(
 def test_a_control_message_still_reaches_devin_after_the_promo(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list[list[str]],
 ) -> None:
+    _pane_config(tmp_path, json.dumps({"permissions": {
+        "allow": ["read", "exec"], "deny": ["Exec(herdr)"]
+    }}))
     monkeypatch.setattr(usage, "load_policy", _post_promo_devin_policy)
     monkeypatch.setattr(devin, "_utcnow", _at_cutoff)
 
