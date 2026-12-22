@@ -1,5 +1,6 @@
 """Synthetic finished-terminal file-only flying-claim recovery probes."""
 
+import datetime as dt
 import json
 import os
 
@@ -33,6 +34,18 @@ def _refuse(stranded, fake):
     assert main(["fly", "release", "--recover-inbox", claim["id"]]) == 1
     assert path.read_bytes() == before
     assert fake.sent == [] and fake.keys == []
+
+
+def _replace_claim_at(path, claim, value):
+    rows = path.read_bytes().splitlines(keepends=True)
+    row = json.loads(rows[-1])
+    assert row["id"] == claim["id"]
+    if value == "<missing>":
+        row.pop("at", None)
+    else:
+        row["at"] = value
+    rows[-1] = (json.dumps(row, ensure_ascii=True) + "\n").encode("utf-8")
+    path.write_bytes(b"".join(rows))
 
 
 def test_finished_original_with_exact_binding_recovers_once(stranded, fake, capsys):  # noqa: F811
@@ -135,6 +148,26 @@ def test_reused_address_with_new_generation_refuses(stranded, fake):  # noqa: F8
     original["created_ms"] += 1000
     original["finished_ms"] = FINISHED_MS + 1
     _refuse(stranded, fake)
+
+
+def test_reused_address_created_after_claim_with_matching_binding_refuses(stranded, fake):  # noqa: F811
+    path, claim = stranded
+    original = _finish_original(fake)
+    claim_ms = int(dt.datetime.fromisoformat(claim["at"]).timestamp() * 1000)
+    original["created_ms"] = claim_ms + 1000
+    original["finished_ms"] = original["created_ms"] + 1000
+    bind(original, "claimed-session")
+    _refuse((path, claim), fake)
+
+
+@pytest.mark.parametrize("value", [
+    "<missing>", "not a timestamp", "2026-12-22T11:02:08.295233", 1797889163383,
+])
+def test_missing_malformed_or_uncomparable_claim_timestamp_refuses(stranded, fake, value):  # noqa: F811
+    path, claim = stranded
+    _finish_original(fake)
+    _replace_claim_at(path, claim, value)
+    _refuse((path, claim), fake)
 
 
 def test_revived_between_rechecks_refuses(stranded, fake, monkeypatch):  # noqa: F811
