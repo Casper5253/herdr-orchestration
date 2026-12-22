@@ -923,6 +923,18 @@ def _recovery_holder(sender: dict, roster: dict, held: dict) -> dict:
     return holder
 
 
+def _hc_team_roster(members: list[dict], team: str) -> dict[str, dict]:
+    roster: dict[str, dict] = {}
+    for member in members:
+        if member.get("team") != team or member.get("kind") == "service":
+            continue
+        name = member.get("name")
+        if name in roster:
+            raise ValueError(f"duplicate role {name} on team {team}: {roster[name]['address']} and {member['address']}")
+        roster[name] = member
+    return roster
+
+
 def _orphaned_claim_binding(sender: dict, roster: dict, members: list[dict],
                             binding_claims: dict[str, str], held: dict, claim: dict) -> None:
     team = sender["team"]
@@ -962,16 +974,17 @@ def _member_identity_rows(members: list[dict]) -> list[tuple]:
     return sorted((tuple(member.get(field) for field in fields) for member in members), key=repr)
 
 
-def _orphaned_recovery_event(detected: host.Host, sender: dict, roster: dict, events: list[dict],
+def _orphaned_recovery_event(detected: host.Host, sender: dict, events: list[dict],
                              path, seat: dict, held: dict, claim: dict, outcome: str) -> dict:
     members = detected.all_members()
+    initial_roster = _hc_team_roster(members, sender["team"])
     binding_claims = host.hc_binding_session_claims(
         [str(member.get("address")) for member in members if member.get("address")])
-    _orphaned_claim_binding(sender, roster, members, binding_claims, held, claim)
+    _orphaned_claim_binding(sender, initial_roster, members, binding_claims, held, claim)
     terminal = held["terminal"]
     _require_original_terminal_absent(detected, terminal)
-    fresh = detected.team(sender["team"] + "-")
     fresh_members = detected.all_members()
+    fresh = _hc_team_roster(fresh_members, sender["team"])
     fresh_binding_claims = host.hc_binding_session_claims(
         [str(member.get("address")) for member in fresh_members if member.get("address")])
     if (_member_identity_rows(fresh_members) != _member_identity_rows(members)
@@ -1016,7 +1029,7 @@ def _recover_file_claim(detected: host.Host, sender: dict, roster: dict, seat: d
             detected._detail(held["terminal"])
         except host.TerminalNotFound:
             return _orphaned_recovery_event(
-                detected, sender, roster, events, path, seat, held, claim, outcome)
+                detected, sender, events, path, seat, held, claim, outcome)
 
         # A session may change between claim and recovery, never during recovery.
         original = _recovery_holder(sender, roster, held)
