@@ -20,7 +20,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from hx import usage
+from hx import opencode_db, usage
 
 ROLE_FAMILY = {"claude": "claude", "codex": "codex", "opencode": "opencode", "devin": "devin"}
 # A message lands in the transcript when it is submitted, so a match much later
@@ -631,10 +631,23 @@ def default_roots() -> dict[str, Path]:
     }
 
 
+def opencode_logs_all(db_path: Path, since: dt.datetime | None, until: dt.datetime | None) -> list[SessionLog]:
+    logs: list[SessionLog] = []
+    seen: set[tuple[str, str]] = set()
+    for path in opencode_db.all_db_paths(db_path):
+        for log in opencode_logs(path, since, until):
+            key = (log.session_id, log.path)
+            if key in seen:
+                continue
+            seen.add(key)
+            logs.append(log)
+    return logs
+
+
 def load_logs(roots: dict[str, Path], since: dt.datetime | None = None,
               until: dt.datetime | None = None) -> list[SessionLog]:
     return (claude_logs(roots["claude"]) + codex_logs(roots["codex"])
-            + opencode_logs(roots["opencode"], since, until) + devin_logs(roots["devin"]))
+            + opencode_logs_all(roots["opencode"], since, until) + devin_logs(roots["devin"]))
 
 
 def load_records(hx_dir: Path, since: dt.datetime | None = None,

@@ -19,7 +19,8 @@
   "ocrun": {
     "require_idle_pane_check": true,
     "idle_timeout_s": 900,
-    "max_runtime_s": 14400
+    "max_runtime_s": 14400,
+    "opencode_isolated_db": true
   },
   "stall_minutes": 30,
   "active_plan": "go",
