@@ -406,6 +406,9 @@ def _submission_evidence(
                   "composer": "unknown" if staged is None else
                   "empty" if host._composer_empty(staged, kind) else "staged"}
         evidence["samples"].append(sample)
+        # A replacement's turn says nothing about a message sent to the old seat.
+        if kind == "codex" and receiver is not None and not host._same_terminal(receiver, observed):
+            return "uncertain", "receiver changed during submission check"
         # A busy OpenCode pane keeps its turn; its plugin's message ack is the proof.
         if (kind == "opencode"
                 and host.chat_ack_received(str(member["address"]), text, since_ms=sent_ms)):
@@ -456,7 +459,7 @@ def _submission_evidence(
         if not host._codex_holds_message(screen, text, sender, bare=True):
             return "uncertain", "composer holds something other than this message"
         if not host._same_terminal(receiver, observed):
-            return "uncertain", "receiver changed during submission check"
+            return "uncertain", "receiver changed before the submit key"
     if member["status"] not in ("idle", "done", "working"):
         if _screen_history_shows_message(screen, kind, text, before_screen):
             return "submitted", None
