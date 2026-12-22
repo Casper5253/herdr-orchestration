@@ -454,26 +454,33 @@ def test_landed_flags_only_task_and_subtask_items() -> None:
 def test_landed_flags_only_todo_in_progress_and_blocked_items() -> None:
     landed = [{"sha": "abc1234", "subject": "Q-1/Q-2/Q-3/Q-4/Q-5: work",
                "refs": {"Q-1", "Q-2", "Q-3", "Q-4", "Q-5"}}]
+    done = {**_item("Q-5", "done"), "duration": "short", "complexity": "simple",
+            "impact": "normal", "questType": "work"}
     items = [_item("Q-1", "todo"), _item("Q-2", "in_progress"), _item("Q-3", "blocked"),
-             _item("Q-4", "backlog"), _item("Q-5", "done")]
+             _item("Q-4", "backlog"), done]
     flagged, _ = jotarium.find_unattended(items, [], [], landed)
     assert [row["ref"] for row in flagged] == ["Q-1", "Q-2", "Q-3"]
-    assert flagged[0]["commit"] == {"sha": "abc1234", "subject": "Q-1/Q-2/Q-3/Q-4/Q-5: work"}
-    assert flagged[0]["action"] == jotarium.LANDED_ACTION
+    assert flagged[0]["commit"] == {"sha": "abc1234", "date": None,
+                                    "subject": "Q-1/Q-2/Q-3/Q-4/Q-5: work"}
+    # A commit subject alone is activity, not completion proof: review class.
+    assert flagged[0]["action"] == jotarium.REVIEW_ACTION
+    assert flagged[0]["class"] == "review"
 
 
 def test_a_landed_commit_flags_its_open_items(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = _fixture_repo(tmp_path, "Q-642/Q-656/Q-654: fixes")
-    rows = [_item("Q-642"), _item("Q-64"), _item("Q-654", "blocked"), _item("Q-656", "done")]
+    done656 = {**_item("Q-656", "done"), "duration": "short", "complexity": "simple",
+               "impact": "normal", "questType": "work"}
+    rows = [_item("Q-642"), _item("Q-64"), _item("Q-654", "blocked"), done656]
     _patch_team(monkeypatch, [], [])
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     monkeypatch.chdir(repo)
     result = jotarium.audit(_ItemClient(rows))
     assert [row["ref"] for row in result["flagged"]] == ["Q-642", "Q-654"]
     for row in result["flagged"]:
-        assert row["action"] == jotarium.LANDED_ACTION
+        assert row["action"] == jotarium.REVIEW_ACTION
         assert row["commit"]["subject"] == "Q-642/Q-656/Q-654: fixes"
         assert re.fullmatch(r"[0-9a-f]{7,}", row["commit"]["sha"])
 
@@ -730,3 +737,153 @@ def test_in_progress_items_keep_the_child_counts_from_the_list_summary() -> None
 
     items = jotarium.in_progress_items(query)
     assert items == [{**detail, "children": {"open": 4, "done": 2}}]
+
+
+# Q-2517: proof-backed close vs ambiguous review, stale-follow-up 30m wall,
+# effort-default flags.
+
+import datetime as dt
+
+NOW = dt.datetime(2026, 12, 22, 12, 0, tzinfo=dt.timezone.utc)
+
+
+def _send_back_item(age_minutes: float, ref: str = "Q-700") -> dict[str, Any]:
+    at = (NOW - dt.timedelta(minutes=age_minutes)).isoformat().replace("+00:00", "Z")
+    item = _card_item(resolved=[_resolved_card(at=at)])
+    item["ref"] = ref
+    item["sharedNum"] = int(ref.split("-")[1])
+    return item
+
+
+def test_a_creator_comment_untouched_for_over_30m_is_a_stale_followup() -> None:
+    item = _send_back_item(100)  # creator direction sat unread 1h40
+    flagged, _ = jotarium.find_unattended([item], [], [], now=NOW)
+    assert [row["ref"] for row in flagged] == ["Q-700"]
+    assert flagged[0]["class"] == "stale_followup"
+    assert flagged[0]["action"] == jotarium.SEND_BACK_ACTION
+    assert flagged[0]["sendBackAt"]
+
+
+def test_a_creator_comment_under_30m_is_not_flagged_yet() -> None:
+    item = _send_back_item(20)
+    flagged, _ = jotarium.find_unattended([item], [], [], now=NOW)
+    assert flagged == []
+
+
+def test_the_30m_boundary_is_inclusive() -> None:
+    flagged, _ = jotarium.find_unattended([_send_back_item(30)], [], [], now=NOW)
+    assert [row["ref"] for row in flagged] == ["Q-700"]
+    flagged, _ = jotarium.find_unattended([_send_back_item(29)], [], [], now=NOW)
+    assert flagged == []
+
+
+def test_a_covered_send_back_is_not_flagged_even_when_old() -> None:
+    item = _send_back_item(100)
+    item = {**item, "childItems": [{"ref": "Q-702", "status": "todo",
+                                    "createdAt": (NOW - dt.timedelta(minutes=90)).isoformat().replace("+00:00", "Z")}]}
+    flagged, covered = jotarium.find_unattended([item], [], [], now=NOW)
+    assert flagged == []
+    assert any("child Q-702" in row["by"] for row in covered)
+
+
+def test_a_landed_item_with_a_done_ledger_task_is_proof_backed() -> None:
+    landed = [{"sha": "abc1234", "subject": "Q-1: merge work", "refs": {"Q-1"}}]
+    tasks = [{"id": "work-q-1", "title": "Q-1 work", "status": "done", "jotarium": "Q-1"}]
+    flagged, _ = jotarium.find_unattended([_item("Q-1")], tasks, [], landed)
+    assert [row["ref"] for row in flagged] == ["Q-1"]
+    assert flagged[0]["class"] == "proof_close"
+    assert flagged[0]["action"] == jotarium.LANDED_ACTION
+
+
+def test_a_landed_subject_match_without_proof_is_ambiguous_review() -> None:
+    landed = [{"sha": "abc1234", "subject": "Q-1: red test for the parser", "refs": {"Q-1"}}]
+    flagged, _ = jotarium.find_unattended([_item("Q-1")], [], [], landed)
+    assert [row["ref"] for row in flagged] == ["Q-1"]
+    assert flagged[0]["class"] == "review"
+    assert flagged[0]["action"] == jotarium.REVIEW_ACTION
+    assert flagged[0]["action"] != jotarium.LANDED_ACTION
+
+
+def test_a_revert_commit_is_activity_not_completion_proof() -> None:
+    landed = [{"sha": "abc1234", "subject": "Revert Q-1: broken migration", "refs": {"Q-1"}}]
+    tasks = [{"id": "work-q-1", "title": "Q-1 work", "status": "done", "jotarium": "Q-1"}]
+    flagged, _ = jotarium.find_unattended([_item("Q-1")], tasks, [], landed)
+    assert flagged[0]["class"] == "review"
+
+
+def test_an_open_or_failed_ledger_task_is_not_completion_proof() -> None:
+    landed = [{"sha": "abc1234", "subject": "Q-1: work", "refs": {"Q-1"}}]
+    for status in ("open", "in_progress", "failed"):
+        tasks = [{"id": "work-q-1", "title": "Q-1 work", "status": status, "jotarium": "Q-1"}]
+        flagged, _ = jotarium.find_unattended([_item("Q-1")], tasks, [], landed)
+        assert flagged[0]["class"] == "review", status
+
+
+def test_a_done_task_for_a_different_ref_is_not_proof() -> None:
+    landed = [{"sha": "abc1234", "subject": "Q-1: work", "refs": {"Q-1"}}]
+    tasks = [{"id": "work-q-2", "title": "Q-2 work", "status": "done", "jotarium": "Q-2"}]
+    flagged, _ = jotarium.find_unattended([_item("Q-1")], tasks, [], landed)
+    assert flagged[0]["class"] == "review"
+
+
+def _done_item(ref: str = "Q-800", **overrides: Any) -> dict[str, Any]:
+    item = _item(ref, "done")
+    item.update(overrides)
+    return item
+
+
+def test_a_done_task_left_at_default_effort_is_flagged() -> None:
+    flagged, _ = jotarium.find_unattended([_done_item()], [], [], now=NOW)
+    assert [row["ref"] for row in flagged] == ["Q-800"]
+    assert flagged[0]["class"] == "effort_default"
+    assert flagged[0]["action"] == jotarium.EFFORT_ACTION
+    assert set(flagged[0]["missing"]) == {"duration", "complexity", "impact"}
+
+
+def test_a_done_task_with_honest_effort_is_not_flagged() -> None:
+    item = _done_item(duration="short", complexity="simple", impact="normal", questType="work")
+    flagged, _ = jotarium.find_unattended([item], [], [], now=NOW)
+    assert flagged == []
+
+
+def test_a_done_task_missing_one_effort_field_is_flagged_with_that_field() -> None:
+    item = _done_item(duration="short", complexity="simple", questType="work")
+    flagged, _ = jotarium.find_unattended([item], [], [], now=NOW)
+    assert [row["ref"] for row in flagged] == ["Q-800"]
+    assert flagged[0]["missing"] == ["impact"]
+
+
+def test_done_projects_features_and_quests_are_not_effort_flagged() -> None:
+    rows = [
+        _done_item("P-800"),
+        _done_item("F-800"),
+        _done_item("Q-801", questType="project"),
+    ]
+    flagged, _ = jotarium.find_unattended(rows, [], [], now=NOW)
+    assert flagged == []
+
+
+def test_an_open_item_at_default_effort_is_not_effort_flagged() -> None:
+    item = _item("Q-802", "in_progress")
+    item["children"] = {"open": 1, "done": 0}
+    flagged, _ = jotarium.find_unattended([item], [], [], now=NOW)
+    assert all(row.get("class") != "effort_default" for row in flagged)
+
+
+def test_the_audit_groups_flags_by_class(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [
+        _done_item("Q-800"),  # effort default
+        _item("Q-642"),       # landed, proof-backed
+    ]
+    tasks = [{"id": "work-q-642", "title": "Q-642 work", "status": "done", "jotarium": "Q-642"}]
+
+    class _Client(_ItemClient):
+        pass
+
+    _patch_team(monkeypatch, [], tasks)
+    monkeypatch.setattr(jotarium, "landed_commits", lambda cwd=None: [
+        {"sha": "abc1234", "date": "2026-12-21T10:00:00+00:00",
+         "subject": "Q-642: merge work", "refs": {"Q-642"}}])
+    result = jotarium.audit(_Client(rows))
+    assert result["groups"]["proof_close"] == ["Q-642"]
+    assert result["groups"]["effort_default"] == ["Q-800"]

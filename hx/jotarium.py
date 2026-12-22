@@ -23,6 +23,11 @@ TIMEOUT_SECONDS = 10.0
 MAX_PAGES = 100
 SEND_BACK_ACTION = "Create a follow-up item for the creator's send-back, or open a new card."
 LANDED_ACTION = "Work for this item landed; close it or say what is left"
+REVIEW_ACTION = "Commit activity names this item without completion proof; review what landed and say what is left"
+EFFORT_ACTION = "Record honest duration, complexity and impact for this finished work"
+SEND_BACK_FLAG_MINUTES = 30
+EFFORT_FIELDS = ("duration", "complexity", "impact")
+_REVERT_SUBJECT = re.compile(r"\brevert\b", re.IGNORECASE)
 LANDED_STATUSES = frozenset({"todo", "in_progress", "blocked"})
 LANDED_KINDS = frozenset({"task", "subtask"})
 ACCEPT_ACTIONS = frozenset({"accept", "choose", "confirm"})
@@ -336,12 +341,51 @@ def live_worker(assignee: object, live: list[dict[str, Any]]) -> str | None:
     return None
 
 
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _done_task_refs(tasks: list[dict[str, Any]]) -> set[str]:
+    """Refs with exact completion proof: a ledger task closed done that names the ref.
+
+    A commit subject alone never proves completion — a merged red test or a
+    partial fix names the ref just the same. Only the ledger close-out does.
+    """
+    refs: set[str] = set()
+    for task in tasks:
+        if task.get("status") != "done":
+            continue
+        refs.update(refs_for_task(task))
+    return refs
+
+
+def _effort_missing(item: dict[str, Any]) -> list[str]:
+    return [field for field in EFFORT_FIELDS if not item.get(field)]
+
+
+def _effort_audited(item: dict[str, Any]) -> bool:
+    """Done tasks/subtasks in a work-like quest earn XP and need honest effort.
+
+    Projects, features and non-work quest types (project/research/habit/quick
+    containers and creator-only tracks) are never flagged.
+    """
+    if item.get("kind") not in LANDED_KINDS or item.get("status") != "done":
+        return False
+    quest = item.get("questType")
+    if isinstance(quest, str) and quest and quest.lower() != "work":
+        return False
+    return True
+
+
 def find_unattended(
     items: list[dict[str, Any]],
     tasks: list[dict[str, Any]],
     live: list[dict[str, Any]],
     landed: list[dict[str, Any]] | None = None,
+    now: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    now = now or _utcnow()
+    done_refs = _done_task_refs(tasks)
     open_tasks: dict[str, list[str]] = {}
     for task in tasks:
         if task.get("status") not in ledger.Ledger.OPEN_STATUSES:
@@ -369,26 +413,47 @@ def find_unattended(
             if answer is not None:
                 covered.append({"ref": ref, "by": answer})
             else:
-                flagged.append(
-                    {
-                        "ref": ref,
-                        "title": str(item.get("title") or ""),
-                        "assignee": item.get("assignee"),
-                        "action": SEND_BACK_ACTION,
-                        "sendBackAt": review["at"],
-                    }
-                )
+                age_seconds = (now - review["instant"]).total_seconds()
+                if age_seconds >= SEND_BACK_FLAG_MINUTES * 60:
+                    flagged.append(
+                        {
+                            "ref": ref,
+                            "title": str(item.get("title") or ""),
+                            "assignee": item.get("assignee"),
+                            "action": SEND_BACK_ACTION,
+                            "class": "stale_followup",
+                            "sendBackAt": review["at"],
+                            "untouchedMin": int(age_seconds // 60),
+                        }
+                    )
             continue
         if (item.get("kind") in LANDED_KINDS
                 and item.get("status") in LANDED_STATUSES and ref in landed_by_ref):
             commit = landed_by_ref[ref]
+            subject = str(commit.get("subject") or "")
+            revert = bool(_REVERT_SUBJECT.search(subject))
+            proof = ref in done_refs and not revert
             flagged.append(
                 {
                     "ref": ref,
                     "title": str(item.get("title") or ""),
                     "assignee": item.get("assignee"),
-                    "action": LANDED_ACTION,
-                    "commit": {"sha": commit.get("sha"), "subject": commit.get("subject")},
+                    "action": LANDED_ACTION if proof else REVIEW_ACTION,
+                    "class": "proof_close" if proof else "review",
+                    "commit": {"sha": commit.get("sha"), "date": commit.get("date"),
+                               "subject": commit.get("subject")},
+                }
+            )
+            continue
+        if _effort_audited(item) and _effort_missing(item):
+            flagged.append(
+                {
+                    "ref": ref,
+                    "title": str(item.get("title") or ""),
+                    "assignee": item.get("assignee"),
+                    "action": EFFORT_ACTION,
+                    "class": "effort_default",
+                    "missing": _effort_missing(item),
                 }
             )
             continue
@@ -418,6 +483,7 @@ def find_unattended(
                 "title": str(item.get("title") or ""),
                 "assignee": item.get("assignee"),
                 "action": "Open a Needs-you card on this item, or name the live worker who holds it.",
+                "class": "unattended",
             }
         )
     return flagged, covered
@@ -493,7 +559,7 @@ def audited_items(query: Callable[[str, dict[str, Any]], dict[str, Any]]) -> lis
 def landed_commits(cwd: str | None = None) -> list[dict[str, Any]]:
     try:
         completed = spawn.run(
-            ["git", "-C", cwd or os.getcwd(), "log", "main", "--since=14.days", "--format=%h%x09%s"],
+            ["git", "-C", cwd or os.getcwd(), "log", "main", "--since=14.days", "--format=%h%x09%cI%x09%s"],
             capture_output=True,
             text=True,
             timeout=TIMEOUT_SECONDS,
@@ -505,10 +571,11 @@ def landed_commits(cwd: str | None = None) -> list[dict[str, Any]]:
         return []
     commits: list[dict[str, Any]] = []
     for line in completed.stdout.splitlines():
-        sha, _, subject = line.partition("\t")
+        sha, _, rest = line.partition("\t")
+        date, _, subject = rest.partition("\t")
         if not sha or not subject:
             continue
-        commits.append({"sha": sha, "subject": subject, "refs": refs_in(subject)})
+        commits.append({"sha": sha, "date": date, "subject": subject, "refs": refs_in(subject)})
     return commits
 
 
@@ -522,6 +589,9 @@ def audit(client: JotariumClient | None = None) -> dict[str, Any]:
     tasks = ledger.default_ledger().list_tasks()
     landed = landed_commits()
     flagged, covered = find_unattended(details, tasks, live, landed)
+    groups: dict[str, list[str]] = {}
+    for row in flagged:
+        groups.setdefault(str(row.get("class") or "unattended"), []).append(row["ref"])
     return {
         "ok": not flagged,
         "url": client.url,
@@ -529,6 +599,7 @@ def audit(client: JotariumClient | None = None) -> dict[str, Any]:
         "checked": len(details),
         "flagged": flagged,
         "covered": covered,
+        "groups": groups,
     }
 
 
