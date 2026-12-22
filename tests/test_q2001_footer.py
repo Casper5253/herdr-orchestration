@@ -350,6 +350,8 @@ def test_current_real_free_footer_variants_attach(tmp_path, monkeypatch, capsys,
 
 def test_live_v3000_wrapped_free_footer_attaches(tmp_path, monkeypatch, capsys):
     screen = (
+        "❭ Ask Devin to build features, fix bugs, or work on your code\n"
+        "────────────────────────────────────────────────────────────────────────────────\n"
         "Cloud \N{MIDDLE DOT} Free (powered by SWE-2.1)                                     "
         "Press Ctrl+O to view the full thinking trace\n"
         "Press alt+↑/alt+↓ to rate a response (thumbs\n"

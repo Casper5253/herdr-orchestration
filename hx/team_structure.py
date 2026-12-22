@@ -23,6 +23,7 @@ _CLOUD_PAGER_LINE = re.compile(
     r"\s*\d+/\d+\s+\N{MIDDLE DOT}\s+\d+%\s+j/k scroll\s+"
     r"\N{MIDDLE DOT}\s+g/G top/bot\s+\N{MIDDLE DOT}\s+q exit\s*",
 )
+_CLOUD_FOOTER_RULE = re.compile(r"^\s*[─—―-]{10,}\s*$")
 _CLOUD_FOOTER_WINDOW = 10
 _CLOUD_FREE_BILLING = re.compile(
     r"Free(?:\s+\(powered by [A-Za-z0-9._-]+\))?",
@@ -103,6 +104,13 @@ def _valid_footer_tail(rows: list[str]) -> bool:
     return True
 
 
+def _has_footer_anchor(rows: list[str], pos: int) -> bool:
+    previous = pos - 1
+    while previous >= 0 and not rows[previous].strip():
+        previous -= 1
+    return previous < 0 or bool(_CLOUD_FOOTER_RULE.fullmatch(rows[previous].strip()))
+
+
 def v1_seats(policy: dict[str, Any], roles: Iterable[str]) -> dict[str, dict]:
     seats = policy.get("team_v1") or {}
     if {"astra", "sol1", "sol2", "cloud1", "cloud2"}.intersection(roles):
@@ -131,7 +139,8 @@ def cloud_footer_state(screen: str) -> str:
             if latest == "free":
                 billing = _CLOUD_FREE_BILLING.match(body)
                 suffix = body[billing.end():].strip() if billing else None
-                if billing is None or (suffix and not _CLOUD_ROTATING_TIP.fullmatch(suffix)):
+                if (billing is None or (suffix and not _CLOUD_ROTATING_TIP.fullmatch(suffix))
+                        or not _has_footer_anchor(rows, pos)):
                     latest = "unknown"
             if latest == "free":
                 return "free"

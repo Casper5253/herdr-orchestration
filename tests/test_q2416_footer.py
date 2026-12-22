@@ -27,6 +27,19 @@ def test_live_v3000_free_footer_structure_is_free(screen):
     assert team_structure.cloud_footer_state(screen) == "free"
 
 
+def test_live_footer_below_the_composer_rule_is_real_screen_structure():
+    screen = lines(
+        "chat output",
+        "❭ Ask Devin to build features, fix bugs, or work on your code",
+        "────────────────────────────────────────────────────────────────────────────────",
+        CLOUD,
+        "Press alt+↑/alt+↓ to rate a response (thumbs",
+        "up/down)",
+        UPDATE,
+    )
+    assert team_structure.cloud_footer_state(screen) == "free"
+
+
 @pytest.mark.parametrize(("screen", "state"), [
     (lines("Cloud \N{MIDDLE DOT} Pro", RATING, UPDATE), "nonfree"),
     (lines("Cloud \N{MIDDLE DOT} Metered", RATING, UPDATE), "nonfree"),
@@ -44,6 +57,8 @@ def test_nonfree_mixed_malformed_or_adversarial_footer_modes_fail_closed(screen,
     lines(CLOUD, RATING, "unexpected trailing text", UPDATE),
     lines("❭ " + CLOUD, RATING, UPDATE),
     lines("assistant output", CLOUD, RATING, UPDATE, "later output"),
+    lines("assistant output", CLOUD, RATING, UPDATE),
+    lines("assistant output", "❭ typed composer text", CLOUD, RATING, UPDATE),
 ])
 def test_false_free_or_unknown_trailing_text_is_not_live_footer_proof(screen):
     assert team_structure.cloud_footer_state(screen) != "free"

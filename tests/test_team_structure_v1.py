@@ -204,18 +204,19 @@ def test_cloud_pane_keys_validate_authority_and_exact_attachment(
                          "  final draft lines\n")
             pager = " 5823/5863 \N{MIDDLE DOT} 99%   j/k scroll \N{MIDDLE DOT} g/G top/bot \N{MIDDLE DOT} q exit"
             empty = "\u276d Ask Devin to build features, fix bugs, or work on your code\n"
+            rule = "─" * 80 + "\n"
             return {
-                "plain": empty + footer,
-                "truncated": truncated + footer,
-                "pager": truncated + footer + "\n" + pager,
-                "live_truncated": truncated + live_footer,
-                "live_pager": truncated + live_footer + "\n" + pager,
-                "metered_pager": truncated + footer + "\nCloud \N{MIDDLE DOT} Metered\n" + pager,
-                "metered_truncated": truncated + footer + "\nCloud \N{MIDDLE DOT} Metered",
-                "latest_free_pager": truncated + "Cloud \N{MIDDLE DOT} Metered\n" + footer + "\n" + pager,
-                "latest_free_truncated": truncated + "Cloud \N{MIDDLE DOT} Metered\n" + footer,
-                "pager_in_history": pager + "\n" + empty + footer,
-                "truncation_in_history": truncated + "\n" + empty + footer,
+                "plain": empty + rule + footer,
+                "truncated": truncated + rule + footer,
+                "pager": truncated + rule + footer + "\n" + pager,
+                "live_truncated": truncated + rule + live_footer,
+                "live_pager": truncated + rule + live_footer + "\n" + pager,
+                "metered_pager": truncated + rule + footer + "\nCloud \N{MIDDLE DOT} Metered\n" + pager,
+                "metered_truncated": truncated + rule + footer + "\nCloud \N{MIDDLE DOT} Metered",
+                "latest_free_pager": truncated + "Cloud \N{MIDDLE DOT} Metered\n" + rule + footer + "\n" + pager,
+                "latest_free_truncated": truncated + "Cloud \N{MIDDLE DOT} Metered\n" + rule + footer,
+                "pager_in_history": pager + "\n" + empty + rule + footer,
+                "truncation_in_history": truncated + "\n" + empty + rule + footer,
             }[screen_mode]
 
         def press(self, target, *keys):
