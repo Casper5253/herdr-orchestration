@@ -3,6 +3,7 @@
 import copy
 import datetime as dt
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -935,8 +936,77 @@ def _hc_team_roster(members: list[dict], team: str) -> dict[str, dict]:
     return roster
 
 
+def _positive_finite_number(value) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
+def _finished_terminal_proof(detail: dict, terminal: str, session: str) -> dict | None:
+    if not isinstance(detail, dict) or detail.get("state") != "finished":
+        return None
+    if (detail.get("address") != terminal
+            or not _positive_finite_number(detail.get("finished_ms"))
+            or not _positive_finite_number(detail.get("created_ms"))):
+        raise ValueError("the original terminal is not a verified finished terminal")
+    if not host.HC_ADDRESS.fullmatch(terminal):
+        raise ValueError("the original terminal address is malformed")
+    binding_path = host._hc_state_dir() / "hc-bindings" / f"{terminal}.json"
+    try:
+        binding = json.loads(binding_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError("the finished original terminal binding is missing or malformed") from exc
+    if (not isinstance(binding, dict) or binding.get("v") != 2
+            or binding.get("terminal") != terminal
+            or binding.get("terminal_created_ms") != detail.get("created_ms")
+            or binding.get("provider") != "codex"
+            or type(binding.get("provider_pid")) is not int or binding["provider_pid"] <= 0
+            or binding.get("session_id") != session):
+        raise ValueError("the finished original terminal binding does not prove the original session")
+    return {
+        "state": "finished",
+        "address": terminal,
+        "created_ms": detail["created_ms"],
+        "finished_ms": detail["finished_ms"],
+        "reason": detail.get("reason"),
+        "exit_code": detail.get("exit_code"),
+        "session": session,
+        "detail": {key: detail.get(key) for key in (
+            "state", "address", "created_ms", "finished_ms", "pid", "reason", "exit_code")},
+        "binding": binding,
+    }
+
+
+def _original_terminal_proof(detected: host.Host, terminal: str, session: str) -> tuple[str, dict | None]:
+    try:
+        detail = detected._detail(terminal)
+    except host.TerminalNotFound:
+        return "absent", None
+    finished = _finished_terminal_proof(detail, terminal, session)
+    if finished is not None:
+        return "finished", finished
+    raise ValueError("the original claim terminal is still present")
+
+
+def _is_finished_original_member(member: dict, finished_proof: dict | None) -> bool:
+    if not finished_proof:
+        return False
+    return (member.get("address") == finished_proof["address"]
+            and member.get("created_ms") == finished_proof["created_ms"]
+            and member.get("session_id") in (None, finished_proof["session"]))
+
+
+def _require_finished_member_identity(detected: host.Host, members: list[dict], terminal: str,
+                                      expected_proof: tuple[str, dict | None]) -> None:
+    if expected_proof[0] != "finished" or not any(
+            member.get("address") == terminal for member in members):
+        return
+    actual = _original_terminal_proof(detected, terminal, expected_proof[1]["session"])
+    if actual != expected_proof:
+        raise ValueError("original terminal identity changed during recovery")
+
+
 def _orphaned_claim_binding(sender: dict, roster: dict, members: list[dict],
-                            binding_claims: dict[str, str], held: dict, claim: dict) -> None:
+                            binding_claims: dict[str, str], held: dict, claim: dict,
+                            finished_proof: dict | None) -> None:
     team = sender["team"]
     _verified_recovery_lead(sender, roster)
     role = {"pod1": "sol1", "pod2": "sol2"}.get(held.get("allocation"))
@@ -949,9 +1019,11 @@ def _orphaned_claim_binding(sender: dict, roster: dict, members: list[dict],
             or not host.HC_ADDRESS.fullmatch(terminal)
             or not isinstance(session, str) or not session.strip()):
         raise ValueError("recovery requires the exact current file-only claim ID and original binding")
-    if any(member.get("address") == terminal for member in members):
+    if any(member.get("address") == terminal and not _is_finished_original_member(member, finished_proof)
+           for member in members):
         raise ValueError("the original claim terminal is still present")
-    if any(member.get("session_id") == session for member in members):
+    if any(member.get("session_id") == session and not _is_finished_original_member(member, finished_proof)
+           for member in members):
         raise ValueError("the original holder session is still bound to another team seat")
     if any(address != terminal and claimed == session for address, claimed in binding_claims.items()):
         raise ValueError("the original holder session has stale or live binding evidence elsewhere")
@@ -961,28 +1033,27 @@ def _orphaned_claim_binding(sender: dict, roster: dict, members: list[dict],
             raise ValueError("ambiguous flying-seat recovery participant")
 
 
-def _require_original_terminal_absent(detected: host.Host, terminal: str) -> None:
-    try:
-        detected._detail(terminal)
-    except host.TerminalNotFound:
-        return
-    raise ValueError("the original claim terminal is still present")
-
-
 def _member_identity_rows(members: list[dict]) -> list[tuple]:
     fields = ("name", "team", "role", "kind", "address", "created_ms", "session_id", "pid")
     return sorted((tuple(member.get(field) for field in fields) for member in members), key=repr)
 
 
 def _orphaned_recovery_event(detected: host.Host, sender: dict, events: list[dict],
-                             path, seat: dict, held: dict, claim: dict, outcome: str) -> dict:
+                             path, seat: dict, held: dict, claim: dict, outcome: str,
+                             expected_proof: tuple[str, dict | None]) -> dict:
+    terminal = held["terminal"]
+    session = held["session"]
     members = detected.all_members()
     initial_roster = _hc_team_roster(members, sender["team"])
     binding_claims = host.hc_binding_session_claims(
         [str(member.get("address")) for member in members if member.get("address")])
-    _orphaned_claim_binding(sender, initial_roster, members, binding_claims, held, claim)
-    terminal = held["terminal"]
-    _require_original_terminal_absent(detected, terminal)
+    _require_finished_member_identity(detected, members, terminal, expected_proof)
+    _orphaned_claim_binding(
+        sender, initial_roster, members, binding_claims, held, claim, expected_proof[1])
+    first_proof = _original_terminal_proof(detected, terminal, session)
+    if first_proof != expected_proof:
+        raise ValueError("original terminal identity changed during recovery")
+
     fresh_members = detected.all_members()
     fresh = _hc_team_roster(fresh_members, sender["team"])
     fresh_binding_claims = host.hc_binding_session_claims(
@@ -990,15 +1061,22 @@ def _orphaned_recovery_event(detected: host.Host, sender: dict, events: list[dic
     if (_member_identity_rows(fresh_members) != _member_identity_rows(members)
             or fresh_binding_claims != binding_claims):
         raise ValueError("host terminal identity changed during recovery")
-    _orphaned_claim_binding(sender, fresh, fresh_members, fresh_binding_claims, held, claim)
+    _require_finished_member_identity(detected, fresh_members, terminal, first_proof)
+    _orphaned_claim_binding(
+        sender, fresh, fresh_members, fresh_binding_claims, held, claim, first_proof[1])
     if not host._same_bound_member(sender, detected.own()):
         raise ValueError("team lead changed during recovery")
-    _require_original_terminal_absent(detected, terminal)
+
+    final_proof = _original_terminal_proof(detected, terminal, session)
+    if final_proof != first_proof:
+        raise ValueError("original terminal identity changed during recovery")
     final_members = detected.all_members()
     final_binding_claims = host.hc_binding_session_claims(
         [str(member.get("address")) for member in final_members if member.get("address")])
     final_roster = _hc_team_roster(final_members, sender["team"])
-    _orphaned_claim_binding(sender, final_roster, final_members, final_binding_claims, held, claim)
+    _require_finished_member_identity(detected, final_members, terminal, final_proof)
+    _orphaned_claim_binding(
+        sender, final_roster, final_members, final_binding_claims, held, claim, final_proof[1])
     if (_member_identity_rows(final_members) != _member_identity_rows(fresh_members)
             or final_binding_claims != fresh_binding_claims):
         raise ValueError("host terminal identity changed during recovery")
@@ -1028,10 +1106,15 @@ def _recover_file_claim(detected: host.Host, sender: dict, roster: dict, seat: d
             raise ValueError("recovery requires the exact current file-only claim ID and original binding")
 
         try:
-            detected._detail(held["terminal"])
+            first_detail = detected._detail(held["terminal"])
         except host.TerminalNotFound:
             return _orphaned_recovery_event(
-                detected, sender, events, path, seat, held, claim, outcome)
+                detected, sender, events, path, seat, held, claim, outcome, ("absent", None))
+        finished_proof = _finished_terminal_proof(first_detail, held["terminal"], held["session"])
+        if finished_proof is not None:
+            return _orphaned_recovery_event(
+                detected, sender, events, path, seat, held, claim, outcome,
+                ("finished", finished_proof))
 
         # A session may change between claim and recovery, never during recovery.
         original = _recovery_holder(sender, roster, held)
