@@ -56,3 +56,49 @@ Branch `cloud/q2511-pure-draft-pod2` on exact live `1f6b2412d338d114be7c084ae2f9
 **Results**: `.artifacts/cloud-env/Q-2511/bin/python -m pytest tests/test_q2511_builder_idle.py -q` → **42 passed**. No other tests run. Files unchanged beyond the two permitted plus this report.
 
 **Remaining integration dependencies** (unchanged in kind, refined in detail): producers must (a) pass the outbox record `session_id` through into receipts — it exists in the live schema and is mandatory for binding; (b) stamp queue fact bundles with the ledger read time; (c) pass coverage rows with their `seat` field intact; (d) supply watcher `idle_since`/episode transitions for restart-durable episode identity — pinned keys are restart-stable only for evidence replay, so durable notice dedupe still belongs to the Q-2506 incident store at the combined gate.
+
+## Final correction round (brief eedf88e, incremental)
+
+**Job 1 — exact defects fixed** (9 new regression tests):
+
+1. Queue facts now require exact team identity — absent `team` yields unknown (was: None silently accepted). Same for coverage `seat` (was: None accepted).
+2. `split_row` publishes only with caller-proven provenance: annotated `seat` matching the aggregate key AND an `as_of` window annotation consistent with the coverage annotation when both carry one; missing/foreign/mismatched provenance yields unknown minutes. These are producer annotations, not fabricated live fields — the contract documents them as caller obligations.
+3. Supersession is same-message only: receipts must carry the live outbox `id`; per-id resolution keeps only the newest transition, so (a) a delivery of the SAME message supersedes its earlier refusal, (b) an unrelated newer message never cancels a refusal, (c) pending/uncertain never survive their own later delivered transition even when history-shaped input is supplied, (d) receipts without message identity are dropped. Stale uncertainty (beyond freshness) is history.
+4. Idle anchor generation binding: an `idle_since` predating the member's `created_ms` belongs to a replaced session generation and is dropped.
+5. Snapshot-vs-history contract is now explicit in the `ReceiptInput` docstring.
+
+**Results**: `.artifacts/cloud-env/Q-2511/bin/python -m pytest tests/test_q2511_builder_idle.py -q` → **48 passed**.
+
+## Job 2 — static integration handoff (report only, no integration edits)
+
+### Producers and exact shapes
+
+| Input | Producer (post-gate) | Exact live fields used | Scope/window |
+| --- | --- | --- | --- |
+| `member` | combined watcher host read (same poll as stall detection) | `team/role/name/kind/status/session_id/address/turn/created_ms/pid` from policy `team_v1` seats + host state | current instant |
+| `receipts` | `say_outbox.records_for` records targeting the member, pre-redacted | `id` (mandatory), `target`, `state`, `session_id`, `supersedes`, `history[{state,at}]` newest transition `at`, failure `note` (`refused: …` written by `say._write_state` L904+) as `reason` | current-state snapshot, one row per message id; strip body/text always |
+| `queue` | ledger read (`hx/ledger.py` tasks) | `owner`/`status`/`rev`/`updated`; counts `open_eligible` (open+eligible), `assigned_to_builder` (owner == member name); producer must stamp `at` = ledger read time and `team` | same poll, freshness window 15min |
+| `coverage` | `busy_minutes.load_evidence` rows for the seat | `seat`, `state` (`complete`/`unknown`/`incomplete`), `reason`; producer annotates `as_of` | current day window |
+| `split_row` | `busy_minutes.aggregate` output `seats[seat]` | `minutes`; producer must annotate `seat` (the dict key — the row itself does not carry it) and `as_of` (the `as_of` passed to aggregate) | same day window as coverage |
+| `idle_since`/`episode` | watcher transition evidence — **does not exist yet** | must be produced like Q-2506 finish incidents: first observed idle transition timestamp, session-generation bound | durable per generation |
+
+### Evidence that cannot currently be obtained (must stay unknown)
+
+- **devin-cloud working minutes**: cloud Devin intervals are structurally absent locally (`devin-cloud` SOURCE_SEMANTICS permanent unknown) — coverage stays `unknown`, minutes None, never zero.
+- **In-flight turn evidence**: interval readers are post-hoc; a turn in progress right now is invisible to busy_minutes — reachability must come from receipts/host status, never inferred from intervals.
+- **Idle cause beyond evidence**: assigned-but-idle, stale-evidence idle and uncertain-only evidence are permanently honest unknown — no producer can upgrade them.
+- **`idle_since` for pre-integration episodes**: no durable idle-start marker exists before the watcher transition producer lands.
+
+### Restart continuity through Q-2506 incidents
+
+Occurrence keys `team:role:anchor` are pure functions of evidence anchors (watcher `episode` or `idle_since`). After a restart, the same watcher evidence reconstructs the identical key; the Q-2506 durable incident store keyed on that occurrence key already carries `opened_at`/delivery/escalation state, so a replayed episode finds its existing incident and no duplicate notification is sent. The tracker's in-memory pinning is restart-stable ONLY for identical evidence replay and is therefore a dedupe optimization, never the durable mechanism — durable once-only delivery belongs entirely to the incident store, exactly as finish incidents already work.
+
+### Precise insertion points (post-Q-2503/Q-2506 gate)
+
+1. **Observer loop**: inside the combined watcher's existing per-poll pass (Q-2506 `team_stalls` reconcile), after stall detection — build observations via `build_observation` per builder seat, feed the tracker, open `"idle"`-kind incidents keyed by `occurrence_key` when `notify_director` fires. No new scheduling machinery.
+2. **Receipt extraction**: one narrow reader beside `say_outbox.records_for` projecting `{id, target, state, session_id, supersedes, at, reason}` — never body/text.
+3. **Queue extraction**: ledger count query inside the same poll, stamped with read time.
+4. **Board**: rows are content-free; attach per pod seat in `_v1_hierarchy`/serve as an idle section (unknown renders as unknown, not zero).
+5. **Focused tests needed post-gate**: (a) watcher feeds real outbox snapshot → correct per-id resolution end-to-end; (b) restart mid-episode → same incident key, no duplicate notice; (c) session replacement mid-episode → new generation evidence, old anchors dropped; (d) devin-cloud seat renders unknown minutes on board; (e) 10m boundary through the real incident path; (f) cause-transition unknown→routing→accessibility across live polls → single incident.
+
+No side effects, no integration edits, no live I/O in this round — final draft, pending combined-base gate.

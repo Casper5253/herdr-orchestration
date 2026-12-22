@@ -45,8 +45,13 @@ class ReceiptInput(TypedDict, total=False):
     destination session binding present in live outbox records: a receipt whose
     session does not match the member's current session is evidence about a
     replaced generation and never proves anything about the current one.
-    ``evidence_pointer`` is a content-free path reference. Raw message text or
-    rules content never appears.
+    ``id`` is the unique message id from live outbox records and is mandatory:
+    evidence without message identity cannot be superseded or per-message
+    resolved and is dropped. ``supersedes`` mirrors the live field. The contract
+    is SNAPSHOT semantics — one current state per message — but the adapter
+    defends against history-shaped input by resolving each id to its newest
+    transition before any reasoning. ``evidence_pointer`` is a content-free path
+    reference. Raw message text or rules content never appears.
     """
 
     state: str
@@ -54,6 +59,8 @@ class ReceiptInput(TypedDict, total=False):
     reason: str | None
     target: str | None
     session_id: str | None
+    id: str | None
+    supersedes: str | None
     evidence_pointer: str | None
 
 
@@ -451,7 +458,16 @@ def build_observation(team: str, role: str, *, now: dt.datetime,
     if idle_since is not None:
         parsed_idle = _instant(idle_since)
         if parsed_idle is not None and parsed_idle <= current:
-            out["idle_since"] = parsed_idle.isoformat()
+            # Anchor generation binding: an idle start preceding the member's
+            # current session creation belongs to a replaced generation.
+            created_ms = (member or {}).get("created_ms") if bound_member else None
+            foreign_anchor = False
+            if isinstance(created_ms, (int, float)) and not isinstance(created_ms, bool):
+                created_at = dt.datetime.fromtimestamp(created_ms / 1000, tz=dt.timezone.utc)
+                if parsed_idle < created_at:
+                    foreign_anchor = True
+            if not foreign_anchor:
+                out["idle_since"] = parsed_idle.isoformat()
     if episode:
         out["episode"] = str(episode)
     newest: dt.datetime | None = None
@@ -469,49 +485,62 @@ def build_observation(team: str, role: str, *, now: dt.datetime,
     stuck = False
     uncertain = False
     pointer = None
+    resolved: dict[str, dict[str, Any]] = {}
     if isinstance(receipts, list):
         for receipt in receipts:
             if not isinstance(receipt, dict):
                 continue
             if str(receipt.get("target") or "") != name:
                 continue
-            receipt_session = str(receipt.get("session_id") or "") or None
-            if member_session is not None and receipt_session != member_session:
-                # Evidence about a replaced or foreign session generation.
+            receipt_id = str(receipt.get("id") or "")
+            if not receipt_id:
+                # No unique message identity: cannot supersede or resolve.
                 continue
-            if member_session is None:
-                # No current session identity to bind against: receipts cannot
-                # prove anything about the current generation.
+            receipt_session = str(receipt.get("session_id") or "") or None
+            if member_session is None or receipt_session != member_session:
+                # Unbindable or evidence about a replaced/foreign generation.
                 continue
             stamp = _instant(receipt.get("at"))
             if stamp is None or stamp > current:
                 continue
-            touch(stamp)
-            if pointer is None and receipt.get("evidence_pointer"):
-                pointer = str(receipt.get("evidence_pointer"))
-            state = str(receipt.get("state") or "")
-            if state == "delivered":
-                delivered.append(stamp)
-            elif state == "failed":
-                reason = str(receipt.get("reason") or "")
-                if reason.startswith(POSITIVE_REFUSAL_PREFIX):
-                    failures.append(stamp)
-            elif state == "pending" and not fresh(stamp):
-                # Still-pending and older than freshness: current unresolved
-                # proof of a positively unsent message.
-                stuck = True
-            elif state == "uncertain":
-                uncertain = True
-    newest_delivered = max(delivered) if delivered else None
-    current_failures = [stamp for stamp in failures
-                        if fresh(stamp)
-                        and (newest_delivered is None or stamp > newest_delivered)]
+            # Per-id resolution: snapshot contract defended against history —
+            # only the newest transition of each message is evidence of its
+            # current state, so a pending/uncertain never survives its own
+            # later delivered transition.
+            existing = resolved.get(receipt_id)
+            if existing is not None and existing["stamp"] >= stamp:
+                continue
+            resolved[receipt_id] = {"stamp": stamp, "receipt": receipt}
+    for entry in resolved.values():
+        stamp = entry["stamp"]
+        receipt = entry["receipt"]
+        touch(stamp)
+        if pointer is None and receipt.get("evidence_pointer"):
+            pointer = str(receipt.get("evidence_pointer"))
+        state = str(receipt.get("state") or "")
+        if state == "delivered":
+            delivered.append(stamp)
+        elif state == "failed":
+            reason = str(receipt.get("reason") or "")
+            if reason.startswith(POSITIVE_REFUSAL_PREFIX):
+                failures.append(stamp)
+        elif state == "pending" and not fresh(stamp):
+            # Still-pending (newest transition of its message) and older than
+            # freshness: current unresolved proof of a positively unsent message.
+            stuck = True
+        elif state == "uncertain" and fresh(stamp):
+            uncertain = True
+    # Supersession is same-message only: per-id resolution already means a
+    # failure present here IS the newest transition of its own message, so it
+    # is current unless stale. Deliveries of unrelated messages never cancel it.
+    current_failures = [stamp for stamp in failures if fresh(stamp)]
     if current_failures:
         out["refusal"] = True
     if stuck:
         out["stuck"] = True
     if uncertain and not (current_failures or stuck):
         out["uncertain"] = True
+    newest_delivered = max(delivered) if delivered else None
     delivered_fresh = newest_delivered is not None and fresh(newest_delivered)
     working_verified = (bound_member and out.get("status") == "working"
                         and member_session is not None)
@@ -521,7 +550,7 @@ def build_observation(team: str, role: str, *, now: dt.datetime,
         queue_at = _instant(queue.get("at"))
         queue_team = queue.get("team")
         queue_bound = (queue_at is not None and queue_at <= current and fresh(queue_at)
-                       and (queue_team is None or queue_team == team))
+                       and queue_team == team)
         if queue_bound:
             open_eligible = queue.get("open_eligible")
             assigned = queue.get("assigned_to_builder")
@@ -531,12 +560,21 @@ def build_observation(team: str, role: str, *, now: dt.datetime,
                 out["assigned"] = assigned > 0
                 if type(open_eligible) is int and open_eligible > 0 and assigned == 0:
                     out["unassigned"] = True
-    if isinstance(coverage, dict):
-        coverage_seat = coverage.get("seat")
-        if coverage_seat is None or coverage_seat == role:
-            out["coverage"] = {"state": coverage.get("state"), "reason": coverage.get("reason")}
-    if isinstance(split_row, dict):
-        out["split_row"] = {"minutes": split_row.get("minutes")}
+    coverage_out = None
+    if isinstance(coverage, dict) and coverage.get("seat") == role:
+        coverage_out = {"state": coverage.get("state"), "reason": coverage.get("reason"),
+                        "as_of": coverage.get("as_of")}
+        out["coverage"] = coverage_out
+    # Split rows are published only with caller-proven provenance: the seat key
+    # of the aggregate output must be annotated on the row and match, and the
+    # aggregation window (``as_of``) must be present and consistent with the
+    # coverage annotation when both carry one. Anything less is unknown minutes.
+    if isinstance(split_row, dict) and split_row.get("seat") == role:
+        split_asof = split_row.get("as_of")
+        coverage_asof = (coverage_out or {}).get("as_of")
+        window_consistent = bool(split_asof) and (not coverage_asof or coverage_asof == split_asof)
+        if window_consistent:
+            out["split_row"] = {"minutes": split_row.get("minutes")}
     if pointer:
         out["evidence_pointer"] = pointer
     if bound_member:
