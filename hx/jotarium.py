@@ -7,6 +7,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable
 
 from hx import ledger, spawn, usage
@@ -27,6 +28,11 @@ REVIEW_ACTION = "Commit activity names this item without completion proof; revie
 EFFORT_ACTION = "Record honest duration, complexity and impact for this finished work"
 SEND_BACK_FLAG_MINUTES = 30
 EFFORT_FIELDS = ("duration", "complexity", "impact")
+# Jotarium auto-fills these at creation when nothing is estimated
+# (src/server/commands/items.ts) and its XP math falls back to the same
+# values (src/shared/content/economy.ts values.defaults), so a field at
+# the default is no evidence anyone estimated it.
+EFFORT_DEFAULTS = {"duration": "short", "complexity": "normal", "impact": "normal"}
 _REVERT_SUBJECT = re.compile(r"\brevert\b", re.IGNORECASE)
 LANDED_STATUSES = frozenset({"todo", "in_progress", "blocked"})
 LANDED_KINDS = frozenset({"task", "subtask"})
@@ -345,36 +351,108 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _done_task_refs(tasks: list[dict[str, Any]]) -> set[str]:
-    """Refs with exact completion proof: a ledger task closed done that names the ref.
+def explicit_refs(task: dict[str, Any]) -> set[str]:
+    """Refs the task names explicitly in its jotarium field — never title or id text.
 
-    A commit subject alone never proves completion — a merged red test or a
-    partial fix names the ref just the same. Only the ledger close-out does.
+    Title-only text is not proof: a task titled after a ref it merely mentions
+    must not link that ref to the task's commits.
     """
     refs: set[str] = set()
-    for task in tasks:
-        if task.get("status") != "done":
-            continue
-        refs.update(refs_for_task(task))
+    explicit = task.get("jotarium")
+    values = explicit if isinstance(explicit, list) else [explicit]
+    for value in values:
+        ref = canonical_ref(value)
+        if ref:
+            refs.add(ref)
     return refs
 
 
+def _committed_section(text: str) -> list[str]:
+    """The raw `git log --oneline` lines of a checkpoint's committed section."""
+    lines = text.splitlines()
+    try:
+        start = lines.index("### committed (base..HEAD)") + 1
+    except ValueError:
+        return []
+    rows = []
+    for line in lines[start:]:
+        if line.startswith("#"):
+            break
+        if line.strip():
+            rows.append(line.strip())
+    return rows
+
+
+def task_proofs(
+    tasks: list[dict[str, Any]],
+    checkpoints_dir: Any,
+) -> dict[str, dict[str, set[str]]]:
+    """Durable task-to-commit proof per ref: shas and exact subjects a done task's
+    completion checkpoint records as committed (base..HEAD) on its owned files.
+
+    A done ledger task alone proves nothing about any later commit that happens
+    to name the same ref — only the checkpoint written at close-out ties the
+    two together. A missing or unreadable checkpoint means no proof.
+    """
+    proven: dict[str, dict[str, set[str]]] = {}
+    for task in tasks:
+        if task.get("status") != "done":
+            continue
+        refs = explicit_refs(task)
+        if not refs:
+            continue
+        task_id = str(task.get("id") or "")
+        if not task_id or checkpoints_dir is None:
+            continue
+        try:
+            text = (Path(checkpoints_dir) / f"{task_id}.md").read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        shas: set[str] = set()
+        subjects: set[str] = set()
+        for line in _committed_section(text):
+            sha, _, subject = line.partition(" ")
+            if sha:
+                shas.add(sha)
+            if subject.strip():
+                subjects.add(subject.strip())
+        for ref in refs:
+            entry = proven.setdefault(ref, {"shas": set(), "subjects": set()})
+            entry["shas"].update(shas)
+            entry["subjects"].update(subjects)
+    return proven
+
+
+def _proof_for(ref: str, commit: dict[str, Any], proven: dict[str, Any] | None) -> bool:
+    entry = (proven or {}).get(ref)
+    if not isinstance(entry, dict):
+        return False
+    sha = str(commit.get("sha") or "")
+    for known in entry.get("shas") or ():
+        known = str(known)
+        if sha and known and (sha.startswith(known) or known.startswith(sha)):
+            return True
+    subject = str(commit.get("subject") or "").strip()
+    return bool(subject) and subject in (entry.get("subjects") or set())
+
+
 def _effort_missing(item: dict[str, Any]) -> list[str]:
-    return [field for field in EFFORT_FIELDS if not item.get(field)]
+    return [
+        field
+        for field in EFFORT_FIELDS
+        if not item.get(field) or item.get(field) == EFFORT_DEFAULTS[field]
+    ]
 
 
 def _effort_audited(item: dict[str, Any]) -> bool:
-    """Done tasks/subtasks in a work-like quest earn XP and need honest effort.
+    """Done tasks/subtasks earn XP from duration/complexity/impact and need honest effort.
 
-    Projects, features and non-work quest types (project/research/habit/quick
-    containers and creator-only tracks) are never flagged.
+    Projects and features are containers paid by bonus rules, not leaf values,
+    so they are never flagged. The schema at this commit has no creator-only or
+    no-XP marker on items: questType only steers an affinity multiplier, not
+    base XP, so it does not exclude anything.
     """
-    if item.get("kind") not in LANDED_KINDS or item.get("status") != "done":
-        return False
-    quest = item.get("questType")
-    if isinstance(quest, str) and quest and quest.lower() != "work":
-        return False
-    return True
+    return item.get("kind") in LANDED_KINDS and item.get("status") == "done"
 
 
 def find_unattended(
@@ -383,9 +461,9 @@ def find_unattended(
     live: list[dict[str, Any]],
     landed: list[dict[str, Any]] | None = None,
     now: datetime | None = None,
+    proven: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     now = now or _utcnow()
-    done_refs = _done_task_refs(tasks)
     open_tasks: dict[str, list[str]] = {}
     for task in tasks:
         if task.get("status") not in ledger.Ledger.OPEN_STATUSES:
@@ -432,7 +510,7 @@ def find_unattended(
             commit = landed_by_ref[ref]
             subject = str(commit.get("subject") or "")
             revert = bool(_REVERT_SUBJECT.search(subject))
-            proof = ref in done_refs and not revert
+            proof = _proof_for(ref, commit, proven) and not revert
             flagged.append(
                 {
                     "ref": ref,
@@ -445,7 +523,7 @@ def find_unattended(
                 }
             )
             continue
-        if _effort_audited(item) and _effort_missing(item):
+        if _effort_audited(item) and len(_effort_missing(item)) == len(EFFORT_FIELDS):
             flagged.append(
                 {
                     "ref": ref,
@@ -586,9 +664,13 @@ def audit(client: JotariumClient | None = None) -> dict[str, Any]:
     policy = usage.load_policy()
     prefix = usage.team_prefix(policy)
     live = list(usage.team_agents(prefix).values())
-    tasks = ledger.default_ledger().list_tasks()
+    active_ledger = ledger.default_ledger()
+    tasks = active_ledger.list_tasks()
     landed = landed_commits()
-    flagged, covered = find_unattended(details, tasks, live, landed)
+    repo_root = getattr(active_ledger, "repo_root", None)
+    checkpoints = Path(repo_root) / ".hx" / "checkpoints" if repo_root else None
+    proven = task_proofs(tasks, checkpoints)
+    flagged, covered = find_unattended(details, tasks, live, landed, proven=proven)
     groups: dict[str, list[str]] = {}
     for row in flagged:
         groups.setdefault(str(row.get("class") or "unattended"), []).append(row["ref"])
