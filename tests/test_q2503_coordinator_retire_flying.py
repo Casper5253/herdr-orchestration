@@ -206,3 +206,22 @@ def test_fly_cli_is_retired_and_board_has_no_flying_row() -> None:
     output = board.render_tui({"team_hierarchy": {"free_gb": 4.0, "spaces": []}})
     assert "Flying seat" not in output
     assert "4.00 GB free RAM" in output
+
+
+def test_alias_command_runs_from_the_command_line(monkeypatch, tmp_path, capsys):
+    """The command itself, not only the coordinator module behind it."""
+    import json
+    import types
+
+    from hx import __main__ as cli
+
+    lead = {"name": "dev-lead", "team": "dev", "role": "lead"}
+    monkeypatch.setattr(cli.host, "detect", lambda: types.SimpleNamespace(own=lambda: lead))
+    seen = []
+    for name in ("alias_status", "activate_alias"):
+        monkeypatch.setattr(cli.coordinator, name,
+                            lambda team, _n=name, **_: seen.append((_n, team)) or {"active": True})
+    assert cli.main(["alias", "status", "--team", "dev"]) == 0
+    assert cli.main(["alias", "activate", "--team", "dev"]) == 0
+    assert seen == [("alias_status", "dev"), ("activate_alias", "dev")]
+    assert "active" in capsys.readouterr().out

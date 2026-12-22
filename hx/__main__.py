@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, board, boundary, busy_minutes, check, checkpoint, cloud, cloud_env, cloud_worker, context, coordinator, devin, doctor, jotarium, ledger, muse, next as next_mod, ocrun, opencode_db, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, busy_minutes, check, checkpoint, cloud, cloud_env, cloud_worker, context, coordinator, devin, doctor, host, jotarium, ledger, muse, next as next_mod, ocrun, opencode_db, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
