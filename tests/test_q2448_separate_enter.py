@@ -223,3 +223,67 @@ def test_a_replacements_turn_is_no_receipt_for_an_idle_seat(scenario, kind):  # 
     code, path = hc.dispatch("Continue with unit two.")
     assert len(hc.calls) == 1 and hc.keys == []
     assert not record(path)["delivered"]
+
+
+def flat_send(hc, on_send, status="working"):
+    """Drive the ordinary, non-steering path and the idle path with a chosen host reply."""
+    hc.astra.update(name="dev-codex", role="codex")
+    run = hc._run
+
+    def reply(*args, **kwargs):
+        if args[0] != "send":
+            return run(*args, **kwargs)
+        hc.calls.append(args[2])
+        on_send(args[2])
+        return subprocess.CompletedProcess(args, 0, f'{{"started":false,"status":"{status}","turn":7}}')
+
+    hc._run = reply
+    code = say.say("codex", "Continue with unit two.", force=True)
+    (path,) = hc.outbox.glob("*.json")
+    return code, record(path)
+
+
+def test_an_approval_question_gets_no_enter_from_the_older_fallback(scenario):  # noqa: F811
+    hc = scenario("modal")
+    question = EMPTY.rstrip("\n") + "\n  Would you like to run this command?\n  1. Yes\n  2. No\n"
+
+    def ask(_):
+        hc.astra["status"] = "idle"
+        hc.read = lambda *a: host.ReadText(question, complete=True, how="screen")
+
+    code, row = flat_send(hc, ask)
+    assert (hc.keys, code, row["delivered"]) == ([], 1, False)
+
+
+def test_a_replacements_turn_is_no_receipt_on_the_ordinary_path(scenario):  # noqa: F811
+    hc = scenario("flat-replaced")
+    code, row = flat_send(hc, lambda _: hc.astra.update(
+        session_id="replacement", pid=999, created_ms=999, turn=8))
+    assert (hc.keys, code, row["delivered"]) == ([], 1, False)
+
+
+@pytest.mark.parametrize("status", ["idle", "working"])
+def test_somebody_elses_turn_is_no_receipt_for_ours(scenario, status):  # noqa: F811
+    hc = scenario(f"unrelated-{status}")
+    hc.astra["status"] = status
+
+    def other(_):
+        hc.history = f"› {FOREIGN}\n\n"
+        hc.astra.update(turn=8, status="working")
+
+    code, row = flat_send(hc, other, status)
+    assert (hc.keys, code, row["delivered"]) == ([], 1, False)
+
+
+@pytest.mark.parametrize("status", ["idle", "working"])
+def test_our_message_on_screen_is_the_receipt_without_a_new_turn(scenario, status):  # noqa: F811
+    """Q-2454: Codex took it, but its turn number had not moved yet."""
+    hc = scenario(f"own-{status}")
+    hc.astra["status"] = status
+
+    def took(text):
+        hc.history = f'› <hc from="t24 dev-lead">{text}</hc>\n\n'
+        hc.astra["status"] = "working"
+
+    code, row = flat_send(hc, took, status)
+    assert (hc.keys, code, row["receipt"]) == ([], 0, "submitted")
