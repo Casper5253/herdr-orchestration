@@ -8,6 +8,7 @@ mutable file, while readers enumerate the records and merge at scan time.
 
 from __future__ import annotations
 
+import argparse
 import datetime as dt
 import hashlib
 import json
@@ -327,3 +328,20 @@ def child_env(db_path: Path | str, base: dict[str, str] | None = None) -> dict[s
     env = dict(os.environ if base is None else base)
     env["OPENCODE_DB"] = str(Path(db_path).expanduser().resolve())
     return env
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Register a builder pane's database and print its path; the pane's own shell calls this."""
+    from hx import usage
+
+    parser = argparse.ArgumentParser(prog="hx opencode-db", description=main.__doc__)
+    parser.add_argument("seat")
+    args = parser.parse_args(argv)
+    policy = usage.load_policy()
+    spec = team_structure.builder_seats(policy).get(args.seat)
+    if not spec or spec.get("kind") != "opencode":
+        parser.error(f"{args.seat} is not an OpenCode builder seat in policy.json team_v1")
+    shared = usage.default_opencode_db_path()
+    begin_seat_store(args.seat, cwd=Path.cwd(), shared_path=shared, policy=policy)
+    print(seat_db_path(args.seat, shared, policy=policy))
+    return 0

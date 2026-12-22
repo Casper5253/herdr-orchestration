@@ -479,8 +479,10 @@ if ($Structure -eq 'v1') {
             $builderArgv = @('devin', '--model', $devinModel, '--config', (Join-Path $builderState 'config.json'),
                 '--permission-mode', 'dangerous', '--export', (Join-Path $builderState 'transcript.json'))
         } else {
+            # Two OpenCode panes on one database stop each other (Q-2475), so each pane asks for its own.
             $builderArgv = @('powershell', '-NoLogo', '-NoExit', '-Command',
-                "`$env:OPENCODE_CONFIG='$opencodeConfig'; opencode -m $opencodeModel")
+                ("`$env:OPENCODE_DB=(hx opencode-db $builderRole); if (`$LASTEXITCODE -or -not `$env:OPENCODE_DB) { throw 'no database for $builderRole' }; " +
+                    "`$env:OPENCODE_CONFIG='$opencodeConfig'; opencode -m $opencodeModel"))
         }
         $roles[$builderRole] = @{
             Cwd = $builderCwd; Argv = $builderArgv; Provider = $builder.Kind; Pod = $builder.Pod
