@@ -887,11 +887,20 @@ def release_with_notice(sender: dict, seat: dict, outcome: str, lead_role: str, 
     return status(sender["team"], seat)
 
 
-def _recovery_holder(sender: dict, roster: dict, held: dict) -> dict:
+def _verified_recovery_lead(sender: dict, roster: dict) -> dict:
     team = sender["team"]
     lead = roster.get(f"{team}-lead")
     if sender.get("name") != f"{team}-lead" or not host._same_bound_member(sender, lead):
         raise ValueError("only the verified current team lead can recover a file-only claim")
+    for key in ("address", "session_id"):
+        if sum(other.get(key) == lead[key] for other in roster.values()) != 1:
+            raise ValueError("ambiguous flying-seat recovery lead")
+    return lead
+
+
+def _recovery_holder(sender: dict, roster: dict, held: dict) -> dict:
+    team = sender["team"]
+    lead = _verified_recovery_lead(sender, roster)
 
     role = {"pod1": "sol1", "pod2": "sol2"}.get(held.get("allocation"))
     holder = roster.get(held["holder"])
@@ -914,6 +923,80 @@ def _recovery_holder(sender: dict, roster: dict, held: dict) -> dict:
     return holder
 
 
+def _orphaned_claim_binding(sender: dict, roster: dict, members: list[dict],
+                            binding_claims: dict[str, str], held: dict, claim: dict) -> None:
+    team = sender["team"]
+    _verified_recovery_lead(sender, roster)
+    role = {"pod1": "sol1", "pod2": "sol2"}.get(held.get("allocation"))
+    expected = f"{team}-{role}" if role else ""
+    terminal = held.get("terminal")
+    session = held.get("session")
+    if (not role or held.get("holder") != expected or claim.get("by") != expected
+            or claim.get("holder") != expected or claim.get("terminal") != terminal
+            or claim.get("session") != session or not isinstance(terminal, str)
+            or not host.HC_ADDRESS.fullmatch(terminal)
+            or not isinstance(session, str) or not session.strip()):
+        raise ValueError("recovery requires the exact current file-only claim ID and original binding")
+    if any(member.get("address") == terminal for member in members):
+        raise ValueError("the original claim terminal is still present")
+    if any(member.get("session_id") == session for member in members):
+        raise ValueError("the original holder session is still bound to another team seat")
+    if any(address != terminal and claimed == session for address, claimed in binding_claims.items()):
+        raise ValueError("the original holder session has stale or live binding evidence elsewhere")
+    for key in ("address", "session_id"):
+        values = [member.get(key) for member in members if member.get(key)]
+        if len(values) != len(set(values)):
+            raise ValueError("ambiguous flying-seat recovery participant")
+
+
+def _require_original_terminal_absent(detected: host.Host, terminal: str) -> None:
+    try:
+        detected._detail(terminal)
+    except host.TerminalNotFound:
+        return
+    raise ValueError("the original claim terminal is still present")
+
+
+def _member_identity_rows(members: list[dict]) -> list[tuple]:
+    fields = ("name", "team", "role", "kind", "address", "created_ms", "session_id", "pid")
+    return sorted((tuple(member.get(field) for field in fields) for member in members), key=repr)
+
+
+def _orphaned_recovery_event(detected: host.Host, sender: dict, roster: dict, events: list[dict],
+                             path, seat: dict, held: dict, claim: dict, outcome: str) -> dict:
+    members = detected.all_members()
+    binding_claims = host.hc_binding_session_claims(
+        [str(member.get("address")) for member in members if member.get("address")])
+    _orphaned_claim_binding(sender, roster, members, binding_claims, held, claim)
+    terminal = held["terminal"]
+    _require_original_terminal_absent(detected, terminal)
+    fresh = detected.team(sender["team"] + "-")
+    fresh_members = detected.all_members()
+    fresh_binding_claims = host.hc_binding_session_claims(
+        [str(member.get("address")) for member in fresh_members if member.get("address")])
+    if (_member_identity_rows(fresh_members) != _member_identity_rows(members)
+            or fresh_binding_claims != binding_claims):
+        raise ValueError("host terminal identity changed during recovery")
+    _orphaned_claim_binding(sender, fresh, fresh_members, fresh_binding_claims, held, claim)
+    _require_original_terminal_absent(detected, terminal)
+    final_members = detected.all_members()
+    final_binding_claims = host.hc_binding_session_claims(
+        [str(member.get("address")) for member in final_members if member.get("address")])
+    if (_member_identity_rows(final_members) != _member_identity_rows(fresh_members)
+            or final_binding_claims != fresh_binding_claims):
+        raise ValueError("host terminal identity changed during recovery")
+    if not host._same_bound_member(sender, detected.own()):
+        raise ValueError("team lead changed during recovery")
+    if _events(path) != events:
+        raise ValueError("flying-seat history changed during recovery")
+    release = _release_event(sender, held)
+    release.update(by_role=sender["role"], recovery="lead-inbox", notice_required=False,
+                   original_terminal_absent=True,
+                   inbox=_release_notice_text(release, f"lead recovery by {sender['name']} - {outcome}"))
+    _append(path, release)
+    return _ownership(events + [release], seat)
+
+
 def _recover_file_claim(detected: host.Host, sender: dict, roster: dict, seat: dict,
                         claim_id: str, outcome: str) -> dict:
     """Close one file lifecycle without granting a replacement session holder rights."""
@@ -928,6 +1011,12 @@ def _recover_file_claim(detected: host.Host, sender: dict, roster: dict, seat: d
                 or held["release_mode"] != "file" or not claim or claim.get("by") != held["holder"]
                 or not isinstance(held["session"], str) or not held["session"].strip()):
             raise ValueError("recovery requires the exact current file-only claim ID and original binding")
+
+        try:
+            detected._detail(held["terminal"])
+        except host.TerminalNotFound:
+            return _orphaned_recovery_event(
+                detected, sender, roster, events, path, seat, held, claim, outcome)
 
         # A session may change between claim and recovery, never during recovery.
         original = _recovery_holder(sender, roster, held)

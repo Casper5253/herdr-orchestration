@@ -1035,6 +1035,31 @@ def _hc_binding(raw: dict[str, Any], parents: dict[int, int] | None,
     return session, "v2 binding"
 
 
+def hc_binding_session_claims(addresses: list[str]) -> dict[str, str]:
+    """Terminal binding session claims for the given live terminal addresses.
+
+    Unlike the positive live binding proof in hc_member, this is discovery
+    evidence: a stale or no longer live claim is still ambiguity a recovery
+    decision must not ignore.
+    """
+    root = _hc_state_dir() / "hc-bindings"
+    claims: dict[str, str] = {}
+    for address in sorted(set(addresses)):
+        path = root / f"{address}.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"hc binding file {path.name} is unreadable") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"hc binding file {path.name} is not an object")
+        session = data.get("session_id")
+        if isinstance(session, str) and session:
+            claims[address] = session
+    return claims
+
+
 def chat_ack_received(address: str, text: str, *, since_ms: int) -> bool:
     """Whether this terminal's binding acks `text` received at or after `since_ms`.
 
@@ -1234,7 +1259,7 @@ class HcHost:
         if (completed.returncode == 3 and isinstance(error, dict)
                 and error.get("kind") == "not_found"):
             raise TerminalNotFound(f"hc terminal {terminal} does not exist")
-        if completed.returncode != 0 or not isinstance(data, dict):
+        if completed.returncode != 0 or not isinstance(data, dict) or error is not None:
             raise ValueError(f"hc could not read terminal {terminal}")
         return data
 
