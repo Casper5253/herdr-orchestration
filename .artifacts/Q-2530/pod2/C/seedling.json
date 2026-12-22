@@ -1,0 +1,3398 @@
+{
+  "family": "seedling",
+  "status": "candidate-data-only; not accepted; fenrir-alter motion HOLD (native alpha untouched), browser proof pending",
+  "source_revision": "0db11a88",
+  "source_root": "C:\\Users\\caspe\\.worktrees\\todo-rpg\\Q-2464",
+  "manifest": ".artifacts/Q-2530/EXPECTED-POD2.json",
+  "manifest_sha256": "cc4fb9f086228cccc5435d1284d70b583fd48fab88280b063fe8e3eb8b8f074e",
+  "independent_review": {
+    "file": ".artifacts/Q-2530/pod2/C/ASTRA-REVIEW-POD2-C.md",
+    "sha256": "7d3f64247a9d9f62e62bc6ca024b128627dfc57ab7b8ad541a8ccf842675c120",
+    "applied_overrides": 53
+  },
+  "approved_base_source": {
+    "file": ".artifacts/Q-2492/recipes.json",
+    "sha256": "e6233307e86be3451845148b4e5e12615aec54f3b1dc1a711787f19832eaf595",
+    "entry": {
+      "id": "seedling",
+      "name": "Seedling",
+      "lead": "tail bud",
+      "anchor": [
+        77,
+        15
+      ],
+      "tint": "#f9d74e",
+      "line": "A bud on one end. A sneeze on the other.",
+      "forms": "Wild Thistle needs its own charging plume. Lead with the pumpkin stem, sunflower, cactus bloom or moonflower for the others.",
+      "mask": "top",
+      "part": null,
+      "clip": true,
+      "path": [
+        [
+          0,
+          15,
+          86,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          250,
+          15,
+          86,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          435,
+          15,
+          65,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          622,
+          10,
+          66,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          839,
+          3,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1000,
+          8,
+          -2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1107,
+          1,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          1267,
+          12,
+          -5,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1353,
+          -13,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1450,
+          -13,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1643,
+          -4,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1748,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1889,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          1991,
+          0,
+          -4,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2217,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1353,
+      "stop": 97,
+      "beats": [
+        [
+          0,
+          "Sunshine"
+        ],
+        [
+          250,
+          "Bud"
+        ],
+        [
+          622,
+          "Uncurl"
+        ],
+        [
+          839,
+          "Sniff"
+        ],
+        [
+          1107,
+          "Wind up"
+        ],
+        [
+          1267,
+          "Sneeze"
+        ],
+        [
+          1353,
+          "Contact"
+        ],
+        [
+          1889,
+          "Almost"
+        ]
+      ],
+      "notes": [
+        [
+          50,
+          426
+        ],
+        [
+          288,
+          497
+        ],
+        [
+          631,
+          610
+        ],
+        [
+          1070,
+          477
+        ],
+        [
+          1264,
+          160
+        ],
+        [
+          1853,
+          844
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "glint",
+          44,
+          -14,
+          501,
+          6
+        ],
+        [
+          284,
+          "leaves",
+          27,
+          -83,
+          809,
+          9
+        ],
+        [
+          916,
+          "glint",
+          -39,
+          -32,
+          307,
+          3
+        ],
+        [
+          1267,
+          "puff",
+          -47,
+          -36,
+          476,
+          21
+        ],
+        [
+          1724,
+          "leaves",
+          -15,
+          -92,
+          445,
+          4
+        ]
+      ],
+      "count": 3653,
+      "base": 89,
+      "sha256": "e75eadc2bb85d991e0fb7e9fbbdb9b25d0017fea37b927343f13bbd0d68c9628",
+      "duration": 2217
+    }
+  },
+  "sources": {
+    "family_normal": {
+      "sprite": "art/creatures/seedling/normal.png",
+      "sha256": "e75eadc2bb85d991e0fb7e9fbbdb9b25d0017fea37b927343f13bbd0d68c9628"
+    },
+    "seedling-alter": {
+      "sprite": "art/creatures/seedling/alter.png",
+      "sha256": "131a90ced98b4d603b360c6bf22dab80109dceeaf3cdd1c5f4842fc7adcb929c",
+      "count": 4127,
+      "base": 93,
+      "stage": 1
+    },
+    "seedling-umbral": {
+      "sprite": "art/creatures/seedling/umbral.png",
+      "sha256": "3138bbed5d75d43308f11afdbe4d214ffc2163144408325847e51b698ba6745b",
+      "count": 3180,
+      "base": 95,
+      "stage": 1
+    },
+    "seedling-goofy": {
+      "sprite": "art/creatures/seedling/goofy.png",
+      "sha256": "44c40108bd8c9f609c7b468c1ee982e56cf5a3ebefa981543364edb586ec5d53",
+      "count": 4171,
+      "base": 92,
+      "stage": 1
+    },
+    "seedling-prismatic": {
+      "sprite": "art/creatures/seedling/prismatic.png",
+      "sha256": "ed188ff2ac2c035f9e1f21ba0a752fb14732809149c6b2f00c7d0f64f937edbe",
+      "count": 3731,
+      "base": 93,
+      "stage": 1
+    },
+    "seedling-ultimate": {
+      "sprite": "art/creatures/seedling/ultimate.png",
+      "sha256": "3ede0bf88e8715fc5491ca33cc92652f1f9e7b78e4ae42cc3510b4a97ba7277c",
+      "count": 3608,
+      "base": 94,
+      "stage": 1
+    },
+    "bud-normal": {
+      "sprite": "art/creatures/bud/normal.png",
+      "sha256": "94bf3806bb2b82fc7c3c2fb7bd70e3cdb53e3558235c94d953887c8a0c9b48d3",
+      "count": 4174,
+      "base": 88,
+      "stage": 2
+    },
+    "bud-alter": {
+      "sprite": "art/creatures/bud/alter.png",
+      "sha256": "aab9754ee7061d27ec9c9b2090f5be23d00ca7513188fb0a283eab23513047f9",
+      "count": 3973,
+      "base": 98,
+      "stage": 2
+    },
+    "bud-umbral": {
+      "sprite": "art/creatures/bud/umbral.png",
+      "sha256": "8fbdabcdb0f9c1d0579126d377c1568388bb02f3ea2dbd05bd792f7348efc960",
+      "count": 3366,
+      "base": 98,
+      "stage": 2
+    },
+    "bud-goofy": {
+      "sprite": "art/creatures/bud/goofy.png",
+      "sha256": "4f19aa2a1ebc4b7e578bff6043ec4df4e8a95f26d27310a5de8cbdee6c24dfaf",
+      "count": 4402,
+      "base": 99,
+      "stage": 2
+    },
+    "bud-prismatic": {
+      "sprite": "art/creatures/bud/prismatic.png",
+      "sha256": "43eebfe5e7cd1a5a3b836ee9436beff350e9dc9b2c98a73d1debcdd86df9d8bd",
+      "count": 4175,
+      "base": 95,
+      "stage": 2
+    },
+    "bud-ultimate": {
+      "sprite": "art/creatures/bud/ultimate.png",
+      "sha256": "fa3bbf3cb8537a1574ae106fb1cec34a0d8e4c51df1990fb37861776668e18e8",
+      "count": 3179,
+      "base": 98,
+      "stage": 2
+    },
+    "bloom-normal": {
+      "sprite": "art/creatures/bloom/normal.png",
+      "sha256": "a6a8424dfbab9d47387fed6b2a6c92cc0a3aa59ca993f26192e2eaf303545894",
+      "count": 5078,
+      "base": 93,
+      "stage": 3
+    },
+    "bloom-alter": {
+      "sprite": "art/creatures/bloom/alter.png",
+      "sha256": "fb09c3930e184d99e68d6107f80dc7cfa401e7b5e16afda1b5e095537ded4956",
+      "count": 5206,
+      "base": 95,
+      "stage": 3
+    },
+    "bloom-umbral": {
+      "sprite": "art/creatures/bloom/umbral.png",
+      "sha256": "761279f379370930bf2bbb8c1dd445d1046f76f76bd85ece1f485092d304583d",
+      "count": 5950,
+      "base": 97,
+      "stage": 3
+    },
+    "bloom-goofy": {
+      "sprite": "art/creatures/bloom/goofy.png",
+      "sha256": "8447965f703f0cb8ef854417e419e0f25c84100588368b615eff87787c43bee2",
+      "count": 5317,
+      "base": 99,
+      "stage": 3
+    },
+    "bloom-prismatic": {
+      "sprite": "art/creatures/bloom/prismatic.png",
+      "sha256": "4012172f797b2f66e3254fd2163a0b92f009c363d052f5f842ed7da9200a96bd",
+      "count": 5379,
+      "base": 98,
+      "stage": 3
+    },
+    "bloom-ultimate": {
+      "sprite": "art/creatures/bloom/ultimate.png",
+      "sha256": "716a654b2650c5f2d229efd486b4fe1b18ec3afbf82623812dd56cd0e5565a5b",
+      "count": 5827,
+      "base": 99,
+      "stage": 3
+    }
+  },
+  "visual": {
+    "seedling-alter": {
+      "made_of": "green leafy bulb flesh",
+      "carries": "tall purple feather-like leaf plume and leaf arms",
+      "leads_with": "purple plume and leaf arms",
+      "distinctive": "cream face, green leaf hands and feet, big green eyes",
+      "effect_reason": "purple plume and leaf arms flutter before a small bounce"
+    },
+    "seedling-umbral": {
+      "made_of": "indigo seed dotted with stars",
+      "carries": "open white trumpet above its smile and a closed white bud in leaf hands",
+      "leads_with": "the little bud lifted under the upturned face",
+      "distinctive": "open white trumpet above its smile and a closed white bud in leaf hands; the little bud lifted under the upturned face",
+      "effect_reason": "white trumpet sways and soft pale petals fall"
+    },
+    "seedling-goofy": {
+      "made_of": "ribbed orange shell tapering to a point",
+      "carries": "tall curled stalk above one peeking eye and tiny curls underneath",
+      "leads_with": "the hook of the stalk tipping with the shell",
+      "distinctive": "tall curled stalk above one peeking eye and tiny curls underneath; the hook of the stalk tipping with the shell",
+      "effect_reason": "hooked stalk tips over the orange shell as the tiny curls rebound"
+    },
+    "seedling-prismatic": {
+      "made_of": "small brown sunflower face framed by round gold petals",
+      "carries": "two short leaves and a lifted orange foot",
+      "leads_with": "the little foot stepping out under the petal fan",
+      "distinctive": "two short leaves and a lifted orange foot; the little foot stepping out under the petal fan",
+      "effect_reason": "petal fan opens while the lifted orange foot takes a small step"
+    },
+    "seedling-ultimate": {
+      "made_of": "round green bud with red eyes and folded belly leaves",
+      "carries": "two pale bird feet and a curved cream spike between red sepals",
+      "leads_with": "the pale point arcing out of the crown",
+      "distinctive": "two pale bird feet and a curved cream spike between red sepals; the pale point arcing out of the crown",
+      "effect_reason": "pale crown spike arcs out as the folded belly leaves open"
+    },
+    "bud-normal": {
+      "made_of": "green leafy lion-like body with yellow flower mane",
+      "carries": "golden blossom mane and leaf tail with yellow bud",
+      "leads_with": "yellow petal mane",
+      "distinctive": "leafy green legs, cream paws, dandelion-like tail bud",
+      "effect_reason": "yellow petal mane ruffles and the tail bud bobs"
+    },
+    "bud-alter": {
+      "made_of": "green leafy biped with pale leaf armor",
+      "carries": "tall purple feather-leaf crest and leaf blade arm",
+      "leads_with": "purple crest and leaf weapon arm",
+      "distinctive": "cream face, layered leaf plates, cream feet",
+      "effect_reason": "purple crest sweeps while the leaf blade arm lifts"
+    },
+    "bud-umbral": {
+      "made_of": "twisting starry indigo stem on branching pale roots",
+      "carries": "a green hood and a white trumpet beside the face",
+      "leads_with": "the face peering past the side of the bloom",
+      "distinctive": "a green hood and a white trumpet beside the face; the face peering past the side of the bloom",
+      "effect_reason": "white side trumpet turns and loose petals drift"
+    },
+    "bud-goofy": {
+      "made_of": "ridged orange bulb perched on a broad green double coil",
+      "carries": "spread leaf arms and two little orange feet out front",
+      "leads_with": "the wide spring under the dangling feet",
+      "distinctive": "spread leaf arms and two little orange feet out front; the wide spring under the dangling feet",
+      "effect_reason": "broad green double coil compresses and springs the orange bulb"
+    },
+    "bud-prismatic": {
+      "made_of": "brown sunflower face with swept yellow petals",
+      "carries": "one raised leaf curled like a palm and one foot kicked out",
+      "leads_with": "the open leaf waving beside the cheek",
+      "distinctive": "one raised leaf curled like a palm and one foot kicked out; the open leaf waving beside the cheek",
+      "effect_reason": "raised leaf waves beside the cheek and scattered leaves kick out"
+    },
+    "bud-ultimate": {
+      "made_of": "slim green stalk on curled root feet",
+      "carries": "closed pointed red and orange bud and raised forked arms",
+      "leads_with": "the spiral tip rising between the two forks",
+      "distinctive": "closed pointed red and orange bud and raised forked arms; the spiral tip rising between the two forks",
+      "effect_reason": "spiral tip rises between the forks with a red bud glow"
+    },
+    "bloom-normal": {
+      "made_of": "leafy green quadruped with a white dandelion seed mane",
+      "carries": "loose seeds and a matching white tail puff",
+      "leads_with": "the long fringe of seeds streaming left",
+      "distinctive": "loose seeds and a matching white tail puff; the long fringe of seeds streaming left",
+      "effect_reason": "dandelion seeds stream left as the tail puff releases more"
+    },
+    "bloom-alter": {
+      "made_of": "green leafy humanoid with pale leaf armor",
+      "carries": "tall purple leaf plume and large leaf shield",
+      "leads_with": "purple plume and raised leaf shield",
+      "distinctive": "cream face, layered leaf armor, pale blade arm",
+      "effect_reason": "purple plume fans and the leaf shield lifts"
+    },
+    "bloom-umbral": {
+      "made_of": "starry indigo vine curved into an S",
+      "carries": "huge sideways white trumpet and curled pale roots",
+      "leads_with": "the face tucked deep inside the flared rim",
+      "distinctive": "huge sideways white trumpet and curled pale roots; the face tucked deep inside the flared rim",
+      "effect_reason": "large white trumpet turns and loose petals drift off"
+    },
+    "bloom-goofy": {
+      "made_of": "pumpkin shell balanced on two long green vine legs",
+      "carries": "lifted orange shell lid and orange root toes",
+      "leads_with": "the raised lid rocking over bent knees",
+      "distinctive": "lifted orange shell lid and orange root toes; the raised lid rocking over bent knees",
+      "effect_reason": "raised orange shell lid rocks over the bent green knees"
+    },
+    "bloom-prismatic": {
+      "made_of": "broad sunflower with curled gold petal tips",
+      "carries": "outstretched leaf arms and spread root feet",
+      "leads_with": "the bent knee settling under the full flower",
+      "distinctive": "outstretched leaf arms and spread root feet; the bent knee settling under the full flower",
+      "effect_reason": "curled gold petals spread while the knee settles"
+    },
+    "bloom-ultimate": {
+      "made_of": "tall vine with an open red flower",
+      "carries": "yellow stamens above bent vine arms and two looping root feet",
+      "leads_with": "the two wide root loops planting beneath the stamens",
+      "distinctive": "yellow stamens above bent vine arms and two looping root feet; the two wide root loops planting beneath the stamens",
+      "effect_reason": "red flower opens and yellow stamens lift above the root loops"
+    }
+  },
+  "recipes": [
+    {
+      "id": "seedling-alter",
+      "name": "Seedling - Alter",
+      "lead": "purple plume and leaf arms",
+      "anchor": [
+        36,
+        18
+      ],
+      "tint": "#b05ce0",
+      "line": "green leafy bulb flesh; purple plume and leaf arms.",
+      "forms": "cream face, green leaf hands and feet, big green eyes. Motion: purple plume and leaf arms flutter before a small bounce.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -20,
+          -55,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          261,
+          -10,
+          -28,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          523,
+          6,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1046,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1154,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1319,
+          9,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2197,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2198,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1046,
+      "stop": 108,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          261,
+          "Cue"
+        ],
+        [
+          523,
+          "Lead"
+        ],
+        [
+          1046,
+          "Contact"
+        ],
+        [
+          1154,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          131,
+          180
+        ],
+        [
+          483,
+          277
+        ],
+        [
+          923,
+          374
+        ],
+        [
+          1362,
+          471
+        ],
+        [
+          1802,
+          568
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          -52,
+          -70,
+          620,
+          4
+        ],
+        [
+          1046,
+          "ring",
+          0,
+          -22,
+          520,
+          9
+        ],
+        [
+          1194,
+          "leaf",
+          -36,
+          -58,
+          500,
+          2
+        ]
+      ],
+      "age": "seedling",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4127,
+      "base": 93,
+      "sha256": "131a90ced98b4d603b360c6bf22dab80109dceeaf3cdd1c5f4842fc7adcb929c",
+      "duration": 2198
+    },
+    {
+      "id": "seedling-umbral",
+      "name": "Seedling - Umbral",
+      "lead": "the little bud lifted under the upturned face",
+      "anchor": [
+        47,
+        25
+      ],
+      "tint": "#4d579c",
+      "line": "indigo seed dotted with stars; the little bud lifted under the upturned face.",
+      "forms": "open white trumpet above its smile and a closed white bud in leaf hands; the little bud lifted under the upturned face. Motion: white trumpet sways and soft pale petals fall.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -13,
+          -44,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          276,
+          -6,
+          -22,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          549,
+          4,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1075,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1190,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1368,
+          4,
+          -3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2234,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2235,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1075,
+      "stop": 115,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          268,
+          "Cue"
+        ],
+        [
+          537,
+          "Lead"
+        ],
+        [
+          1075,
+          "Contact"
+        ],
+        [
+          1190,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          134,
+          233
+        ],
+        [
+          491,
+          330
+        ],
+        [
+          938,
+          427
+        ],
+        [
+          1385,
+          524
+        ],
+        [
+          1832,
+          621
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          -35,
+          -65,
+          661,
+          5
+        ],
+        [
+          1075,
+          "glint",
+          0,
+          -19,
+          543,
+          10
+        ],
+        [
+          1230,
+          "fog",
+          -17,
+          -51,
+          529,
+          3
+        ]
+      ],
+      "age": "seedling",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3180,
+      "base": 95,
+      "sha256": "3138bbed5d75d43308f11afdbe4d214ffc2163144408325847e51b698ba6745b",
+      "duration": 2235
+    },
+    {
+      "id": "seedling-goofy",
+      "name": "Seedling - Goofy",
+      "lead": "the hook of the stalk tipping with the shell",
+      "anchor": [
+        58,
+        32
+      ],
+      "tint": "#ec8b38",
+      "line": "ribbed orange shell tapering to a point; the hook of the stalk tipping with the shell.",
+      "forms": "tall curled stalk above one peeking eye and tiny curls underneath; the hook of the stalk tipping with the shell. Motion: hooked stalk tips over the orange shell as the tiny curls rebound.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -6,
+          -33,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          292,
+          -1,
+          -17,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          576,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1104,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1226,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1417,
+          -1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2271,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2272,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1104,
+      "stop": 122,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          276,
+          "Cue"
+        ],
+        [
+          552,
+          "Lead"
+        ],
+        [
+          1104,
+          "Contact"
+        ],
+        [
+          1226,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          136,
+          286
+        ],
+        [
+          499,
+          383
+        ],
+        [
+          954,
+          480
+        ],
+        [
+          1408,
+          577
+        ],
+        [
+          1863,
+          674
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "spring",
+          -18,
+          -60,
+          702,
+          6
+        ],
+        [
+          1104,
+          "dust",
+          0,
+          -16,
+          566,
+          11
+        ],
+        [
+          1266,
+          "spring",
+          2,
+          -44,
+          558,
+          4
+        ]
+      ],
+      "age": "seedling",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4171,
+      "base": 92,
+      "sha256": "44c40108bd8c9f609c7b468c1ee982e56cf5a3ebefa981543364edb586ec5d53",
+      "duration": 2272
+    },
+    {
+      "id": "seedling-prismatic",
+      "name": "Seedling - Prismatic",
+      "lead": "the little foot stepping out under the petal fan",
+      "anchor": [
+        40,
+        39
+      ],
+      "tint": "#f2c23e",
+      "line": "small brown sunflower face framed by round gold petals; the little foot stepping out under the petal fan.",
+      "forms": "two short leaves and a lifted orange foot; the little foot stepping out under the petal fan. Motion: petal fan opens while the lifted orange foot takes a small step.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          1,
+          -22,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          307,
+          0,
+          -11,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          602,
+          -1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1133,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1262,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1466,
+          -6,
+          3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2308,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2309,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1133,
+      "stop": 129,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          283,
+          "Cue"
+        ],
+        [
+          566,
+          "Lead"
+        ],
+        [
+          1133,
+          "Contact"
+        ],
+        [
+          1262,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          138,
+          339
+        ],
+        [
+          507,
+          436
+        ],
+        [
+          969,
+          533
+        ],
+        [
+          1431,
+          630
+        ],
+        [
+          1893,
+          727
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          -1,
+          -55,
+          743,
+          7
+        ],
+        [
+          1133,
+          "glint",
+          0,
+          -13,
+          589,
+          12
+        ],
+        [
+          1302,
+          "leaf",
+          21,
+          -55,
+          587,
+          5
+        ]
+      ],
+      "age": "seedling",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3731,
+      "base": 93,
+      "sha256": "ed188ff2ac2c035f9e1f21ba0a752fb14732809149c6b2f00c7d0f64f937edbe",
+      "duration": 2309
+    },
+    {
+      "id": "seedling-ultimate",
+      "name": "Seedling - Ultimate",
+      "lead": "the pale point arcing out of the crown",
+      "anchor": [
+        51,
+        23
+      ],
+      "tint": "#d8893f",
+      "line": "round green bud with red eyes and folded belly leaves; the pale point arcing out of the crown.",
+      "forms": "two pale bird feet and a curved cream spike between red sepals; the pale point arcing out of the crown. Motion: pale crown spike arcs out as the folded belly leaves open.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          8,
+          -11,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          322,
+          5,
+          -6,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          629,
+          -3,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1162,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1298,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1515,
+          8,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2345,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2346,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1162,
+      "stop": 136,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          290,
+          "Cue"
+        ],
+        [
+          581,
+          "Lead"
+        ],
+        [
+          1162,
+          "Contact"
+        ],
+        [
+          1298,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          140,
+          392
+        ],
+        [
+          516,
+          489
+        ],
+        [
+          985,
+          586
+        ],
+        [
+          1454,
+          683
+        ],
+        [
+          1923,
+          780
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          16,
+          -50,
+          784,
+          8
+        ],
+        [
+          1162,
+          "glint",
+          0,
+          -10,
+          612,
+          13
+        ],
+        [
+          1338,
+          "dust",
+          -32,
+          -48,
+          616,
+          6
+        ]
+      ],
+      "age": "seedling",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3608,
+      "base": 94,
+      "sha256": "3ede0bf88e8715fc5491ca33cc92652f1f9e7b78e4ae42cc3510b4a97ba7277c",
+      "duration": 2346
+    },
+    {
+      "id": "bud-normal",
+      "name": "Seedling - Normal",
+      "lead": "yellow petal mane",
+      "anchor": [
+        62,
+        30
+      ],
+      "tint": "#e6c43b",
+      "line": "green leafy lion-like body with yellow flower mane; yellow petal mane.",
+      "forms": "leafy green legs, cream paws, dandelion-like tail bud. Motion: yellow petal mane ruffles and the tail bud bobs.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          15,
+          0,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          337,
+          9,
+          0,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          655,
+          -5,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1191,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1334,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1564,
+          3,
+          -2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2382,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2383,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1191,
+      "stop": 143,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          297,
+          "Cue"
+        ],
+        [
+          595,
+          "Lead"
+        ],
+        [
+          1191,
+          "Contact"
+        ],
+        [
+          1334,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          142,
+          445
+        ],
+        [
+          524,
+          542
+        ],
+        [
+          1000,
+          639
+        ],
+        [
+          1477,
+          736
+        ],
+        [
+          1954,
+          833
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          33,
+          -45,
+          825,
+          9
+        ],
+        [
+          1191,
+          "leaves",
+          0,
+          -7,
+          635,
+          14
+        ],
+        [
+          1374,
+          "spring",
+          -13,
+          -41,
+          645,
+          7
+        ]
+      ],
+      "age": "bud",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4174,
+      "base": 88,
+      "sha256": "94bf3806bb2b82fc7c3c2fb7bd70e3cdb53e3558235c94d953887c8a0c9b48d3",
+      "duration": 2383
+    },
+    {
+      "id": "bud-alter",
+      "name": "Seedling - Alter",
+      "lead": "purple crest and leaf weapon arm",
+      "anchor": [
+        44,
+        37
+      ],
+      "tint": "#a55bd8",
+      "line": "green leafy biped with pale leaf armor; purple crest and leaf weapon arm.",
+      "forms": "cream face, layered leaf plates, cream feet. Motion: purple crest sweeps while the leaf blade arm lifts.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          22,
+          11,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          353,
+          11,
+          5,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          682,
+          -8,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1220,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1370,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1538,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2419,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2420,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1220,
+      "stop": 150,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          305,
+          "Cue"
+        ],
+        [
+          610,
+          "Lead"
+        ],
+        [
+          1220,
+          "Contact"
+        ],
+        [
+          1370,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          145,
+          498
+        ],
+        [
+          532,
+          595
+        ],
+        [
+          1016,
+          692
+        ],
+        [
+          1500,
+          789
+        ],
+        [
+          1984,
+          886
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          50,
+          -66,
+          866,
+          10
+        ],
+        [
+          1220,
+          "glint",
+          0,
+          -20,
+          658,
+          15
+        ],
+        [
+          1410,
+          "leaf",
+          6,
+          -52,
+          674,
+          2
+        ]
+      ],
+      "age": "bud",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3973,
+      "base": 98,
+      "sha256": "aab9754ee7061d27ec9c9b2090f5be23d00ca7513188fb0a283eab23513047f9",
+      "duration": 2420
+    },
+    {
+      "id": "bud-umbral",
+      "name": "Seedling - Umbral",
+      "lead": "the face peering past the side of the bloom",
+      "anchor": [
+        55,
+        21
+      ],
+      "tint": "#4e579f",
+      "line": "twisting starry indigo stem on branching pale roots; the face peering past the side of the bloom.",
+      "forms": "a green hood and a white trumpet beside the face; the face peering past the side of the bloom. Motion: white side trumpet turns and loose petals drift.",
+      "mask": "right",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -14,
+          22,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          368,
+          -6,
+          11,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          624,
+          4,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1249,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1406,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1587,
+          -7,
+          4,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2456,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2457,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1249,
+      "stop": 157,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          312,
+          "Cue"
+        ],
+        [
+          624,
+          "Lead"
+        ],
+        [
+          1249,
+          "Contact"
+        ],
+        [
+          1406,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          147,
+          551
+        ],
+        [
+          540,
+          648
+        ],
+        [
+          1031,
+          745
+        ],
+        [
+          1523,
+          842
+        ],
+        [
+          2014,
+          939
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          -37,
+          -61,
+          907,
+          11
+        ],
+        [
+          1249,
+          "glint",
+          0,
+          -17,
+          681,
+          16
+        ],
+        [
+          1446,
+          "fog",
+          25,
+          -45,
+          703,
+          3
+        ]
+      ],
+      "age": "bud",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3366,
+      "base": 98,
+      "sha256": "8fbdabcdb0f9c1d0579126d377c1568388bb02f3ea2dbd05bd792f7348efc960",
+      "duration": 2457
+    },
+    {
+      "id": "bud-goofy",
+      "name": "Seedling - Goofy",
+      "lead": "the wide spring under the dangling feet",
+      "anchor": [
+        37,
+        28
+      ],
+      "tint": "#ea8b3b",
+      "line": "ridged orange bulb perched on a broad green double coil; the wide spring under the dangling feet.",
+      "forms": "spread leaf arms and two little orange feet out front; the wide spring under the dangling feet. Motion: broad green double coil compresses and springs the orange bulb.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -7,
+          33,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          319,
+          -2,
+          16,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          651,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1278,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1388,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1582,
+          7,
+          -4,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2493,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2494,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1278,
+      "stop": 110,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          319,
+          "Cue"
+        ],
+        [
+          639,
+          "Lead"
+        ],
+        [
+          1278,
+          "Contact"
+        ],
+        [
+          1388,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          149,
+          604
+        ],
+        [
+          548,
+          701
+        ],
+        [
+          1047,
+          798
+        ],
+        [
+          1546,
+          895
+        ],
+        [
+          2045,
+          232
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "spring",
+          -20,
+          -56,
+          948,
+          12
+        ],
+        [
+          1278,
+          "spring",
+          0,
+          -14,
+          704,
+          17
+        ],
+        [
+          1428,
+          "dust",
+          -28,
+          -56,
+          732,
+          4
+        ]
+      ],
+      "age": "bud",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4402,
+      "base": 99,
+      "sha256": "4f19aa2a1ebc4b7e578bff6043ec4df4e8a95f26d27310a5de8cbdee6c24dfaf",
+      "duration": 2494
+    },
+    {
+      "id": "bud-prismatic",
+      "name": "Seedling - Prismatic",
+      "lead": "the open leaf waving beside the cheek",
+      "anchor": [
+        48,
+        35
+      ],
+      "tint": "#f0c13c",
+      "line": "brown sunflower face with swept yellow petals; the open leaf waving beside the cheek.",
+      "forms": "one raised leaf curled like a palm and one foot kicked out; the open leaf waving beside the cheek. Motion: raised leaf waves beside the cheek and scattered leaves kick out.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          0,
+          -45,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          262,
+          0,
+          -23,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          532,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1017,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1134,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1341,
+          2,
+          -1,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2530,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2531,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1017,
+      "stop": 117,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          254,
+          "Cue"
+        ],
+        [
+          508,
+          "Lead"
+        ],
+        [
+          1017,
+          "Contact"
+        ],
+        [
+          1134,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          151,
+          657
+        ],
+        [
+          556,
+          754
+        ],
+        [
+          1063,
+          851
+        ],
+        [
+          1569,
+          188
+        ],
+        [
+          2075,
+          285
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          -3,
+          -51,
+          989,
+          13
+        ],
+        [
+          1017,
+          "glint",
+          0,
+          -11,
+          727,
+          18
+        ],
+        [
+          1174,
+          "leaves",
+          -9,
+          -49,
+          761,
+          5
+        ]
+      ],
+      "age": "bud",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4175,
+      "base": 95,
+      "sha256": "43eebfe5e7cd1a5a3b836ee9436beff350e9dc9b2c98a73d1debcdd86df9d8bd",
+      "duration": 2531
+    },
+    {
+      "id": "bud-ultimate",
+      "name": "Seedling - Ultimate",
+      "lead": "the spiral tip rising between the two forks",
+      "anchor": [
+        59,
+        19
+      ],
+      "tint": "#d95b38",
+      "line": "slim green stalk on curled root feet; the spiral tip rising between the two forks.",
+      "forms": "closed pointed red and orange bud and raised forked arms; the spiral tip rising between the two forks. Motion: spiral tip rises between the forks with a red bud glow.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          7,
+          -34,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          277,
+          4,
+          -17,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          559,
+          -3,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1046,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1170,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1390,
+          -3,
+          2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2567,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2568,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1046,
+      "stop": 124,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          261,
+          "Cue"
+        ],
+        [
+          523,
+          "Lead"
+        ],
+        [
+          1046,
+          "Contact"
+        ],
+        [
+          1170,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          154,
+          710
+        ],
+        [
+          564,
+          807
+        ],
+        [
+          1078,
+          904
+        ],
+        [
+          1592,
+          241
+        ],
+        [
+          2105,
+          338
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          14,
+          -46,
+          1030,
+          14
+        ],
+        [
+          1046,
+          "ring",
+          0,
+          -8,
+          750,
+          19
+        ],
+        [
+          1210,
+          "fire",
+          10,
+          -42,
+          500,
+          6
+        ]
+      ],
+      "age": "bud",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3179,
+      "base": 98,
+      "sha256": "fa3bbf3cb8537a1574ae106fb1cec34a0d8e4c51df1990fb37861776668e18e8",
+      "duration": 2568
+    },
+    {
+      "id": "bloom-normal",
+      "name": "Seedling - Normal",
+      "lead": "the long fringe of seeds streaming left",
+      "anchor": [
+        41,
+        26
+      ],
+      "tint": "#e6def5",
+      "line": "leafy green quadruped with a white dandelion seed mane; the long fringe of seeds streaming left.",
+      "forms": "loose seeds and a matching white tail puff; the long fringe of seeds streaming left. Motion: dandelion seeds stream left as the tail puff releases more.",
+      "mask": "light",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          14,
+          -23,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          292,
+          9,
+          -12,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          585,
+          -5,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1075,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1206,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1439,
+          -8,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2604,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2605,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1075,
+      "stop": 131,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          268,
+          "Cue"
+        ],
+        [
+          537,
+          "Lead"
+        ],
+        [
+          1075,
+          "Contact"
+        ],
+        [
+          1206,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          156,
+          763
+        ],
+        [
+          573,
+          860
+        ],
+        [
+          1094,
+          197
+        ],
+        [
+          1615,
+          294
+        ],
+        [
+          2136,
+          391
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaves",
+          31,
+          -67,
+          621,
+          15
+        ],
+        [
+          1075,
+          "puff",
+          0,
+          -21,
+          523,
+          9
+        ],
+        [
+          1246,
+          "leaves",
+          29,
+          -53,
+          529,
+          7
+        ]
+      ],
+      "age": "bloom",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5078,
+      "base": 93,
+      "sha256": "a6a8424dfbab9d47387fed6b2a6c92cc0a3aa59ca993f26192e2eaf303545894",
+      "duration": 2605
+    },
+    {
+      "id": "bloom-alter",
+      "name": "Seedling - Alter",
+      "lead": "purple plume and raised leaf shield",
+      "anchor": [
+        52,
+        33
+      ],
+      "tint": "#a35bd6",
+      "line": "green leafy humanoid with pale leaf armor; purple plume and raised leaf shield.",
+      "forms": "cream face, layered leaf armor, pale blade arm. Motion: purple plume fans and the leaf shield lifts.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          21,
+          -12,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          308,
+          10,
+          -6,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          612,
+          -7,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1104,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1242,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1413,
+          6,
+          -3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2641,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2642,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1104,
+      "stop": 138,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          276,
+          "Cue"
+        ],
+        [
+          552,
+          "Lead"
+        ],
+        [
+          1104,
+          "Contact"
+        ],
+        [
+          1242,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          158,
+          816
+        ],
+        [
+          581,
+          913
+        ],
+        [
+          1109,
+          250
+        ],
+        [
+          1638,
+          347
+        ],
+        [
+          2166,
+          444
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          48,
+          -62,
+          662,
+          16
+        ],
+        [
+          1104,
+          "ring",
+          0,
+          -18,
+          546,
+          10
+        ],
+        [
+          1282,
+          "leaf",
+          -24,
+          -46,
+          558,
+          2
+        ]
+      ],
+      "age": "bloom",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5206,
+      "base": 95,
+      "sha256": "fb09c3930e184d99e68d6107f80dc7cfa401e7b5e16afda1b5e095537ded4956",
+      "duration": 2642
+    },
+    {
+      "id": "bloom-umbral",
+      "name": "Seedling - Umbral",
+      "lead": "the face tucked deep inside the flared rim",
+      "anchor": [
+        63,
+        40
+      ],
+      "tint": "#4d579e",
+      "line": "starry indigo vine curved into an S; the face tucked deep inside the flared rim.",
+      "forms": "huge sideways white trumpet and curled pale roots; the face tucked deep inside the flared rim. Motion: large white trumpet turns and loose petals drift off.",
+      "mask": "right",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -15,
+          -1,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          323,
+          -7,
+          -1,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          638,
+          5,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1133,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1278,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1462,
+          1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2678,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2679,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1133,
+      "stop": 145,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          283,
+          "Cue"
+        ],
+        [
+          566,
+          "Lead"
+        ],
+        [
+          1133,
+          "Contact"
+        ],
+        [
+          1278,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          160,
+          869
+        ],
+        [
+          589,
+          206
+        ],
+        [
+          1125,
+          303
+        ],
+        [
+          1660,
+          400
+        ],
+        [
+          2196,
+          497
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          -39,
+          -57,
+          703,
+          4
+        ],
+        [
+          1133,
+          "glint",
+          0,
+          -15,
+          569,
+          11
+        ],
+        [
+          1318,
+          "fog",
+          -5,
+          -57,
+          587,
+          3
+        ]
+      ],
+      "age": "bloom",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5950,
+      "base": 97,
+      "sha256": "761279f379370930bf2bbb8c1dd445d1046f76f76bd85ece1f485092d304583d",
+      "duration": 2679
+    },
+    {
+      "id": "bloom-goofy",
+      "name": "Seedling - Goofy",
+      "lead": "the raised lid rocking over bent knees",
+      "anchor": [
+        45,
+        24
+      ],
+      "tint": "#ec8b3a",
+      "line": "pumpkin shell balanced on two long green vine legs; the raised lid rocking over bent knees.",
+      "forms": "lifted orange shell lid and orange root toes; the raised lid rocking over bent knees. Motion: raised orange shell lid rocks over the bent green knees.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -8,
+          10,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          338,
+          -2,
+          5,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          581,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1162,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1314,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1511,
+          -4,
+          3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2715,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2716,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1162,
+      "stop": 152,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          290,
+          "Cue"
+        ],
+        [
+          581,
+          "Lead"
+        ],
+        [
+          1162,
+          "Contact"
+        ],
+        [
+          1314,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          162,
+          922
+        ],
+        [
+          597,
+          259
+        ],
+        [
+          1140,
+          356
+        ],
+        [
+          1683,
+          453
+        ],
+        [
+          2227,
+          550
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "spring",
+          -22,
+          -52,
+          744,
+          5
+        ],
+        [
+          1162,
+          "spring",
+          0,
+          -12,
+          592,
+          12
+        ],
+        [
+          1354,
+          "dust",
+          14,
+          -50,
+          616,
+          4
+        ]
+      ],
+      "age": "bloom",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5317,
+      "base": 99,
+      "sha256": "8447965f703f0cb8ef854417e419e0f25c84100588368b615eff87787c43bee2",
+      "duration": 2716
+    },
+    {
+      "id": "bloom-prismatic",
+      "name": "Seedling - Prismatic",
+      "lead": "the bent knee settling under the full flower",
+      "anchor": [
+        56,
+        31
+      ],
+      "tint": "#f1c33e",
+      "line": "broad sunflower with curled gold petal tips; the bent knee settling under the full flower.",
+      "forms": "outstretched leaf arms and spread root feet; the bent knee settling under the full flower. Motion: curled gold petals spread while the knee settles.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -1,
+          21,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          353,
+          -1,
+          10,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          607,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1191,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1350,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1560,
+          -9,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2142,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2143,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1191,
+      "stop": 159,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          297,
+          "Cue"
+        ],
+        [
+          595,
+          "Lead"
+        ],
+        [
+          1191,
+          "Contact"
+        ],
+        [
+          1350,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          128,
+          215
+        ],
+        [
+          471,
+          312
+        ],
+        [
+          900,
+          409
+        ],
+        [
+          1328,
+          506
+        ],
+        [
+          1757,
+          603
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          -5,
+          -47,
+          785,
+          6
+        ],
+        [
+          1191,
+          "ring",
+          0,
+          -9,
+          615,
+          13
+        ],
+        [
+          1390,
+          "leaves",
+          33,
+          -43,
+          645,
+          5
+        ]
+      ],
+      "age": "bloom",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5379,
+      "base": 98,
+      "sha256": "4012172f797b2f66e3254fd2163a0b92f009c363d052f5f842ed7da9200a96bd",
+      "duration": 2143
+    },
+    {
+      "id": "bloom-ultimate",
+      "name": "Seedling - Ultimate",
+      "lead": "the two wide root loops planting beneath the stamens",
+      "anchor": [
+        38,
+        38
+      ],
+      "tint": "#da5c39",
+      "line": "tall vine with an open red flower; the two wide root loops planting beneath the stamens.",
+      "forms": "yellow stamens above bent vine arms and two looping root feet; the two wide root loops planting beneath the stamens. Motion: red flower opens and yellow stamens lift above the root loops.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          6,
+          32,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          305,
+          4,
+          16,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          634,
+          -2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1220,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1332,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1555,
+          5,
+          -2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2179,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2180,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1220,
+      "stop": 112,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          305,
+          "Cue"
+        ],
+        [
+          610,
+          "Lead"
+        ],
+        [
+          1220,
+          "Contact"
+        ],
+        [
+          1332,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          130,
+          268
+        ],
+        [
+          479,
+          365
+        ],
+        [
+          915,
+          462
+        ],
+        [
+          1351,
+          559
+        ],
+        [
+          1787,
+          656
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          12,
+          -68,
+          826,
+          7
+        ],
+        [
+          1220,
+          "fire",
+          0,
+          -22,
+          638,
+          14
+        ],
+        [
+          1372,
+          "ring",
+          -20,
+          -54,
+          674,
+          6
+        ]
+      ],
+      "age": "bloom",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5827,
+      "base": 99,
+      "sha256": "716a654b2650c5f2d229efd486b4fe1b18ec3afbf82623812dd56cd0e5565a5b",
+      "duration": 2180
+    }
+  ]
+}

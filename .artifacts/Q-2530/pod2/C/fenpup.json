@@ -1,0 +1,3346 @@
+{
+  "family": "fenpup",
+  "status": "candidate-data-only; not accepted; fenrir-alter motion HOLD (native alpha untouched), browser proof pending",
+  "source_revision": "0db11a88",
+  "source_root": "C:\\Users\\caspe\\.worktrees\\todo-rpg\\Q-2464",
+  "manifest": ".artifacts/Q-2530/EXPECTED-POD2.json",
+  "manifest_sha256": "cc4fb9f086228cccc5435d1284d70b583fd48fab88280b063fe8e3eb8b8f074e",
+  "independent_review": {
+    "file": ".artifacts/Q-2530/pod2/C/ASTRA-REVIEW-POD2-C.md",
+    "sha256": "7d3f64247a9d9f62e62bc6ca024b128627dfc57ab7b8ad541a8ccf842675c120",
+    "applied_overrides": 53
+  },
+  "approved_base_source": {
+    "file": ".artifacts/Q-2492/recipes.json",
+    "sha256": "e6233307e86be3451845148b4e5e12615aec54f3b1dc1a711787f19832eaf595",
+    "entry": {
+      "id": "fenpup",
+      "name": "Fenpup",
+      "lead": "upturned nose",
+      "anchor": [
+        9,
+        37
+      ],
+      "tint": "#fff3ca",
+      "line": "A very small howl. The moon answered anyway.",
+      "forms": "Use the stick in the goofy pup’s mouth. Horned forms need a raised muzzle anchor clear of the horns.",
+      "mask": "left",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          290,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          352,
+          290,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          567,
+          74,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          771,
+          9,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          986,
+          1,
+          -7,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1139,
+          1,
+          -7,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1352,
+          1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1662,
+          1,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          1761,
+          -3,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1901,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2305,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 986,
+      "stop": 153,
+      "beats": [
+        [
+          0,
+          "Moonrise"
+        ],
+        [
+          352,
+          "Nose"
+        ],
+        [
+          567,
+          "Step into moonlight"
+        ],
+        [
+          771,
+          "First howl"
+        ],
+        [
+          986,
+          "Contact"
+        ],
+        [
+          1139,
+          "Listen"
+        ],
+        [
+          1662,
+          "Answer"
+        ]
+      ],
+      "notes": [
+        [
+          593,
+          197
+        ],
+        [
+          830,
+          269
+        ],
+        [
+          945,
+          337
+        ],
+        [
+          1470,
+          665
+        ],
+        [
+          1847,
+          401
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "moon",
+          -58,
+          -91,
+          2052,
+          16
+        ],
+        [
+          823,
+          "howl",
+          -38,
+          -63,
+          444,
+          3
+        ],
+        [
+          1443,
+          "heart",
+          -56,
+          -96,
+          423,
+          1
+        ],
+        [
+          1766,
+          "howl",
+          -39,
+          -60,
+          273,
+          2
+        ]
+      ],
+      "count": 4934,
+      "base": 93,
+      "sha256": "ceb2ebccfeb9682de40914d14552b267ecd59c3a4e43da3ca44c748345712144",
+      "duration": 2305
+    }
+  },
+  "sources": {
+    "family_normal": {
+      "sprite": "art/creatures/fenpup/normal.png",
+      "sha256": "ceb2ebccfeb9682de40914d14552b267ecd59c3a4e43da3ca44c748345712144"
+    },
+    "fenpup-alter": {
+      "sprite": "art/creatures/fenpup/alter.png",
+      "sha256": "d01601284e5f44bfd81b5cc186e96bcf8b2521bb480e88ef66fcd756f372c42d",
+      "count": 5485,
+      "base": 97,
+      "stage": 1
+    },
+    "fenpup-umbral": {
+      "sprite": "art/creatures/fenpup/umbral.png",
+      "sha256": "e7d04f3e7d5dee0c7245523b2e83b9102e8311a41b4383deb1de00f715d94d6d",
+      "count": 5062,
+      "base": 92,
+      "stage": 1
+    },
+    "fenpup-goofy": {
+      "sprite": "art/creatures/fenpup/goofy.png",
+      "sha256": "dd95cd76b06bece66da4970a8b7fbafacf7d600c438021cb9283b15938f8a0a6",
+      "count": 4726,
+      "base": 92,
+      "stage": 1
+    },
+    "fenpup-prismatic": {
+      "sprite": "art/creatures/fenpup/prismatic.png",
+      "sha256": "a9598927606a4e11a56fe520f3b39a882d0a5ebdbb17c2028c6de26cbb13af11",
+      "count": 5345,
+      "base": 94,
+      "stage": 1
+    },
+    "fenpup-ultimate": {
+      "sprite": "art/creatures/fenpup/ultimate.png",
+      "sha256": "d4d44f427b45da72ae7aa535ceeb8395597e05817bc644f58d188c57529e0cc6",
+      "count": 4795,
+      "base": 94,
+      "stage": 1
+    },
+    "fenbound-normal": {
+      "sprite": "art/creatures/fenbound/normal.png",
+      "sha256": "aefe61cb8b907142e885aeef85a279b1434f604dc380532b9895ebf700763965",
+      "count": 5395,
+      "base": 96,
+      "stage": 2
+    },
+    "fenbound-alter": {
+      "sprite": "art/creatures/fenbound/alter.png",
+      "sha256": "ffd5e4dc7923f9902b0c21be4ff219caca2421d702aa057b6a1d3f6aee32de25",
+      "count": 4845,
+      "base": 98,
+      "stage": 2
+    },
+    "fenbound-umbral": {
+      "sprite": "art/creatures/fenbound/umbral.png",
+      "sha256": "0671db90022aa6400df06f336bb7b13d16ca7d83cb58eedc97ec8371db6cf573",
+      "count": 4283,
+      "base": 91,
+      "stage": 2
+    },
+    "fenbound-goofy": {
+      "sprite": "art/creatures/fenbound/goofy.png",
+      "sha256": "6a07425061738bdf93b5c91d0f13272ddfb8c80eb1f7f40745ea941fcf765ee8",
+      "count": 4174,
+      "base": 89,
+      "stage": 2
+    },
+    "fenbound-prismatic": {
+      "sprite": "art/creatures/fenbound/prismatic.png",
+      "sha256": "fa3c789904279481c6f7a79c042a5d634a02fa312cac0f5d7038b3570351ed84",
+      "count": 4162,
+      "base": 87,
+      "stage": 2
+    },
+    "fenbound-ultimate": {
+      "sprite": "art/creatures/fenbound/ultimate.png",
+      "sha256": "5f81225aa89d0106f01978b2c89f9904620dfeabbe19345ec23d2ef75136cb14",
+      "count": 4598,
+      "base": 93,
+      "stage": 2
+    },
+    "fenrir-normal": {
+      "sprite": "art/creatures/fenrir/normal.png",
+      "sha256": "04d04d6d135adfaa1a72ed11caf6ed67084ce94867b9b594f577831e4e3f1258",
+      "count": 7295,
+      "base": 99,
+      "stage": 3
+    },
+    "fenrir-alter": {
+      "sprite": "art/creatures/fenrir/alter.png",
+      "sha256": "f9a06eb78e7342672dbefe25578f05244dba259e86855c0f58501d3ca030929c",
+      "count": 6216,
+      "base": 97,
+      "stage": 3
+    },
+    "fenrir-umbral": {
+      "sprite": "art/creatures/fenrir/umbral.png",
+      "sha256": "e85c5d49558cf84ea96364bf428d149bd2273ee173345843e39d0aad03042a31",
+      "count": 5072,
+      "base": 95,
+      "stage": 3
+    },
+    "fenrir-goofy": {
+      "sprite": "art/creatures/fenrir/goofy.png",
+      "sha256": "987e949c0cdac57862070c96a5061a7a309b2c7b4bd3d8496ae3fba01f652ba9",
+      "count": 5345,
+      "base": 95,
+      "stage": 3
+    },
+    "fenrir-prismatic": {
+      "sprite": "art/creatures/fenrir/prismatic.png",
+      "sha256": "1c774e1c0ab1c8893fc41e236291ab906d68597e068035dbfac4796b2d539bc9",
+      "count": 5065,
+      "base": 91,
+      "stage": 3
+    },
+    "fenrir-ultimate": {
+      "sprite": "art/creatures/fenrir/ultimate.png",
+      "sha256": "0bb9ea7b28059697f61a8202b156b40386220abc9ad838856528d3695d32dc6e",
+      "count": 5202,
+      "base": 97,
+      "stage": 3
+    }
+  },
+  "visual": {
+    "fenpup-alter": {
+      "made_of": "paired cream-gold and blue-purple fur",
+      "carries": "swirling twin tails forming a circle",
+      "leads_with": "two circling pups, one gold and one blue",
+      "distinctive": "yin-yang circular pose, gold swirl tail and blue-purple tail",
+      "effect_reason": "two circling pups brush their tails around the ring"
+    },
+    "fenpup-umbral": {
+      "made_of": "crouching navy pup with pale paws",
+      "carries": "short broad blade gripped in its teeth",
+      "leads_with": "the blue diamond on the blade angled down past the paws",
+      "distinctive": "short broad blade gripped in its teeth; the blue diamond on the blade angled down past the paws",
+      "effect_reason": "short blade glints as blue speed marks pass under the paws"
+    },
+    "fenpup-goofy": {
+      "made_of": "golden pup with upright ears and cream cheeks",
+      "carries": "chain in its teeth with a brown loop at one end",
+      "leads_with": "the leash handle dipping just beside the front paws",
+      "distinctive": "chain in its teeth with a brown loop at one end; the leash handle dipping just beside the front paws",
+      "effect_reason": "brown leash loop dips beside the front paws with a dust hop"
+    },
+    "fenpup-prismatic": {
+      "made_of": "brown pup curled into a mossy ball",
+      "carries": "a two-leaf shoot between its ears and mushrooms on its flank",
+      "leads_with": "the sprout above the eyes peeking over tucked paws",
+      "distinctive": "a two-leaf shoot between its ears and mushrooms on its flank; the sprout above the eyes peeking over tucked paws",
+      "effect_reason": "two-leaf shoot and mushroom caps bounce over the tucked ball"
+    },
+    "fenpup-ultimate": {
+      "made_of": "seated charcoal pup split by thin red cracks",
+      "carries": "a short chain trailing from a front paw",
+      "leads_with": "the little cuffed paw beside the red chest seam",
+      "distinctive": "a short chain trailing from a front paw; the little cuffed paw beside the red chest seam",
+      "effect_reason": "cuffed paw shifts beside the red seam with a dust puff"
+    },
+    "fenbound-normal": {
+      "made_of": "lean grey wolf with a swept ruff",
+      "carries": "chain draped over the shoulder and around the middle",
+      "leads_with": "the raised muzzle pulling up against the shoulder chain",
+      "distinctive": "chain draped over the shoulder and around the middle; the raised muzzle pulling up against the shoulder chain",
+      "effect_reason": "shoulder chain rattles as the raised muzzle pulls upward"
+    },
+    "fenbound-alter": {
+      "made_of": "two lean wolves in orange flame and blue wisps",
+      "carries": "long streaming tails tracing an open circle",
+      "leads_with": "the stretched forelegs of the upper wolf diving right",
+      "distinctive": "long streaming tails tracing an open circle; the stretched forelegs of the upper wolf diving right",
+      "effect_reason": "upper flame wolf dives right while blue wisps circle below"
+    },
+    "fenbound-umbral": {
+      "made_of": "striding blue wolf with a white bib",
+      "carries": "level rune sword with a reddish tassel below the hilt",
+      "leads_with": "the horizontal edge crossing the chest over a raised paw",
+      "distinctive": "level rune sword with a reddish tassel below the hilt; the horizontal edge crossing the chest over a raised paw",
+      "effect_reason": "level rune blade glints with a short speed streak at the chest"
+    },
+    "fenbound-goofy": {
+      "made_of": "long-legged golden dog with a cream bib",
+      "carries": "chain across its flank and a brown leash loop hanging from its mouth",
+      "leads_with": "the high crossing step beside the swinging handle",
+      "distinctive": "chain across its flank and a brown leash loop hanging from its mouth; the high crossing step beside the swinging handle",
+      "effect_reason": "leash handle swings beside the high crossing step"
+    },
+    "fenbound-prismatic": {
+      "made_of": "brown wolf wrapped in green vines",
+      "carries": "small pale pink flowers on its flank and a loop of leafy tail",
+      "leads_with": "the curled green tail above the flowers",
+      "distinctive": "small pale pink flowers on its flank and a loop of leafy tail; the curled green tail above the flowers",
+      "effect_reason": "leafy tail curls above the pink flowers with a soft leaf fall"
+    },
+    "fenbound-ultimate": {
+      "made_of": "charcoal-black lava wolf fur",
+      "carries": "heavy chains and glowing red magma cracks",
+      "leads_with": "chained dark wolf with red maw and eyes",
+      "distinctive": "red-orange cracks, metal chains, long claws",
+      "effect_reason": "dark maw opens with fire and ground dust"
+    },
+    "fenrir-normal": {
+      "made_of": "heavy grey wolf with a pale mane and red shoulder scars",
+      "carries": "broken links beside its braced forelegs",
+      "leads_with": "the wide open jaws thrown back above the planted paws",
+      "distinctive": "broken links beside its braced forelegs; the wide open jaws thrown back above the planted paws",
+      "effect_reason": "wide jaws throw back a howl as the braced paws hold"
+    },
+    "fenrir-alter": {
+      "made_of": "golden flame wolf above a deep blue wolf",
+      "carries": "thick fans of fire and curled blue wisps at opposite ends",
+      "leads_with": "the two muzzles facing each other across the centre",
+      "distinctive": "thick fans of fire and curled blue wisps at opposite ends; the two muzzles facing each other across the centre",
+      "effect_reason": "gold flame wolf and blue wolf circle each other with fire and wisps"
+    },
+    "fenrir-umbral": {
+      "made_of": "dark blue wolf with a deep white ruff",
+      "carries": "long blue rune sword and a strapped chest plate",
+      "leads_with": "the raised chin carrying the sword high above the back",
+      "distinctive": "long blue rune sword and a strapped chest plate; the raised chin carrying the sword high above the back",
+      "effect_reason": "raised chin lifts the blue rune sword with a short glint"
+    },
+    "fenrir-goofy": {
+      "made_of": "broad golden dog with a pale plume tail",
+      "carries": "collar and long doubled leash with a brown hand loop",
+      "leads_with": "the loop hanging straight down beside a planted forepaw",
+      "distinctive": "collar and long doubled leash with a brown hand loop; the loop hanging straight down beside a planted forepaw",
+      "effect_reason": "loop hangs straight down beside the planted forepaw and swings"
+    },
+    "fenrir-prismatic": {
+      "made_of": "large tan wolf fur with autumn tree growth",
+      "carries": "branching tree, red-orange leaves, and autumn foliage on the back",
+      "leads_with": "autumn tree crown growing from the back",
+      "distinctive": "huge shaggy tan body, green moss, orange leaves",
+      "effect_reason": "leafy tree tail curls above the pink flowers as leaves fall"
+    },
+    "fenrir-ultimate": {
+      "made_of": "massive black wolf with red fissures and a spiked ridge",
+      "carries": "chains across the chest and red flecks flying off the back",
+      "leads_with": "the red throat roaring straight up above the heavy shoulders",
+      "distinctive": "chains across the chest and red flecks flying off the back; the red throat roaring straight up above the heavy shoulders",
+      "effect_reason": "red throat roars upward with fire flecks off the spiked back"
+    }
+  },
+  "recipes": [
+    {
+      "id": "fenpup-alter",
+      "name": "Fenpup - Alter",
+      "lead": "two circling pups, one gold and one blue",
+      "anchor": [
+        36,
+        18
+      ],
+      "tint": "#e8b76d",
+      "line": "paired cream-gold and blue-purple fur; two circling pups, one gold and one blue.",
+      "forms": "yin-yang circular pose, gold swirl tail and blue-purple tail. Motion: two circling pups brush their tails around the ring.",
+      "mask": "light",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -20,
+          -55,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          258,
+          -10,
+          -28,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          516,
+          6,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1032,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1140,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1305,
+          9,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2175,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2176,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1032,
+      "stop": 108,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          258,
+          "Cue"
+        ],
+        [
+          516,
+          "Lead"
+        ],
+        [
+          1032,
+          "Contact"
+        ],
+        [
+          1140,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          130,
+          180
+        ],
+        [
+          478,
+          277
+        ],
+        [
+          913,
+          374
+        ],
+        [
+          1349,
+          471
+        ],
+        [
+          1784,
+          568
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "dust",
+          -52,
+          -70,
+          620,
+          4
+        ],
+        [
+          1032,
+          "ring",
+          0,
+          -22,
+          520,
+          9
+        ],
+        [
+          1180,
+          "spring",
+          -36,
+          -58,
+          500,
+          2
+        ]
+      ],
+      "age": "fenpup",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5485,
+      "base": 97,
+      "sha256": "d01601284e5f44bfd81b5cc186e96bcf8b2521bb480e88ef66fcd756f372c42d",
+      "duration": 2176
+    },
+    {
+      "id": "fenpup-umbral",
+      "name": "Fenpup - Umbral",
+      "lead": "the blue diamond on the blade angled down past the paws",
+      "anchor": [
+        47,
+        25
+      ],
+      "tint": "#5b86e0",
+      "line": "crouching navy pup with pale paws; the blue diamond on the blade angled down past the paws.",
+      "forms": "short broad blade gripped in its teeth; the blue diamond on the blade angled down past the paws. Motion: short blade glints as blue speed marks pass under the paws.",
+      "mask": "right",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -13,
+          -44,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          273,
+          -6,
+          -22,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          542,
+          4,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1061,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1176,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1354,
+          4,
+          -3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2212,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2213,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1061,
+      "stop": 115,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          265,
+          "Cue"
+        ],
+        [
+          530,
+          "Lead"
+        ],
+        [
+          1061,
+          "Contact"
+        ],
+        [
+          1176,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          132,
+          233
+        ],
+        [
+          486,
+          330
+        ],
+        [
+          929,
+          427
+        ],
+        [
+          1372,
+          524
+        ],
+        [
+          1814,
+          621
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "glint",
+          -35,
+          -65,
+          661,
+          5
+        ],
+        [
+          1061,
+          "speed",
+          0,
+          -19,
+          543,
+          10
+        ],
+        [
+          1216,
+          "glint",
+          -17,
+          -51,
+          529,
+          3
+        ]
+      ],
+      "age": "fenpup",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5062,
+      "base": 92,
+      "sha256": "e7d04f3e7d5dee0c7245523b2e83b9102e8311a41b4383deb1de00f715d94d6d",
+      "duration": 2213
+    },
+    {
+      "id": "fenpup-goofy",
+      "name": "Fenpup - Goofy",
+      "lead": "the leash handle dipping just beside the front paws",
+      "anchor": [
+        58,
+        32
+      ],
+      "tint": "#e6bd68",
+      "line": "golden pup with upright ears and cream cheeks; the leash handle dipping just beside the front paws.",
+      "forms": "chain in its teeth with a brown loop at one end; the leash handle dipping just beside the front paws. Motion: brown leash loop dips beside the front paws with a dust hop.",
+      "mask": "right",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -6,
+          -33,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          288,
+          -1,
+          -17,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          569,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1090,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1212,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1403,
+          -1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2249,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2250,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1090,
+      "stop": 122,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          272,
+          "Cue"
+        ],
+        [
+          545,
+          "Lead"
+        ],
+        [
+          1090,
+          "Contact"
+        ],
+        [
+          1212,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          135,
+          286
+        ],
+        [
+          495,
+          383
+        ],
+        [
+          945,
+          480
+        ],
+        [
+          1395,
+          577
+        ],
+        [
+          1845,
+          674
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "dust",
+          -18,
+          -60,
+          702,
+          6
+        ],
+        [
+          1090,
+          "spring",
+          0,
+          -16,
+          566,
+          11
+        ],
+        [
+          1252,
+          "dust",
+          2,
+          -44,
+          558,
+          4
+        ]
+      ],
+      "age": "fenpup",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4726,
+      "base": 92,
+      "sha256": "dd95cd76b06bece66da4970a8b7fbafacf7d600c438021cb9283b15938f8a0a6",
+      "duration": 2250
+    },
+    {
+      "id": "fenpup-prismatic",
+      "name": "Fenpup - Prismatic",
+      "lead": "the sprout above the eyes peeking over tucked paws",
+      "anchor": [
+        40,
+        39
+      ],
+      "tint": "#8d9c57",
+      "line": "brown pup curled into a mossy ball; the sprout above the eyes peeking over tucked paws.",
+      "forms": "a two-leaf shoot between its ears and mushrooms on its flank; the sprout above the eyes peeking over tucked paws. Motion: two-leaf shoot and mushroom caps bounce over the tucked ball.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          1,
+          -22,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          303,
+          0,
+          -11,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          595,
+          -1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1119,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1248,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1452,
+          -6,
+          3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2286,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2287,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1119,
+      "stop": 129,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          279,
+          "Cue"
+        ],
+        [
+          559,
+          "Lead"
+        ],
+        [
+          1119,
+          "Contact"
+        ],
+        [
+          1248,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          137,
+          339
+        ],
+        [
+          503,
+          436
+        ],
+        [
+          960,
+          533
+        ],
+        [
+          1417,
+          630
+        ],
+        [
+          1875,
+          727
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          -1,
+          -55,
+          743,
+          7
+        ],
+        [
+          1119,
+          "leaves",
+          0,
+          -13,
+          589,
+          12
+        ],
+        [
+          1288,
+          "leaf",
+          21,
+          -55,
+          587,
+          5
+        ]
+      ],
+      "age": "fenpup",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5345,
+      "base": 94,
+      "sha256": "a9598927606a4e11a56fe520f3b39a882d0a5ebdbb17c2028c6de26cbb13af11",
+      "duration": 2287
+    },
+    {
+      "id": "fenpup-ultimate",
+      "name": "Fenpup - Ultimate",
+      "lead": "the little cuffed paw beside the red chest seam",
+      "anchor": [
+        51,
+        23
+      ],
+      "tint": "#b84d36",
+      "line": "seated charcoal pup split by thin red cracks; the little cuffed paw beside the red chest seam.",
+      "forms": "a short chain trailing from a front paw; the little cuffed paw beside the red chest seam. Motion: cuffed paw shifts beside the red seam with a dust puff.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          8,
+          -11,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          319,
+          5,
+          -6,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          622,
+          -3,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1148,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1284,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1501,
+          8,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2323,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2324,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1148,
+      "stop": 136,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          287,
+          "Cue"
+        ],
+        [
+          574,
+          "Lead"
+        ],
+        [
+          1148,
+          "Contact"
+        ],
+        [
+          1284,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          139,
+          392
+        ],
+        [
+          511,
+          489
+        ],
+        [
+          976,
+          586
+        ],
+        [
+          1440,
+          683
+        ],
+        [
+          1905,
+          780
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "dust",
+          16,
+          -50,
+          784,
+          8
+        ],
+        [
+          1148,
+          "glint",
+          0,
+          -10,
+          612,
+          13
+        ],
+        [
+          1324,
+          "dust",
+          -32,
+          -48,
+          616,
+          6
+        ]
+      ],
+      "age": "fenpup",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4795,
+      "base": 94,
+      "sha256": "d4d44f427b45da72ae7aa535ceeb8395597e05817bc644f58d188c57529e0cc6",
+      "duration": 2324
+    },
+    {
+      "id": "fenbound-normal",
+      "name": "Fenpup - Normal",
+      "lead": "the raised muzzle pulling up against the shoulder chain",
+      "anchor": [
+        62,
+        30
+      ],
+      "tint": "#9a8f99",
+      "line": "lean grey wolf with a swept ruff; the raised muzzle pulling up against the shoulder chain.",
+      "forms": "chain draped over the shoulder and around the middle; the raised muzzle pulling up against the shoulder chain. Motion: shoulder chain rattles as the raised muzzle pulls upward.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          15,
+          0,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          334,
+          9,
+          0,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          648,
+          -5,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1177,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1320,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1550,
+          3,
+          -2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2360,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2361,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1177,
+      "stop": 143,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          294,
+          "Cue"
+        ],
+        [
+          588,
+          "Lead"
+        ],
+        [
+          1177,
+          "Contact"
+        ],
+        [
+          1320,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          141,
+          445
+        ],
+        [
+          519,
+          542
+        ],
+        [
+          991,
+          639
+        ],
+        [
+          1463,
+          736
+        ],
+        [
+          1936,
+          833
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "dust",
+          33,
+          -45,
+          825,
+          9
+        ],
+        [
+          1177,
+          "glint",
+          0,
+          -7,
+          635,
+          14
+        ],
+        [
+          1360,
+          "dust",
+          -13,
+          -41,
+          645,
+          7
+        ]
+      ],
+      "age": "fenbound",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5395,
+      "base": 96,
+      "sha256": "aefe61cb8b907142e885aeef85a279b1434f604dc380532b9895ebf700763965",
+      "duration": 2361
+    },
+    {
+      "id": "fenbound-alter",
+      "name": "Fenpup - Alter",
+      "lead": "the stretched forelegs of the upper wolf diving right",
+      "anchor": [
+        44,
+        37
+      ],
+      "tint": "#e19a57",
+      "line": "two lean wolves in orange flame and blue wisps; the stretched forelegs of the upper wolf diving right.",
+      "forms": "long streaming tails tracing an open circle; the stretched forelegs of the upper wolf diving right. Motion: upper flame wolf dives right while blue wisps circle below.",
+      "mask": "light",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          22,
+          11,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          349,
+          11,
+          5,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          675,
+          -8,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1206,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1356,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1524,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2397,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2398,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1206,
+      "stop": 150,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          301,
+          "Cue"
+        ],
+        [
+          603,
+          "Lead"
+        ],
+        [
+          1206,
+          "Contact"
+        ],
+        [
+          1356,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          143,
+          498
+        ],
+        [
+          527,
+          595
+        ],
+        [
+          1007,
+          692
+        ],
+        [
+          1486,
+          789
+        ],
+        [
+          1966,
+          886
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fire",
+          50,
+          -66,
+          866,
+          10
+        ],
+        [
+          1206,
+          "orbit",
+          0,
+          -20,
+          658,
+          15
+        ],
+        [
+          1396,
+          "tailfire",
+          6,
+          -52,
+          674,
+          2
+        ]
+      ],
+      "age": "fenbound",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4845,
+      "base": 98,
+      "sha256": "ffd5e4dc7923f9902b0c21be4ff219caca2421d702aa057b6a1d3f6aee32de25",
+      "duration": 2398
+    },
+    {
+      "id": "fenbound-umbral",
+      "name": "Fenpup - Umbral",
+      "lead": "the horizontal edge crossing the chest over a raised paw",
+      "anchor": [
+        55,
+        21
+      ],
+      "tint": "#4f6fc4",
+      "line": "striding blue wolf with a white bib; the horizontal edge crossing the chest over a raised paw.",
+      "forms": "level rune sword with a reddish tassel below the hilt; the horizontal edge crossing the chest over a raised paw. Motion: level rune blade glints with a short speed streak at the chest.",
+      "mask": "right",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -14,
+          22,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          364,
+          -6,
+          11,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          617,
+          4,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1235,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1392,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1573,
+          -7,
+          4,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2434,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2435,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1235,
+      "stop": 157,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          308,
+          "Cue"
+        ],
+        [
+          617,
+          "Lead"
+        ],
+        [
+          1235,
+          "Contact"
+        ],
+        [
+          1392,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          146,
+          551
+        ],
+        [
+          535,
+          648
+        ],
+        [
+          1022,
+          745
+        ],
+        [
+          1509,
+          842
+        ],
+        [
+          1996,
+          939
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "glint",
+          -37,
+          -61,
+          907,
+          11
+        ],
+        [
+          1235,
+          "speed",
+          0,
+          -17,
+          681,
+          16
+        ],
+        [
+          1432,
+          "glint",
+          25,
+          -45,
+          703,
+          3
+        ]
+      ],
+      "age": "fenbound",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4283,
+      "base": 91,
+      "sha256": "0671db90022aa6400df06f336bb7b13d16ca7d83cb58eedc97ec8371db6cf573",
+      "duration": 2435
+    },
+    {
+      "id": "fenbound-goofy",
+      "name": "Fenpup - Goofy",
+      "lead": "the high crossing step beside the swinging handle",
+      "anchor": [
+        37,
+        28
+      ],
+      "tint": "#e4b965",
+      "line": "long-legged golden dog with a cream bib; the high crossing step beside the swinging handle.",
+      "forms": "chain across its flank and a brown leash loop hanging from its mouth; the high crossing step beside the swinging handle. Motion: leash handle swings beside the high crossing step.",
+      "mask": "right",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -7,
+          33,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          316,
+          -2,
+          16,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          644,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1264,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1374,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1568,
+          7,
+          -4,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2471,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2472,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1264,
+      "stop": 110,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          316,
+          "Cue"
+        ],
+        [
+          632,
+          "Lead"
+        ],
+        [
+          1264,
+          "Contact"
+        ],
+        [
+          1374,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          148,
+          604
+        ],
+        [
+          543,
+          701
+        ],
+        [
+          1038,
+          798
+        ],
+        [
+          1532,
+          895
+        ],
+        [
+          2027,
+          232
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "dust",
+          -20,
+          -56,
+          948,
+          12
+        ],
+        [
+          1264,
+          "spring",
+          0,
+          -14,
+          704,
+          17
+        ],
+        [
+          1414,
+          "dust",
+          -28,
+          -56,
+          732,
+          4
+        ]
+      ],
+      "age": "fenbound",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4174,
+      "base": 89,
+      "sha256": "6a07425061738bdf93b5c91d0f13272ddfb8c80eb1f7f40745ea941fcf765ee8",
+      "duration": 2472
+    },
+    {
+      "id": "fenbound-prismatic",
+      "name": "Fenpup - Prismatic",
+      "lead": "the curled green tail above the flowers",
+      "anchor": [
+        48,
+        35
+      ],
+      "tint": "#b58a4b",
+      "line": "brown wolf wrapped in green vines; the curled green tail above the flowers.",
+      "forms": "small pale pink flowers on its flank and a loop of leafy tail; the curled green tail above the flowers. Motion: leafy tail curls above the pink flowers with a soft leaf fall.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          0,
+          -45,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          258,
+          0,
+          -23,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          525,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1003,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1120,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1327,
+          2,
+          -1,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2508,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2509,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1003,
+      "stop": 117,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          250,
+          "Cue"
+        ],
+        [
+          501,
+          "Lead"
+        ],
+        [
+          1003,
+          "Contact"
+        ],
+        [
+          1120,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          150,
+          657
+        ],
+        [
+          551,
+          754
+        ],
+        [
+          1053,
+          851
+        ],
+        [
+          1555,
+          188
+        ],
+        [
+          2057,
+          285
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          -3,
+          -51,
+          989,
+          13
+        ],
+        [
+          1003,
+          "leaves",
+          0,
+          -11,
+          727,
+          18
+        ],
+        [
+          1160,
+          "leaf",
+          -9,
+          -49,
+          761,
+          5
+        ]
+      ],
+      "age": "fenbound",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4162,
+      "base": 87,
+      "sha256": "fa3c789904279481c6f7a79c042a5d634a02fa312cac0f5d7038b3570351ed84",
+      "duration": 2509
+    },
+    {
+      "id": "fenbound-ultimate",
+      "name": "Fenpup - Ultimate",
+      "lead": "chained dark wolf with red maw and eyes",
+      "anchor": [
+        59,
+        19
+      ],
+      "tint": "#a94532",
+      "line": "charcoal-black lava wolf fur; chained dark wolf with red maw and eyes.",
+      "forms": "red-orange cracks, metal chains, long claws. Motion: dark maw opens with fire and ground dust.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          7,
+          -34,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          274,
+          4,
+          -17,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          552,
+          -3,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1032,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1156,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1376,
+          -3,
+          2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2545,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2546,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1032,
+      "stop": 124,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          258,
+          "Cue"
+        ],
+        [
+          516,
+          "Lead"
+        ],
+        [
+          1032,
+          "Contact"
+        ],
+        [
+          1156,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          152,
+          710
+        ],
+        [
+          560,
+          807
+        ],
+        [
+          1069,
+          904
+        ],
+        [
+          1578,
+          241
+        ],
+        [
+          2087,
+          338
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fire",
+          14,
+          -46,
+          1030,
+          14
+        ],
+        [
+          1032,
+          "fire",
+          0,
+          -8,
+          750,
+          19
+        ],
+        [
+          1196,
+          "dust",
+          10,
+          -42,
+          500,
+          6
+        ]
+      ],
+      "age": "fenbound",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4598,
+      "base": 93,
+      "sha256": "5f81225aa89d0106f01978b2c89f9904620dfeabbe19345ec23d2ef75136cb14",
+      "duration": 2546
+    },
+    {
+      "id": "fenrir-normal",
+      "name": "Fenpup - Normal",
+      "lead": "the wide open jaws thrown back above the planted paws",
+      "anchor": [
+        41,
+        26
+      ],
+      "tint": "#b9afc0",
+      "line": "heavy grey wolf with a pale mane and red shoulder scars; the wide open jaws thrown back above the planted paws.",
+      "forms": "broken links beside its braced forelegs; the wide open jaws thrown back above the planted paws. Motion: wide jaws throw back a howl as the braced paws hold.",
+      "mask": "right",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          14,
+          -23,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          289,
+          9,
+          -12,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          578,
+          -5,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1061,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1192,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1425,
+          -8,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2582,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2583,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1061,
+      "stop": 131,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          265,
+          "Cue"
+        ],
+        [
+          530,
+          "Lead"
+        ],
+        [
+          1061,
+          "Contact"
+        ],
+        [
+          1192,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          154,
+          763
+        ],
+        [
+          568,
+          860
+        ],
+        [
+          1084,
+          197
+        ],
+        [
+          1601,
+          294
+        ],
+        [
+          2118,
+          391
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "dust",
+          31,
+          -67,
+          621,
+          15
+        ],
+        [
+          1061,
+          "howl",
+          0,
+          -21,
+          523,
+          9
+        ],
+        [
+          1232,
+          "dust",
+          29,
+          -53,
+          529,
+          7
+        ]
+      ],
+      "age": "fenrir",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 7295,
+      "base": 99,
+      "sha256": "04d04d6d135adfaa1a72ed11caf6ed67084ce94867b9b594f577831e4e3f1258",
+      "duration": 2583
+    },
+    {
+      "id": "fenrir-alter",
+      "name": "Fenpup - Alter",
+      "lead": "the two muzzles facing each other across the centre",
+      "anchor": [
+        52,
+        33
+      ],
+      "tint": "#e09255",
+      "line": "golden flame wolf above a deep blue wolf; the two muzzles facing each other across the centre.",
+      "forms": "thick fans of fire and curled blue wisps at opposite ends; the two muzzles facing each other across the centre. Motion: gold flame wolf and blue wolf circle each other with fire and wisps.",
+      "mask": "light",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          21,
+          -12,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          304,
+          10,
+          -6,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          605,
+          -7,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1090,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1228,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1399,
+          6,
+          -3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2619,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2620,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1090,
+      "stop": 138,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          272,
+          "Cue"
+        ],
+        [
+          545,
+          "Lead"
+        ],
+        [
+          1090,
+          "Contact"
+        ],
+        [
+          1228,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          157,
+          816
+        ],
+        [
+          576,
+          913
+        ],
+        [
+          1100,
+          250
+        ],
+        [
+          1624,
+          347
+        ],
+        [
+          2148,
+          444
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fire",
+          48,
+          -62,
+          662,
+          16
+        ],
+        [
+          1090,
+          "orbit",
+          0,
+          -18,
+          546,
+          10
+        ],
+        [
+          1268,
+          "tailfire",
+          -24,
+          -46,
+          558,
+          2
+        ]
+      ],
+      "age": "fenrir",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6216,
+      "base": 97,
+      "sha256": "f9a06eb78e7342672dbefe25578f05244dba259e86855c0f58501d3ca030929c",
+      "duration": 2620
+    },
+    {
+      "id": "fenrir-umbral",
+      "name": "Fenpup - Umbral",
+      "lead": "the raised chin carrying the sword high above the back",
+      "anchor": [
+        63,
+        40
+      ],
+      "tint": "#4d6bc0",
+      "line": "dark blue wolf with a deep white ruff; the raised chin carrying the sword high above the back.",
+      "forms": "long blue rune sword and a strapped chest plate; the raised chin carrying the sword high above the back. Motion: raised chin lifts the blue rune sword with a short glint.",
+      "mask": "right",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -15,
+          -1,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          319,
+          -7,
+          -1,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          631,
+          5,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1119,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1264,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1448,
+          1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2656,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2657,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1119,
+      "stop": 145,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          279,
+          "Cue"
+        ],
+        [
+          559,
+          "Lead"
+        ],
+        [
+          1119,
+          "Contact"
+        ],
+        [
+          1264,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          159,
+          869
+        ],
+        [
+          584,
+          206
+        ],
+        [
+          1115,
+          303
+        ],
+        [
+          1647,
+          400
+        ],
+        [
+          2178,
+          497
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "glint",
+          -39,
+          -57,
+          703,
+          4
+        ],
+        [
+          1119,
+          "speed",
+          0,
+          -15,
+          569,
+          11
+        ],
+        [
+          1304,
+          "glint",
+          -5,
+          -57,
+          587,
+          3
+        ]
+      ],
+      "age": "fenrir",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5072,
+      "base": 95,
+      "sha256": "e85c5d49558cf84ea96364bf428d149bd2273ee173345843e39d0aad03042a31",
+      "duration": 2657
+    },
+    {
+      "id": "fenrir-goofy",
+      "name": "Fenpup - Goofy",
+      "lead": "the loop hanging straight down beside a planted forepaw",
+      "anchor": [
+        45,
+        24
+      ],
+      "tint": "#e7bd67",
+      "line": "broad golden dog with a pale plume tail; the loop hanging straight down beside a planted forepaw.",
+      "forms": "collar and long doubled leash with a brown hand loop; the loop hanging straight down beside a planted forepaw. Motion: loop hangs straight down beside the planted forepaw and swings.",
+      "mask": "right",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -8,
+          10,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          335,
+          -2,
+          5,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          574,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1148,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1300,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1497,
+          -4,
+          3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2693,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2694,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1148,
+      "stop": 152,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          287,
+          "Cue"
+        ],
+        [
+          574,
+          "Lead"
+        ],
+        [
+          1148,
+          "Contact"
+        ],
+        [
+          1300,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          161,
+          922
+        ],
+        [
+          592,
+          259
+        ],
+        [
+          1131,
+          356
+        ],
+        [
+          1670,
+          453
+        ],
+        [
+          2209,
+          550
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "dust",
+          -22,
+          -52,
+          744,
+          5
+        ],
+        [
+          1148,
+          "spring",
+          0,
+          -12,
+          592,
+          12
+        ],
+        [
+          1340,
+          "dust",
+          14,
+          -50,
+          616,
+          4
+        ]
+      ],
+      "age": "fenrir",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5345,
+      "base": 95,
+      "sha256": "987e949c0cdac57862070c96a5061a7a309b2c7b4bd3d8496ae3fba01f652ba9",
+      "duration": 2694
+    },
+    {
+      "id": "fenrir-prismatic",
+      "name": "Fenpup - Prismatic",
+      "lead": "autumn tree crown growing from the back",
+      "anchor": [
+        56,
+        31
+      ],
+      "tint": "#b38c4f",
+      "line": "large tan wolf fur with autumn tree growth; autumn tree crown growing from the back.",
+      "forms": "huge shaggy tan body, green moss, orange leaves. Motion: leafy tree tail curls above the pink flowers as leaves fall.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -1,
+          21,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          350,
+          -1,
+          10,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          600,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1177,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1336,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1546,
+          -9,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2120,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2121,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1177,
+      "stop": 159,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          294,
+          "Cue"
+        ],
+        [
+          588,
+          "Lead"
+        ],
+        [
+          1177,
+          "Contact"
+        ],
+        [
+          1336,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          127,
+          215
+        ],
+        [
+          466,
+          312
+        ],
+        [
+          890,
+          409
+        ],
+        [
+          1315,
+          506
+        ],
+        [
+          1739,
+          603
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "leaf",
+          -5,
+          -47,
+          785,
+          6
+        ],
+        [
+          1177,
+          "leaves",
+          0,
+          -9,
+          615,
+          13
+        ],
+        [
+          1376,
+          "leaf",
+          33,
+          -43,
+          645,
+          5
+        ]
+      ],
+      "age": "fenrir",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5065,
+      "base": 91,
+      "sha256": "1c774e1c0ab1c8893fc41e236291ab906d68597e068035dbfac4796b2d539bc9",
+      "duration": 2121
+    },
+    {
+      "id": "fenrir-ultimate",
+      "name": "Fenpup - Ultimate",
+      "lead": "the red throat roaring straight up above the heavy shoulders",
+      "anchor": [
+        38,
+        38
+      ],
+      "tint": "#a84230",
+      "line": "massive black wolf with red fissures and a spiked ridge; the red throat roaring straight up above the heavy shoulders.",
+      "forms": "chains across the chest and red flecks flying off the back; the red throat roaring straight up above the heavy shoulders. Motion: red throat roars upward with fire flecks off the spiked back.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          6,
+          32,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          301,
+          4,
+          16,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          627,
+          -2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1206,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1318,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1541,
+          5,
+          -2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2157,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2158,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1206,
+      "stop": 112,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          301,
+          "Cue"
+        ],
+        [
+          603,
+          "Lead"
+        ],
+        [
+          1206,
+          "Contact"
+        ],
+        [
+          1318,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          129,
+          268
+        ],
+        [
+          474,
+          365
+        ],
+        [
+          906,
+          462
+        ],
+        [
+          1337,
+          559
+        ],
+        [
+          1769,
+          656
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fire",
+          12,
+          -68,
+          826,
+          7
+        ],
+        [
+          1206,
+          "howl",
+          0,
+          -22,
+          638,
+          14
+        ],
+        [
+          1358,
+          "tailfire",
+          -20,
+          -54,
+          674,
+          6
+        ]
+      ],
+      "age": "fenrir",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5202,
+      "base": 97,
+      "sha256": "0bb9ea7b28059697f61a8202b156b40386220abc9ad838856528d3695d32dc6e",
+      "duration": 2158
+    }
+  ]
+}

@@ -1,0 +1,1038 @@
+{
+  "frames_per_strip": 5,
+  "tile": [
+    220,
+    156
+  ],
+  "note": "Offline preview strips: integer-translated native sprite pixels on dark proof background; browser proof still queued.",
+  "families": {
+    "seedling": [
+      {
+        "id": "seedling-alter",
+        "file": "strips/seedling/seedling-alter.png",
+        "sha256": "0a37543c1573fec9b97d4790b87a193cb80f444040abdfb7c44e00b99ced7eaa",
+        "frames": [
+          0,
+          550,
+          1046,
+          1154,
+          2198
+        ],
+        "duration": 2198,
+        "contact": 1046,
+        "hold": 108
+      },
+      {
+        "id": "seedling-umbral",
+        "file": "strips/seedling/seedling-umbral.png",
+        "sha256": "2cff11f32d5be171364396c22cdacd8bdb5362fcf8dbec3e5df67bcdb15947c9",
+        "frames": [
+          0,
+          559,
+          1075,
+          1190,
+          2235
+        ],
+        "duration": 2235,
+        "contact": 1075,
+        "hold": 115
+      },
+      {
+        "id": "seedling-goofy",
+        "file": "strips/seedling/seedling-goofy.png",
+        "sha256": "2efb0dd90e52fc85e7229f348f85d5fe59503ca66984586186d8258473158d7e",
+        "frames": [
+          0,
+          568,
+          1104,
+          1226,
+          2272
+        ],
+        "duration": 2272,
+        "contact": 1104,
+        "hold": 122
+      },
+      {
+        "id": "seedling-prismatic",
+        "file": "strips/seedling/seedling-prismatic.png",
+        "sha256": "729a976e041748f923c13fb4476d3ea4e35ffcaa9bd191f985fd32a19548f752",
+        "frames": [
+          0,
+          577,
+          1133,
+          1262,
+          2309
+        ],
+        "duration": 2309,
+        "contact": 1133,
+        "hold": 129
+      },
+      {
+        "id": "seedling-ultimate",
+        "file": "strips/seedling/seedling-ultimate.png",
+        "sha256": "077559502eff6b7aa908e37d06c4df3b84435637dc7da44b05849e14f61efa41",
+        "frames": [
+          0,
+          587,
+          1162,
+          1298,
+          2346
+        ],
+        "duration": 2346,
+        "contact": 1162,
+        "hold": 136
+      },
+      {
+        "id": "bud-normal",
+        "file": "strips/seedling/bud-normal.png",
+        "sha256": "b1e2e657b07ab22d7e2790fe483a8b7de77582125e72c59d4cf4bcd7b322092b",
+        "frames": [
+          0,
+          596,
+          1191,
+          1334,
+          2383
+        ],
+        "duration": 2383,
+        "contact": 1191,
+        "hold": 143
+      },
+      {
+        "id": "bud-alter",
+        "file": "strips/seedling/bud-alter.png",
+        "sha256": "f942f9b44763f07aa7b378d7b9f962bf15b6e2a60b4e18065884dec7fdb39f29",
+        "frames": [
+          0,
+          605,
+          1220,
+          1370,
+          2420
+        ],
+        "duration": 2420,
+        "contact": 1220,
+        "hold": 150
+      },
+      {
+        "id": "bud-umbral",
+        "file": "strips/seedling/bud-umbral.png",
+        "sha256": "23f71a8a57af31e580bd302c56a63e857ad5214cf7ad560f036d5d0ac6e9e121",
+        "frames": [
+          0,
+          614,
+          1249,
+          1406,
+          2457
+        ],
+        "duration": 2457,
+        "contact": 1249,
+        "hold": 157
+      },
+      {
+        "id": "bud-goofy",
+        "file": "strips/seedling/bud-goofy.png",
+        "sha256": "2fe2242df514a0e691c2996f1d7b17178c7e3b69bfc0f7b2ade906806737c480",
+        "frames": [
+          0,
+          624,
+          1278,
+          1388,
+          2494
+        ],
+        "duration": 2494,
+        "contact": 1278,
+        "hold": 110
+      },
+      {
+        "id": "bud-prismatic",
+        "file": "strips/seedling/bud-prismatic.png",
+        "sha256": "21d79ca6e48be8679fc511160bb5fa4e8fd6b8b61d5cffc83b7f91ecae508612",
+        "frames": [
+          0,
+          633,
+          1017,
+          1134,
+          2531
+        ],
+        "duration": 2531,
+        "contact": 1017,
+        "hold": 117
+      },
+      {
+        "id": "bud-ultimate",
+        "file": "strips/seedling/bud-ultimate.png",
+        "sha256": "26fbc157ea8b665f748691b5daaa761157a8e147d1cbca35afacce7e76cd6e2c",
+        "frames": [
+          0,
+          642,
+          1046,
+          1170,
+          2568
+        ],
+        "duration": 2568,
+        "contact": 1046,
+        "hold": 124
+      },
+      {
+        "id": "bloom-normal",
+        "file": "strips/seedling/bloom-normal.png",
+        "sha256": "dc5368f134c25d068c4f4c53b5afbc571fac2b8b526827578671f229fc08e5a6",
+        "frames": [
+          0,
+          651,
+          1075,
+          1206,
+          2605
+        ],
+        "duration": 2605,
+        "contact": 1075,
+        "hold": 131
+      },
+      {
+        "id": "bloom-alter",
+        "file": "strips/seedling/bloom-alter.png",
+        "sha256": "91769a6920a977700fcbded847bde77442a03aa20fae9ca48066179d69597521",
+        "frames": [
+          0,
+          661,
+          1104,
+          1242,
+          2642
+        ],
+        "duration": 2642,
+        "contact": 1104,
+        "hold": 138
+      },
+      {
+        "id": "bloom-umbral",
+        "file": "strips/seedling/bloom-umbral.png",
+        "sha256": "690d99e8634c34be8dcd719ed3a6669d154e23d8c8896db56abda3267c414892",
+        "frames": [
+          0,
+          670,
+          1133,
+          1278,
+          2679
+        ],
+        "duration": 2679,
+        "contact": 1133,
+        "hold": 145
+      },
+      {
+        "id": "bloom-goofy",
+        "file": "strips/seedling/bloom-goofy.png",
+        "sha256": "0e3db5329bbab370264053bc2626970abb58c2e01d5e2a27f177228d9b7a1b8a",
+        "frames": [
+          0,
+          679,
+          1162,
+          1314,
+          2716
+        ],
+        "duration": 2716,
+        "contact": 1162,
+        "hold": 152
+      },
+      {
+        "id": "bloom-prismatic",
+        "file": "strips/seedling/bloom-prismatic.png",
+        "sha256": "cc08e14dadd722d263310d76e12420ad071836281b67ab8e8ec0d0f123a21486",
+        "frames": [
+          0,
+          536,
+          1191,
+          1350,
+          2143
+        ],
+        "duration": 2143,
+        "contact": 1191,
+        "hold": 159
+      },
+      {
+        "id": "bloom-ultimate",
+        "file": "strips/seedling/bloom-ultimate.png",
+        "sha256": "b4e9c06f2b4eba92c26c0f2e83ad3044a151b93a731067a1c9f26c9cbf4f29cb",
+        "frames": [
+          0,
+          545,
+          1220,
+          1332,
+          2180
+        ],
+        "duration": 2180,
+        "contact": 1220,
+        "hold": 112
+      }
+    ],
+    "fenpup": [
+      {
+        "id": "fenpup-alter",
+        "file": "strips/fenpup/fenpup-alter.png",
+        "sha256": "34f6f7552d51a0d0a8d4ff3e037e933eef15a55dc27858f5810bda65a9bffb34",
+        "frames": [
+          0,
+          544,
+          1032,
+          1140,
+          2176
+        ],
+        "duration": 2176,
+        "contact": 1032,
+        "hold": 108
+      },
+      {
+        "id": "fenpup-umbral",
+        "file": "strips/fenpup/fenpup-umbral.png",
+        "sha256": "ce1f230a351fdddcea6b67f944d29157867f8dfee5cdfba20d93a92b1bdd4271",
+        "frames": [
+          0,
+          553,
+          1061,
+          1176,
+          2213
+        ],
+        "duration": 2213,
+        "contact": 1061,
+        "hold": 115
+      },
+      {
+        "id": "fenpup-goofy",
+        "file": "strips/fenpup/fenpup-goofy.png",
+        "sha256": "cdb4d39e3b75a5e00aa6f9082e2d210469846bfdc55b73b7b27bf2e0bca2a577",
+        "frames": [
+          0,
+          563,
+          1090,
+          1212,
+          2250
+        ],
+        "duration": 2250,
+        "contact": 1090,
+        "hold": 122
+      },
+      {
+        "id": "fenpup-prismatic",
+        "file": "strips/fenpup/fenpup-prismatic.png",
+        "sha256": "e4083c74aa582791758b80fbd33d1584707ba8f399ebe75732c5d332166606b6",
+        "frames": [
+          0,
+          572,
+          1119,
+          1248,
+          2287
+        ],
+        "duration": 2287,
+        "contact": 1119,
+        "hold": 129
+      },
+      {
+        "id": "fenpup-ultimate",
+        "file": "strips/fenpup/fenpup-ultimate.png",
+        "sha256": "5e9ab11bf6a256d05180f40e7011b748f3231537df6ecac64729f9bba67670d8",
+        "frames": [
+          0,
+          581,
+          1148,
+          1284,
+          2324
+        ],
+        "duration": 2324,
+        "contact": 1148,
+        "hold": 136
+      },
+      {
+        "id": "fenbound-normal",
+        "file": "strips/fenpup/fenbound-normal.png",
+        "sha256": "9aa3ff3f83b9d8f8e80eefb236937766d8e8de8bdb88778ee565832c064cc02b",
+        "frames": [
+          0,
+          590,
+          1177,
+          1320,
+          2361
+        ],
+        "duration": 2361,
+        "contact": 1177,
+        "hold": 143
+      },
+      {
+        "id": "fenbound-alter",
+        "file": "strips/fenpup/fenbound-alter.png",
+        "sha256": "2e7651f62bb6a0b458b6dab11f490b3a6ab69207b40e8459df0a9aeae3943757",
+        "frames": [
+          0,
+          600,
+          1206,
+          1356,
+          2398
+        ],
+        "duration": 2398,
+        "contact": 1206,
+        "hold": 150
+      },
+      {
+        "id": "fenbound-umbral",
+        "file": "strips/fenpup/fenbound-umbral.png",
+        "sha256": "101b6d17c3b8adbca20a2c9ef9dde8e799be4f97f3f917aabd70e6dfe4a89f54",
+        "frames": [
+          0,
+          609,
+          1235,
+          1392,
+          2435
+        ],
+        "duration": 2435,
+        "contact": 1235,
+        "hold": 157
+      },
+      {
+        "id": "fenbound-goofy",
+        "file": "strips/fenpup/fenbound-goofy.png",
+        "sha256": "42d785c49524538e727b0576264883c8537903f014271d7e849bbb24d8389942",
+        "frames": [
+          0,
+          618,
+          1264,
+          1374,
+          2472
+        ],
+        "duration": 2472,
+        "contact": 1264,
+        "hold": 110
+      },
+      {
+        "id": "fenbound-prismatic",
+        "file": "strips/fenpup/fenbound-prismatic.png",
+        "sha256": "fb712dbec4ec7ee8595f7527a4b9259117c0db7fa63a8e90f1e465ca8046a34d",
+        "frames": [
+          0,
+          627,
+          1003,
+          1120,
+          2509
+        ],
+        "duration": 2509,
+        "contact": 1003,
+        "hold": 117
+      },
+      {
+        "id": "fenbound-ultimate",
+        "file": "strips/fenpup/fenbound-ultimate.png",
+        "sha256": "2562e51017c30dca6f1c13887cf11265d7bffb5cd0946a081b350620ca5ba562",
+        "frames": [
+          0,
+          637,
+          1032,
+          1156,
+          2546
+        ],
+        "duration": 2546,
+        "contact": 1032,
+        "hold": 124
+      },
+      {
+        "id": "fenrir-normal",
+        "file": "strips/fenpup/fenrir-normal.png",
+        "sha256": "861fa8ffa5718d7c504dbbe9a980872a09a7010de6cb31e6865e37b1585cf023",
+        "frames": [
+          0,
+          646,
+          1061,
+          1192,
+          2583
+        ],
+        "duration": 2583,
+        "contact": 1061,
+        "hold": 131
+      },
+      {
+        "id": "fenrir-alter",
+        "file": "strips/fenpup/fenrir-alter.png",
+        "sha256": "1fdfba7cc93f580d5cefe251cbec400cb44b8accbfbce8987d74590dcbc344b9",
+        "frames": [
+          0,
+          655,
+          1090,
+          1228,
+          2620
+        ],
+        "duration": 2620,
+        "contact": 1090,
+        "hold": 138
+      },
+      {
+        "id": "fenrir-umbral",
+        "file": "strips/fenpup/fenrir-umbral.png",
+        "sha256": "d9e199bd0238c38351abeec3ce492e619596b9b587d72697319b0feed5c798a7",
+        "frames": [
+          0,
+          664,
+          1119,
+          1264,
+          2657
+        ],
+        "duration": 2657,
+        "contact": 1119,
+        "hold": 145
+      },
+      {
+        "id": "fenrir-goofy",
+        "file": "strips/fenpup/fenrir-goofy.png",
+        "sha256": "efd2a355b9fb9ab01f2dd1407424f39e2a1e7a53914ccd9b686cafa1c06cbcfd",
+        "frames": [
+          0,
+          674,
+          1148,
+          1300,
+          2694
+        ],
+        "duration": 2694,
+        "contact": 1148,
+        "hold": 152
+      },
+      {
+        "id": "fenrir-prismatic",
+        "file": "strips/fenpup/fenrir-prismatic.png",
+        "sha256": "ebe30f1b3cdb00492337c53fbb81627209c9cf4b0061180dd8043c05dd691d7b",
+        "frames": [
+          0,
+          530,
+          1177,
+          1336,
+          2121
+        ],
+        "duration": 2121,
+        "contact": 1177,
+        "hold": 159
+      },
+      {
+        "id": "fenrir-ultimate",
+        "file": "strips/fenpup/fenrir-ultimate.png",
+        "sha256": "ff9a2d6a1144e018586ee04e0e14257cdb00312764b9f32135159fc7f234881e",
+        "frames": [
+          0,
+          540,
+          1206,
+          1318,
+          2158
+        ],
+        "duration": 2158,
+        "contact": 1206,
+        "hold": 112
+      }
+    ],
+    "bubblin": [
+      {
+        "id": "bubblin-alter",
+        "file": "strips/bubblin/bubblin-alter.png",
+        "sha256": "8ba4758eb51a5ff9ef1f0de52828f328f49c404f5a75d7da276f01bca8ce044d",
+        "frames": [
+          0,
+          547,
+          1039,
+          1147,
+          2187
+        ],
+        "duration": 2187,
+        "contact": 1039,
+        "hold": 108
+      },
+      {
+        "id": "bubblin-umbral",
+        "file": "strips/bubblin/bubblin-umbral.png",
+        "sha256": "4266fdd841b5fd5f8a159f4326f2664f0203e3e32092a3aa4160d014ec9444e0",
+        "frames": [
+          0,
+          556,
+          1068,
+          1183,
+          2224
+        ],
+        "duration": 2224,
+        "contact": 1068,
+        "hold": 115
+      },
+      {
+        "id": "bubblin-goofy",
+        "file": "strips/bubblin/bubblin-goofy.png",
+        "sha256": "7e9e12fa3b3f4a22d961210b5916ffc33797f1d7006c53d2b90e9d0f5f6eef92",
+        "frames": [
+          0,
+          565,
+          1097,
+          1219,
+          2261
+        ],
+        "duration": 2261,
+        "contact": 1097,
+        "hold": 122
+      },
+      {
+        "id": "bubblin-prismatic",
+        "file": "strips/bubblin/bubblin-prismatic.png",
+        "sha256": "d9507a4f7ba24f7ae2d147ecad75dba25225cb6e0a8f5f3771d16d947240fb13",
+        "frames": [
+          0,
+          575,
+          1126,
+          1255,
+          2298
+        ],
+        "duration": 2298,
+        "contact": 1126,
+        "hold": 129
+      },
+      {
+        "id": "bubblin-ultimate",
+        "file": "strips/bubblin/bubblin-ultimate.png",
+        "sha256": "ebc85bc2df4779489c7a046de356c96317d062dfd16a402ebe4f03220dbf789e",
+        "frames": [
+          0,
+          584,
+          1155,
+          1291,
+          2335
+        ],
+        "duration": 2335,
+        "contact": 1155,
+        "hold": 136
+      },
+      {
+        "id": "aquareef-normal",
+        "file": "strips/bubblin/aquareef-normal.png",
+        "sha256": "c6f0286457eacb990e6ff28ee15f6553f28c8c030a5a2128721bc4088d033454",
+        "frames": [
+          0,
+          593,
+          1184,
+          1327,
+          2372
+        ],
+        "duration": 2372,
+        "contact": 1184,
+        "hold": 143
+      },
+      {
+        "id": "aquareef-alter",
+        "file": "strips/bubblin/aquareef-alter.png",
+        "sha256": "2f4efed99ac8ed453c76b5791516a3d49808b6416c7d8a69df12a5ceeb124186",
+        "frames": [
+          0,
+          602,
+          1213,
+          1363,
+          2409
+        ],
+        "duration": 2409,
+        "contact": 1213,
+        "hold": 150
+      },
+      {
+        "id": "aquareef-umbral",
+        "file": "strips/bubblin/aquareef-umbral.png",
+        "sha256": "d600aa3327a43da7381ea146c5ad12e01f3e9ccba8cd696cb1ea783db368af55",
+        "frames": [
+          0,
+          612,
+          1242,
+          1399,
+          2446
+        ],
+        "duration": 2446,
+        "contact": 1242,
+        "hold": 157
+      },
+      {
+        "id": "aquareef-goofy",
+        "file": "strips/bubblin/aquareef-goofy.png",
+        "sha256": "6a6b7ebf115e83ce1ce2b5409e73bc0f601d60be55a7d904f11eef03995cb958",
+        "frames": [
+          0,
+          621,
+          1271,
+          1381,
+          2483
+        ],
+        "duration": 2483,
+        "contact": 1271,
+        "hold": 110
+      },
+      {
+        "id": "aquareef-prismatic",
+        "file": "strips/bubblin/aquareef-prismatic.png",
+        "sha256": "0faf9615b2c8079ea0eff2d5f616dfb87ae24e16f785cbc660fe5c00dcd92aac",
+        "frames": [
+          0,
+          630,
+          1010,
+          1127,
+          2520
+        ],
+        "duration": 2520,
+        "contact": 1010,
+        "hold": 117
+      },
+      {
+        "id": "aquareef-ultimate",
+        "file": "strips/bubblin/aquareef-ultimate.png",
+        "sha256": "2d4dc669122bf1aac253633c6884231d3c72fa5a7b9659d6e18625234041fa6e",
+        "frames": [
+          0,
+          639,
+          1039,
+          1163,
+          2557
+        ],
+        "duration": 2557,
+        "contact": 1039,
+        "hold": 124
+      },
+      {
+        "id": "tidalon-normal",
+        "file": "strips/bubblin/tidalon-normal.png",
+        "sha256": "6dc9651f6c89a048a7e4fece1b0aeb759b0f91a1b6fd7b6c65daca9ddad818aa",
+        "frames": [
+          0,
+          649,
+          1068,
+          1199,
+          2594
+        ],
+        "duration": 2594,
+        "contact": 1068,
+        "hold": 131
+      },
+      {
+        "id": "tidalon-alter",
+        "file": "strips/bubblin/tidalon-alter.png",
+        "sha256": "b61b6d082d792fe221f22b95dc0bafd038e8014b4429bed7240a20ae75bfc11a",
+        "frames": [
+          0,
+          658,
+          1097,
+          1235,
+          2631
+        ],
+        "duration": 2631,
+        "contact": 1097,
+        "hold": 138
+      },
+      {
+        "id": "tidalon-umbral",
+        "file": "strips/bubblin/tidalon-umbral.png",
+        "sha256": "81815169f3c8c6902ec8a2a4067880bba53ca81a231ae9bb80384254e7e5b406",
+        "frames": [
+          0,
+          667,
+          1126,
+          1271,
+          2668
+        ],
+        "duration": 2668,
+        "contact": 1126,
+        "hold": 145
+      },
+      {
+        "id": "tidalon-goofy",
+        "file": "strips/bubblin/tidalon-goofy.png",
+        "sha256": "52f900b80f09639b61d415ae64b43a8891750a2eba76fd9e62cdbd2ccfbb0a9b",
+        "frames": [
+          0,
+          676,
+          1155,
+          1307,
+          2705
+        ],
+        "duration": 2705,
+        "contact": 1155,
+        "hold": 152
+      },
+      {
+        "id": "tidalon-prismatic",
+        "file": "strips/bubblin/tidalon-prismatic.png",
+        "sha256": "4e54b5e0f0cc539ea65ba6bb6c798b49145a04a6e6ef28f6cd9b0fb4eaa9b591",
+        "frames": [
+          0,
+          533,
+          1184,
+          1343,
+          2132
+        ],
+        "duration": 2132,
+        "contact": 1184,
+        "hold": 159
+      },
+      {
+        "id": "tidalon-ultimate",
+        "file": "strips/bubblin/tidalon-ultimate.png",
+        "sha256": "5ac8dab9f90b0e715ff19c3d388f2cf3998e1b36c3113424cd1c0bdfdeb3ad6e",
+        "frames": [
+          0,
+          542,
+          1213,
+          1325,
+          2169
+        ],
+        "duration": 2169,
+        "contact": 1213,
+        "hold": 112
+      }
+    ],
+    "puffcalf": [
+      {
+        "id": "puffcalf-alter",
+        "file": "strips/puffcalf/puffcalf-alter.png",
+        "sha256": "134d1b30099c5048d3e10ab1c5fb4060c583e1e0730421d8f359d6733773b360",
+        "frames": [
+          0,
+          550,
+          1046,
+          1154,
+          2198
+        ],
+        "duration": 2198,
+        "contact": 1046,
+        "hold": 108
+      },
+      {
+        "id": "puffcalf-umbral",
+        "file": "strips/puffcalf/puffcalf-umbral.png",
+        "sha256": "150b20d94171f6785edadf499960612f4a01dc38f7d04742bfcc9b9da7efd8e7",
+        "frames": [
+          0,
+          559,
+          1075,
+          1190,
+          2235
+        ],
+        "duration": 2235,
+        "contact": 1075,
+        "hold": 115
+      },
+      {
+        "id": "puffcalf-goofy",
+        "file": "strips/puffcalf/puffcalf-goofy.png",
+        "sha256": "426da616fdefe444bef5c9c276fade2404facb51bbb1724764ce022f3a5320b7",
+        "frames": [
+          0,
+          568,
+          1104,
+          1226,
+          2272
+        ],
+        "duration": 2272,
+        "contact": 1104,
+        "hold": 122
+      },
+      {
+        "id": "puffcalf-prismatic",
+        "file": "strips/puffcalf/puffcalf-prismatic.png",
+        "sha256": "5971c142d6a1596a2330351f89ec52eb2a7cd3245faf1dd9e16c77f511c72279",
+        "frames": [
+          0,
+          577,
+          1133,
+          1262,
+          2309
+        ],
+        "duration": 2309,
+        "contact": 1133,
+        "hold": 129
+      },
+      {
+        "id": "puffcalf-ultimate",
+        "file": "strips/puffcalf/puffcalf-ultimate.png",
+        "sha256": "c3fd5dca6d3621accb28703b4c8163425f422d72facd00e1f18765d5e2dbc1c5",
+        "frames": [
+          0,
+          587,
+          1162,
+          1298,
+          2346
+        ],
+        "duration": 2346,
+        "contact": 1162,
+        "hold": 136
+      },
+      {
+        "id": "cloudfin-normal",
+        "file": "strips/puffcalf/cloudfin-normal.png",
+        "sha256": "ede06db2d6ee40b9dc3d36ebe08ccade8d12785a36dd6646609da356b8878605",
+        "frames": [
+          0,
+          596,
+          1191,
+          1334,
+          2383
+        ],
+        "duration": 2383,
+        "contact": 1191,
+        "hold": 143
+      },
+      {
+        "id": "cloudfin-alter",
+        "file": "strips/puffcalf/cloudfin-alter.png",
+        "sha256": "6127b05a7cccd72b5970f5802cddc39f90deb45b5051c02db611ead5b0791bac",
+        "frames": [
+          0,
+          605,
+          1220,
+          1370,
+          2420
+        ],
+        "duration": 2420,
+        "contact": 1220,
+        "hold": 150
+      },
+      {
+        "id": "cloudfin-umbral",
+        "file": "strips/puffcalf/cloudfin-umbral.png",
+        "sha256": "ffbbc8900ca82eccc461b6d8f8add375e177aaa6c5dc871f7c042c809ca994e6",
+        "frames": [
+          0,
+          614,
+          1249,
+          1406,
+          2457
+        ],
+        "duration": 2457,
+        "contact": 1249,
+        "hold": 157
+      },
+      {
+        "id": "cloudfin-goofy",
+        "file": "strips/puffcalf/cloudfin-goofy.png",
+        "sha256": "2835a2d2da71270b5a0e05704b5bada0de890cc1dbe7784705e6bed6ad76112d",
+        "frames": [
+          0,
+          624,
+          1278,
+          1388,
+          2494
+        ],
+        "duration": 2494,
+        "contact": 1278,
+        "hold": 110
+      },
+      {
+        "id": "cloudfin-prismatic",
+        "file": "strips/puffcalf/cloudfin-prismatic.png",
+        "sha256": "2da9528f14592f15626c759aa600ce78c48d9d6f3bbb2d70e8e13bfa59aef1f0",
+        "frames": [
+          0,
+          633,
+          1017,
+          1134,
+          2531
+        ],
+        "duration": 2531,
+        "contact": 1017,
+        "hold": 117
+      },
+      {
+        "id": "cloudfin-ultimate",
+        "file": "strips/puffcalf/cloudfin-ultimate.png",
+        "sha256": "97865b13e709eaf8fc18f34ec1aa09216d9a1c24c80ff5939c5f7704223d521a",
+        "frames": [
+          0,
+          642,
+          1046,
+          1170,
+          2568
+        ],
+        "duration": 2568,
+        "contact": 1046,
+        "hold": 124
+      },
+      {
+        "id": "skywake-normal",
+        "file": "strips/puffcalf/skywake-normal.png",
+        "sha256": "783d14f3e02f2774efca2a665a5d90ae115aea2b2ce6718aa84383b4d6273753",
+        "frames": [
+          0,
+          651,
+          1075,
+          1206,
+          2605
+        ],
+        "duration": 2605,
+        "contact": 1075,
+        "hold": 131
+      },
+      {
+        "id": "skywake-alter",
+        "file": "strips/puffcalf/skywake-alter.png",
+        "sha256": "24ff0d35986130d32911cb9ad9c552795e17471ff68bb2af9efc1b450d71f941",
+        "frames": [
+          0,
+          661,
+          1104,
+          1242,
+          2642
+        ],
+        "duration": 2642,
+        "contact": 1104,
+        "hold": 138
+      },
+      {
+        "id": "skywake-umbral",
+        "file": "strips/puffcalf/skywake-umbral.png",
+        "sha256": "ffb50243707d817d6fd52878ad76c8e69581980642cc2bf2975e28ec738de47c",
+        "frames": [
+          0,
+          670,
+          1133,
+          1278,
+          2679
+        ],
+        "duration": 2679,
+        "contact": 1133,
+        "hold": 145
+      },
+      {
+        "id": "skywake-goofy",
+        "file": "strips/puffcalf/skywake-goofy.png",
+        "sha256": "e2f94050e372aaae50af0a08c0c5f119f962682cd7d323e64e4065e36791e0b8",
+        "frames": [
+          0,
+          679,
+          1162,
+          1314,
+          2716
+        ],
+        "duration": 2716,
+        "contact": 1162,
+        "hold": 152
+      },
+      {
+        "id": "skywake-prismatic",
+        "file": "strips/puffcalf/skywake-prismatic.png",
+        "sha256": "d25c09cb25454d1a295f930f80d874b429128cc7e6207895889cb960945acf5a",
+        "frames": [
+          0,
+          536,
+          1191,
+          1350,
+          2143
+        ],
+        "duration": 2143,
+        "contact": 1191,
+        "hold": 159
+      },
+      {
+        "id": "skywake-ultimate",
+        "file": "strips/puffcalf/skywake-ultimate.png",
+        "sha256": "38dbd201af936cf5ac7debda87a55bce0b2892d16739dbd3efe1a37b472fbc27",
+        "frames": [
+          0,
+          545,
+          1220,
+          1332,
+          2180
+        ],
+        "duration": 2180,
+        "contact": 1220,
+        "hold": 112
+      }
+    ]
+  }
+}

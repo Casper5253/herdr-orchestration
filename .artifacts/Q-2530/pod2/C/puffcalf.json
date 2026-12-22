@@ -1,0 +1,3332 @@
+{
+  "family": "puffcalf",
+  "status": "candidate-data-only; not accepted; fenrir-alter motion HOLD (native alpha untouched), browser proof pending",
+  "source_revision": "0db11a88",
+  "source_root": "C:\\Users\\caspe\\.worktrees\\todo-rpg\\Q-2464",
+  "manifest": ".artifacts/Q-2530/EXPECTED-POD2.json",
+  "manifest_sha256": "cc4fb9f086228cccc5435d1284d70b583fd48fab88280b063fe8e3eb8b8f074e",
+  "independent_review": {
+    "file": ".artifacts/Q-2530/pod2/C/ASTRA-REVIEW-POD2-C.md",
+    "sha256": "7d3f64247a9d9f62e62bc6ca024b128627dfc57ab7b8ad541a8ccf842675c120",
+    "applied_overrides": 53
+  },
+  "approved_base_source": {
+    "file": ".artifacts/Q-2492/recipes.json",
+    "sha256": "e6233307e86be3451845148b4e5e12615aec54f3b1dc1a711787f19832eaf595",
+    "entry": {
+      "id": "puffcalf",
+      "name": "Puffcalf",
+      "lead": "cloud spout",
+      "anchor": [
+        31,
+        21
+      ],
+      "tint": "#a4e7ff",
+      "line": "A cloud came looking for a nap. It left you a rainbow.",
+      "forms": "Steam needs a chimney anchor. Use a horn on the narwhal and the dorsal fin on the orca instead of the cloud ring.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          245,
+          -14,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          330,
+          138,
+          -18,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          744,
+          29,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1140,
+          -19,
+          -20,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          1382,
+          -23,
+          -11,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1518,
+          -23,
+          -11,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1929,
+          14,
+          -16,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2291,
+          7,
+          -4,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2724,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ]
+      ],
+      "contact": 1382,
+      "stop": 136,
+      "beats": [
+        [
+          0,
+          "Weather approaches"
+        ],
+        [
+          330,
+          "Sail in"
+        ],
+        [
+          744,
+          "Catch the current"
+        ],
+        [
+          1382,
+          "Contact"
+        ],
+        [
+          1518,
+          "Rainbow"
+        ],
+        [
+          1929,
+          "Sleepy"
+        ],
+        [
+          2291,
+          "Drift to rest"
+        ]
+      ],
+      "notes": [
+        [
+          79,
+          196
+        ],
+        [
+          516,
+          313
+        ],
+        [
+          852,
+          392
+        ],
+        [
+          1285,
+          490
+        ],
+        [
+          1660,
+          660
+        ],
+        [
+          2090,
+          523
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          20,
+          -63,
+          893,
+          15
+        ],
+        [
+          259,
+          "fog",
+          30,
+          -3,
+          703,
+          11
+        ],
+        [
+          1033,
+          "rainbow",
+          0,
+          -26,
+          1455,
+          74
+        ],
+        [
+          1992,
+          "dream",
+          -39,
+          -54,
+          618,
+          2
+        ]
+      ],
+      "count": 4806,
+      "base": 100,
+      "sha256": "107127ae3999d07091c8283f25f7ede75698645a777500264652559873d77f7b",
+      "duration": 2724
+    }
+  },
+  "sources": {
+    "family_normal": {
+      "sprite": "art/creatures/puffcalf/normal.png",
+      "sha256": "107127ae3999d07091c8283f25f7ede75698645a777500264652559873d77f7b"
+    },
+    "puffcalf-alter": {
+      "sprite": "art/creatures/puffcalf/alter.png",
+      "sha256": "373bb15ddc69fcf4ff2ab8a5089cfa92dae8512b63d5219d5955506ca1e8999c",
+      "count": 4162,
+      "base": 100,
+      "stage": 1
+    },
+    "puffcalf-umbral": {
+      "sprite": "art/creatures/puffcalf/umbral.png",
+      "sha256": "10e196c85acedab90c9d4f8223189267903deb2dc36f553f47d5d616fd820d74",
+      "count": 4169,
+      "base": 100,
+      "stage": 1
+    },
+    "puffcalf-goofy": {
+      "sprite": "art/creatures/puffcalf/goofy.png",
+      "sha256": "06bdcd12a26b19cf71fd5306ee799eeb1a2fa9f14a5904987d26b5307b8f7b9d",
+      "count": 4951,
+      "base": 100,
+      "stage": 1
+    },
+    "puffcalf-prismatic": {
+      "sprite": "art/creatures/puffcalf/prismatic.png",
+      "sha256": "4aec74b152f6a8c1c2ff3513d0161b2d6600d7706a040e813017201e44e3bb5b",
+      "count": 4127,
+      "base": 100,
+      "stage": 1
+    },
+    "puffcalf-ultimate": {
+      "sprite": "art/creatures/puffcalf/ultimate.png",
+      "sha256": "80e70d6c80fc00bf8c0954a7e47d89f07b3295f0d0de9f73978d3d9b33706732",
+      "count": 4110,
+      "base": 100,
+      "stage": 1
+    },
+    "cloudfin-normal": {
+      "sprite": "art/creatures/cloudfin/normal.png",
+      "sha256": "f8273ae396a2fd8d1dccc2d89d139367c8c0e3fe0cfdb99432eae247265e9715",
+      "count": 4454,
+      "base": 100,
+      "stage": 2
+    },
+    "cloudfin-alter": {
+      "sprite": "art/creatures/cloudfin/alter.png",
+      "sha256": "1fd16add76e835681c87c6cbc5afd8802ecd8abf3ebe7f98701625f5073708f6",
+      "count": 3768,
+      "base": 100,
+      "stage": 2
+    },
+    "cloudfin-umbral": {
+      "sprite": "art/creatures/cloudfin/umbral.png",
+      "sha256": "7ddae73634b48b092faf37649822c345e15fcbccfadb365cdc5084d2444ce695",
+      "count": 3939,
+      "base": 100,
+      "stage": 2
+    },
+    "cloudfin-goofy": {
+      "sprite": "art/creatures/cloudfin/goofy.png",
+      "sha256": "a5b3cabc4e47539542819c2b8630c3631693ea768c35db42c4d2b9e89ce3df80",
+      "count": 4256,
+      "base": 100,
+      "stage": 2
+    },
+    "cloudfin-prismatic": {
+      "sprite": "art/creatures/cloudfin/prismatic.png",
+      "sha256": "778949603e1f86c15dc83f7f3f669d7e6e23445f540f8a3c366ebf965e3c85c6",
+      "count": 3644,
+      "base": 100,
+      "stage": 2
+    },
+    "cloudfin-ultimate": {
+      "sprite": "art/creatures/cloudfin/ultimate.png",
+      "sha256": "5345fd5bea1cc42ef05b0a61333bd5a5452c144512931f2b57966f351fc06365",
+      "count": 4001,
+      "base": 100,
+      "stage": 2
+    },
+    "skywake-normal": {
+      "sprite": "art/creatures/skywake/normal.png",
+      "sha256": "e70a9a37b3a4622660faa003d81f82a2766f70cf7ada982c88d2f9ef1fdf3eed",
+      "count": 4331,
+      "base": 100,
+      "stage": 3
+    },
+    "skywake-alter": {
+      "sprite": "art/creatures/skywake/alter.png",
+      "sha256": "7c2e5957cb9d6b7505b4d28de82963bc6502c53ef8fc3ddba8a2422369cbf1b8",
+      "count": 4120,
+      "base": 100,
+      "stage": 3
+    },
+    "skywake-umbral": {
+      "sprite": "art/creatures/skywake/umbral.png",
+      "sha256": "e99844174046a45d1e3746c85a0536e4b299b98bad4b79c62220890e39c08a90",
+      "count": 4100,
+      "base": 100,
+      "stage": 3
+    },
+    "skywake-goofy": {
+      "sprite": "art/creatures/skywake/goofy.png",
+      "sha256": "295e039044ff74ce4e391fd8554cddf44714dc3a4c0022871d319959c08789e1",
+      "count": 4656,
+      "base": 100,
+      "stage": 3
+    },
+    "skywake-prismatic": {
+      "sprite": "art/creatures/skywake/prismatic.png",
+      "sha256": "6bf6d9149fe22aac9910de897c28016bab7af7c07ee6c9f5530bd124ed70adf1",
+      "count": 3754,
+      "base": 100,
+      "stage": 3
+    },
+    "skywake-ultimate": {
+      "sprite": "art/creatures/skywake/ultimate.png",
+      "sha256": "c75fb22275efc4e93f77497718f1266691e6bea2348fb466887665c35bfd9f21",
+      "count": 4354,
+      "base": 100,
+      "stage": 3
+    }
+  },
+  "visual": {
+    "puffcalf-alter": {
+      "made_of": "round grey calf with dark spots and a cream belly",
+      "carries": "a short ivory horn between two big blue eyes",
+      "leads_with": "the tiny point just above the smiling face",
+      "distinctive": "a short ivory horn between two big blue eyes; the tiny point just above the smiling face",
+      "effect_reason": "tiny ivory horn glints above the smiling face with a soft puff"
+    },
+    "puffcalf-umbral": {
+      "made_of": "translucent blue calf with a closed mouth",
+      "carries": "curved white ribs behind one large eye and a wisp above its head",
+      "leads_with": "the arc of white ribs just behind the cheek",
+      "distinctive": "curved white ribs behind one large eye and a wisp above its head; the arc of white ribs just behind the cheek",
+      "effect_reason": "white rib arc glows faintly as the wisp floats above"
+    },
+    "puffcalf-goofy": {
+      "made_of": "round grey stitched panels over a cream belly",
+      "carries": "twin brass porthole eyes and a smoking vent",
+      "leads_with": "the puff rising between the two brass rims",
+      "distinctive": "twin brass porthole eyes and a smoking vent; the puff rising between the two brass rims",
+      "effect_reason": "steam puff rises between the twin brass porthole rims"
+    },
+    "puffcalf-prismatic": {
+      "made_of": "black and white orca skin",
+      "carries": "white eye patch, pale belly, and pink tongue",
+      "leads_with": "orca black-white contrast and open mouth",
+      "distinctive": "dark back, white saddle patch, rounded fins",
+      "effect_reason": "sleek orca tail dips as the white underside flashes"
+    },
+    "puffcalf-ultimate": {
+      "made_of": "plump navy calf dotted with stars",
+      "carries": "bright points on both tail tips and the near flipper",
+      "leads_with": "the little star on the flipper under the pink cheek",
+      "distinctive": "bright points on both tail tips and the near flipper; the little star on the flipper under the pink cheek",
+      "effect_reason": "star points twinkle on the flipper and both tail tips"
+    },
+    "cloudfin-normal": {
+      "made_of": "blue whale with a cream striped belly",
+      "carries": "a curled spout and white cloud cuffs around the fins",
+      "leads_with": "the little rising plume above the lifted nose",
+      "distinctive": "a curled spout and white cloud cuffs around the fins; the little rising plume above the lifted nose",
+      "effect_reason": "curled spout lifts above the nose with soft cloud puffs"
+    },
+    "cloudfin-alter": {
+      "made_of": "gray spotted narwhal skin with cream belly",
+      "carries": "long spiral horn and pale flippers",
+      "leads_with": "long spiral tusk and spotted gray back",
+      "distinctive": "narwhal horn, gray spots, cream belly, small flippers",
+      "effect_reason": "spiral tusk glints while the broad flipper sweeps"
+    },
+    "cloudfin-umbral": {
+      "made_of": "blue whale with exposed ivory ribs",
+      "carries": "ragged fins, small clusters on the bones and two violet fish",
+      "leads_with": "the pale shoulder joint above a torn flipper",
+      "distinctive": "ragged fins, small clusters on the bones and two violet fish; the pale shoulder joint above a torn flipper",
+      "effect_reason": "exposed ivory ribs glow as fish and soft clouds drift past"
+    },
+    "cloudfin-goofy": {
+      "made_of": "pale riveted whale with a square side patch",
+      "carries": "curled steam and a small suspended basket",
+      "leads_with": "the little basket swinging between the flippers",
+      "distinctive": "curled steam and a small suspended basket; the little basket swinging between the flippers",
+      "effect_reason": "small suspended basket sways below as steam curls up"
+    },
+    "cloudfin-prismatic": {
+      "made_of": "smooth black orca with a white underside",
+      "carries": "tall pointed dorsal fin and white patch behind the eye",
+      "leads_with": "the closed snout tilting up as the white tail dips",
+      "distinctive": "tall pointed dorsal fin and white patch behind the eye; the closed snout tilting up as the white tail dips",
+      "effect_reason": "white patch and pointed dorsal fin flash as the tail dips"
+    },
+    "cloudfin-ultimate": {
+      "made_of": "deep blue whale with a ribbed ivory belly",
+      "carries": "connected gold stars and a dotted trail behind the tail",
+      "leads_with": "the line of stars climbing from the eye to the forked tail",
+      "distinctive": "connected gold stars and a dotted trail behind the tail; the line of stars climbing from the eye to the forked tail",
+      "effect_reason": "gold star trail climbs from the eye to the forked tail"
+    },
+    "skywake-normal": {
+      "made_of": "long blue whale edged in rolling white clouds",
+      "carries": "feathered flippers with cloud banks on the tips",
+      "leads_with": "the long near fin sweeping below the cloud band",
+      "distinctive": "feathered flippers with cloud banks on the tips; the long near fin sweeping below the cloud band",
+      "effect_reason": "near cloud-tipped flipper sweeps below the rolling cloud band"
+    },
+    "skywake-alter": {
+      "made_of": "spotted grey whale with a broad cream underside",
+      "carries": "long spiral tusk and elongated spotted flippers",
+      "leads_with": "the long near flipper fanning down opposite the high tusk",
+      "distinctive": "long spiral tusk and elongated spotted flippers; the long near flipper fanning down opposite the high tusk",
+      "effect_reason": "spiral tusk glints opposite the long spotted flipper fanning down"
+    },
+    "skywake-umbral": {
+      "made_of": "ivory whale skeleton glowing blue within",
+      "carries": "tattered fins, violet wisps and small luminous fish",
+      "leads_with": "the bright eye in the bare skull ahead of the ribs",
+      "distinctive": "tattered fins, violet wisps and small luminous fish; the bright eye in the bare skull ahead of the ribs",
+      "effect_reason": "bare skull eye glows ahead of the ribs as fish drift past"
+    },
+    "skywake-goofy": {
+      "made_of": "steampunk gray-cream airship whale",
+      "carries": "brass porthole, rivets, hanging gondola, and top flag",
+      "leads_with": "airship gondola and brass porthole",
+      "distinctive": "metal plates, gold trim, small flag, basket below",
+      "effect_reason": "small basket sways under the cabin as steam curls up"
+    },
+    "skywake-prismatic": {
+      "made_of": "black and white orca skin",
+      "carries": "white eye patch, pale belly, and open toothy mouth",
+      "leads_with": "orca with open jaws and white patches",
+      "distinctive": "dark back, white underside, triangular teeth",
+      "effect_reason": "sleek black-white orca lifts its snout as the tail dips"
+    },
+    "skywake-ultimate": {
+      "made_of": "dark blue whale traced in pale gold scrolls",
+      "carries": "star trails curling round the tail and under the fins",
+      "leads_with": "the gold spiral unfurling along the long near flipper",
+      "distinctive": "star trails curling round the tail and under the fins; the gold spiral unfurling along the long near flipper",
+      "effect_reason": "gold scroll unfurls along the long near flipper and star trail"
+    }
+  },
+  "recipes": [
+    {
+      "id": "puffcalf-alter",
+      "name": "Puffcalf - Alter",
+      "lead": "the tiny point just above the smiling face",
+      "anchor": [
+        36,
+        18
+      ],
+      "tint": "#b9b8c8",
+      "line": "round grey calf with dark spots and a cream belly; the tiny point just above the smiling face.",
+      "forms": "a short ivory horn between two big blue eyes; the tiny point just above the smiling face. Motion: tiny ivory horn glints above the smiling face with a soft puff.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -20,
+          -55,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          261,
+          -10,
+          -28,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          523,
+          6,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1046,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1154,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1319,
+          9,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2197,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2198,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1046,
+      "stop": 108,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          261,
+          "Cue"
+        ],
+        [
+          523,
+          "Lead"
+        ],
+        [
+          1046,
+          "Contact"
+        ],
+        [
+          1154,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          131,
+          180
+        ],
+        [
+          483,
+          277
+        ],
+        [
+          923,
+          374
+        ],
+        [
+          1362,
+          471
+        ],
+        [
+          1802,
+          568
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          -52,
+          -70,
+          620,
+          4
+        ],
+        [
+          1046,
+          "glint",
+          0,
+          -22,
+          520,
+          9
+        ],
+        [
+          1194,
+          "fog",
+          -36,
+          -58,
+          500,
+          2
+        ]
+      ],
+      "age": "puffcalf",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4162,
+      "base": 100,
+      "sha256": "373bb15ddc69fcf4ff2ab8a5089cfa92dae8512b63d5219d5955506ca1e8999c",
+      "duration": 2198
+    },
+    {
+      "id": "puffcalf-umbral",
+      "name": "Puffcalf - Umbral",
+      "lead": "the arc of white ribs just behind the cheek",
+      "anchor": [
+        47,
+        25
+      ],
+      "tint": "#9fc6ee",
+      "line": "translucent blue calf with a closed mouth; the arc of white ribs just behind the cheek.",
+      "forms": "curved white ribs behind one large eye and a wisp above its head; the arc of white ribs just behind the cheek. Motion: white rib arc glows faintly as the wisp floats above.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -13,
+          -44,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          276,
+          -6,
+          -22,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          549,
+          4,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1075,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1190,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1368,
+          4,
+          -3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2234,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2235,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1075,
+      "stop": 115,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          268,
+          "Cue"
+        ],
+        [
+          537,
+          "Lead"
+        ],
+        [
+          1075,
+          "Contact"
+        ],
+        [
+          1190,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          134,
+          233
+        ],
+        [
+          491,
+          330
+        ],
+        [
+          938,
+          427
+        ],
+        [
+          1385,
+          524
+        ],
+        [
+          1832,
+          621
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          -35,
+          -65,
+          661,
+          5
+        ],
+        [
+          1075,
+          "glint",
+          0,
+          -19,
+          543,
+          10
+        ],
+        [
+          1230,
+          "fog",
+          -17,
+          -51,
+          529,
+          3
+        ]
+      ],
+      "age": "puffcalf",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4169,
+      "base": 100,
+      "sha256": "10e196c85acedab90c9d4f8223189267903deb2dc36f553f47d5d616fd820d74",
+      "duration": 2235
+    },
+    {
+      "id": "puffcalf-goofy",
+      "name": "Puffcalf - Goofy",
+      "lead": "the puff rising between the two brass rims",
+      "anchor": [
+        58,
+        32
+      ],
+      "tint": "#b6afb8",
+      "line": "round grey stitched panels over a cream belly; the puff rising between the two brass rims.",
+      "forms": "twin brass porthole eyes and a smoking vent; the puff rising between the two brass rims. Motion: steam puff rises between the twin brass porthole rims.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -6,
+          -33,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          292,
+          -1,
+          -17,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          576,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1104,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1226,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1417,
+          -1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2271,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2272,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1104,
+      "stop": 122,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          276,
+          "Cue"
+        ],
+        [
+          552,
+          "Lead"
+        ],
+        [
+          1104,
+          "Contact"
+        ],
+        [
+          1226,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          136,
+          286
+        ],
+        [
+          499,
+          383
+        ],
+        [
+          954,
+          480
+        ],
+        [
+          1408,
+          577
+        ],
+        [
+          1863,
+          674
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          -18,
+          -60,
+          702,
+          6
+        ],
+        [
+          1104,
+          "glint",
+          0,
+          -16,
+          566,
+          11
+        ],
+        [
+          1266,
+          "fog",
+          2,
+          -44,
+          558,
+          4
+        ]
+      ],
+      "age": "puffcalf",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4951,
+      "base": 100,
+      "sha256": "06bdcd12a26b19cf71fd5306ee799eeb1a2fa9f14a5904987d26b5307b8f7b9d",
+      "duration": 2272
+    },
+    {
+      "id": "puffcalf-prismatic",
+      "name": "Puffcalf - Prismatic",
+      "lead": "orca black-white contrast and open mouth",
+      "anchor": [
+        40,
+        39
+      ],
+      "tint": "#3f4c80",
+      "line": "black and white orca skin; orca black-white contrast and open mouth.",
+      "forms": "dark back, white saddle patch, rounded fins. Motion: sleek orca tail dips as the white underside flashes.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          1,
+          -22,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          307,
+          0,
+          -11,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          602,
+          -1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1133,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1262,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1466,
+          -6,
+          3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2308,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2309,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1133,
+      "stop": 129,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          283,
+          "Cue"
+        ],
+        [
+          566,
+          "Lead"
+        ],
+        [
+          1133,
+          "Contact"
+        ],
+        [
+          1262,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          138,
+          339
+        ],
+        [
+          507,
+          436
+        ],
+        [
+          969,
+          533
+        ],
+        [
+          1431,
+          630
+        ],
+        [
+          1893,
+          727
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "wave",
+          -1,
+          -55,
+          743,
+          7
+        ],
+        [
+          1133,
+          "wave",
+          0,
+          -13,
+          589,
+          12
+        ],
+        [
+          1302,
+          "glint",
+          21,
+          -55,
+          587,
+          5
+        ]
+      ],
+      "age": "puffcalf",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4127,
+      "base": 100,
+      "sha256": "4aec74b152f6a8c1c2ff3513d0161b2d6600d7706a040e813017201e44e3bb5b",
+      "duration": 2309
+    },
+    {
+      "id": "puffcalf-ultimate",
+      "name": "Puffcalf - Ultimate",
+      "lead": "the little star on the flipper under the pink cheek",
+      "anchor": [
+        51,
+        23
+      ],
+      "tint": "#4946b8",
+      "line": "plump navy calf dotted with stars; the little star on the flipper under the pink cheek.",
+      "forms": "bright points on both tail tips and the near flipper; the little star on the flipper under the pink cheek. Motion: star points twinkle on the flipper and both tail tips.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          8,
+          -11,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          322,
+          5,
+          -6,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          629,
+          -3,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1162,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1298,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1515,
+          8,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2345,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2346,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1162,
+      "stop": 136,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          290,
+          "Cue"
+        ],
+        [
+          581,
+          "Lead"
+        ],
+        [
+          1162,
+          "Contact"
+        ],
+        [
+          1298,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          140,
+          392
+        ],
+        [
+          516,
+          489
+        ],
+        [
+          985,
+          586
+        ],
+        [
+          1454,
+          683
+        ],
+        [
+          1923,
+          780
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "glint",
+          16,
+          -50,
+          784,
+          8
+        ],
+        [
+          1162,
+          "orbit",
+          0,
+          -10,
+          612,
+          13
+        ],
+        [
+          1338,
+          "glint",
+          -32,
+          -48,
+          616,
+          6
+        ]
+      ],
+      "age": "puffcalf",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4110,
+      "base": 100,
+      "sha256": "80e70d6c80fc00bf8c0954a7e47d89f07b3295f0d0de9f73978d3d9b33706732",
+      "duration": 2346
+    },
+    {
+      "id": "cloudfin-normal",
+      "name": "Puffcalf - Normal",
+      "lead": "the little rising plume above the lifted nose",
+      "anchor": [
+        62,
+        30
+      ],
+      "tint": "#7db5de",
+      "line": "blue whale with a cream striped belly; the little rising plume above the lifted nose.",
+      "forms": "a curled spout and white cloud cuffs around the fins; the little rising plume above the lifted nose. Motion: curled spout lifts above the nose with soft cloud puffs.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          15,
+          0,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          337,
+          9,
+          0,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          655,
+          -5,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1191,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1334,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1564,
+          3,
+          -2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2382,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2383,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1191,
+      "stop": 143,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          297,
+          "Cue"
+        ],
+        [
+          595,
+          "Lead"
+        ],
+        [
+          1191,
+          "Contact"
+        ],
+        [
+          1334,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          142,
+          445
+        ],
+        [
+          524,
+          542
+        ],
+        [
+          1000,
+          639
+        ],
+        [
+          1477,
+          736
+        ],
+        [
+          1954,
+          833
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          33,
+          -45,
+          825,
+          9
+        ],
+        [
+          1191,
+          "wave",
+          0,
+          -7,
+          635,
+          14
+        ],
+        [
+          1374,
+          "fog",
+          -13,
+          -41,
+          645,
+          7
+        ]
+      ],
+      "age": "cloudfin",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4454,
+      "base": 100,
+      "sha256": "f8273ae396a2fd8d1dccc2d89d139367c8c0e3fe0cfdb99432eae247265e9715",
+      "duration": 2383
+    },
+    {
+      "id": "cloudfin-alter",
+      "name": "Puffcalf - Alter",
+      "lead": "long spiral tusk and spotted gray back",
+      "anchor": [
+        44,
+        37
+      ],
+      "tint": "#b9b6c6",
+      "line": "gray spotted narwhal skin with cream belly; long spiral tusk and spotted gray back.",
+      "forms": "narwhal horn, gray spots, cream belly, small flippers. Motion: spiral tusk glints while the broad flipper sweeps.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          22,
+          11,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          353,
+          11,
+          5,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          682,
+          -8,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1220,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1370,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1538,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2419,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2420,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1220,
+      "stop": 150,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          305,
+          "Cue"
+        ],
+        [
+          610,
+          "Lead"
+        ],
+        [
+          1220,
+          "Contact"
+        ],
+        [
+          1370,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          145,
+          498
+        ],
+        [
+          532,
+          595
+        ],
+        [
+          1016,
+          692
+        ],
+        [
+          1500,
+          789
+        ],
+        [
+          1984,
+          886
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "glint",
+          50,
+          -66,
+          866,
+          10
+        ],
+        [
+          1220,
+          "wave",
+          0,
+          -20,
+          658,
+          15
+        ],
+        [
+          1410,
+          "glint",
+          6,
+          -52,
+          674,
+          2
+        ]
+      ],
+      "age": "cloudfin",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3768,
+      "base": 100,
+      "sha256": "1fd16add76e835681c87c6cbc5afd8802ecd8abf3ebe7f98701625f5073708f6",
+      "duration": 2420
+    },
+    {
+      "id": "cloudfin-umbral",
+      "name": "Puffcalf - Umbral",
+      "lead": "the pale shoulder joint above a torn flipper",
+      "anchor": [
+        55,
+        21
+      ],
+      "tint": "#929bdd",
+      "line": "blue whale with exposed ivory ribs; the pale shoulder joint above a torn flipper.",
+      "forms": "ragged fins, small clusters on the bones and two violet fish; the pale shoulder joint above a torn flipper. Motion: exposed ivory ribs glow as fish and soft clouds drift past.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -14,
+          22,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          368,
+          -6,
+          11,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          624,
+          4,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1249,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1406,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1587,
+          -7,
+          4,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2456,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2457,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1249,
+      "stop": 157,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          312,
+          "Cue"
+        ],
+        [
+          624,
+          "Lead"
+        ],
+        [
+          1249,
+          "Contact"
+        ],
+        [
+          1406,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          147,
+          551
+        ],
+        [
+          540,
+          648
+        ],
+        [
+          1031,
+          745
+        ],
+        [
+          1523,
+          842
+        ],
+        [
+          2014,
+          939
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          -37,
+          -61,
+          907,
+          11
+        ],
+        [
+          1249,
+          "wave",
+          0,
+          -17,
+          681,
+          16
+        ],
+        [
+          1446,
+          "bubbles",
+          25,
+          -45,
+          703,
+          3
+        ]
+      ],
+      "age": "cloudfin",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3939,
+      "base": 100,
+      "sha256": "7ddae73634b48b092faf37649822c345e15fcbccfadb365cdc5084d2444ce695",
+      "duration": 2457
+    },
+    {
+      "id": "cloudfin-goofy",
+      "name": "Puffcalf - Goofy",
+      "lead": "the little basket swinging between the flippers",
+      "anchor": [
+        37,
+        28
+      ],
+      "tint": "#b3acb6",
+      "line": "pale riveted whale with a square side patch; the little basket swinging between the flippers.",
+      "forms": "curled steam and a small suspended basket; the little basket swinging between the flippers. Motion: small suspended basket sways below as steam curls up.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -7,
+          33,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          319,
+          -2,
+          16,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          651,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1278,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1388,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1582,
+          7,
+          -4,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2493,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2494,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1278,
+      "stop": 110,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          319,
+          "Cue"
+        ],
+        [
+          639,
+          "Lead"
+        ],
+        [
+          1278,
+          "Contact"
+        ],
+        [
+          1388,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          149,
+          604
+        ],
+        [
+          548,
+          701
+        ],
+        [
+          1047,
+          798
+        ],
+        [
+          1546,
+          895
+        ],
+        [
+          2045,
+          232
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          -20,
+          -56,
+          948,
+          12
+        ],
+        [
+          1278,
+          "spring",
+          0,
+          -14,
+          704,
+          17
+        ],
+        [
+          1428,
+          "fog",
+          -28,
+          -56,
+          732,
+          4
+        ]
+      ],
+      "age": "cloudfin",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4256,
+      "base": 100,
+      "sha256": "a5b3cabc4e47539542819c2b8630c3631693ea768c35db42c4d2b9e89ce3df80",
+      "duration": 2494
+    },
+    {
+      "id": "cloudfin-prismatic",
+      "name": "Puffcalf - Prismatic",
+      "lead": "the closed snout tilting up as the white tail dips",
+      "anchor": [
+        48,
+        35
+      ],
+      "tint": "#3b4876",
+      "line": "smooth black orca with a white underside; the closed snout tilting up as the white tail dips.",
+      "forms": "tall pointed dorsal fin and white patch behind the eye; the closed snout tilting up as the white tail dips. Motion: white patch and pointed dorsal fin flash as the tail dips.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          0,
+          -45,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          262,
+          0,
+          -23,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          532,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1017,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1134,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1341,
+          2,
+          -1,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2530,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2531,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1017,
+      "stop": 117,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          254,
+          "Cue"
+        ],
+        [
+          508,
+          "Lead"
+        ],
+        [
+          1017,
+          "Contact"
+        ],
+        [
+          1134,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          151,
+          657
+        ],
+        [
+          556,
+          754
+        ],
+        [
+          1063,
+          851
+        ],
+        [
+          1569,
+          188
+        ],
+        [
+          2075,
+          285
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "wave",
+          -3,
+          -51,
+          989,
+          13
+        ],
+        [
+          1017,
+          "wave",
+          0,
+          -11,
+          727,
+          18
+        ],
+        [
+          1174,
+          "glint",
+          -9,
+          -49,
+          761,
+          5
+        ]
+      ],
+      "age": "cloudfin",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3644,
+      "base": 100,
+      "sha256": "778949603e1f86c15dc83f7f3f669d7e6e23445f540f8a3c366ebf965e3c85c6",
+      "duration": 2531
+    },
+    {
+      "id": "cloudfin-ultimate",
+      "name": "Puffcalf - Ultimate",
+      "lead": "the line of stars climbing from the eye to the forked tail",
+      "anchor": [
+        59,
+        19
+      ],
+      "tint": "#4a45b7",
+      "line": "deep blue whale with a ribbed ivory belly; the line of stars climbing from the eye to the forked tail.",
+      "forms": "connected gold stars and a dotted trail behind the tail; the line of stars climbing from the eye to the forked tail. Motion: gold star trail climbs from the eye to the forked tail.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          7,
+          -34,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          277,
+          4,
+          -17,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          559,
+          -3,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1046,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1170,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1390,
+          -3,
+          2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2567,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2568,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1046,
+      "stop": 124,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          261,
+          "Cue"
+        ],
+        [
+          523,
+          "Lead"
+        ],
+        [
+          1046,
+          "Contact"
+        ],
+        [
+          1170,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          154,
+          710
+        ],
+        [
+          564,
+          807
+        ],
+        [
+          1078,
+          904
+        ],
+        [
+          1592,
+          241
+        ],
+        [
+          2105,
+          338
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "glint",
+          14,
+          -46,
+          1030,
+          14
+        ],
+        [
+          1046,
+          "orbit",
+          0,
+          -8,
+          750,
+          19
+        ],
+        [
+          1210,
+          "glint",
+          10,
+          -42,
+          500,
+          6
+        ]
+      ],
+      "age": "cloudfin",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4001,
+      "base": 100,
+      "sha256": "5345fd5bea1cc42ef05b0a61333bd5a5452c144512931f2b57966f351fc06365",
+      "duration": 2568
+    },
+    {
+      "id": "skywake-normal",
+      "name": "Puffcalf - Normal",
+      "lead": "the long near fin sweeping below the cloud band",
+      "anchor": [
+        41,
+        26
+      ],
+      "tint": "#7cb4df",
+      "line": "long blue whale edged in rolling white clouds; the long near fin sweeping below the cloud band.",
+      "forms": "feathered flippers with cloud banks on the tips; the long near fin sweeping below the cloud band. Motion: near cloud-tipped flipper sweeps below the rolling cloud band.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          14,
+          -23,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          292,
+          9,
+          -12,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          585,
+          -5,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1075,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1206,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1439,
+          -8,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2604,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2605,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1075,
+      "stop": 131,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          268,
+          "Cue"
+        ],
+        [
+          537,
+          "Lead"
+        ],
+        [
+          1075,
+          "Contact"
+        ],
+        [
+          1206,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          156,
+          763
+        ],
+        [
+          573,
+          860
+        ],
+        [
+          1094,
+          197
+        ],
+        [
+          1615,
+          294
+        ],
+        [
+          2136,
+          391
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          31,
+          -67,
+          621,
+          15
+        ],
+        [
+          1075,
+          "wave",
+          0,
+          -21,
+          523,
+          9
+        ],
+        [
+          1246,
+          "fog",
+          29,
+          -53,
+          529,
+          7
+        ]
+      ],
+      "age": "skywake",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4331,
+      "base": 100,
+      "sha256": "e70a9a37b3a4622660faa003d81f82a2766f70cf7ada982c88d2f9ef1fdf3eed",
+      "duration": 2605
+    },
+    {
+      "id": "skywake-alter",
+      "name": "Puffcalf - Alter",
+      "lead": "the long near flipper fanning down opposite the high tusk",
+      "anchor": [
+        52,
+        33
+      ],
+      "tint": "#b8b5c5",
+      "line": "spotted grey whale with a broad cream underside; the long near flipper fanning down opposite the high tusk.",
+      "forms": "long spiral tusk and elongated spotted flippers; the long near flipper fanning down opposite the high tusk. Motion: spiral tusk glints opposite the long spotted flipper fanning down.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          21,
+          -12,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          308,
+          10,
+          -6,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          612,
+          -7,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1104,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1242,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1413,
+          6,
+          -3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2641,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2642,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1104,
+      "stop": 138,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          276,
+          "Cue"
+        ],
+        [
+          552,
+          "Lead"
+        ],
+        [
+          1104,
+          "Contact"
+        ],
+        [
+          1242,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          158,
+          816
+        ],
+        [
+          581,
+          913
+        ],
+        [
+          1109,
+          250
+        ],
+        [
+          1638,
+          347
+        ],
+        [
+          2166,
+          444
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "glint",
+          48,
+          -62,
+          662,
+          16
+        ],
+        [
+          1104,
+          "wave",
+          0,
+          -18,
+          546,
+          10
+        ],
+        [
+          1282,
+          "glint",
+          -24,
+          -46,
+          558,
+          2
+        ]
+      ],
+      "age": "skywake",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4120,
+      "base": 100,
+      "sha256": "7c2e5957cb9d6b7505b4d28de82963bc6502c53ef8fc3ddba8a2422369cbf1b8",
+      "duration": 2642
+    },
+    {
+      "id": "skywake-umbral",
+      "name": "Puffcalf - Umbral",
+      "lead": "the bright eye in the bare skull ahead of the ribs",
+      "anchor": [
+        63,
+        40
+      ],
+      "tint": "#8b93da",
+      "line": "ivory whale skeleton glowing blue within; the bright eye in the bare skull ahead of the ribs.",
+      "forms": "tattered fins, violet wisps and small luminous fish; the bright eye in the bare skull ahead of the ribs. Motion: bare skull eye glows ahead of the ribs as fish drift past.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -15,
+          -1,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          323,
+          -7,
+          -1,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          638,
+          5,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1133,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1278,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1462,
+          1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2678,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2679,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1133,
+      "stop": 145,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          283,
+          "Cue"
+        ],
+        [
+          566,
+          "Lead"
+        ],
+        [
+          1133,
+          "Contact"
+        ],
+        [
+          1278,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          160,
+          869
+        ],
+        [
+          589,
+          206
+        ],
+        [
+          1125,
+          303
+        ],
+        [
+          1660,
+          400
+        ],
+        [
+          2196,
+          497
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          -39,
+          -57,
+          703,
+          4
+        ],
+        [
+          1133,
+          "wave",
+          0,
+          -15,
+          569,
+          11
+        ],
+        [
+          1318,
+          "bubbles",
+          -5,
+          -57,
+          587,
+          3
+        ]
+      ],
+      "age": "skywake",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4100,
+      "base": 100,
+      "sha256": "e99844174046a45d1e3746c85a0536e4b299b98bad4b79c62220890e39c08a90",
+      "duration": 2679
+    },
+    {
+      "id": "skywake-goofy",
+      "name": "Puffcalf - Goofy",
+      "lead": "airship gondola and brass porthole",
+      "anchor": [
+        45,
+        24
+      ],
+      "tint": "#b3abb5",
+      "line": "steampunk gray-cream airship whale; airship gondola and brass porthole.",
+      "forms": "metal plates, gold trim, small flag, basket below. Motion: small basket sways under the cabin as steam curls up.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -8,
+          10,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          338,
+          -2,
+          5,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          581,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1162,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1314,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1511,
+          -4,
+          3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2715,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2716,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1162,
+      "stop": 152,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          290,
+          "Cue"
+        ],
+        [
+          581,
+          "Lead"
+        ],
+        [
+          1162,
+          "Contact"
+        ],
+        [
+          1314,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          162,
+          922
+        ],
+        [
+          597,
+          259
+        ],
+        [
+          1140,
+          356
+        ],
+        [
+          1683,
+          453
+        ],
+        [
+          2227,
+          550
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          -22,
+          -52,
+          744,
+          5
+        ],
+        [
+          1162,
+          "spring",
+          0,
+          -12,
+          592,
+          12
+        ],
+        [
+          1354,
+          "fog",
+          14,
+          -50,
+          616,
+          4
+        ]
+      ],
+      "age": "skywake",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4656,
+      "base": 100,
+      "sha256": "295e039044ff74ce4e391fd8554cddf44714dc3a4c0022871d319959c08789e1",
+      "duration": 2716
+    },
+    {
+      "id": "skywake-prismatic",
+      "name": "Puffcalf - Prismatic",
+      "lead": "orca with open jaws and white patches",
+      "anchor": [
+        56,
+        31
+      ],
+      "tint": "#3b4675",
+      "line": "black and white orca skin; orca with open jaws and white patches.",
+      "forms": "dark back, white underside, triangular teeth. Motion: sleek black-white orca lifts its snout as the tail dips.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -1,
+          21,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          353,
+          -1,
+          10,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          607,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1191,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1350,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1560,
+          -9,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2142,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2143,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1191,
+      "stop": 159,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          297,
+          "Cue"
+        ],
+        [
+          595,
+          "Lead"
+        ],
+        [
+          1191,
+          "Contact"
+        ],
+        [
+          1350,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          128,
+          215
+        ],
+        [
+          471,
+          312
+        ],
+        [
+          900,
+          409
+        ],
+        [
+          1328,
+          506
+        ],
+        [
+          1757,
+          603
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "wave",
+          -5,
+          -47,
+          785,
+          6
+        ],
+        [
+          1191,
+          "wave",
+          0,
+          -9,
+          615,
+          13
+        ],
+        [
+          1390,
+          "glint",
+          33,
+          -43,
+          645,
+          5
+        ]
+      ],
+      "age": "skywake",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3754,
+      "base": 100,
+      "sha256": "6bf6d9149fe22aac9910de897c28016bab7af7c07ee6c9f5530bd124ed70adf1",
+      "duration": 2143
+    },
+    {
+      "id": "skywake-ultimate",
+      "name": "Puffcalf - Ultimate",
+      "lead": "the gold spiral unfurling along the long near flipper",
+      "anchor": [
+        38,
+        38
+      ],
+      "tint": "#4844b8",
+      "line": "dark blue whale traced in pale gold scrolls; the gold spiral unfurling along the long near flipper.",
+      "forms": "star trails curling round the tail and under the fins; the gold spiral unfurling along the long near flipper. Motion: gold scroll unfurls along the long near flipper and star trail.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          6,
+          32,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          305,
+          4,
+          16,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          634,
+          -2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1220,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1332,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1555,
+          5,
+          -2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2179,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2180,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1220,
+      "stop": 112,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          305,
+          "Cue"
+        ],
+        [
+          610,
+          "Lead"
+        ],
+        [
+          1220,
+          "Contact"
+        ],
+        [
+          1332,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          130,
+          268
+        ],
+        [
+          479,
+          365
+        ],
+        [
+          915,
+          462
+        ],
+        [
+          1351,
+          559
+        ],
+        [
+          1787,
+          656
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "glint",
+          12,
+          -68,
+          826,
+          7
+        ],
+        [
+          1220,
+          "orbit",
+          0,
+          -22,
+          638,
+          14
+        ],
+        [
+          1372,
+          "glint",
+          -20,
+          -54,
+          674,
+          6
+        ]
+      ],
+      "age": "skywake",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4354,
+      "base": 100,
+      "sha256": "c75fb22275efc4e93f77497718f1266691e6bea2348fb466887665c35bfd9f21",
+      "duration": 2180
+    }
+  ]
+}

@@ -1,0 +1,1658 @@
+{
+    "speck":  [
+                  {
+                      "id":  "speck-alter",
+                      "age":  "speck",
+                      "form":  "alter",
+                      "stage":  1,
+                      "sprite":  "art/creatures/speck/alter.png",
+                      "sha256":  "456afcdf44d96c0dac321ca004359834e11c8ab19b10c6df4f7a47db4e7319ec"
+                  },
+                  {
+                      "id":  "speck-umbral",
+                      "age":  "speck",
+                      "form":  "umbral",
+                      "stage":  1,
+                      "sprite":  "art/creatures/speck/umbral.png",
+                      "sha256":  "080c36c5b71cc599151984b1dbf5d3160540bc901977b6723848fbdf3eb5480d"
+                  },
+                  {
+                      "id":  "speck-goofy",
+                      "age":  "speck",
+                      "form":  "goofy",
+                      "stage":  1,
+                      "sprite":  "art/creatures/speck/goofy.png",
+                      "sha256":  "8cc8744d1e1535ad2bce7be50848b57a3e312c1d24c172e19b0cb3fd13f45391"
+                  },
+                  {
+                      "id":  "speck-prismatic",
+                      "age":  "speck",
+                      "form":  "prismatic",
+                      "stage":  1,
+                      "sprite":  "art/creatures/speck/prismatic.png",
+                      "sha256":  "ba3dc204f7210b5c5823c9c3778d979f8470ba040329c9dcec07ed784d78c536"
+                  },
+                  {
+                      "id":  "speck-ultimate",
+                      "age":  "speck",
+                      "form":  "ultimate",
+                      "stage":  1,
+                      "sprite":  "art/creatures/speck/ultimate.png",
+                      "sha256":  "a458d4a0c5dc1387a621e0a48b292c2eb7fee19c8e541d63b0a9da3fb8b3f554"
+                  },
+                  {
+                      "id":  "waterbear-normal",
+                      "age":  "waterbear",
+                      "form":  "normal",
+                      "stage":  2,
+                      "sprite":  "art/creatures/waterbear/normal.png",
+                      "sha256":  "6c598868db91e1a1b1e5206fe96887269b40231faf5278d12062839836d0d6b9"
+                  },
+                  {
+                      "id":  "waterbear-alter",
+                      "age":  "waterbear",
+                      "form":  "alter",
+                      "stage":  2,
+                      "sprite":  "art/creatures/waterbear/alter.png",
+                      "sha256":  "b7e76dadc8f6f97e8219269c2cae8fc95dbac8cdf3918605d73352feaffc991e"
+                  },
+                  {
+                      "id":  "waterbear-umbral",
+                      "age":  "waterbear",
+                      "form":  "umbral",
+                      "stage":  2,
+                      "sprite":  "art/creatures/waterbear/umbral.png",
+                      "sha256":  "20846c531e232fc2743b1ec998929a284046f73b24108e4fc6f408c346b32c98"
+                  },
+                  {
+                      "id":  "waterbear-goofy",
+                      "age":  "waterbear",
+                      "form":  "goofy",
+                      "stage":  2,
+                      "sprite":  "art/creatures/waterbear/goofy.png",
+                      "sha256":  "ad512fb92115e30af3ffc58f968ba8aaec16337bbd3fb9d2b2209a66028c1d2c"
+                  },
+                  {
+                      "id":  "waterbear-prismatic",
+                      "age":  "waterbear",
+                      "form":  "prismatic",
+                      "stage":  2,
+                      "sprite":  "art/creatures/waterbear/prismatic.png",
+                      "sha256":  "3888b08e2cc082acecb4013d25c1df19bc8d906c29214007014f9a199942cc34"
+                  },
+                  {
+                      "id":  "waterbear-ultimate",
+                      "age":  "waterbear",
+                      "form":  "ultimate",
+                      "stage":  2,
+                      "sprite":  "art/creatures/waterbear/ultimate.png",
+                      "sha256":  "c2af3c91d5d81892af4592dd945aa36a494a7cbc873c09204ce359910b9e1955"
+                  },
+                  {
+                      "id":  "survivor-normal",
+                      "age":  "survivor",
+                      "form":  "normal",
+                      "stage":  3,
+                      "sprite":  "art/creatures/survivor/normal.png",
+                      "sha256":  "2d4abd132bb3bc72d421e849c8e3506b8792b7aeca45661e0e0a2b94849c7054"
+                  },
+                  {
+                      "id":  "survivor-alter",
+                      "age":  "survivor",
+                      "form":  "alter",
+                      "stage":  3,
+                      "sprite":  "art/creatures/survivor/alter.png",
+                      "sha256":  "a83126c51ad0e5c0e0a28ad561731d13206d92e32268805560e03b32fe1a38a4"
+                  },
+                  {
+                      "id":  "survivor-umbral",
+                      "age":  "survivor",
+                      "form":  "umbral",
+                      "stage":  3,
+                      "sprite":  "art/creatures/survivor/umbral.png",
+                      "sha256":  "02bdcd9dfda605325143bb6aa060c70a9a654dd8b7574099e92b2c1c05745a90"
+                  },
+                  {
+                      "id":  "survivor-goofy",
+                      "age":  "survivor",
+                      "form":  "goofy",
+                      "stage":  3,
+                      "sprite":  "art/creatures/survivor/goofy.png",
+                      "sha256":  "867c28db45d71174f08f2c41dba625037dee1c3812667959fb21034ad6992e6b"
+                  },
+                  {
+                      "id":  "survivor-prismatic",
+                      "age":  "survivor",
+                      "form":  "prismatic",
+                      "stage":  3,
+                      "sprite":  "art/creatures/survivor/prismatic.png",
+                      "sha256":  "e2bd7862e91d069808d05243ddb54dcff0f7a4aae8410da7775ada9e4945d5a8"
+                  },
+                  {
+                      "id":  "survivor-ultimate",
+                      "age":  "survivor",
+                      "form":  "ultimate",
+                      "stage":  3,
+                      "sprite":  "art/creatures/survivor/ultimate.png",
+                      "sha256":  "cb1de102506d9f3b5d87ff7a36cfc7963cf3e919fbf0e26fbbbb342148b76dae"
+                  }
+              ],
+    "moocalf":  [
+                    {
+                        "id":  "moocalf-alter",
+                        "age":  "moocalf",
+                        "form":  "alter",
+                        "stage":  1,
+                        "sprite":  "art/creatures/moocalf/alter.png",
+                        "sha256":  "4dbe5a1fac28b9e2cdefff79781235dd0932e62aeb663fc040aa1c391df2ba9b"
+                    },
+                    {
+                        "id":  "moocalf-umbral",
+                        "age":  "moocalf",
+                        "form":  "umbral",
+                        "stage":  1,
+                        "sprite":  "art/creatures/moocalf/umbral.png",
+                        "sha256":  "fed92d2b56fa061afb10d6832287259332f5eaad79283c0b8b797ada1460eb26"
+                    },
+                    {
+                        "id":  "moocalf-goofy",
+                        "age":  "moocalf",
+                        "form":  "goofy",
+                        "stage":  1,
+                        "sprite":  "art/creatures/moocalf/goofy.png",
+                        "sha256":  "51b1544f69ded2abedc18f1561fcd80a2e98800d738e08851c4fd1ab9e089531"
+                    },
+                    {
+                        "id":  "moocalf-prismatic",
+                        "age":  "moocalf",
+                        "form":  "prismatic",
+                        "stage":  1,
+                        "sprite":  "art/creatures/moocalf/prismatic.png",
+                        "sha256":  "224def5e5cf3d7e63e2bce436e52246a7662edb99b7fb575884f106be19b496c"
+                    },
+                    {
+                        "id":  "moocalf-ultimate",
+                        "age":  "moocalf",
+                        "form":  "ultimate",
+                        "stage":  1,
+                        "sprite":  "art/creatures/moocalf/ultimate.png",
+                        "sha256":  "3df3cca60912726c39825b6e2ad85c00e3c89f658d8a89edf414423526e1cd46"
+                    },
+                    {
+                        "id":  "hornheft-normal",
+                        "age":  "hornheft",
+                        "form":  "normal",
+                        "stage":  2,
+                        "sprite":  "art/creatures/hornheft/normal.png",
+                        "sha256":  "3a3f86582a673066c29701be403d96376ef565ddc7a48fb28509afae8bc0b518"
+                    },
+                    {
+                        "id":  "hornheft-alter",
+                        "age":  "hornheft",
+                        "form":  "alter",
+                        "stage":  2,
+                        "sprite":  "art/creatures/hornheft/alter.png",
+                        "sha256":  "2c00040b2900ed7fd9c37f8b8be6616dea99de980711556e654005cf6b61839d"
+                    },
+                    {
+                        "id":  "hornheft-umbral",
+                        "age":  "hornheft",
+                        "form":  "umbral",
+                        "stage":  2,
+                        "sprite":  "art/creatures/hornheft/umbral.png",
+                        "sha256":  "c49da2cee36b6f2b67702f8f77e3a41b4ab5350a5445398fb1aad95fcc4ae39c"
+                    },
+                    {
+                        "id":  "hornheft-goofy",
+                        "age":  "hornheft",
+                        "form":  "goofy",
+                        "stage":  2,
+                        "sprite":  "art/creatures/hornheft/goofy.png",
+                        "sha256":  "917a7271d546a4ecd80ee787ad9feaed7eb8fdbea8f9fff1796b0bf5820ee932"
+                    },
+                    {
+                        "id":  "hornheft-prismatic",
+                        "age":  "hornheft",
+                        "form":  "prismatic",
+                        "stage":  2,
+                        "sprite":  "art/creatures/hornheft/prismatic.png",
+                        "sha256":  "410541889ef0683d33301d3f83afa178659473d62a2e999cf66a0291264c71e9"
+                    },
+                    {
+                        "id":  "hornheft-ultimate",
+                        "age":  "hornheft",
+                        "form":  "ultimate",
+                        "stage":  2,
+                        "sprite":  "art/creatures/hornheft/ultimate.png",
+                        "sha256":  "61db552bad20e7cf51b75a92c38e4c0d2d12e6aa87026304db46ae6ac9db4163"
+                    },
+                    {
+                        "id":  "thunderhorn-normal",
+                        "age":  "thunderhorn",
+                        "form":  "normal",
+                        "stage":  3,
+                        "sprite":  "art/creatures/thunderhorn/normal.png",
+                        "sha256":  "14f62c0aec6ddf6c52285ec4e956e460ccc715d995a63a511a9ef19e23f0c572"
+                    },
+                    {
+                        "id":  "thunderhorn-alter",
+                        "age":  "thunderhorn",
+                        "form":  "alter",
+                        "stage":  3,
+                        "sprite":  "art/creatures/thunderhorn/alter.png",
+                        "sha256":  "9ec04ac7e671a5578cb6a5161f55f403f12474e152b766c904bd2c8cb4b30dad"
+                    },
+                    {
+                        "id":  "thunderhorn-umbral",
+                        "age":  "thunderhorn",
+                        "form":  "umbral",
+                        "stage":  3,
+                        "sprite":  "art/creatures/thunderhorn/umbral.png",
+                        "sha256":  "59c1c71abe55569cd38beb31a94f6aaf235ed696810af4af5a0b085ad367bab9"
+                    },
+                    {
+                        "id":  "thunderhorn-goofy",
+                        "age":  "thunderhorn",
+                        "form":  "goofy",
+                        "stage":  3,
+                        "sprite":  "art/creatures/thunderhorn/goofy.png",
+                        "sha256":  "053328fac3ebcd0ba292dc868deb7b89c81c85fa62746109e291b3685a393c40"
+                    },
+                    {
+                        "id":  "thunderhorn-prismatic",
+                        "age":  "thunderhorn",
+                        "form":  "prismatic",
+                        "stage":  3,
+                        "sprite":  "art/creatures/thunderhorn/prismatic.png",
+                        "sha256":  "0c812251b8ca83eb168a97ac908a82cf0ed223d859aa88e02889f4ae3321afc3"
+                    },
+                    {
+                        "id":  "thunderhorn-ultimate",
+                        "age":  "thunderhorn",
+                        "form":  "ultimate",
+                        "stage":  3,
+                        "sprite":  "art/creatures/thunderhorn/ultimate.png",
+                        "sha256":  "19fe8e407116e71fb42dbf0f9a541a4dddb3d0be52c7624b748d42370e1c2650"
+                    }
+                ],
+    "mistling":  [
+                     {
+                         "id":  "mistling-alter",
+                         "age":  "mistling",
+                         "form":  "alter",
+                         "stage":  1,
+                         "sprite":  "art/creatures/mistling/alter.png",
+                         "sha256":  "a247ac95d6a716e334c2bdf6f62de24dfd859ca595294e1610c553c60f719307"
+                     },
+                     {
+                         "id":  "mistling-umbral",
+                         "age":  "mistling",
+                         "form":  "umbral",
+                         "stage":  1,
+                         "sprite":  "art/creatures/mistling/umbral.png",
+                         "sha256":  "b6946c37146448f57e087d31df79235e884bbd2445ffcd41839e5a35c6731384"
+                     },
+                     {
+                         "id":  "mistling-goofy",
+                         "age":  "mistling",
+                         "form":  "goofy",
+                         "stage":  1,
+                         "sprite":  "art/creatures/mistling/goofy.png",
+                         "sha256":  "a014eaef5bf1a5041788c36cec979f9b7a13ee1b6006f2dabc90b95479e67fce"
+                     },
+                     {
+                         "id":  "mistling-prismatic",
+                         "age":  "mistling",
+                         "form":  "prismatic",
+                         "stage":  1,
+                         "sprite":  "art/creatures/mistling/prismatic.png",
+                         "sha256":  "bb8275879f77d8acea68c0afc2bb6772b90f8861c822b7a97e8cf41e2e6516f3"
+                     },
+                     {
+                         "id":  "mistling-ultimate",
+                         "age":  "mistling",
+                         "form":  "ultimate",
+                         "stage":  1,
+                         "sprite":  "art/creatures/mistling/ultimate.png",
+                         "sha256":  "c72469299c22fb091909232a131926ba8f68657bfb9d80653483c475c96194c5"
+                     },
+                     {
+                         "id":  "gustwing-normal",
+                         "age":  "gustwing",
+                         "form":  "normal",
+                         "stage":  2,
+                         "sprite":  "art/creatures/gustwing/normal.png",
+                         "sha256":  "7855aba4ff444c2a0e1f99e8bd2f02801695c2cf6574604d4c101f18a387e84f"
+                     },
+                     {
+                         "id":  "gustwing-alter",
+                         "age":  "gustwing",
+                         "form":  "alter",
+                         "stage":  2,
+                         "sprite":  "art/creatures/gustwing/alter.png",
+                         "sha256":  "099578062562d1b5c78610ce24e874d509fb3374cfd4792fa643f64e0fa2fd27"
+                     },
+                     {
+                         "id":  "gustwing-umbral",
+                         "age":  "gustwing",
+                         "form":  "umbral",
+                         "stage":  2,
+                         "sprite":  "art/creatures/gustwing/umbral.png",
+                         "sha256":  "c730003c8c1c6ced89d899cbef4365ffcc3cec346aa939ba7872005901259fb4"
+                     },
+                     {
+                         "id":  "gustwing-goofy",
+                         "age":  "gustwing",
+                         "form":  "goofy",
+                         "stage":  2,
+                         "sprite":  "art/creatures/gustwing/goofy.png",
+                         "sha256":  "3d87e9c186114fd1ef741087759273edde590669b8060e7982b08756ca4b6e66"
+                     },
+                     {
+                         "id":  "gustwing-prismatic",
+                         "age":  "gustwing",
+                         "form":  "prismatic",
+                         "stage":  2,
+                         "sprite":  "art/creatures/gustwing/prismatic.png",
+                         "sha256":  "3b07b63f851d2cb42b8ececa4467a2571457a3df35f81578b88b1ea22e930af6"
+                     },
+                     {
+                         "id":  "gustwing-ultimate",
+                         "age":  "gustwing",
+                         "form":  "ultimate",
+                         "stage":  2,
+                         "sprite":  "art/creatures/gustwing/ultimate.png",
+                         "sha256":  "9c71a344dceb7a1405d219ae5ae9605aca384fb0494dae2566f408fce5fdeb58"
+                     },
+                     {
+                         "id":  "zephyrax-normal",
+                         "age":  "zephyrax",
+                         "form":  "normal",
+                         "stage":  3,
+                         "sprite":  "art/creatures/zephyrax/normal.png",
+                         "sha256":  "27c4a8366c4a58638544903019b33d435a18f655eec31f2cd178d1863c77fc35"
+                     },
+                     {
+                         "id":  "zephyrax-alter",
+                         "age":  "zephyrax",
+                         "form":  "alter",
+                         "stage":  3,
+                         "sprite":  "art/creatures/zephyrax/alter.png",
+                         "sha256":  "45a6270a9f9bfb0832cb3b52d1e3616e7a0781e8b8bb984b013ee62bc1d26dcd"
+                     },
+                     {
+                         "id":  "zephyrax-umbral",
+                         "age":  "zephyrax",
+                         "form":  "umbral",
+                         "stage":  3,
+                         "sprite":  "art/creatures/zephyrax/umbral.png",
+                         "sha256":  "27e06bb4082136c23064a559acb85d0f63e7b9c32325bbbe1e12284221206307"
+                     },
+                     {
+                         "id":  "zephyrax-goofy",
+                         "age":  "zephyrax",
+                         "form":  "goofy",
+                         "stage":  3,
+                         "sprite":  "art/creatures/zephyrax/goofy.png",
+                         "sha256":  "b4671f5dac428fd039f4ed1db4a070759c4b79be31be733c82c94957b7043ce5"
+                     },
+                     {
+                         "id":  "zephyrax-prismatic",
+                         "age":  "zephyrax",
+                         "form":  "prismatic",
+                         "stage":  3,
+                         "sprite":  "art/creatures/zephyrax/prismatic.png",
+                         "sha256":  "5145127fbce5e518cd643f5347f55f6b54b93c8932a58208dcd93b11a3656f81"
+                     },
+                     {
+                         "id":  "zephyrax-ultimate",
+                         "age":  "zephyrax",
+                         "form":  "ultimate",
+                         "stage":  3,
+                         "sprite":  "art/creatures/zephyrax/ultimate.png",
+                         "sha256":  "289099a29de2cf62958848326c7632a58c6b16df74645d55d0b40c4e5e7e13b1"
+                     }
+                 ],
+    "axlet":  [
+                  {
+                      "id":  "axlet-alter",
+                      "age":  "axlet",
+                      "form":  "alter",
+                      "stage":  1,
+                      "sprite":  "art/creatures/axlet/alter.png",
+                      "sha256":  "f26f78a905e1303d71e14768181c90920ac6939a92b2180b6ebd33bc0351fd06"
+                  },
+                  {
+                      "id":  "axlet-umbral",
+                      "age":  "axlet",
+                      "form":  "umbral",
+                      "stage":  1,
+                      "sprite":  "art/creatures/axlet/umbral.png",
+                      "sha256":  "9970ea08337549bcdf58ceea7dab4b336accf03971442bce7a49c1979eac8e83"
+                  },
+                  {
+                      "id":  "axlet-goofy",
+                      "age":  "axlet",
+                      "form":  "goofy",
+                      "stage":  1,
+                      "sprite":  "art/creatures/axlet/goofy.png",
+                      "sha256":  "86504f7bda18764762eb26bb9d015863aad65edc986ac4cd3d84c610958b1ed2"
+                  },
+                  {
+                      "id":  "axlet-prismatic",
+                      "age":  "axlet",
+                      "form":  "prismatic",
+                      "stage":  1,
+                      "sprite":  "art/creatures/axlet/prismatic.png",
+                      "sha256":  "be3936a9b4de9273df149f67268d7bdcbafb474696adf3440ffda4c74a8adf51"
+                  },
+                  {
+                      "id":  "axlet-ultimate",
+                      "age":  "axlet",
+                      "form":  "ultimate",
+                      "stage":  1,
+                      "sprite":  "art/creatures/axlet/ultimate.png",
+                      "sha256":  "28885ee4d00d24ae4d76fd3afb90d4bc74cabdc3e16ec01a442fcf9014ab420b"
+                  },
+                  {
+                      "id":  "gillfrill-normal",
+                      "age":  "gillfrill",
+                      "form":  "normal",
+                      "stage":  2,
+                      "sprite":  "art/creatures/gillfrill/normal.png",
+                      "sha256":  "4463bdb1d7323524ab7c7998c0ba2002dfc30f699767250915cb8d4dc5d65f60"
+                  },
+                  {
+                      "id":  "gillfrill-alter",
+                      "age":  "gillfrill",
+                      "form":  "alter",
+                      "stage":  2,
+                      "sprite":  "art/creatures/gillfrill/alter.png",
+                      "sha256":  "66d72eb6a5fd4c8533c1ec806bc4b21133449104af063148aff951bbdc4620e4"
+                  },
+                  {
+                      "id":  "gillfrill-umbral",
+                      "age":  "gillfrill",
+                      "form":  "umbral",
+                      "stage":  2,
+                      "sprite":  "art/creatures/gillfrill/umbral.png",
+                      "sha256":  "358adc4edc98060e36f24120effaaf3d9a2b6eff19c9031d2e04ee67ed885af7"
+                  },
+                  {
+                      "id":  "gillfrill-goofy",
+                      "age":  "gillfrill",
+                      "form":  "goofy",
+                      "stage":  2,
+                      "sprite":  "art/creatures/gillfrill/goofy.png",
+                      "sha256":  "ba65ae8c39beffa3167ed6e4e867fd9ef4f894901823c69e63a334ecd751f764"
+                  },
+                  {
+                      "id":  "gillfrill-prismatic",
+                      "age":  "gillfrill",
+                      "form":  "prismatic",
+                      "stage":  2,
+                      "sprite":  "art/creatures/gillfrill/prismatic.png",
+                      "sha256":  "b80f0363d40904aa1dd6b8f771c43becc2309620fd23c7d51614265420745e50"
+                  },
+                  {
+                      "id":  "gillfrill-ultimate",
+                      "age":  "gillfrill",
+                      "form":  "ultimate",
+                      "stage":  2,
+                      "sprite":  "art/creatures/gillfrill/ultimate.png",
+                      "sha256":  "8864b3bd6fd1d2d486e6492eb6d6d4d05d8856585f2805b48a1d2a8b58b0509f"
+                  },
+                  {
+                      "id":  "gillcrown-normal",
+                      "age":  "gillcrown",
+                      "form":  "normal",
+                      "stage":  3,
+                      "sprite":  "art/creatures/gillcrown/normal.png",
+                      "sha256":  "6b479dd8df8940d78890a5917557d949a63f11fdbd1d4bb2a0a216cbef23876c"
+                  },
+                  {
+                      "id":  "gillcrown-alter",
+                      "age":  "gillcrown",
+                      "form":  "alter",
+                      "stage":  3,
+                      "sprite":  "art/creatures/gillcrown/alter.png",
+                      "sha256":  "adda40fd1a46bdd750576dc4d36e40349d806940f544ca31f8a9541b35727b16"
+                  },
+                  {
+                      "id":  "gillcrown-umbral",
+                      "age":  "gillcrown",
+                      "form":  "umbral",
+                      "stage":  3,
+                      "sprite":  "art/creatures/gillcrown/umbral.png",
+                      "sha256":  "671a1f3b14877a74c0a7ac64b1897b2ef32fbd3dfdb975397bbaffd6b0b2566d"
+                  },
+                  {
+                      "id":  "gillcrown-goofy",
+                      "age":  "gillcrown",
+                      "form":  "goofy",
+                      "stage":  3,
+                      "sprite":  "art/creatures/gillcrown/goofy.png",
+                      "sha256":  "3b9c12554f1d8fb3c20f5165132eb054e669c51060da1472d565cb9396164bab"
+                  },
+                  {
+                      "id":  "gillcrown-prismatic",
+                      "age":  "gillcrown",
+                      "form":  "prismatic",
+                      "stage":  3,
+                      "sprite":  "art/creatures/gillcrown/prismatic.png",
+                      "sha256":  "ec50be63dd50b19b00bc8fa1a3b5aa0ee133ebc174052c5189b43ac094554bcb"
+                  },
+                  {
+                      "id":  "gillcrown-ultimate",
+                      "age":  "gillcrown",
+                      "form":  "ultimate",
+                      "stage":  3,
+                      "sprite":  "art/creatures/gillcrown/ultimate.png",
+                      "sha256":  "5fa8e8d76dfbcfe2a7b7a5b97445771c47c219e7576c5b9e890fd9159785fb78"
+                  }
+              ],
+    "cogling":  [
+                    {
+                        "id":  "cogling-alter",
+                        "age":  "cogling",
+                        "form":  "alter",
+                        "stage":  1,
+                        "sprite":  "art/creatures/cogling/alter.png",
+                        "sha256":  "c66e6489902c62884b2a0b9cbb65775861cf322d6b6c04b78e4e60d5bd05bf8a"
+                    },
+                    {
+                        "id":  "cogling-umbral",
+                        "age":  "cogling",
+                        "form":  "umbral",
+                        "stage":  1,
+                        "sprite":  "art/creatures/cogling/umbral.png",
+                        "sha256":  "470bd59e89e18476dd40726a0e52665d6fc307eae7b34fda56195730dd511804"
+                    },
+                    {
+                        "id":  "cogling-goofy",
+                        "age":  "cogling",
+                        "form":  "goofy",
+                        "stage":  1,
+                        "sprite":  "art/creatures/cogling/goofy.png",
+                        "sha256":  "319c410b874d8da7b903a7f18dd1fcfe002078c8e97ee4af064ed811ac211439"
+                    },
+                    {
+                        "id":  "cogling-prismatic",
+                        "age":  "cogling",
+                        "form":  "prismatic",
+                        "stage":  1,
+                        "sprite":  "art/creatures/cogling/prismatic.png",
+                        "sha256":  "2b90fdab0eb1faa1129d8822d33696c3ac3f119231acb33ac6e14a05d68b08f0"
+                    },
+                    {
+                        "id":  "cogling-ultimate",
+                        "age":  "cogling",
+                        "form":  "ultimate",
+                        "stage":  1,
+                        "sprite":  "art/creatures/cogling/ultimate.png",
+                        "sha256":  "451287d6b6c09b91c345cd646a3a0b894572bcc263c6f07b72121e2a133ea39d"
+                    },
+                    {
+                        "id":  "gearwing-normal",
+                        "age":  "gearwing",
+                        "form":  "normal",
+                        "stage":  2,
+                        "sprite":  "art/creatures/gearwing/normal.png",
+                        "sha256":  "a2003f07a631b6d22457853a1bc468cd9fe53e75de55b5c9bffc65e68b7e9944"
+                    },
+                    {
+                        "id":  "gearwing-alter",
+                        "age":  "gearwing",
+                        "form":  "alter",
+                        "stage":  2,
+                        "sprite":  "art/creatures/gearwing/alter.png",
+                        "sha256":  "ea841a5a5ef17cb1f83279084b3da17cc739d2579b53e2f664577409051f8368"
+                    },
+                    {
+                        "id":  "gearwing-umbral",
+                        "age":  "gearwing",
+                        "form":  "umbral",
+                        "stage":  2,
+                        "sprite":  "art/creatures/gearwing/umbral.png",
+                        "sha256":  "9d60b3114a38858a504de81c25416ff76f8943a564a0c0b214c18a7bc1a1c7e2"
+                    },
+                    {
+                        "id":  "gearwing-goofy",
+                        "age":  "gearwing",
+                        "form":  "goofy",
+                        "stage":  2,
+                        "sprite":  "art/creatures/gearwing/goofy.png",
+                        "sha256":  "2204cc33b58172bc4cd726b2ccd5aabd62a536eacadb682cc4ee957f8480a95b"
+                    },
+                    {
+                        "id":  "gearwing-prismatic",
+                        "age":  "gearwing",
+                        "form":  "prismatic",
+                        "stage":  2,
+                        "sprite":  "art/creatures/gearwing/prismatic.png",
+                        "sha256":  "ec06e4bfb41e945138f051fa308fccf637ac60fcac5842f09c10025d86472a1a"
+                    },
+                    {
+                        "id":  "gearwing-ultimate",
+                        "age":  "gearwing",
+                        "form":  "ultimate",
+                        "stage":  2,
+                        "sprite":  "art/creatures/gearwing/ultimate.png",
+                        "sha256":  "271038a8b1b69005cc918f0cc30011b5680628f2d152be3419cd7039f1a97b5b"
+                    },
+                    {
+                        "id":  "chronobeetle-normal",
+                        "age":  "chronobeetle",
+                        "form":  "normal",
+                        "stage":  3,
+                        "sprite":  "art/creatures/chronobeetle/normal.png",
+                        "sha256":  "53368bc9425b31188f382881c83ca0b03e2a2857f81254bbc6a5c389cc333a9d"
+                    },
+                    {
+                        "id":  "chronobeetle-alter",
+                        "age":  "chronobeetle",
+                        "form":  "alter",
+                        "stage":  3,
+                        "sprite":  "art/creatures/chronobeetle/alter.png",
+                        "sha256":  "6f93b59fbb5781e6f92e300507f897db8c7c7b7ebfecd2370c9df0fc691166fd"
+                    },
+                    {
+                        "id":  "chronobeetle-umbral",
+                        "age":  "chronobeetle",
+                        "form":  "umbral",
+                        "stage":  3,
+                        "sprite":  "art/creatures/chronobeetle/umbral.png",
+                        "sha256":  "93066230a583b5eb73924182a181d1ba87419ed65825a50f26ecd6cd4e8a1e51"
+                    },
+                    {
+                        "id":  "chronobeetle-goofy",
+                        "age":  "chronobeetle",
+                        "form":  "goofy",
+                        "stage":  3,
+                        "sprite":  "art/creatures/chronobeetle/goofy.png",
+                        "sha256":  "8080c34adac580a80867d342ec31fd7334f06bd14295bd5758be4a93aeadcd42"
+                    },
+                    {
+                        "id":  "chronobeetle-prismatic",
+                        "age":  "chronobeetle",
+                        "form":  "prismatic",
+                        "stage":  3,
+                        "sprite":  "art/creatures/chronobeetle/prismatic.png",
+                        "sha256":  "14c0755d880b36513e4857bb082fbaef7e9a0e27d39f2e07ebb3c9fdf84d4b35"
+                    },
+                    {
+                        "id":  "chronobeetle-ultimate",
+                        "age":  "chronobeetle",
+                        "form":  "ultimate",
+                        "stage":  3,
+                        "sprite":  "art/creatures/chronobeetle/ultimate.png",
+                        "sha256":  "b836b404af163332cd7e0bfee57fd8f0553d4c2161479ec471d3ec603e012b2c"
+                    }
+                ],
+    "snowkit":  [
+                    {
+                        "id":  "snowkit-alter",
+                        "age":  "snowkit",
+                        "form":  "alter",
+                        "stage":  1,
+                        "sprite":  "art/creatures/snowkit/alter.png",
+                        "sha256":  "3b63023939bd591f96ccc81257e5376e63ab6af6b6b88c464f795c69f0f8b207"
+                    },
+                    {
+                        "id":  "snowkit-umbral",
+                        "age":  "snowkit",
+                        "form":  "umbral",
+                        "stage":  1,
+                        "sprite":  "art/creatures/snowkit/umbral.png",
+                        "sha256":  "1bb653aec352423501fcaaee968a65696fa10379d3c948c2aa8219990fb91f86"
+                    },
+                    {
+                        "id":  "snowkit-goofy",
+                        "age":  "snowkit",
+                        "form":  "goofy",
+                        "stage":  1,
+                        "sprite":  "art/creatures/snowkit/goofy.png",
+                        "sha256":  "788afb0c3f537a74c548a0cc72dfb966587770289cb081cfe4fa8f7061a4f5e1"
+                    },
+                    {
+                        "id":  "snowkit-prismatic",
+                        "age":  "snowkit",
+                        "form":  "prismatic",
+                        "stage":  1,
+                        "sprite":  "art/creatures/snowkit/prismatic.png",
+                        "sha256":  "d90de31a63442ac041439f11a3b07c63276d5b8af5cbd5b90773f2705114f4b3"
+                    },
+                    {
+                        "id":  "snowkit-ultimate",
+                        "age":  "snowkit",
+                        "form":  "ultimate",
+                        "stage":  1,
+                        "sprite":  "art/creatures/snowkit/ultimate.png",
+                        "sha256":  "99ee4edc3d5f948c646c9a896e6850028fc96767c64f35ceb4b20134a4c45d6c"
+                    },
+                    {
+                        "id":  "frostpaw-normal",
+                        "age":  "frostpaw",
+                        "form":  "normal",
+                        "stage":  2,
+                        "sprite":  "art/creatures/frostpaw/normal.png",
+                        "sha256":  "931835c397174dd68200c485529c001918b999e3ebc4a9394c096a0623d1416c"
+                    },
+                    {
+                        "id":  "frostpaw-alter",
+                        "age":  "frostpaw",
+                        "form":  "alter",
+                        "stage":  2,
+                        "sprite":  "art/creatures/frostpaw/alter.png",
+                        "sha256":  "8587012b09a4a6cc005b3b207c084820f28715a1245d030a4c75d07079c81d94"
+                    },
+                    {
+                        "id":  "frostpaw-umbral",
+                        "age":  "frostpaw",
+                        "form":  "umbral",
+                        "stage":  2,
+                        "sprite":  "art/creatures/frostpaw/umbral.png",
+                        "sha256":  "5d0f4965b2746b675cb06339d4b2273c21a24e92fb42aa4db87ac8e9e7376475"
+                    },
+                    {
+                        "id":  "frostpaw-goofy",
+                        "age":  "frostpaw",
+                        "form":  "goofy",
+                        "stage":  2,
+                        "sprite":  "art/creatures/frostpaw/goofy.png",
+                        "sha256":  "6a76c04ca748887a224e3016eb52cf774242f743053fdbaca9152548f8beb6a9"
+                    },
+                    {
+                        "id":  "frostpaw-prismatic",
+                        "age":  "frostpaw",
+                        "form":  "prismatic",
+                        "stage":  2,
+                        "sprite":  "art/creatures/frostpaw/prismatic.png",
+                        "sha256":  "f1aca7a3aa777b2323212a9a2c6d54c8f58a2cf9f42c73023f7397b2543a0f0f"
+                    },
+                    {
+                        "id":  "frostpaw-ultimate",
+                        "age":  "frostpaw",
+                        "form":  "ultimate",
+                        "stage":  2,
+                        "sprite":  "art/creatures/frostpaw/ultimate.png",
+                        "sha256":  "d9dc3fc1a2fbcd3c30e8b36a968b50f58c637681510f395122683b887078a0b1"
+                    },
+                    {
+                        "id":  "ermine-normal",
+                        "age":  "ermine",
+                        "form":  "normal",
+                        "stage":  3,
+                        "sprite":  "art/creatures/ermine/normal.png",
+                        "sha256":  "af004032ef869ab3c433b55c689702d06b4ab9fb65107cbe30c15f7bf5b296f1"
+                    },
+                    {
+                        "id":  "ermine-alter",
+                        "age":  "ermine",
+                        "form":  "alter",
+                        "stage":  3,
+                        "sprite":  "art/creatures/ermine/alter.png",
+                        "sha256":  "2cdc30da0d68ac336c363301081ddf575b37fefb929b03f2b6e96bf2fd582594"
+                    },
+                    {
+                        "id":  "ermine-umbral",
+                        "age":  "ermine",
+                        "form":  "umbral",
+                        "stage":  3,
+                        "sprite":  "art/creatures/ermine/umbral.png",
+                        "sha256":  "6113a32817d852daf5b144e59781b004a82375674749c7171255dc4332d9dd7a"
+                    },
+                    {
+                        "id":  "ermine-goofy",
+                        "age":  "ermine",
+                        "form":  "goofy",
+                        "stage":  3,
+                        "sprite":  "art/creatures/ermine/goofy.png",
+                        "sha256":  "f6e8ae0cbec4b2d9b93e7d2b9ce6c1991e89cac9b50069eccc9e24d9ae4753d5"
+                    },
+                    {
+                        "id":  "ermine-prismatic",
+                        "age":  "ermine",
+                        "form":  "prismatic",
+                        "stage":  3,
+                        "sprite":  "art/creatures/ermine/prismatic.png",
+                        "sha256":  "2b419102197b7f227139e85148ed3398e109bce847f5bef60ad28423370744e8"
+                    },
+                    {
+                        "id":  "ermine-ultimate",
+                        "age":  "ermine",
+                        "form":  "ultimate",
+                        "stage":  3,
+                        "sprite":  "art/creatures/ermine/ultimate.png",
+                        "sha256":  "29f261b42c1a4ab6432ce1a8b922536cac37aa618b26b286b653fb4373f60eed"
+                    }
+                ],
+    "joey":  [
+                 {
+                     "id":  "joey-alter",
+                     "age":  "joey",
+                     "form":  "alter",
+                     "stage":  1,
+                     "sprite":  "art/creatures/joey/alter.png",
+                     "sha256":  "73a003783fa9464e25cbe96f4aa488cbf5fbdddab7d91693958101edc6893925"
+                 },
+                 {
+                     "id":  "joey-umbral",
+                     "age":  "joey",
+                     "form":  "umbral",
+                     "stage":  1,
+                     "sprite":  "art/creatures/joey/umbral.png",
+                     "sha256":  "7e9ff67a618f59f7db00e555b3e8dc38fe4609528dcb3dfe188186e1464fdd4b"
+                 },
+                 {
+                     "id":  "joey-goofy",
+                     "age":  "joey",
+                     "form":  "goofy",
+                     "stage":  1,
+                     "sprite":  "art/creatures/joey/goofy.png",
+                     "sha256":  "4740c23bb2f4dffaaba53f65572ee9fe8f22cac359379a8b031b197968df9862"
+                 },
+                 {
+                     "id":  "joey-prismatic",
+                     "age":  "joey",
+                     "form":  "prismatic",
+                     "stage":  1,
+                     "sprite":  "art/creatures/joey/prismatic.png",
+                     "sha256":  "fb7776c44e95be6080992191b72fabcfd8181853dc727e82e847b75d697bf9b0"
+                 },
+                 {
+                     "id":  "joey-ultimate",
+                     "age":  "joey",
+                     "form":  "ultimate",
+                     "stage":  1,
+                     "sprite":  "art/creatures/joey/ultimate.png",
+                     "sha256":  "d887349637caf3a9ac94ee026fae1784e0ee2d50bebe32ac284b191f8604cfef"
+                 },
+                 {
+                     "id":  "digger-normal",
+                     "age":  "digger",
+                     "form":  "normal",
+                     "stage":  2,
+                     "sprite":  "art/creatures/digger/normal.png",
+                     "sha256":  "d5d4baddfa25b6ddcd9d5df8bd853c2c6711c2dc039f76b389362ebb4ff94a94"
+                 },
+                 {
+                     "id":  "digger-alter",
+                     "age":  "digger",
+                     "form":  "alter",
+                     "stage":  2,
+                     "sprite":  "art/creatures/digger/alter.png",
+                     "sha256":  "c39c2aeab95b381d5fdd34d0bb0acd50b86c43fcdea6dfc44bad7954aa72948a"
+                 },
+                 {
+                     "id":  "digger-umbral",
+                     "age":  "digger",
+                     "form":  "umbral",
+                     "stage":  2,
+                     "sprite":  "art/creatures/digger/umbral.png",
+                     "sha256":  "39c60880fdab3af77741b14377e76d453b03064fde3a25cf51ba2e8a43dd4808"
+                 },
+                 {
+                     "id":  "digger-goofy",
+                     "age":  "digger",
+                     "form":  "goofy",
+                     "stage":  2,
+                     "sprite":  "art/creatures/digger/goofy.png",
+                     "sha256":  "aa4055798d21bf987c3e4cfe8f80338c659617f5d11d598b51fe3fbc3b8c362d"
+                 },
+                 {
+                     "id":  "digger-prismatic",
+                     "age":  "digger",
+                     "form":  "prismatic",
+                     "stage":  2,
+                     "sprite":  "art/creatures/digger/prismatic.png",
+                     "sha256":  "5d43d7451e1369c6ec127f6ba62dd9dcaaa9b2f2f6636928ad1bed3a5f701b5f"
+                 },
+                 {
+                     "id":  "digger-ultimate",
+                     "age":  "digger",
+                     "form":  "ultimate",
+                     "stage":  2,
+                     "sprite":  "art/creatures/digger/ultimate.png",
+                     "sha256":  "e24f8f0c1a81b04c1cb8f2859b74796f2644b9fbabd0fe1e11377fd7909c5528"
+                 },
+                 {
+                     "id":  "bigwombat-normal",
+                     "age":  "bigwombat",
+                     "form":  "normal",
+                     "stage":  3,
+                     "sprite":  "art/creatures/bigwombat/normal.png",
+                     "sha256":  "3936e97165392f137f8c90a63bbd5a912d4d5bf6b2310c3e9c75e40d5c24f31c"
+                 },
+                 {
+                     "id":  "bigwombat-alter",
+                     "age":  "bigwombat",
+                     "form":  "alter",
+                     "stage":  3,
+                     "sprite":  "art/creatures/bigwombat/alter.png",
+                     "sha256":  "b5cd14d13713ce34222b3867ea2ffb0833eba8d111827adad7e0a804371079e7"
+                 },
+                 {
+                     "id":  "bigwombat-umbral",
+                     "age":  "bigwombat",
+                     "form":  "umbral",
+                     "stage":  3,
+                     "sprite":  "art/creatures/bigwombat/umbral.png",
+                     "sha256":  "eba61928286a0439cb3c04318632fa6f378957924c251220bb5463cef1d4c247"
+                 },
+                 {
+                     "id":  "bigwombat-goofy",
+                     "age":  "bigwombat",
+                     "form":  "goofy",
+                     "stage":  3,
+                     "sprite":  "art/creatures/bigwombat/goofy.png",
+                     "sha256":  "6de867d069ead6476de69e5f71ddf238032a9faf8da631da92eb1cede059ef54"
+                 },
+                 {
+                     "id":  "bigwombat-prismatic",
+                     "age":  "bigwombat",
+                     "form":  "prismatic",
+                     "stage":  3,
+                     "sprite":  "art/creatures/bigwombat/prismatic.png",
+                     "sha256":  "37c2f7897fd5be8568923ce750284f485b27d765435dbd4b7829659efa3cc30d"
+                 },
+                 {
+                     "id":  "bigwombat-ultimate",
+                     "age":  "bigwombat",
+                     "form":  "ultimate",
+                     "stage":  3,
+                     "sprite":  "art/creatures/bigwombat/ultimate.png",
+                     "sha256":  "9f77c7d6894e8e6ded07965fa1b700f533b0872a69c735ac90b59adbb384b4f8"
+                 }
+             ],
+    "serpling":  [
+                     {
+                         "id":  "serpling-alter",
+                         "age":  "serpling",
+                         "form":  "alter",
+                         "stage":  1,
+                         "sprite":  "art/creatures/serpling/alter.png",
+                         "sha256":  "749a1bec4fd03ec28424ae375620abcd3d5c6015f3c42ed3e90720d1278aa828"
+                     },
+                     {
+                         "id":  "serpling-umbral",
+                         "age":  "serpling",
+                         "form":  "umbral",
+                         "stage":  1,
+                         "sprite":  "art/creatures/serpling/umbral.png",
+                         "sha256":  "bc0af7d685e2828dac8b13bb9e7821d50047068bd807ac709b84347e9c99c5f7"
+                     },
+                     {
+                         "id":  "serpling-goofy",
+                         "age":  "serpling",
+                         "form":  "goofy",
+                         "stage":  1,
+                         "sprite":  "art/creatures/serpling/goofy.png",
+                         "sha256":  "a629ad0c8e3aba23940f9ca0eab3d0d53dcd734380cf226e32fc235937efdcba"
+                     },
+                     {
+                         "id":  "serpling-prismatic",
+                         "age":  "serpling",
+                         "form":  "prismatic",
+                         "stage":  1,
+                         "sprite":  "art/creatures/serpling/prismatic.png",
+                         "sha256":  "971eb53fd4f1d0cb86c9e286efa096805149b0fb4a8e7d2d8209f378364aaec9"
+                     },
+                     {
+                         "id":  "serpling-ultimate",
+                         "age":  "serpling",
+                         "form":  "ultimate",
+                         "stage":  1,
+                         "sprite":  "art/creatures/serpling/ultimate.png",
+                         "sha256":  "a2258516a9e2ef93711252f9db8a68436beffd5b506c90fca8e5ffdc51cc8d76"
+                     },
+                     {
+                         "id":  "coilfin-normal",
+                         "age":  "coilfin",
+                         "form":  "normal",
+                         "stage":  2,
+                         "sprite":  "art/creatures/coilfin/normal.png",
+                         "sha256":  "c215aaf0a0547e5129771e85b5fb689d79148ceea8ebfcf77e593360872e7ff7"
+                     },
+                     {
+                         "id":  "coilfin-alter",
+                         "age":  "coilfin",
+                         "form":  "alter",
+                         "stage":  2,
+                         "sprite":  "art/creatures/coilfin/alter.png",
+                         "sha256":  "55ef37765a91b35a836534c84268b8a836cf8fccbeac1a3dae35541d51f7319f"
+                     },
+                     {
+                         "id":  "coilfin-umbral",
+                         "age":  "coilfin",
+                         "form":  "umbral",
+                         "stage":  2,
+                         "sprite":  "art/creatures/coilfin/umbral.png",
+                         "sha256":  "76191caa48cf05c861c546696db4a847b727412bb8f5a14df18deb8144efb817"
+                     },
+                     {
+                         "id":  "coilfin-goofy",
+                         "age":  "coilfin",
+                         "form":  "goofy",
+                         "stage":  2,
+                         "sprite":  "art/creatures/coilfin/goofy.png",
+                         "sha256":  "754aa93b39626e688cd61ae4ca35c44bd7744cdab423695fcfe4d52e05a9c618"
+                     },
+                     {
+                         "id":  "coilfin-prismatic",
+                         "age":  "coilfin",
+                         "form":  "prismatic",
+                         "stage":  2,
+                         "sprite":  "art/creatures/coilfin/prismatic.png",
+                         "sha256":  "d29bc0b6e21a324ab909a04456f787b2e2392dc2085dc8697763fce3f72457c6"
+                     },
+                     {
+                         "id":  "coilfin-ultimate",
+                         "age":  "coilfin",
+                         "form":  "ultimate",
+                         "stage":  2,
+                         "sprite":  "art/creatures/coilfin/ultimate.png",
+                         "sha256":  "342b7bda6ea258f5f44b11a215a884edcfb96dc1af46bc8c0eed5b24b523a854"
+                     },
+                     {
+                         "id":  "worldcoil-normal",
+                         "age":  "worldcoil",
+                         "form":  "normal",
+                         "stage":  3,
+                         "sprite":  "art/creatures/worldcoil/normal.png",
+                         "sha256":  "2c1db6fa4fa2bb015101cf3696ee0d1c039fd4a6257c3847111a7110bba502fe"
+                     },
+                     {
+                         "id":  "worldcoil-alter",
+                         "age":  "worldcoil",
+                         "form":  "alter",
+                         "stage":  3,
+                         "sprite":  "art/creatures/worldcoil/alter.png",
+                         "sha256":  "464ea54d2337e935ad3e5ebdcb0b93c024d5a639de7c50023315adc795b842a0"
+                     },
+                     {
+                         "id":  "worldcoil-umbral",
+                         "age":  "worldcoil",
+                         "form":  "umbral",
+                         "stage":  3,
+                         "sprite":  "art/creatures/worldcoil/umbral.png",
+                         "sha256":  "ef3f1bc96c0b551c14c4192e3ab134fd4cc175a42887d294d01419094ce21eb9"
+                     },
+                     {
+                         "id":  "worldcoil-goofy",
+                         "age":  "worldcoil",
+                         "form":  "goofy",
+                         "stage":  3,
+                         "sprite":  "art/creatures/worldcoil/goofy.png",
+                         "sha256":  "1cd1efad0f9043a7291d33237f42c488473691737234dcfd85693a79df312ba3"
+                     },
+                     {
+                         "id":  "worldcoil-prismatic",
+                         "age":  "worldcoil",
+                         "form":  "prismatic",
+                         "stage":  3,
+                         "sprite":  "art/creatures/worldcoil/prismatic.png",
+                         "sha256":  "ba372cc90aaa039baf063e1b16df6fc43fa4e1b4e83bc4b828acad73407d39c2"
+                     },
+                     {
+                         "id":  "worldcoil-ultimate",
+                         "age":  "worldcoil",
+                         "form":  "ultimate",
+                         "stage":  3,
+                         "sprite":  "art/creatures/worldcoil/ultimate.png",
+                         "sha256":  "20cd8a3791a8addbc267c610ef22eed9cd8cffe500e76400162d93e7cb5c58b1"
+                     }
+                 ],
+    "seedling":  [
+                     {
+                         "id":  "seedling-alter",
+                         "age":  "seedling",
+                         "form":  "alter",
+                         "stage":  1,
+                         "sprite":  "art/creatures/seedling/alter.png",
+                         "sha256":  "131a90ced98b4d603b360c6bf22dab80109dceeaf3cdd1c5f4842fc7adcb929c"
+                     },
+                     {
+                         "id":  "seedling-umbral",
+                         "age":  "seedling",
+                         "form":  "umbral",
+                         "stage":  1,
+                         "sprite":  "art/creatures/seedling/umbral.png",
+                         "sha256":  "3138bbed5d75d43308f11afdbe4d214ffc2163144408325847e51b698ba6745b"
+                     },
+                     {
+                         "id":  "seedling-goofy",
+                         "age":  "seedling",
+                         "form":  "goofy",
+                         "stage":  1,
+                         "sprite":  "art/creatures/seedling/goofy.png",
+                         "sha256":  "44c40108bd8c9f609c7b468c1ee982e56cf5a3ebefa981543364edb586ec5d53"
+                     },
+                     {
+                         "id":  "seedling-prismatic",
+                         "age":  "seedling",
+                         "form":  "prismatic",
+                         "stage":  1,
+                         "sprite":  "art/creatures/seedling/prismatic.png",
+                         "sha256":  "ed188ff2ac2c035f9e1f21ba0a752fb14732809149c6b2f00c7d0f64f937edbe"
+                     },
+                     {
+                         "id":  "seedling-ultimate",
+                         "age":  "seedling",
+                         "form":  "ultimate",
+                         "stage":  1,
+                         "sprite":  "art/creatures/seedling/ultimate.png",
+                         "sha256":  "3ede0bf88e8715fc5491ca33cc92652f1f9e7b78e4ae42cc3510b4a97ba7277c"
+                     },
+                     {
+                         "id":  "bud-normal",
+                         "age":  "bud",
+                         "form":  "normal",
+                         "stage":  2,
+                         "sprite":  "art/creatures/bud/normal.png",
+                         "sha256":  "94bf3806bb2b82fc7c3c2fb7bd70e3cdb53e3558235c94d953887c8a0c9b48d3"
+                     },
+                     {
+                         "id":  "bud-alter",
+                         "age":  "bud",
+                         "form":  "alter",
+                         "stage":  2,
+                         "sprite":  "art/creatures/bud/alter.png",
+                         "sha256":  "aab9754ee7061d27ec9c9b2090f5be23d00ca7513188fb0a283eab23513047f9"
+                     },
+                     {
+                         "id":  "bud-umbral",
+                         "age":  "bud",
+                         "form":  "umbral",
+                         "stage":  2,
+                         "sprite":  "art/creatures/bud/umbral.png",
+                         "sha256":  "8fbdabcdb0f9c1d0579126d377c1568388bb02f3ea2dbd05bd792f7348efc960"
+                     },
+                     {
+                         "id":  "bud-goofy",
+                         "age":  "bud",
+                         "form":  "goofy",
+                         "stage":  2,
+                         "sprite":  "art/creatures/bud/goofy.png",
+                         "sha256":  "4f19aa2a1ebc4b7e578bff6043ec4df4e8a95f26d27310a5de8cbdee6c24dfaf"
+                     },
+                     {
+                         "id":  "bud-prismatic",
+                         "age":  "bud",
+                         "form":  "prismatic",
+                         "stage":  2,
+                         "sprite":  "art/creatures/bud/prismatic.png",
+                         "sha256":  "43eebfe5e7cd1a5a3b836ee9436beff350e9dc9b2c98a73d1debcdd86df9d8bd"
+                     },
+                     {
+                         "id":  "bud-ultimate",
+                         "age":  "bud",
+                         "form":  "ultimate",
+                         "stage":  2,
+                         "sprite":  "art/creatures/bud/ultimate.png",
+                         "sha256":  "fa3bbf3cb8537a1574ae106fb1cec34a0d8e4c51df1990fb37861776668e18e8"
+                     },
+                     {
+                         "id":  "bloom-normal",
+                         "age":  "bloom",
+                         "form":  "normal",
+                         "stage":  3,
+                         "sprite":  "art/creatures/bloom/normal.png",
+                         "sha256":  "a6a8424dfbab9d47387fed6b2a6c92cc0a3aa59ca993f26192e2eaf303545894"
+                     },
+                     {
+                         "id":  "bloom-alter",
+                         "age":  "bloom",
+                         "form":  "alter",
+                         "stage":  3,
+                         "sprite":  "art/creatures/bloom/alter.png",
+                         "sha256":  "fb09c3930e184d99e68d6107f80dc7cfa401e7b5e16afda1b5e095537ded4956"
+                     },
+                     {
+                         "id":  "bloom-umbral",
+                         "age":  "bloom",
+                         "form":  "umbral",
+                         "stage":  3,
+                         "sprite":  "art/creatures/bloom/umbral.png",
+                         "sha256":  "761279f379370930bf2bbb8c1dd445d1046f76f76bd85ece1f485092d304583d"
+                     },
+                     {
+                         "id":  "bloom-goofy",
+                         "age":  "bloom",
+                         "form":  "goofy",
+                         "stage":  3,
+                         "sprite":  "art/creatures/bloom/goofy.png",
+                         "sha256":  "8447965f703f0cb8ef854417e419e0f25c84100588368b615eff87787c43bee2"
+                     },
+                     {
+                         "id":  "bloom-prismatic",
+                         "age":  "bloom",
+                         "form":  "prismatic",
+                         "stage":  3,
+                         "sprite":  "art/creatures/bloom/prismatic.png",
+                         "sha256":  "4012172f797b2f66e3254fd2163a0b92f009c363d052f5f842ed7da9200a96bd"
+                     },
+                     {
+                         "id":  "bloom-ultimate",
+                         "age":  "bloom",
+                         "form":  "ultimate",
+                         "stage":  3,
+                         "sprite":  "art/creatures/bloom/ultimate.png",
+                         "sha256":  "716a654b2650c5f2d229efd486b4fe1b18ec3afbf82623812dd56cd0e5565a5b"
+                     }
+                 ],
+    "fenpup":  [
+                   {
+                       "id":  "fenpup-alter",
+                       "age":  "fenpup",
+                       "form":  "alter",
+                       "stage":  1,
+                       "sprite":  "art/creatures/fenpup/alter.png",
+                       "sha256":  "d01601284e5f44bfd81b5cc186e96bcf8b2521bb480e88ef66fcd756f372c42d"
+                   },
+                   {
+                       "id":  "fenpup-umbral",
+                       "age":  "fenpup",
+                       "form":  "umbral",
+                       "stage":  1,
+                       "sprite":  "art/creatures/fenpup/umbral.png",
+                       "sha256":  "e7d04f3e7d5dee0c7245523b2e83b9102e8311a41b4383deb1de00f715d94d6d"
+                   },
+                   {
+                       "id":  "fenpup-goofy",
+                       "age":  "fenpup",
+                       "form":  "goofy",
+                       "stage":  1,
+                       "sprite":  "art/creatures/fenpup/goofy.png",
+                       "sha256":  "dd95cd76b06bece66da4970a8b7fbafacf7d600c438021cb9283b15938f8a0a6"
+                   },
+                   {
+                       "id":  "fenpup-prismatic",
+                       "age":  "fenpup",
+                       "form":  "prismatic",
+                       "stage":  1,
+                       "sprite":  "art/creatures/fenpup/prismatic.png",
+                       "sha256":  "a9598927606a4e11a56fe520f3b39a882d0a5ebdbb17c2028c6de26cbb13af11"
+                   },
+                   {
+                       "id":  "fenpup-ultimate",
+                       "age":  "fenpup",
+                       "form":  "ultimate",
+                       "stage":  1,
+                       "sprite":  "art/creatures/fenpup/ultimate.png",
+                       "sha256":  "d4d44f427b45da72ae7aa535ceeb8395597e05817bc644f58d188c57529e0cc6"
+                   },
+                   {
+                       "id":  "fenbound-normal",
+                       "age":  "fenbound",
+                       "form":  "normal",
+                       "stage":  2,
+                       "sprite":  "art/creatures/fenbound/normal.png",
+                       "sha256":  "aefe61cb8b907142e885aeef85a279b1434f604dc380532b9895ebf700763965"
+                   },
+                   {
+                       "id":  "fenbound-alter",
+                       "age":  "fenbound",
+                       "form":  "alter",
+                       "stage":  2,
+                       "sprite":  "art/creatures/fenbound/alter.png",
+                       "sha256":  "ffd5e4dc7923f9902b0c21be4ff219caca2421d702aa057b6a1d3f6aee32de25"
+                   },
+                   {
+                       "id":  "fenbound-umbral",
+                       "age":  "fenbound",
+                       "form":  "umbral",
+                       "stage":  2,
+                       "sprite":  "art/creatures/fenbound/umbral.png",
+                       "sha256":  "0671db90022aa6400df06f336bb7b13d16ca7d83cb58eedc97ec8371db6cf573"
+                   },
+                   {
+                       "id":  "fenbound-goofy",
+                       "age":  "fenbound",
+                       "form":  "goofy",
+                       "stage":  2,
+                       "sprite":  "art/creatures/fenbound/goofy.png",
+                       "sha256":  "6a07425061738bdf93b5c91d0f13272ddfb8c80eb1f7f40745ea941fcf765ee8"
+                   },
+                   {
+                       "id":  "fenbound-prismatic",
+                       "age":  "fenbound",
+                       "form":  "prismatic",
+                       "stage":  2,
+                       "sprite":  "art/creatures/fenbound/prismatic.png",
+                       "sha256":  "fa3c789904279481c6f7a79c042a5d634a02fa312cac0f5d7038b3570351ed84"
+                   },
+                   {
+                       "id":  "fenbound-ultimate",
+                       "age":  "fenbound",
+                       "form":  "ultimate",
+                       "stage":  2,
+                       "sprite":  "art/creatures/fenbound/ultimate.png",
+                       "sha256":  "5f81225aa89d0106f01978b2c89f9904620dfeabbe19345ec23d2ef75136cb14"
+                   },
+                   {
+                       "id":  "fenrir-normal",
+                       "age":  "fenrir",
+                       "form":  "normal",
+                       "stage":  3,
+                       "sprite":  "art/creatures/fenrir/normal.png",
+                       "sha256":  "04d04d6d135adfaa1a72ed11caf6ed67084ce94867b9b594f577831e4e3f1258"
+                   },
+                   {
+                       "id":  "fenrir-alter",
+                       "age":  "fenrir",
+                       "form":  "alter",
+                       "stage":  3,
+                       "sprite":  "art/creatures/fenrir/alter.png",
+                       "sha256":  "f9a06eb78e7342672dbefe25578f05244dba259e86855c0f58501d3ca030929c"
+                   },
+                   {
+                       "id":  "fenrir-umbral",
+                       "age":  "fenrir",
+                       "form":  "umbral",
+                       "stage":  3,
+                       "sprite":  "art/creatures/fenrir/umbral.png",
+                       "sha256":  "e85c5d49558cf84ea96364bf428d149bd2273ee173345843e39d0aad03042a31"
+                   },
+                   {
+                       "id":  "fenrir-goofy",
+                       "age":  "fenrir",
+                       "form":  "goofy",
+                       "stage":  3,
+                       "sprite":  "art/creatures/fenrir/goofy.png",
+                       "sha256":  "987e949c0cdac57862070c96a5061a7a309b2c7b4bd3d8496ae3fba01f652ba9"
+                   },
+                   {
+                       "id":  "fenrir-prismatic",
+                       "age":  "fenrir",
+                       "form":  "prismatic",
+                       "stage":  3,
+                       "sprite":  "art/creatures/fenrir/prismatic.png",
+                       "sha256":  "1c774e1c0ab1c8893fc41e236291ab906d68597e068035dbfac4796b2d539bc9"
+                   },
+                   {
+                       "id":  "fenrir-ultimate",
+                       "age":  "fenrir",
+                       "form":  "ultimate",
+                       "stage":  3,
+                       "sprite":  "art/creatures/fenrir/ultimate.png",
+                       "sha256":  "0bb9ea7b28059697f61a8202b156b40386220abc9ad838856528d3695d32dc6e"
+                   }
+               ],
+    "bubblin":  [
+                    {
+                        "id":  "bubblin-alter",
+                        "age":  "bubblin",
+                        "form":  "alter",
+                        "stage":  1,
+                        "sprite":  "art/creatures/bubblin/alter.png",
+                        "sha256":  "a297c303afdaadc13b81ae72b1041e78dcd91a83025b0e55c9775c4618cca699"
+                    },
+                    {
+                        "id":  "bubblin-umbral",
+                        "age":  "bubblin",
+                        "form":  "umbral",
+                        "stage":  1,
+                        "sprite":  "art/creatures/bubblin/umbral.png",
+                        "sha256":  "5685e8b82cdf2c0c5f2c94c88265688adc36dd3d820150d13312fca52059c54c"
+                    },
+                    {
+                        "id":  "bubblin-goofy",
+                        "age":  "bubblin",
+                        "form":  "goofy",
+                        "stage":  1,
+                        "sprite":  "art/creatures/bubblin/goofy.png",
+                        "sha256":  "51e3ad660041f201ae446e8127d261abb22b82a11bbb4716de406070c850c16f"
+                    },
+                    {
+                        "id":  "bubblin-prismatic",
+                        "age":  "bubblin",
+                        "form":  "prismatic",
+                        "stage":  1,
+                        "sprite":  "art/creatures/bubblin/prismatic.png",
+                        "sha256":  "a26dce9f0c654c30da808c5374d74e8fad222856e3a3d5917e0edaacbed0e961"
+                    },
+                    {
+                        "id":  "bubblin-ultimate",
+                        "age":  "bubblin",
+                        "form":  "ultimate",
+                        "stage":  1,
+                        "sprite":  "art/creatures/bubblin/ultimate.png",
+                        "sha256":  "9eeecd7b48ff521a41022ce96e665471a99388b9eaff6056b93b5b6b6e9537dc"
+                    },
+                    {
+                        "id":  "aquareef-normal",
+                        "age":  "aquareef",
+                        "form":  "normal",
+                        "stage":  2,
+                        "sprite":  "art/creatures/aquareef/normal.png",
+                        "sha256":  "44d1b33e60f6f377b83bfa8a320a9d5ebc71b1c9e74a8f967fff5ab323b2a082"
+                    },
+                    {
+                        "id":  "aquareef-alter",
+                        "age":  "aquareef",
+                        "form":  "alter",
+                        "stage":  2,
+                        "sprite":  "art/creatures/aquareef/alter.png",
+                        "sha256":  "b5156037e74b626746849ab1d88749233b9fe257ad998f9dca90c4bf94d2489f"
+                    },
+                    {
+                        "id":  "aquareef-umbral",
+                        "age":  "aquareef",
+                        "form":  "umbral",
+                        "stage":  2,
+                        "sprite":  "art/creatures/aquareef/umbral.png",
+                        "sha256":  "8f4290073e0930a0c58869435b4bdcb72c3e7a5bd6e5b20bf956cbeac0772d9f"
+                    },
+                    {
+                        "id":  "aquareef-goofy",
+                        "age":  "aquareef",
+                        "form":  "goofy",
+                        "stage":  2,
+                        "sprite":  "art/creatures/aquareef/goofy.png",
+                        "sha256":  "0788cb1a0f515936b4f1b7929e586e2bd5fcdeae9ae1f06ac82a8c2c35442fcb"
+                    },
+                    {
+                        "id":  "aquareef-prismatic",
+                        "age":  "aquareef",
+                        "form":  "prismatic",
+                        "stage":  2,
+                        "sprite":  "art/creatures/aquareef/prismatic.png",
+                        "sha256":  "9a600eb1750ee3029e8814dba050188dfa1409c4ef1d87859e05838eed6a37bb"
+                    },
+                    {
+                        "id":  "aquareef-ultimate",
+                        "age":  "aquareef",
+                        "form":  "ultimate",
+                        "stage":  2,
+                        "sprite":  "art/creatures/aquareef/ultimate.png",
+                        "sha256":  "1825113e74c086b40627d0d15ba754331a8d92627a05ee514eca8ffbbc76b198"
+                    },
+                    {
+                        "id":  "tidalon-normal",
+                        "age":  "tidalon",
+                        "form":  "normal",
+                        "stage":  3,
+                        "sprite":  "art/creatures/tidalon/normal.png",
+                        "sha256":  "25c97326fd1c4f18f7be58406e9b8228503444c91d8dcdd70634fae40943c068"
+                    },
+                    {
+                        "id":  "tidalon-alter",
+                        "age":  "tidalon",
+                        "form":  "alter",
+                        "stage":  3,
+                        "sprite":  "art/creatures/tidalon/alter.png",
+                        "sha256":  "1ccc1985093a5178f86317163775ac94027a176b0ae7991e3dca6fe7d5f97c29"
+                    },
+                    {
+                        "id":  "tidalon-umbral",
+                        "age":  "tidalon",
+                        "form":  "umbral",
+                        "stage":  3,
+                        "sprite":  "art/creatures/tidalon/umbral.png",
+                        "sha256":  "d48d693d93b477eb7ecae385d58cb13cd7ad4151a246ce1af4d98bc073d45ef1"
+                    },
+                    {
+                        "id":  "tidalon-goofy",
+                        "age":  "tidalon",
+                        "form":  "goofy",
+                        "stage":  3,
+                        "sprite":  "art/creatures/tidalon/goofy.png",
+                        "sha256":  "af1bb661cbc8ba625ea64e2e08dc4b082c06df4b56b5442bf5a29fd443c42cea"
+                    },
+                    {
+                        "id":  "tidalon-prismatic",
+                        "age":  "tidalon",
+                        "form":  "prismatic",
+                        "stage":  3,
+                        "sprite":  "art/creatures/tidalon/prismatic.png",
+                        "sha256":  "bd368db3db6972405e2f1b0293991ec2fa02a3d2e98db0521c976583f9858c23"
+                    },
+                    {
+                        "id":  "tidalon-ultimate",
+                        "age":  "tidalon",
+                        "form":  "ultimate",
+                        "stage":  3,
+                        "sprite":  "art/creatures/tidalon/ultimate.png",
+                        "sha256":  "d8a138581fb503b9047c4a25153cc90f7617a02e060a115f47d0503327a6247d"
+                    }
+                ],
+    "puffcalf":  [
+                     {
+                         "id":  "puffcalf-alter",
+                         "age":  "puffcalf",
+                         "form":  "alter",
+                         "stage":  1,
+                         "sprite":  "art/creatures/puffcalf/alter.png",
+                         "sha256":  "373bb15ddc69fcf4ff2ab8a5089cfa92dae8512b63d5219d5955506ca1e8999c"
+                     },
+                     {
+                         "id":  "puffcalf-umbral",
+                         "age":  "puffcalf",
+                         "form":  "umbral",
+                         "stage":  1,
+                         "sprite":  "art/creatures/puffcalf/umbral.png",
+                         "sha256":  "10e196c85acedab90c9d4f8223189267903deb2dc36f553f47d5d616fd820d74"
+                     },
+                     {
+                         "id":  "puffcalf-goofy",
+                         "age":  "puffcalf",
+                         "form":  "goofy",
+                         "stage":  1,
+                         "sprite":  "art/creatures/puffcalf/goofy.png",
+                         "sha256":  "06bdcd12a26b19cf71fd5306ee799eeb1a2fa9f14a5904987d26b5307b8f7b9d"
+                     },
+                     {
+                         "id":  "puffcalf-prismatic",
+                         "age":  "puffcalf",
+                         "form":  "prismatic",
+                         "stage":  1,
+                         "sprite":  "art/creatures/puffcalf/prismatic.png",
+                         "sha256":  "4aec74b152f6a8c1c2ff3513d0161b2d6600d7706a040e813017201e44e3bb5b"
+                     },
+                     {
+                         "id":  "puffcalf-ultimate",
+                         "age":  "puffcalf",
+                         "form":  "ultimate",
+                         "stage":  1,
+                         "sprite":  "art/creatures/puffcalf/ultimate.png",
+                         "sha256":  "80e70d6c80fc00bf8c0954a7e47d89f07b3295f0d0de9f73978d3d9b33706732"
+                     },
+                     {
+                         "id":  "cloudfin-normal",
+                         "age":  "cloudfin",
+                         "form":  "normal",
+                         "stage":  2,
+                         "sprite":  "art/creatures/cloudfin/normal.png",
+                         "sha256":  "f8273ae396a2fd8d1dccc2d89d139367c8c0e3fe0cfdb99432eae247265e9715"
+                     },
+                     {
+                         "id":  "cloudfin-alter",
+                         "age":  "cloudfin",
+                         "form":  "alter",
+                         "stage":  2,
+                         "sprite":  "art/creatures/cloudfin/alter.png",
+                         "sha256":  "1fd16add76e835681c87c6cbc5afd8802ecd8abf3ebe7f98701625f5073708f6"
+                     },
+                     {
+                         "id":  "cloudfin-umbral",
+                         "age":  "cloudfin",
+                         "form":  "umbral",
+                         "stage":  2,
+                         "sprite":  "art/creatures/cloudfin/umbral.png",
+                         "sha256":  "7ddae73634b48b092faf37649822c345e15fcbccfadb365cdc5084d2444ce695"
+                     },
+                     {
+                         "id":  "cloudfin-goofy",
+                         "age":  "cloudfin",
+                         "form":  "goofy",
+                         "stage":  2,
+                         "sprite":  "art/creatures/cloudfin/goofy.png",
+                         "sha256":  "a5b3cabc4e47539542819c2b8630c3631693ea768c35db42c4d2b9e89ce3df80"
+                     },
+                     {
+                         "id":  "cloudfin-prismatic",
+                         "age":  "cloudfin",
+                         "form":  "prismatic",
+                         "stage":  2,
+                         "sprite":  "art/creatures/cloudfin/prismatic.png",
+                         "sha256":  "778949603e1f86c15dc83f7f3f669d7e6e23445f540f8a3c366ebf965e3c85c6"
+                     },
+                     {
+                         "id":  "cloudfin-ultimate",
+                         "age":  "cloudfin",
+                         "form":  "ultimate",
+                         "stage":  2,
+                         "sprite":  "art/creatures/cloudfin/ultimate.png",
+                         "sha256":  "5345fd5bea1cc42ef05b0a61333bd5a5452c144512931f2b57966f351fc06365"
+                     },
+                     {
+                         "id":  "skywake-normal",
+                         "age":  "skywake",
+                         "form":  "normal",
+                         "stage":  3,
+                         "sprite":  "art/creatures/skywake/normal.png",
+                         "sha256":  "e70a9a37b3a4622660faa003d81f82a2766f70cf7ada982c88d2f9ef1fdf3eed"
+                     },
+                     {
+                         "id":  "skywake-alter",
+                         "age":  "skywake",
+                         "form":  "alter",
+                         "stage":  3,
+                         "sprite":  "art/creatures/skywake/alter.png",
+                         "sha256":  "7c2e5957cb9d6b7505b4d28de82963bc6502c53ef8fc3ddba8a2422369cbf1b8"
+                     },
+                     {
+                         "id":  "skywake-umbral",
+                         "age":  "skywake",
+                         "form":  "umbral",
+                         "stage":  3,
+                         "sprite":  "art/creatures/skywake/umbral.png",
+                         "sha256":  "e99844174046a45d1e3746c85a0536e4b299b98bad4b79c62220890e39c08a90"
+                     },
+                     {
+                         "id":  "skywake-goofy",
+                         "age":  "skywake",
+                         "form":  "goofy",
+                         "stage":  3,
+                         "sprite":  "art/creatures/skywake/goofy.png",
+                         "sha256":  "295e039044ff74ce4e391fd8554cddf44714dc3a4c0022871d319959c08789e1"
+                     },
+                     {
+                         "id":  "skywake-prismatic",
+                         "age":  "skywake",
+                         "form":  "prismatic",
+                         "stage":  3,
+                         "sprite":  "art/creatures/skywake/prismatic.png",
+                         "sha256":  "6bf6d9149fe22aac9910de897c28016bab7af7c07ee6c9f5530bd124ed70adf1"
+                     },
+                     {
+                         "id":  "skywake-ultimate",
+                         "age":  "skywake",
+                         "form":  "ultimate",
+                         "stage":  3,
+                         "sprite":  "art/creatures/skywake/ultimate.png",
+                         "sha256":  "c75fb22275efc4e93f77497718f1266691e6bea2348fb466887665c35bfd9f21"
+                     }
+                 ]
+}

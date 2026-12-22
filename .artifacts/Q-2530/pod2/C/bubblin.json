@@ -1,0 +1,3385 @@
+{
+  "family": "bubblin",
+  "status": "candidate-data-only; not accepted; fenrir-alter motion HOLD (native alpha untouched), browser proof pending",
+  "source_revision": "0db11a88",
+  "source_root": "C:\\Users\\caspe\\.worktrees\\todo-rpg\\Q-2464",
+  "manifest": ".artifacts/Q-2530/EXPECTED-POD2.json",
+  "manifest_sha256": "cc4fb9f086228cccc5435d1284d70b583fd48fab88280b063fe8e3eb8b8f074e",
+  "independent_review": {
+    "file": ".artifacts/Q-2530/pod2/C/ASTRA-REVIEW-POD2-C.md",
+    "sha256": "7d3f64247a9d9f62e62bc6ca024b128627dfc57ab7b8ad541a8ccf842675c120",
+    "applied_overrides": 53
+  },
+  "approved_base_source": {
+    "file": ".artifacts/Q-2492/recipes.json",
+    "sha256": "e6233307e86be3451845148b4e5e12615aec54f3b1dc1a711787f19832eaf595",
+    "entry": {
+      "id": "bubblin",
+      "name": "Bubblin",
+      "lead": "wandering droplet",
+      "anchor": [
+        85,
+        34
+      ],
+      "tint": "#66ddff",
+      "line": "The last drop missed. It came back for a cuddle.",
+      "forms": "The umbrella form opens from the canopy. Use a freestanding droplet only where the form actually has one.",
+      "mask": "ground",
+      "part": [
+        [
+          75,
+          24,
+          21,
+          15
+        ],
+        [
+          77,
+          39,
+          19,
+          5
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          0,
+          0,
+          0,
+          -78,
+          -53,
+          "smooth"
+        ],
+        [
+          290,
+          0,
+          0,
+          0,
+          -64,
+          45,
+          "in"
+        ],
+        [
+          487,
+          0,
+          0,
+          0,
+          -33,
+          11,
+          "out"
+        ],
+        [
+          682,
+          0,
+          0,
+          0,
+          -4,
+          45,
+          "in"
+        ],
+        [
+          866,
+          0,
+          -14,
+          100,
+          25,
+          6,
+          "out"
+        ],
+        [
+          1028,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1125,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1310,
+          0,
+          0,
+          100,
+          27,
+          -17,
+          "out"
+        ],
+        [
+          1572,
+          0,
+          0,
+          100,
+          32,
+          19,
+          "smooth"
+        ],
+        [
+          1748,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1838,
+          -5,
+          -4,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2003,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2236,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1028,
+      "stop": 97,
+      "beats": [
+        [
+          0,
+          "Plink"
+        ],
+        [
+          290,
+          "Skip"
+        ],
+        [
+          487,
+          "Plonk"
+        ],
+        [
+          682,
+          "Whole puddle"
+        ],
+        [
+          1028,
+          "Contact"
+        ],
+        [
+          1125,
+          "One got away"
+        ],
+        [
+          1572,
+          "Return"
+        ]
+      ],
+      "notes": [
+        [
+          42,
+          944
+        ],
+        [
+          362,
+          712
+        ],
+        [
+          685,
+          475
+        ],
+        [
+          968,
+          326
+        ],
+        [
+          1513,
+          980
+        ]
+      ],
+      "fx": [
+        [
+          267,
+          "wave",
+          -29,
+          -3,
+          354,
+          11
+        ],
+        [
+          659,
+          "wave",
+          31,
+          -2,
+          384,
+          15
+        ],
+        [
+          691,
+          "spring",
+          1,
+          -1,
+          411,
+          15
+        ],
+        [
+          1460,
+          "ring",
+          39,
+          -47,
+          369,
+          8
+        ],
+        [
+          1710,
+          "heart",
+          45,
+          -67,
+          340,
+          1
+        ]
+      ],
+      "count": 4868,
+      "base": 92,
+      "sha256": "7b270296856755c07599d18ae923a460ecbdb208cb22f5398783bdc9e0cc6c81",
+      "duration": 2236
+    }
+  },
+  "sources": {
+    "family_normal": {
+      "sprite": "art/creatures/bubblin/normal.png",
+      "sha256": "7b270296856755c07599d18ae923a460ecbdb208cb22f5398783bdc9e0cc6c81"
+    },
+    "bubblin-alter": {
+      "sprite": "art/creatures/bubblin/alter.png",
+      "sha256": "a297c303afdaadc13b81ae72b1041e78dcd91a83025b0e55c9775c4618cca699",
+      "count": 4948,
+      "base": 93,
+      "stage": 1
+    },
+    "bubblin-umbral": {
+      "sprite": "art/creatures/bubblin/umbral.png",
+      "sha256": "5685e8b82cdf2c0c5f2c94c88265688adc36dd3d820150d13312fca52059c54c",
+      "count": 4342,
+      "base": 88,
+      "stage": 1
+    },
+    "bubblin-goofy": {
+      "sprite": "art/creatures/bubblin/goofy.png",
+      "sha256": "51e3ad660041f201ae446e8127d261abb22b82a11bbb4716de406070c850c16f",
+      "count": 4559,
+      "base": 85,
+      "stage": 1
+    },
+    "bubblin-prismatic": {
+      "sprite": "art/creatures/bubblin/prismatic.png",
+      "sha256": "a26dce9f0c654c30da808c5374d74e8fad222856e3a3d5917e0edaacbed0e961",
+      "count": 5292,
+      "base": 95,
+      "stage": 1
+    },
+    "bubblin-ultimate": {
+      "sprite": "art/creatures/bubblin/ultimate.png",
+      "sha256": "9eeecd7b48ff521a41022ce96e665471a99388b9eaff6056b93b5b6b6e9537dc",
+      "count": 3259,
+      "base": 87,
+      "stage": 1
+    },
+    "aquareef-normal": {
+      "sprite": "art/creatures/aquareef/normal.png",
+      "sha256": "44d1b33e60f6f377b83bfa8a320a9d5ebc71b1c9e74a8f967fff5ab323b2a082",
+      "count": 5681,
+      "base": 98,
+      "stage": 2
+    },
+    "aquareef-alter": {
+      "sprite": "art/creatures/aquareef/alter.png",
+      "sha256": "b5156037e74b626746849ab1d88749233b9fe257ad998f9dca90c4bf94d2489f",
+      "count": 5129,
+      "base": 99,
+      "stage": 2
+    },
+    "aquareef-umbral": {
+      "sprite": "art/creatures/aquareef/umbral.png",
+      "sha256": "8f4290073e0930a0c58869435b4bdcb72c3e7a5bd6e5b20bf956cbeac0772d9f",
+      "count": 5004,
+      "base": 97,
+      "stage": 2
+    },
+    "aquareef-goofy": {
+      "sprite": "art/creatures/aquareef/goofy.png",
+      "sha256": "0788cb1a0f515936b4f1b7929e586e2bd5fcdeae9ae1f06ac82a8c2c35442fcb",
+      "count": 5299,
+      "base": 96,
+      "stage": 2
+    },
+    "aquareef-prismatic": {
+      "sprite": "art/creatures/aquareef/prismatic.png",
+      "sha256": "9a600eb1750ee3029e8814dba050188dfa1409c4ef1d87859e05838eed6a37bb",
+      "count": 4668,
+      "base": 98,
+      "stage": 2
+    },
+    "aquareef-ultimate": {
+      "sprite": "art/creatures/aquareef/ultimate.png",
+      "sha256": "1825113e74c086b40627d0d15ba754331a8d92627a05ee514eca8ffbbc76b198",
+      "count": 4581,
+      "base": 93,
+      "stage": 2
+    },
+    "tidalon-normal": {
+      "sprite": "art/creatures/tidalon/normal.png",
+      "sha256": "25c97326fd1c4f18f7be58406e9b8228503444c91d8dcdd70634fae40943c068",
+      "count": 6731,
+      "base": 99,
+      "stage": 3
+    },
+    "tidalon-alter": {
+      "sprite": "art/creatures/tidalon/alter.png",
+      "sha256": "1ccc1985093a5178f86317163775ac94027a176b0ae7991e3dca6fe7d5f97c29",
+      "count": 6578,
+      "base": 98,
+      "stage": 3
+    },
+    "tidalon-umbral": {
+      "sprite": "art/creatures/tidalon/umbral.png",
+      "sha256": "d48d693d93b477eb7ecae385d58cb13cd7ad4151a246ce1af4d98bc073d45ef1",
+      "count": 7387,
+      "base": 99,
+      "stage": 3
+    },
+    "tidalon-goofy": {
+      "sprite": "art/creatures/tidalon/goofy.png",
+      "sha256": "af1bb661cbc8ba625ea64e2e08dc4b082c06df4b56b5442bf5a29fd443c42cea",
+      "count": 6388,
+      "base": 99,
+      "stage": 3
+    },
+    "tidalon-prismatic": {
+      "sprite": "art/creatures/tidalon/prismatic.png",
+      "sha256": "bd368db3db6972405e2f1b0293991ec2fa02a3d2e98db0521c976583f9858c23",
+      "count": 6779,
+      "base": 99,
+      "stage": 3
+    },
+    "tidalon-ultimate": {
+      "sprite": "art/creatures/tidalon/ultimate.png",
+      "sha256": "d8a138581fb503b9047c4a25153cc90f7617a02e060a115f47d0503327a6247d",
+      "count": 6398,
+      "base": 99,
+      "stage": 3
+    }
+  },
+  "visual": {
+    "bubblin-alter": {
+      "made_of": "blue faceted crystal-water blob",
+      "carries": "crystal shards around the base and a curled top droplet",
+      "leads_with": "faceted blue crystal body",
+      "distinctive": "transparent blue facets, big blue eyes, ice spikes at base",
+      "effect_reason": "blue crystal facets flash and one prism glint crosses the body"
+    },
+    "bubblin-umbral": {
+      "made_of": "glossy indigo drop with a hooked tip",
+      "carries": "floating purple beads around two bright faceted eyes",
+      "leads_with": "the curl bending left above the wide smile",
+      "distinctive": "floating purple beads around two bright faceted eyes; the curl bending left above the wide smile",
+      "effect_reason": "purple beads float and catch small glints around the hooked tip"
+    },
+    "bubblin-goofy": {
+      "made_of": "translucent pink jelly with short dangling feet",
+      "carries": "a red strawberry visible through the front of the dome",
+      "leads_with": "the berry just above the eyes behind the pink rim",
+      "distinctive": "a red strawberry visible through the front of the dome; the berry just above the eyes behind the pink rim",
+      "effect_reason": "strawberry bobs behind the pink rim as dangling feet jiggle"
+    },
+    "bubblin-prismatic": {
+      "made_of": "pale opal jelly dome",
+      "carries": "pink-orange coral branches on top and bubbles",
+      "leads_with": "coral antlers over an opalescent bell",
+      "distinctive": "iridescent pink-blue dome, coral branches, bubbles",
+      "effect_reason": "coral branches sway with a soft puff and pastel glints"
+    },
+    "bubblin-ultimate": {
+      "made_of": "seated blue water hatchling with tucked feet",
+      "carries": "small pointed crown and an upswept tail inside a ripple",
+      "leads_with": "the little tail flicking up behind the crown",
+      "distinctive": "small pointed crown and an upswept tail inside a ripple; the little tail flicking up behind the crown",
+      "effect_reason": "ripple ring turns as the cap tail flicks behind the crown"
+    },
+    "aquareef-normal": {
+      "made_of": "light blue translucent jellyfish bell",
+      "carries": "long curly tentacles and bubbles",
+      "leads_with": "blue bell dome with curly tentacles",
+      "distinctive": "blue eyes, wavy tentacles, bubbles around",
+      "effect_reason": "bell pulses and bubbles rise through the curling tentacles"
+    },
+    "aquareef-alter": {
+      "made_of": "faceted ice bell with a jagged lower rim",
+      "carries": "hanging crystal diamonds among slender icy ribbons",
+      "leads_with": "the long fork of ribbons sweeping out to the right",
+      "distinctive": "hanging crystal diamonds among slender icy ribbons; the long fork of ribbons sweeping out to the right",
+      "effect_reason": "single glint catches the hanging crystal and icy ribbons"
+    },
+    "aquareef-umbral": {
+      "made_of": "deep indigo bell with a fluted edge",
+      "carries": "one brilliant diamond eye above paired violet curls",
+      "leads_with": "the single bright eye shining through the dark fringe",
+      "distinctive": "one brilliant diamond eye above paired violet curls; the single bright eye shining through the dark fringe",
+      "effect_reason": "single bright diamond eye glints above the violet curls"
+    },
+    "aquareef-goofy": {
+      "made_of": "pink jellyfish with long blue-tipped tendrils",
+      "carries": "sliced fruit and small round berries visible through the bell",
+      "leads_with": "the blue ends curling under the fruit-filled dome",
+      "distinctive": "sliced fruit and small round berries visible through the bell; the blue ends curling under the fruit-filled dome",
+      "effect_reason": "fruit pieces bob inside the pink bell as blue-tipped tendrils curl"
+    },
+    "aquareef-prismatic": {
+      "made_of": "mint and pink bell with a pale face under the rim",
+      "carries": "branching coral, tiny fish and wide looping feelers",
+      "leads_with": "the two side curls reaching out among the fish",
+      "distinctive": "branching coral, tiny fish and wide looping feelers; the two side curls reaching out among the fish",
+      "effect_reason": "coral sways and bubbles drift past the looping feelers"
+    },
+    "aquareef-ultimate": {
+      "made_of": "upright blue water serpent in a narrow whirlpool",
+      "carries": "swept blue crest and a separate fin rising from the right rim",
+      "leads_with": "the slim arched neck lifting opposite the tail fan",
+      "distinctive": "swept blue crest and a separate fin rising from the right rim; the slim arched neck lifting opposite the tail fan",
+      "effect_reason": "narrow whirlpool turns while the slim neck and side fin lift"
+    },
+    "tidalon-normal": {
+      "made_of": "deep blue serpent shaped like a breaking wave",
+      "carries": "wide translucent fins and beads of spray inside the curve",
+      "leads_with": "the broad head sweeping low to the left over the returning wave",
+      "distinctive": "wide translucent fins and beads of spray inside the curve; the broad head sweeping low to the left over the returning wave",
+      "effect_reason": "broad wave curve rolls under the translucent fins and spray"
+    },
+    "tidalon-alter": {
+      "made_of": "pale blue serpent with a violet underside",
+      "carries": "long swept ice spines, whiskers and a broad split tail",
+      "leads_with": "the pointed snout facing right through a spray of ice needles",
+      "distinctive": "long swept ice spines, whiskers and a broad split tail; the pointed snout facing right through a spray of ice needles",
+      "effect_reason": "ice spines glint as the split tail spreads through spray"
+    },
+    "tidalon-umbral": {
+      "made_of": "coiled midnight serpent with broad violet fins",
+      "carries": "layered dark spines and one lavender eye above trailing whiskers",
+      "leads_with": "the luminous eye turning down into the dark coil",
+      "distinctive": "layered dark spines and one lavender eye above trailing whiskers; the luminous eye turning down into the dark coil",
+      "effect_reason": "lavender eye glints above the dark coil and trailing whiskers"
+    },
+    "tidalon-goofy": {
+      "made_of": "long raspberry pink serpent with glossy fins",
+      "carries": "white peaks along the spine and fruit pieces inside both bends",
+      "leads_with": "the high forked fin behind the row of cream peaks",
+      "distinctive": "white peaks along the spine and fruit pieces inside both bends; the high forked fin behind the row of cream peaks",
+      "effect_reason": "raspberry body bends as fruit pieces bob between white peaks"
+    },
+    "tidalon-prismatic": {
+      "made_of": "pastel blue-pink water-dragon coil",
+      "carries": "orange coral branches and tiny fish",
+      "leads_with": "coral crown over pastel water mane",
+      "distinctive": "pink-blue scales, orange coral, small fish around",
+      "effect_reason": "coral sways and small orange fish pass the bright coil"
+    },
+    "tidalon-ultimate": {
+      "made_of": "blue dragon curled around a bright spiral of water",
+      "carries": "swept horns, whiskers and a high curling breaker behind the head",
+      "leads_with": "the white lip of the wave folding over the glowing centre",
+      "distinctive": "swept horns, whiskers and a high curling breaker behind the head; the white lip of the wave folding over the glowing centre",
+      "effect_reason": "white wave lip folds over the glowing spiral centre"
+    }
+  },
+  "recipes": [
+    {
+      "id": "bubblin-alter",
+      "name": "Bubblin - Alter",
+      "lead": "faceted blue crystal body",
+      "anchor": [
+        36,
+        18
+      ],
+      "tint": "#4f9be8",
+      "line": "blue faceted crystal-water blob; faceted blue crystal body.",
+      "forms": "transparent blue facets, big blue eyes, ice spikes at base. Motion: blue crystal facets flash and one prism glint crosses the body.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -20,
+          -55,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          259,
+          -10,
+          -28,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          519,
+          6,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1039,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1147,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1312,
+          9,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2186,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2187,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1039,
+      "stop": 108,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          259,
+          "Cue"
+        ],
+        [
+          519,
+          "Lead"
+        ],
+        [
+          1039,
+          "Contact"
+        ],
+        [
+          1147,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          131,
+          180
+        ],
+        [
+          481,
+          277
+        ],
+        [
+          918,
+          374
+        ],
+        [
+          1355,
+          471
+        ],
+        [
+          1793,
+          568
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "glint",
+          -52,
+          -70,
+          620,
+          4
+        ],
+        [
+          1039,
+          "prism",
+          0,
+          -22,
+          520,
+          9
+        ],
+        [
+          1187,
+          "glint",
+          -36,
+          -58,
+          500,
+          2
+        ]
+      ],
+      "age": "bubblin",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4948,
+      "base": 93,
+      "sha256": "a297c303afdaadc13b81ae72b1041e78dcd91a83025b0e55c9775c4618cca699",
+      "duration": 2187
+    },
+    {
+      "id": "bubblin-umbral",
+      "name": "Bubblin - Umbral",
+      "lead": "the curl bending left above the wide smile",
+      "anchor": [
+        47,
+        25
+      ],
+      "tint": "#393e9d",
+      "line": "glossy indigo drop with a hooked tip; the curl bending left above the wide smile.",
+      "forms": "floating purple beads around two bright faceted eyes; the curl bending left above the wide smile. Motion: purple beads float and catch small glints around the hooked tip.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -13,
+          -44,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          275,
+          -6,
+          -22,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          546,
+          4,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1068,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1183,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1361,
+          4,
+          -3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2223,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2224,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1068,
+      "stop": 115,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          267,
+          "Cue"
+        ],
+        [
+          534,
+          "Lead"
+        ],
+        [
+          1068,
+          "Contact"
+        ],
+        [
+          1183,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          133,
+          233
+        ],
+        [
+          489,
+          330
+        ],
+        [
+          934,
+          427
+        ],
+        [
+          1378,
+          524
+        ],
+        [
+          1823,
+          621
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "bubbles",
+          -35,
+          -65,
+          661,
+          5
+        ],
+        [
+          1068,
+          "glint",
+          0,
+          -19,
+          543,
+          10
+        ],
+        [
+          1223,
+          "bubbles",
+          -17,
+          -51,
+          529,
+          3
+        ]
+      ],
+      "age": "bubblin",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4342,
+      "base": 88,
+      "sha256": "5685e8b82cdf2c0c5f2c94c88265688adc36dd3d820150d13312fca52059c54c",
+      "duration": 2224
+    },
+    {
+      "id": "bubblin-goofy",
+      "name": "Bubblin - Goofy",
+      "lead": "the berry just above the eyes behind the pink rim",
+      "anchor": [
+        58,
+        32
+      ],
+      "tint": "#e35886",
+      "line": "translucent pink jelly with short dangling feet; the berry just above the eyes behind the pink rim.",
+      "forms": "a red strawberry visible through the front of the dome; the berry just above the eyes behind the pink rim. Motion: strawberry bobs behind the pink rim as dangling feet jiggle.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -6,
+          -33,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          290,
+          -1,
+          -17,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          572,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1097,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1219,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1410,
+          -1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2260,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2261,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1097,
+      "stop": 122,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          274,
+          "Cue"
+        ],
+        [
+          548,
+          "Lead"
+        ],
+        [
+          1097,
+          "Contact"
+        ],
+        [
+          1219,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          135,
+          286
+        ],
+        [
+          497,
+          383
+        ],
+        [
+          949,
+          480
+        ],
+        [
+          1401,
+          577
+        ],
+        [
+          1854,
+          674
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "bubbles",
+          -18,
+          -60,
+          702,
+          6
+        ],
+        [
+          1097,
+          "spring",
+          0,
+          -16,
+          566,
+          11
+        ],
+        [
+          1259,
+          "bubbles",
+          2,
+          -44,
+          558,
+          4
+        ]
+      ],
+      "age": "bubblin",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4559,
+      "base": 85,
+      "sha256": "51e3ad660041f201ae446e8127d261abb22b82a11bbb4716de406070c850c16f",
+      "duration": 2261
+    },
+    {
+      "id": "bubblin-prismatic",
+      "name": "Bubblin - Prismatic",
+      "lead": "coral antlers over an opalescent bell",
+      "anchor": [
+        40,
+        39
+      ],
+      "tint": "#e58da4",
+      "line": "pale opal jelly dome; coral antlers over an opalescent bell.",
+      "forms": "iridescent pink-blue dome, coral branches, bubbles. Motion: coral branches sway with a soft puff and pastel glints.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          1,
+          -22,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          305,
+          0,
+          -11,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          599,
+          -1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1126,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1255,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1459,
+          -6,
+          3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2297,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2298,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1126,
+      "stop": 129,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          281,
+          "Cue"
+        ],
+        [
+          563,
+          "Lead"
+        ],
+        [
+          1126,
+          "Contact"
+        ],
+        [
+          1255,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          137,
+          339
+        ],
+        [
+          505,
+          436
+        ],
+        [
+          965,
+          533
+        ],
+        [
+          1424,
+          630
+        ],
+        [
+          1884,
+          727
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          -1,
+          -55,
+          743,
+          7
+        ],
+        [
+          1126,
+          "prism",
+          0,
+          -13,
+          589,
+          12
+        ],
+        [
+          1295,
+          "bubbles",
+          21,
+          -55,
+          587,
+          5
+        ]
+      ],
+      "age": "bubblin",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5292,
+      "base": 95,
+      "sha256": "a26dce9f0c654c30da808c5374d74e8fad222856e3a3d5917e0edaacbed0e961",
+      "duration": 2298
+    },
+    {
+      "id": "bubblin-ultimate",
+      "name": "Bubblin - Ultimate",
+      "lead": "the little tail flicking up behind the crown",
+      "anchor": [
+        51,
+        23
+      ],
+      "tint": "#5cb8f0",
+      "line": "seated blue water hatchling with tucked feet; the little tail flicking up behind the crown.",
+      "forms": "small pointed crown and an upswept tail inside a ripple; the little tail flicking up behind the crown. Motion: ripple ring turns as the cap tail flicks behind the crown.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          8,
+          -11,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          320,
+          5,
+          -6,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          625,
+          -3,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1155,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1291,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1508,
+          8,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2334,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2335,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1155,
+      "stop": 136,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          288,
+          "Cue"
+        ],
+        [
+          577,
+          "Lead"
+        ],
+        [
+          1155,
+          "Contact"
+        ],
+        [
+          1291,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          140,
+          392
+        ],
+        [
+          513,
+          489
+        ],
+        [
+          980,
+          586
+        ],
+        [
+          1447,
+          683
+        ],
+        [
+          1914,
+          780
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "bubbles",
+          16,
+          -50,
+          784,
+          8
+        ],
+        [
+          1155,
+          "ring",
+          0,
+          -10,
+          612,
+          13
+        ],
+        [
+          1331,
+          "bubbles",
+          -32,
+          -48,
+          616,
+          6
+        ]
+      ],
+      "age": "bubblin",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3259,
+      "base": 87,
+      "sha256": "9eeecd7b48ff521a41022ce96e665471a99388b9eaff6056b93b5b6b6e9537dc",
+      "duration": 2335
+    },
+    {
+      "id": "aquareef-normal",
+      "name": "Bubblin - Normal",
+      "lead": "blue bell dome with curly tentacles",
+      "anchor": [
+        62,
+        30
+      ],
+      "tint": "#5eb3e8",
+      "line": "light blue translucent jellyfish bell; blue bell dome with curly tentacles.",
+      "forms": "blue eyes, wavy tentacles, bubbles around. Motion: bell pulses and bubbles rise through the curling tentacles.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          15,
+          0,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          336,
+          9,
+          0,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          652,
+          -5,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1184,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1327,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1557,
+          3,
+          -2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2371,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2372,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1184,
+      "stop": 143,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          296,
+          "Cue"
+        ],
+        [
+          592,
+          "Lead"
+        ],
+        [
+          1184,
+          "Contact"
+        ],
+        [
+          1327,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          142,
+          445
+        ],
+        [
+          521,
+          542
+        ],
+        [
+          996,
+          639
+        ],
+        [
+          1470,
+          736
+        ],
+        [
+          1945,
+          833
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "bubbles",
+          33,
+          -45,
+          825,
+          9
+        ],
+        [
+          1184,
+          "wave",
+          0,
+          -7,
+          635,
+          14
+        ],
+        [
+          1367,
+          "bubbles",
+          -13,
+          -41,
+          645,
+          7
+        ]
+      ],
+      "age": "aquareef",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5681,
+      "base": 98,
+      "sha256": "44d1b33e60f6f377b83bfa8a320a9d5ebc71b1c9e74a8f967fff5ab323b2a082",
+      "duration": 2372
+    },
+    {
+      "id": "aquareef-alter",
+      "name": "Bubblin - Alter",
+      "lead": "the long fork of ribbons sweeping out to the right",
+      "anchor": [
+        44,
+        37
+      ],
+      "tint": "#9ac9f2",
+      "line": "faceted ice bell with a jagged lower rim; the long fork of ribbons sweeping out to the right.",
+      "forms": "hanging crystal diamonds among slender icy ribbons; the long fork of ribbons sweeping out to the right. Motion: single glint catches the hanging crystal and icy ribbons.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          22,
+          11,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          351,
+          11,
+          5,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          678,
+          -8,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1213,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1363,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1531,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2408,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2409,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1213,
+      "stop": 150,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          303,
+          "Cue"
+        ],
+        [
+          606,
+          "Lead"
+        ],
+        [
+          1213,
+          "Contact"
+        ],
+        [
+          1363,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          144,
+          498
+        ],
+        [
+          529,
+          595
+        ],
+        [
+          1011,
+          692
+        ],
+        [
+          1493,
+          789
+        ],
+        [
+          1975,
+          886
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "glint",
+          50,
+          -66,
+          866,
+          10
+        ],
+        [
+          1213,
+          "glint",
+          0,
+          -20,
+          658,
+          15
+        ],
+        [
+          1403,
+          "glint",
+          6,
+          -52,
+          674,
+          2
+        ]
+      ],
+      "age": "aquareef",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5129,
+      "base": 99,
+      "sha256": "b5156037e74b626746849ab1d88749233b9fe257ad998f9dca90c4bf94d2489f",
+      "duration": 2409
+    },
+    {
+      "id": "aquareef-umbral",
+      "name": "Bubblin - Umbral",
+      "lead": "the single bright eye shining through the dark fringe",
+      "anchor": [
+        55,
+        21
+      ],
+      "tint": "#5143b5",
+      "line": "deep indigo bell with a fluted edge; the single bright eye shining through the dark fringe.",
+      "forms": "one brilliant diamond eye above paired violet curls; the single bright eye shining through the dark fringe. Motion: single bright diamond eye glints above the violet curls.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -14,
+          22,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          366,
+          -6,
+          11,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          621,
+          4,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1242,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1399,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1580,
+          -7,
+          4,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2445,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2446,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1242,
+      "stop": 157,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          310,
+          "Cue"
+        ],
+        [
+          621,
+          "Lead"
+        ],
+        [
+          1242,
+          "Contact"
+        ],
+        [
+          1399,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          146,
+          551
+        ],
+        [
+          538,
+          648
+        ],
+        [
+          1027,
+          745
+        ],
+        [
+          1516,
+          842
+        ],
+        [
+          2005,
+          939
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "glint",
+          -37,
+          -61,
+          907,
+          11
+        ],
+        [
+          1242,
+          "ring",
+          0,
+          -17,
+          681,
+          16
+        ],
+        [
+          1439,
+          "bubbles",
+          25,
+          -45,
+          703,
+          3
+        ]
+      ],
+      "age": "aquareef",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5004,
+      "base": 97,
+      "sha256": "8f4290073e0930a0c58869435b4bdcb72c3e7a5bd6e5b20bf956cbeac0772d9f",
+      "duration": 2446
+    },
+    {
+      "id": "aquareef-goofy",
+      "name": "Bubblin - Goofy",
+      "lead": "the blue ends curling under the fruit-filled dome",
+      "anchor": [
+        37,
+        28
+      ],
+      "tint": "#d94d8d",
+      "line": "pink jellyfish with long blue-tipped tendrils; the blue ends curling under the fruit-filled dome.",
+      "forms": "sliced fruit and small round berries visible through the bell; the blue ends curling under the fruit-filled dome. Motion: fruit pieces bob inside the pink bell as blue-tipped tendrils curl.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -7,
+          33,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          317,
+          -2,
+          16,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          647,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1271,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1381,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1575,
+          7,
+          -4,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2482,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2483,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1271,
+      "stop": 110,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          317,
+          "Cue"
+        ],
+        [
+          635,
+          "Lead"
+        ],
+        [
+          1271,
+          "Contact"
+        ],
+        [
+          1381,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          148,
+          604
+        ],
+        [
+          546,
+          701
+        ],
+        [
+          1042,
+          798
+        ],
+        [
+          1539,
+          895
+        ],
+        [
+          2036,
+          232
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "bubbles",
+          -20,
+          -56,
+          948,
+          12
+        ],
+        [
+          1271,
+          "ring",
+          0,
+          -14,
+          704,
+          17
+        ],
+        [
+          1421,
+          "bubbles",
+          -28,
+          -56,
+          732,
+          4
+        ]
+      ],
+      "age": "aquareef",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5299,
+      "base": 96,
+      "sha256": "0788cb1a0f515936b4f1b7929e586e2bd5fcdeae9ae1f06ac82a8c2c35442fcb",
+      "duration": 2483
+    },
+    {
+      "id": "aquareef-prismatic",
+      "name": "Bubblin - Prismatic",
+      "lead": "the two side curls reaching out among the fish",
+      "anchor": [
+        48,
+        35
+      ],
+      "tint": "#79cfc3",
+      "line": "mint and pink bell with a pale face under the rim; the two side curls reaching out among the fish.",
+      "forms": "branching coral, tiny fish and wide looping feelers; the two side curls reaching out among the fish. Motion: coral sways and bubbles drift past the looping feelers.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          0,
+          -45,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          260,
+          0,
+          -23,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          529,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1010,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1127,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1334,
+          2,
+          -1,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2519,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2520,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1010,
+      "stop": 117,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          252,
+          "Cue"
+        ],
+        [
+          505,
+          "Lead"
+        ],
+        [
+          1010,
+          "Contact"
+        ],
+        [
+          1127,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          151,
+          657
+        ],
+        [
+          554,
+          754
+        ],
+        [
+          1058,
+          851
+        ],
+        [
+          1562,
+          188
+        ],
+        [
+          2066,
+          285
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "bubbles",
+          -3,
+          -51,
+          989,
+          13
+        ],
+        [
+          1010,
+          "wave",
+          0,
+          -11,
+          727,
+          18
+        ],
+        [
+          1167,
+          "glint",
+          -9,
+          -49,
+          761,
+          5
+        ]
+      ],
+      "age": "aquareef",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4668,
+      "base": 98,
+      "sha256": "9a600eb1750ee3029e8814dba050188dfa1409c4ef1d87859e05838eed6a37bb",
+      "duration": 2520
+    },
+    {
+      "id": "aquareef-ultimate",
+      "name": "Bubblin - Ultimate",
+      "lead": "the slim arched neck lifting opposite the tail fan",
+      "anchor": [
+        59,
+        19
+      ],
+      "tint": "#4b9be3",
+      "line": "upright blue water serpent in a narrow whirlpool; the slim arched neck lifting opposite the tail fan.",
+      "forms": "swept blue crest and a separate fin rising from the right rim; the slim arched neck lifting opposite the tail fan. Motion: narrow whirlpool turns while the slim neck and side fin lift.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          7,
+          -34,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          275,
+          4,
+          -17,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          555,
+          -3,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1039,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1163,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1383,
+          -3,
+          2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2556,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2557,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1039,
+      "stop": 124,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          259,
+          "Cue"
+        ],
+        [
+          519,
+          "Lead"
+        ],
+        [
+          1039,
+          "Contact"
+        ],
+        [
+          1163,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          153,
+          710
+        ],
+        [
+          562,
+          807
+        ],
+        [
+          1073,
+          904
+        ],
+        [
+          1585,
+          241
+        ],
+        [
+          2096,
+          338
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "wave",
+          14,
+          -46,
+          1030,
+          14
+        ],
+        [
+          1039,
+          "ring",
+          0,
+          -8,
+          750,
+          19
+        ],
+        [
+          1203,
+          "wave",
+          10,
+          -42,
+          500,
+          6
+        ]
+      ],
+      "age": "aquareef",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4581,
+      "base": 93,
+      "sha256": "1825113e74c086b40627d0d15ba754331a8d92627a05ee514eca8ffbbc76b198",
+      "duration": 2557
+    },
+    {
+      "id": "tidalon-normal",
+      "name": "Bubblin - Normal",
+      "lead": "the broad head sweeping low to the left over the returning wave",
+      "anchor": [
+        41,
+        26
+      ],
+      "tint": "#4d9ee2",
+      "line": "deep blue serpent shaped like a breaking wave; the broad head sweeping low to the left over the returning wave.",
+      "forms": "wide translucent fins and beads of spray inside the curve; the broad head sweeping low to the left over the returning wave. Motion: broad wave curve rolls under the translucent fins and spray.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          14,
+          -23,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          291,
+          9,
+          -12,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          582,
+          -5,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1068,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1199,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1432,
+          -8,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2593,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2594,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1068,
+      "stop": 131,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          267,
+          "Cue"
+        ],
+        [
+          534,
+          "Lead"
+        ],
+        [
+          1068,
+          "Contact"
+        ],
+        [
+          1199,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          155,
+          763
+        ],
+        [
+          570,
+          860
+        ],
+        [
+          1089,
+          197
+        ],
+        [
+          1608,
+          294
+        ],
+        [
+          2127,
+          391
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "wave",
+          31,
+          -67,
+          621,
+          15
+        ],
+        [
+          1068,
+          "wave",
+          0,
+          -21,
+          523,
+          9
+        ],
+        [
+          1239,
+          "wave",
+          29,
+          -53,
+          529,
+          7
+        ]
+      ],
+      "age": "tidalon",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6731,
+      "base": 99,
+      "sha256": "25c97326fd1c4f18f7be58406e9b8228503444c91d8dcdd70634fae40943c068",
+      "duration": 2594
+    },
+    {
+      "id": "tidalon-alter",
+      "name": "Bubblin - Alter",
+      "lead": "the pointed snout facing right through a spray of ice needles",
+      "anchor": [
+        52,
+        33
+      ],
+      "tint": "#7c8fe8",
+      "line": "pale blue serpent with a violet underside; the pointed snout facing right through a spray of ice needles.",
+      "forms": "long swept ice spines, whiskers and a broad split tail; the pointed snout facing right through a spray of ice needles. Motion: ice spines glint as the split tail spreads through spray.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          21,
+          -12,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          306,
+          10,
+          -6,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          608,
+          -7,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1097,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1235,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1406,
+          6,
+          -3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2630,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2631,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1097,
+      "stop": 138,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          274,
+          "Cue"
+        ],
+        [
+          548,
+          "Lead"
+        ],
+        [
+          1097,
+          "Contact"
+        ],
+        [
+          1235,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          157,
+          816
+        ],
+        [
+          578,
+          913
+        ],
+        [
+          1105,
+          250
+        ],
+        [
+          1631,
+          347
+        ],
+        [
+          2157,
+          444
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "wave",
+          48,
+          -62,
+          662,
+          16
+        ],
+        [
+          1097,
+          "glint",
+          0,
+          -18,
+          546,
+          10
+        ],
+        [
+          1275,
+          "wave",
+          -24,
+          -46,
+          558,
+          2
+        ]
+      ],
+      "age": "tidalon",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6578,
+      "base": 98,
+      "sha256": "1ccc1985093a5178f86317163775ac94027a176b0ae7991e3dca6fe7d5f97c29",
+      "duration": 2631
+    },
+    {
+      "id": "tidalon-umbral",
+      "name": "Bubblin - Umbral",
+      "lead": "the luminous eye turning down into the dark coil",
+      "anchor": [
+        63,
+        40
+      ],
+      "tint": "#4d3ca8",
+      "line": "coiled midnight serpent with broad violet fins; the luminous eye turning down into the dark coil.",
+      "forms": "layered dark spines and one lavender eye above trailing whiskers; the luminous eye turning down into the dark coil. Motion: lavender eye glints above the dark coil and trailing whiskers.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -15,
+          -1,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          321,
+          -7,
+          -1,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          635,
+          5,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1126,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1271,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1455,
+          1,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2667,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2668,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1126,
+      "stop": 145,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          281,
+          "Cue"
+        ],
+        [
+          563,
+          "Lead"
+        ],
+        [
+          1126,
+          "Contact"
+        ],
+        [
+          1271,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          160,
+          869
+        ],
+        [
+          586,
+          206
+        ],
+        [
+          1120,
+          303
+        ],
+        [
+          1654,
+          400
+        ],
+        [
+          2187,
+          497
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "fog",
+          -39,
+          -57,
+          703,
+          4
+        ],
+        [
+          1126,
+          "wave",
+          0,
+          -15,
+          569,
+          11
+        ],
+        [
+          1311,
+          "fog",
+          -5,
+          -57,
+          587,
+          3
+        ]
+      ],
+      "age": "tidalon",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 7387,
+      "base": 99,
+      "sha256": "d48d693d93b477eb7ecae385d58cb13cd7ad4151a246ce1af4d98bc073d45ef1",
+      "duration": 2668
+    },
+    {
+      "id": "tidalon-goofy",
+      "name": "Bubblin - Goofy",
+      "lead": "the high forked fin behind the row of cream peaks",
+      "anchor": [
+        45,
+        24
+      ],
+      "tint": "#d84d87",
+      "line": "long raspberry pink serpent with glossy fins; the high forked fin behind the row of cream peaks.",
+      "forms": "white peaks along the spine and fruit pieces inside both bends; the high forked fin behind the row of cream peaks. Motion: raspberry body bends as fruit pieces bob between white peaks.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -8,
+          10,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          336,
+          -2,
+          5,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          577,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1155,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1307,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1504,
+          -4,
+          3,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2704,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2705,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1155,
+      "stop": 152,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          288,
+          "Cue"
+        ],
+        [
+          577,
+          "Lead"
+        ],
+        [
+          1155,
+          "Contact"
+        ],
+        [
+          1307,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          162,
+          922
+        ],
+        [
+          595,
+          259
+        ],
+        [
+          1136,
+          356
+        ],
+        [
+          1677,
+          453
+        ],
+        [
+          2218,
+          550
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "wave",
+          -22,
+          -52,
+          744,
+          5
+        ],
+        [
+          1155,
+          "bubbles",
+          0,
+          -12,
+          592,
+          12
+        ],
+        [
+          1347,
+          "wave",
+          14,
+          -50,
+          616,
+          4
+        ]
+      ],
+      "age": "tidalon",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6388,
+      "base": 99,
+      "sha256": "af1bb661cbc8ba625ea64e2e08dc4b082c06df4b56b5442bf5a29fd443c42cea",
+      "duration": 2705
+    },
+    {
+      "id": "tidalon-prismatic",
+      "name": "Bubblin - Prismatic",
+      "lead": "coral crown over pastel water mane",
+      "anchor": [
+        56,
+        31
+      ],
+      "tint": "#8bbbe8",
+      "line": "pastel blue-pink water-dragon coil; coral crown over pastel water mane.",
+      "forms": "pink-blue scales, orange coral, small fish around. Motion: coral sways and small orange fish pass the bright coil.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          -1,
+          21,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          352,
+          -1,
+          10,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          604,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1184,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1343,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1553,
+          -9,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2131,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2132,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1184,
+      "stop": 159,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          296,
+          "Cue"
+        ],
+        [
+          592,
+          "Lead"
+        ],
+        [
+          1184,
+          "Contact"
+        ],
+        [
+          1343,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          127,
+          215
+        ],
+        [
+          469,
+          312
+        ],
+        [
+          895,
+          409
+        ],
+        [
+          1321,
+          506
+        ],
+        [
+          1748,
+          603
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "wave",
+          -5,
+          -47,
+          785,
+          6
+        ],
+        [
+          1184,
+          "glint",
+          0,
+          -9,
+          615,
+          13
+        ],
+        [
+          1383,
+          "wave",
+          33,
+          -43,
+          645,
+          5
+        ]
+      ],
+      "age": "tidalon",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6779,
+      "base": 99,
+      "sha256": "bd368db3db6972405e2f1b0293991ec2fa02a3d2e98db0521c976583f9858c23",
+      "duration": 2132
+    },
+    {
+      "id": "tidalon-ultimate",
+      "name": "Bubblin - Ultimate",
+      "lead": "the white lip of the wave folding over the glowing centre",
+      "anchor": [
+        38,
+        38
+      ],
+      "tint": "#4a9be4",
+      "line": "blue dragon curled around a bright spiral of water; the white lip of the wave folding over the glowing centre.",
+      "forms": "swept horns, whiskers and a high curling breaker behind the head; the white lip of the wave folding over the glowing centre. Motion: white wave lip folds over the glowing spiral centre.",
+      "mask": "ground",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          6,
+          32,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          303,
+          4,
+          16,
+          0,
+          0,
+          0,
+          "out"
+        ],
+        [
+          630,
+          -2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1213,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1325,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1548,
+          5,
+          -2,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          2168,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2169,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1213,
+      "stop": 112,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          303,
+          "Cue"
+        ],
+        [
+          606,
+          "Lead"
+        ],
+        [
+          1213,
+          "Contact"
+        ],
+        [
+          1325,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          130,
+          268
+        ],
+        [
+          477,
+          365
+        ],
+        [
+          910,
+          462
+        ],
+        [
+          1344,
+          559
+        ],
+        [
+          1778,
+          656
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "wave",
+          12,
+          -68,
+          826,
+          7
+        ],
+        [
+          1213,
+          "ring",
+          0,
+          -22,
+          638,
+          14
+        ],
+        [
+          1365,
+          "wave",
+          -20,
+          -54,
+          674,
+          6
+        ]
+      ],
+      "age": "tidalon",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6398,
+      "base": 99,
+      "sha256": "d8a138581fb503b9047c4a25153cc90f7617a02e060a115f47d0503327a6247d",
+      "duration": 2169
+    }
+  ]
+}
