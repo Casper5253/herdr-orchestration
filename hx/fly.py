@@ -991,15 +991,17 @@ def _orphaned_recovery_event(detected: host.Host, sender: dict, events: list[dic
             or fresh_binding_claims != binding_claims):
         raise ValueError("host terminal identity changed during recovery")
     _orphaned_claim_binding(sender, fresh, fresh_members, fresh_binding_claims, held, claim)
+    if not host._same_bound_member(sender, detected.own()):
+        raise ValueError("team lead changed during recovery")
     _require_original_terminal_absent(detected, terminal)
     final_members = detected.all_members()
     final_binding_claims = host.hc_binding_session_claims(
         [str(member.get("address")) for member in final_members if member.get("address")])
+    final_roster = _hc_team_roster(final_members, sender["team"])
+    _orphaned_claim_binding(sender, final_roster, final_members, final_binding_claims, held, claim)
     if (_member_identity_rows(final_members) != _member_identity_rows(fresh_members)
             or final_binding_claims != fresh_binding_claims):
         raise ValueError("host terminal identity changed during recovery")
-    if not host._same_bound_member(sender, detected.own()):
-        raise ValueError("team lead changed during recovery")
     if _events(path) != events:
         raise ValueError("flying-seat history changed during recovery")
     release = _release_event(sender, held)
