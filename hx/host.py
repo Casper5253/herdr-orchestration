@@ -114,7 +114,7 @@ def _codex_placeholder_only(text: str) -> bool:
     return row == 0 or not lines[row - 1].strip()
 
 
-_CODEX_BUSY_HINT = re.compile(r"tab to queue message|esc to interrupt|\? for shortcuts|f2 to view")
+_CODEX_BUSY_HINT = re.compile(r"tab to queue message|esc to interrupt|esc latest|\? for shortcuts|f2 to view")
 
 
 def _codex_holds_message(screen: str, text: str, sender: str, name: str) -> bool:

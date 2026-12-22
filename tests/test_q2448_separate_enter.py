@@ -59,6 +59,10 @@ def test_our_staged_message_gets_exactly_one_enter(who):
     assert Pane(staged(who=who)).submit() == ONE_ENTER
 
 
+def test_a_scrolled_up_pane_still_gets_its_enter():
+    assert Pane(staged(footer="\n\n" + STATUS + "  esc latest      2 warnings · f2 to view\n")).submit() == ONE_ENTER
+
+
 def test_an_empty_composer_is_no_proof_the_message_went_in():
     assert Pane(EMPTY, EMPTY, staged()).submit() == ONE_ENTER
 
