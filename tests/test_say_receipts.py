@@ -1878,3 +1878,16 @@ def test_v1_brief_stays_held_if_receiver_starts_work_before_transport(v1_steerin
     assert say.say("sol2", "New brief: read .hx/briefs/example.md") == 0
     assert capsys.readouterr().out.endswith("queued-busy (worker working; queued until idle)\n")
     assert hc.sent == []
+
+
+def test_unrelated_lead_brief_and_cloud_notice_do_not_supersede():
+    # Actual records from 2026-12-22 21:35 CET, when the brief was lost.
+    older = dict(id="2932f4315d824e1a84baabd65bed900f", sender="dev-lead",
+                 target="dev-sol1", created_at="2026-12-22T20:35:26.871765+00:00",
+                 body="I played c2bada90: it is right now, thank you all. Please prepare it for main: rebase or merge onto origin/main 08ab9a43 on a branch, confirm your review of the whole Q-2522 to Q-2539 diff (rewards, odds, XP, saves unchanged), and let Devin 1 run the full check once in parallel parts with 8 GB free. Send me the exact commit and the receipt. No merge to main and nothing live; the creator decides. OpenCode 1 is free: next useful line from the entrances of the other forms.",
+                 state="queued-busy", auto_supersede=True)
+    newer = dict(id="9e595142dcc747e2804858eab70e4284", sender="dev-lead",
+                 target="dev-sol1", created_at="2026-12-22T20:35:38.427078+00:00",
+                 body="[team from dev-lead] dev-cloud1 (t11q) ended turn 17 and is idle. Its report is on its own screen, it cannot hx say. Read it now with hc read t11q, gate it, and give it the next unit so it is never idle.",
+                 state="delivered", delivered=True, auto_supersede=True)
+    assert not say._replaces_followup(older, newer)
