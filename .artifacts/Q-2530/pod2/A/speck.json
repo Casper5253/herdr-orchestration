@@ -1,0 +1,3878 @@
+{
+  "family": "speck",
+  "status": "candidate-data-only; offline full-stage proof generated; independent review and browser proof pending",
+  "source_revision": "0db11a88",
+  "source_root": "C:\\Users\\caspe\\.worktrees\\todo-rpg\\Q-2464",
+  "manifest": "C:/Users/caspe/Documents/Projects/herdr-orchestration/.artifacts/Q-2530/EXPECTED-POD2.json",
+  "manifest_sha256": "cc4fb9f086228cccc5435d1284d70b583fd48fab88280b063fe8e3eb8b8f074e",
+  "approved_base_source": {
+    "file": "C:/Users/caspe/Documents/Projects/herdr-orchestration/.artifacts/Q-2492/recipes.json",
+    "sha256": "e6233307e86be3451845148b4e5e12615aec54f3b1dc1a711787f19832eaf595",
+    "entry": {
+      "id": "speck",
+      "name": "Speck",
+      "lead": "meteor trail",
+      "anchor": [
+        58,
+        14
+      ],
+      "tint": "#ffac80",
+      "line": "It survived re-entry. Landing on its feet took two tries.",
+      "forms": "Use the flask or barrel on the science forms. The Dawn form should coast on light instead of falling embers.",
+      "mask": "top",
+      "part": null,
+      "clip": false,
+      "path": [
+        [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          460,
+          0,
+          0,
+          0,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          512,
+          27,
+          -29,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          681,
+          -11,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          807,
+          -11,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          983,
+          2,
+          -19,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1206,
+          16,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1290,
+          16,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          1462,
+          7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1655,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2076,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 681,
+      "stop": 126,
+      "beats": [
+        [
+          0,
+          "Falling star"
+        ],
+        [
+          460,
+          "Break through"
+        ],
+        [
+          681,
+          "Contact"
+        ],
+        [
+          807,
+          "Ricochet"
+        ],
+        [
+          983,
+          "Second landing"
+        ],
+        [
+          1290,
+          "Tiny steps"
+        ]
+      ],
+      "notes": [
+        [
+          68,
+          930
+        ],
+        [
+          410,
+          591
+        ],
+        [
+          681,
+          123
+        ],
+        [
+          1087,
+          292
+        ],
+        [
+          1271,
+          149
+        ],
+        [
+          1792,
+          523
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "meteor",
+          27,
+          -57,
+          584,
+          19
+        ],
+        [
+          489,
+          "speed",
+          80,
+          -41,
+          196,
+          7
+        ],
+        [
+          681,
+          "star",
+          -12,
+          -14,
+          381,
+          18
+        ],
+        [
+          681,
+          "dust",
+          -11,
+          0,
+          490,
+          14
+        ],
+        [
+          1206,
+          "dust",
+          16,
+          0,
+          278,
+          7
+        ],
+        [
+          1520,
+          "orbit",
+          2,
+          -41,
+          481,
+          8
+        ]
+      ],
+      "count": 4117,
+      "base": 91,
+      "sha256": "e1e8e33b7773cf40cfbe4a2356f6fcb079a0cfdfcfcbe369500fdec0eaecbeda",
+      "duration": 2076
+    }
+  },
+  "sources": {
+    "family_normal": {
+      "sprite": "art/creatures/speck/normal.png",
+      "sha256": "e1e8e33b7773cf40cfbe4a2356f6fcb079a0cfdfcfcbe369500fdec0eaecbeda"
+    },
+    "speck-alter": {
+      "sprite": "art/creatures/speck/alter.png",
+      "sha256": "456afcdf44d96c0dac321ca004359834e11c8ab19b10c6df4f7a47db4e7319ec",
+      "count": 4958,
+      "base": 91,
+      "stage": 1
+    },
+    "speck-umbral": {
+      "sprite": "art/creatures/speck/umbral.png",
+      "sha256": "080c36c5b71cc599151984b1dbf5d3160540bc901977b6723848fbdf3eb5480d",
+      "count": 3673,
+      "base": 86,
+      "stage": 1
+    },
+    "speck-goofy": {
+      "sprite": "art/creatures/speck/goofy.png",
+      "sha256": "8cc8744d1e1535ad2bce7be50848b57a3e312c1d24c172e19b0cb3fd13f45391",
+      "count": 4648,
+      "base": 94,
+      "stage": 1
+    },
+    "speck-prismatic": {
+      "sprite": "art/creatures/speck/prismatic.png",
+      "sha256": "ba3dc204f7210b5c5823c9c3778d979f8470ba040329c9dcec07ed784d78c536",
+      "count": 3956,
+      "base": 83,
+      "stage": 1
+    },
+    "speck-ultimate": {
+      "sprite": "art/creatures/speck/ultimate.png",
+      "sha256": "a458d4a0c5dc1387a621e0a48b292c2eb7fee19c8e541d63b0a9da3fb8b3f554",
+      "count": 4279,
+      "base": 85,
+      "stage": 1
+    },
+    "waterbear-normal": {
+      "sprite": "art/creatures/waterbear/normal.png",
+      "sha256": "6c598868db91e1a1b1e5206fe96887269b40231faf5278d12062839836d0d6b9",
+      "count": 4518,
+      "base": 93,
+      "stage": 2
+    },
+    "waterbear-alter": {
+      "sprite": "art/creatures/waterbear/alter.png",
+      "sha256": "b7e76dadc8f6f97e8219269c2cae8fc95dbac8cdf3918605d73352feaffc991e",
+      "count": 4567,
+      "base": 93,
+      "stage": 2
+    },
+    "waterbear-umbral": {
+      "sprite": "art/creatures/waterbear/umbral.png",
+      "sha256": "20846c531e232fc2743b1ec998929a284046f73b24108e4fc6f408c346b32c98",
+      "count": 5396,
+      "base": 97,
+      "stage": 2
+    },
+    "waterbear-goofy": {
+      "sprite": "art/creatures/waterbear/goofy.png",
+      "sha256": "ad512fb92115e30af3ffc58f968ba8aaec16337bbd3fb9d2b2209a66028c1d2c",
+      "count": 4910,
+      "base": 93,
+      "stage": 2
+    },
+    "waterbear-prismatic": {
+      "sprite": "art/creatures/waterbear/prismatic.png",
+      "sha256": "3888b08e2cc082acecb4013d25c1df19bc8d906c29214007014f9a199942cc34",
+      "count": 5151,
+      "base": 84,
+      "stage": 2
+    },
+    "waterbear-ultimate": {
+      "sprite": "art/creatures/waterbear/ultimate.png",
+      "sha256": "c2af3c91d5d81892af4592dd945aa36a494a7cbc873c09204ce359910b9e1955",
+      "count": 3866,
+      "base": 97,
+      "stage": 2
+    },
+    "survivor-normal": {
+      "sprite": "art/creatures/survivor/normal.png",
+      "sha256": "2d4abd132bb3bc72d421e849c8e3506b8792b7aeca45661e0e0a2b94849c7054",
+      "count": 5457,
+      "base": 90,
+      "stage": 3
+    },
+    "survivor-alter": {
+      "sprite": "art/creatures/survivor/alter.png",
+      "sha256": "a83126c51ad0e5c0e0a28ad561731d13206d92e32268805560e03b32fe1a38a4",
+      "count": 5301,
+      "base": 87,
+      "stage": 3
+    },
+    "survivor-umbral": {
+      "sprite": "art/creatures/survivor/umbral.png",
+      "sha256": "02bdcd9dfda605325143bb6aa060c70a9a654dd8b7574099e92b2c1c05745a90",
+      "count": 6764,
+      "base": 96,
+      "stage": 3
+    },
+    "survivor-goofy": {
+      "sprite": "art/creatures/survivor/goofy.png",
+      "sha256": "867c28db45d71174f08f2c41dba625037dee1c3812667959fb21034ad6992e6b",
+      "count": 6125,
+      "base": 97,
+      "stage": 3
+    },
+    "survivor-prismatic": {
+      "sprite": "art/creatures/survivor/prismatic.png",
+      "sha256": "e2bd7862e91d069808d05243ddb54dcff0f7a4aae8410da7775ada9e4945d5a8",
+      "count": 5545,
+      "base": 96,
+      "stage": 3
+    },
+    "survivor-ultimate": {
+      "sprite": "art/creatures/survivor/ultimate.png",
+      "sha256": "cb1de102506d9f3b5d87ff7a36cfc7963cf3e919fbf0e26fbbbb342148b76dae",
+      "count": 6368,
+      "base": 98,
+      "stage": 3
+    }
+  },
+  "visual": {
+    "speck-alter": {
+      "made_of": "translucent peach-pink gelatinous larval flesh",
+      "carries": "a glowing orange belly core, tiny curled feelers, and rows of stubby feet",
+      "leads_with": "its huge blue eye and luminous belly core",
+      "distinctive": "soft rounded lobes with no hard shell and a bright core visible through the body",
+      "effect_reason": "the jelly body squeezes forward before the inner core flashes"
+    },
+    "speck-umbral": {
+      "made_of": "dark indigo segmented aquatic flesh",
+      "carries": "red oval pods along the flank and sweeping cyan fin fringes",
+      "leads_with": "the curling cyan-lined fins and red pods",
+      "distinctive": "black eel-like curve, pale cyan wave crests, and separate red beads",
+      "effect_reason": "the fin fringe lashes like water and the red pods trail behind"
+    },
+    "speck-goofy": {
+      "made_of": "ribbed orange-brown wooden barrel shell",
+      "carries": "a round face set into the central hoop and rows of cream feet",
+      "leads_with": "its barrel-hoop face",
+      "distinctive": "oval barrel staves, metal-like bands, and little feet under a rigid shell",
+      "effect_reason": "the barrel tips into a roll while the small feet scramble"
+    },
+    "speck-prismatic": {
+      "made_of": "turquoise caterpillar flesh inside clear violet-blue glass",
+      "carries": "orange spots visible beneath a smooth translucent shell tube",
+      "leads_with": "the polished glass shell",
+      "distinctive": "elongated glassy capsule, purple rim light, teal head, and orange internal dots",
+      "effect_reason": "the clear shell glints while the orange spots pulse inside"
+    },
+    "speck-ultimate": {
+      "made_of": "brown earthy segmented hide with cream stripes",
+      "carries": "a living two-leaf sprout rooted on the back",
+      "leads_with": "the leaf sprout and green eye",
+      "distinctive": "green spiral markings, tan belly bands, and a low mossy grub silhouette",
+      "effect_reason": "the sprout unfurls as the heavy segments plant in sequence"
+    },
+    "waterbear-normal": {
+      "made_of": "stocky pink and purple segmented tardigrade armor",
+      "carries": "pale steam-cloud puffs above the back and clawed cream feet",
+      "leads_with": "the round orange face and planted claws",
+      "distinctive": "scalloped purple back plates with small cloud wisps floating loose",
+      "effect_reason": "steam pops loose as the claws grip and the armored back settles"
+    },
+    "waterbear-alter": {
+      "made_of": "translucent pink gelatinous flesh",
+      "carries": "curled forelimbs and soft bubbly side lobes",
+      "leads_with": "the huge teal eye and reaching little hands",
+      "distinctive": "elongated clear-pink body without armor, rounded leg bulbs, and glossy highlights",
+      "effect_reason": "the soft body ripples forward in one gelatin wave"
+    },
+    "waterbear-umbral": {
+      "made_of": "dark navy segmented aquatic flesh",
+      "carries": "red lantern-like oval pods and a broad cyan ribbed snout",
+      "leads_with": "the cyan ringed snout and dangling red pods",
+      "distinctive": "dark curled body with striped cyan trunk, fin crests, and bright red pods",
+      "effect_reason": "the ringed snout sweeps a water ring while the pods sway"
+    },
+    "waterbear-goofy": {
+      "made_of": "orange-brown ribbed barrel wood",
+      "carries": "a central circular face, tiny pale feet, and an orange ribbon curling around the shell",
+      "leads_with": "the spinning barrel face",
+      "distinctive": "rounded barrel body wrapped by a visible spiral motion band",
+      "effect_reason": "the barrel spins once along the ribbon before the feet catch"
+    },
+    "waterbear-prismatic": {
+      "made_of": "teal-green segmented flesh under clear blue glass armor",
+      "carries": "raised translucent blue shell plates and orange back spots",
+      "leads_with": "the ridged glass back plates",
+      "distinctive": "overlapping cobalt scales arching over a teal body and small clawed feet",
+      "effect_reason": "the glass plates fan open and catch blue edge light"
+    },
+    "waterbear-ultimate": {
+      "made_of": "brown mossy segmented hide with cream stripes",
+      "carries": "a tall two-leaf sprout growing from the rear back",
+      "leads_with": "the high leaf shoot",
+      "distinctive": "green spiral flank marks, earth-colored bands, and a heavier upright torso",
+      "effect_reason": "the tall sprout sways while the grounded segments settle one by one"
+    },
+    "survivor-normal": {
+      "made_of": "massive purple armor plates over pink-orange skin",
+      "carries": "steam-cloud puffs, floating stones, and heavy cream claws",
+      "leads_with": "the broad orange face and crushing claws",
+      "distinctive": "boulder-like plated back with debris hovering around the body",
+      "effect_reason": "floating debris drops in as the steam bursts and the claws stomp"
+    },
+    "survivor-alter": {
+      "made_of": "pale pink translucent gelatinous plates",
+      "carries": "glossy jelly lobes and several soft walking feet",
+      "leads_with": "the low teal eye and reaching forefoot",
+      "distinctive": "larger jelly mass with cream-pink swirls and no rigid armor",
+      "effect_reason": "the jelly mass undulates from rear lobes into the reaching foot"
+    },
+    "survivor-umbral": {
+      "made_of": "dark navy armored aquatic flesh",
+      "carries": "a huge cyan spiral proboscis, red lantern pods, and cyan fin crests",
+      "leads_with": "the gaping spiral cyan snout",
+      "distinctive": "massive coiled body with a ribbed trumpet-like snout and red hanging pods",
+      "effect_reason": "the spiral snout pulls a water ring toward it"
+    },
+    "survivor-goofy": {
+      "made_of": "thick orange-brown barrel staves",
+      "carries": "an upright round face and a full orange track circling the barrel",
+      "leads_with": "the rolling barrel hoop",
+      "distinctive": "almost spherical shell with motion ribbon orbiting around it",
+      "effect_reason": "the complete ribbon loop spins the barrel like a wheel"
+    },
+    "survivor-prismatic": {
+      "made_of": "teal flesh beneath segmented transparent cobalt armor",
+      "carries": "overlapping blue shell scales, orange glowing plates, and clawed teal feet",
+      "leads_with": "the armadillo-like row of glass scales",
+      "distinctive": "large stepped shell plates running head-to-tail with bright orange segments beneath",
+      "effect_reason": "the overlapping scales fan upward in sequence"
+    },
+    "survivor-ultimate": {
+      "made_of": "stacked brown soil-like segments marked with green spirals",
+      "carries": "a large two-leaf sprout and cream-striped heavy body bands",
+      "leads_with": "the vertical leaf shoot",
+      "distinctive": "tall columnar torso, spiral bark-like markings, and broad grounded base",
+      "effect_reason": "the sprout rises first and the stacked body settles heavily underneath"
+    }
+  },
+  "recipes": [
+    {
+      "id": "speck-alter",
+      "name": "Speck - Alter",
+      "lead": "its huge blue eye and luminous belly core",
+      "anchor": [
+        40,
+        49
+      ],
+      "tint": "#f4a7c9",
+      "line": "translucent peach-pink gelatinous larval flesh; its huge blue eye and luminous belly core.",
+      "forms": "soft rounded lobes with no hard shell and a bright core visible through the body. Motion: the jelly body squeezes forward before the inner core flashes. Pacing: light and quick.",
+      "mask": "ground",
+      "part": [
+        [
+          22,
+          20,
+          20,
+          18
+        ],
+        [
+          30,
+          48,
+          30,
+          24
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -61,
+          -10,
+          0,
+          41,
+          10,
+          "smooth"
+        ],
+        [
+          186,
+          -41,
+          -15,
+          0,
+          8,
+          -3,
+          "out"
+        ],
+        [
+          389,
+          -22,
+          -11,
+          34,
+          -3,
+          2,
+          "out"
+        ],
+        [
+          628,
+          -7,
+          0,
+          80,
+          -1,
+          0,
+          "out"
+        ],
+        [
+          885,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          995,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1148,
+          -6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1323,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1954,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          1955,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 885,
+      "stop": 110,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          221,
+          "Material cue"
+        ],
+        [
+          442,
+          "Lead trait"
+        ],
+        [
+          885,
+          "Contact"
+        ],
+        [
+          995,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          117,
+          180
+        ],
+        [
+          430,
+          277
+        ],
+        [
+          821,
+          374
+        ],
+        [
+          1212,
+          471
+        ],
+        [
+          1603,
+          568
+        ]
+      ],
+      "fx": [
+        [
+          110,
+          "glint",
+          -10,
+          -42,
+          725,
+          12
+        ],
+        [
+          885,
+          "ring",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1025,
+          "ring",
+          -4,
+          -45,
+          500,
+          13
+        ]
+      ],
+      "age": "speck",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4958,
+      "base": 91,
+      "sha256": "456afcdf44d96c0dac321ca004359834e11c8ab19b10c6df4f7a47db4e7319ec",
+      "duration": 1955
+    },
+    {
+      "id": "speck-umbral",
+      "name": "Speck - Umbral",
+      "lead": "the curling cyan-lined fins and red pods",
+      "anchor": [
+        56,
+        43
+      ],
+      "tint": "#45c7cf",
+      "line": "dark indigo segmented aquatic flesh; the curling cyan-lined fins and red pods.",
+      "forms": "black eel-like curve, pale cyan wave crests, and separate red beads. Motion: the fin fringe lashes like water and the red pods trail behind. Pacing: light and quick.",
+      "mask": "ground",
+      "part": [
+        [
+          34,
+          10,
+          42,
+          30
+        ],
+        [
+          61,
+          24,
+          18,
+          18
+        ],
+        [
+          57,
+          51,
+          22,
+          20
+        ],
+        [
+          23,
+          61,
+          20,
+          15
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -63,
+          -9,
+          0,
+          27,
+          10,
+          "smooth"
+        ],
+        [
+          192,
+          -43,
+          -14,
+          0,
+          9,
+          -3,
+          "out"
+        ],
+        [
+          402,
+          -24,
+          -10,
+          34,
+          -3,
+          2,
+          "out"
+        ],
+        [
+          649,
+          -7,
+          0,
+          80,
+          -1,
+          0,
+          "out"
+        ],
+        [
+          914,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1031,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1184,
+          -6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1359,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1991,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          1992,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 914,
+      "stop": 117,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          228,
+          "Material cue"
+        ],
+        [
+          457,
+          "Lead trait"
+        ],
+        [
+          914,
+          "Contact"
+        ],
+        [
+          1031,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          119,
+          233
+        ],
+        [
+          438,
+          330
+        ],
+        [
+          836,
+          427
+        ],
+        [
+          1235,
+          524
+        ],
+        [
+          1633,
+          621
+        ]
+      ],
+      "fx": [
+        [
+          114,
+          "wave",
+          6,
+          -43,
+          754,
+          12
+        ],
+        [
+          914,
+          "ring",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1061,
+          "bubbles",
+          12,
+          -46,
+          500,
+          13
+        ]
+      ],
+      "age": "speck",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3673,
+      "base": 86,
+      "sha256": "080c36c5b71cc599151984b1dbf5d3160540bc901977b6723848fbdf3eb5480d",
+      "duration": 1992
+    },
+    {
+      "id": "speck-goofy",
+      "name": "Speck - Goofy",
+      "lead": "its barrel-hoop face",
+      "anchor": [
+        50,
+        34
+      ],
+      "tint": "#d88332",
+      "line": "ribbed orange-brown wooden barrel shell; its barrel-hoop face.",
+      "forms": "oval barrel staves, metal-like bands, and little feet under a rigid shell. Motion: the barrel tips into a roll while the small feet scramble. Pacing: light and quick.",
+      "mask": "top",
+      "part": [
+        [
+          29,
+          13,
+          42,
+          43
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          70,
+          -9,
+          0,
+          -40,
+          27,
+          "smooth"
+        ],
+        [
+          189,
+          49,
+          -14,
+          0,
+          -9,
+          -5,
+          "out"
+        ],
+        [
+          405,
+          27,
+          -10,
+          34,
+          4,
+          4,
+          "out"
+        ],
+        [
+          651,
+          9,
+          -2,
+          79,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          943,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1067,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1220,
+          6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1395,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2028,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2029,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 943,
+      "stop": 124,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          235,
+          "Material cue"
+        ],
+        [
+          471,
+          "Lead trait"
+        ],
+        [
+          943,
+          "Contact"
+        ],
+        [
+          1067,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          121,
+          286
+        ],
+        [
+          446,
+          383
+        ],
+        [
+          852,
+          480
+        ],
+        [
+          1257,
+          577
+        ],
+        [
+          1663,
+          674
+        ]
+      ],
+      "fx": [
+        [
+          117,
+          "dust",
+          0,
+          -60,
+          783,
+          12
+        ],
+        [
+          943,
+          "dust",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1097,
+          "spring",
+          -6,
+          -63,
+          500,
+          13
+        ]
+      ],
+      "age": "speck",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4648,
+      "base": 94,
+      "sha256": "8cc8744d1e1535ad2bce7be50848b57a3e312c1d24c172e19b0cb3fd13f45391",
+      "duration": 2029
+    },
+    {
+      "id": "speck-prismatic",
+      "name": "Speck - Prismatic",
+      "lead": "the polished glass shell",
+      "anchor": [
+        36,
+        45
+      ],
+      "tint": "#74d9c9",
+      "line": "turquoise caterpillar flesh inside clear violet-blue glass; the polished glass shell.",
+      "forms": "elongated glassy capsule, purple rim light, teal head, and orange internal dots. Motion: the clear shell glints while the orange spots pulse inside. Pacing: light and quick.",
+      "mask": "sparkle",
+      "part": [
+        [
+          5,
+          29,
+          22,
+          51
+        ],
+        [
+          27,
+          25,
+          53,
+          17
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          51,
+          -7,
+          0,
+          -37,
+          3,
+          "smooth"
+        ],
+        [
+          224,
+          34,
+          -6,
+          0,
+          -7,
+          2,
+          "out"
+        ],
+        [
+          467,
+          18,
+          -7,
+          38,
+          2,
+          -1,
+          "out"
+        ],
+        [
+          710,
+          6,
+          0,
+          82,
+          0,
+          0,
+          "out"
+        ],
+        [
+          972,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1103,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1256,
+          6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1431,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2065,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2066,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 972,
+      "stop": 131,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          243,
+          "Material cue"
+        ],
+        [
+          486,
+          "Lead trait"
+        ],
+        [
+          972,
+          "Contact"
+        ],
+        [
+          1103,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          123,
+          339
+        ],
+        [
+          454,
+          436
+        ],
+        [
+          867,
+          533
+        ],
+        [
+          1280,
+          630
+        ],
+        [
+          1694,
+          727
+        ]
+      ],
+      "fx": [
+        [
+          121,
+          "prism",
+          -14,
+          -38,
+          812,
+          12
+        ],
+        [
+          972,
+          "dust",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1133,
+          "glint",
+          -20,
+          -41,
+          500,
+          13
+        ]
+      ],
+      "age": "speck",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3956,
+      "base": 83,
+      "sha256": "ba3dc204f7210b5c5823c9c3778d979f8470ba040329c9dcec07ed784d78c536",
+      "duration": 2066
+    },
+    {
+      "id": "speck-ultimate",
+      "name": "Speck - Ultimate",
+      "lead": "the leaf sprout and green eye",
+      "anchor": [
+        51,
+        32
+      ],
+      "tint": "#9aba64",
+      "line": "brown earthy segmented hide with cream stripes; the leaf sprout and green eye.",
+      "forms": "green spiral markings, tan belly bands, and a low mossy grub silhouette. Motion: the sprout unfurls as the heavy segments plant in sequence. Pacing: light and quick.",
+      "mask": "ground",
+      "part": [
+        [
+          50,
+          5,
+          28,
+          31
+        ],
+        [
+          28,
+          33,
+          18,
+          17
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -18,
+          -59,
+          0,
+          -13,
+          42,
+          "smooth"
+        ],
+        [
+          220,
+          -25,
+          -47,
+          0,
+          -4,
+          -15,
+          "out"
+        ],
+        [
+          460,
+          -8,
+          -19,
+          36,
+          3,
+          -5,
+          "out"
+        ],
+        [
+          721,
+          4,
+          -5,
+          82,
+          0,
+          1,
+          "out"
+        ],
+        [
+          1001,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1139,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1292,
+          -6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1467,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2102,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2103,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1001,
+      "stop": 138,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          250,
+          "Material cue"
+        ],
+        [
+          500,
+          "Lead trait"
+        ],
+        [
+          1001,
+          "Contact"
+        ],
+        [
+          1139,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          126,
+          392
+        ],
+        [
+          462,
+          489
+        ],
+        [
+          883,
+          586
+        ],
+        [
+          1303,
+          683
+        ],
+        [
+          1724,
+          780
+        ]
+      ],
+      "fx": [
+        [
+          125,
+          "leaf",
+          1,
+          -53,
+          841,
+          12
+        ],
+        [
+          1001,
+          "leaf",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1169,
+          "glint",
+          7,
+          -56,
+          500,
+          13
+        ]
+      ],
+      "age": "speck",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4279,
+      "base": 85,
+      "sha256": "a458d4a0c5dc1387a621e0a48b292c2eb7fee19c8e541d63b0a9da3fb8b3f554",
+      "duration": 2103
+    },
+    {
+      "id": "waterbear-normal",
+      "name": "Waterbear - Normal",
+      "lead": "the round orange face and planted claws",
+      "anchor": [
+        44,
+        66
+      ],
+      "tint": "#d78ac9",
+      "line": "stocky pink and purple segmented tardigrade armor; the round orange face and planted claws.",
+      "forms": "scalloped purple back plates with small cloud wisps floating loose. Motion: steam pops loose as the claws grip and the armored back settles. Pacing: balanced and braced.",
+      "mask": "ground",
+      "part": [
+        [
+          28,
+          43,
+          30,
+          28
+        ],
+        [
+          18,
+          72,
+          58,
+          20
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -57,
+          -11,
+          0,
+          33,
+          -4,
+          "smooth"
+        ],
+        [
+          258,
+          -40,
+          -10,
+          0,
+          10,
+          2,
+          "out"
+        ],
+        [
+          538,
+          -24,
+          -11,
+          38,
+          -2,
+          -1,
+          "out"
+        ],
+        [
+          818,
+          -6,
+          0,
+          82,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1120,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1270,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1441,
+          -7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1616,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2309,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2310,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1120,
+      "stop": 150,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          280,
+          "Material cue"
+        ],
+        [
+          560,
+          "Lead trait"
+        ],
+        [
+          1120,
+          "Contact"
+        ],
+        [
+          1270,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          138,
+          445
+        ],
+        [
+          508,
+          542
+        ],
+        [
+          970,
+          639
+        ],
+        [
+          1432,
+          736
+        ],
+        [
+          1894,
+          833
+        ]
+      ],
+      "fx": [
+        [
+          140,
+          "dust",
+          -6,
+          -27,
+          960,
+          16
+        ],
+        [
+          1120,
+          "ring",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1300,
+          "ring",
+          0,
+          -30,
+          570,
+          16
+        ]
+      ],
+      "age": "waterbear",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4518,
+      "base": 93,
+      "sha256": "6c598868db91e1a1b1e5206fe96887269b40231faf5278d12062839836d0d6b9",
+      "duration": 2310
+    },
+    {
+      "id": "waterbear-alter",
+      "name": "Waterbear - Alter",
+      "lead": "the huge teal eye and reaching little hands",
+      "anchor": [
+        28,
+        41
+      ],
+      "tint": "#f3a7c9",
+      "line": "translucent pink gelatinous flesh; the huge teal eye and reaching little hands.",
+      "forms": "elongated clear-pink body without armor, rounded leg bulbs, and glossy highlights. Motion: the soft body ripples forward in one gelatin wave. Pacing: balanced and braced.",
+      "mask": "ground",
+      "part": [
+        [
+          18,
+          17,
+          20,
+          17
+        ],
+        [
+          13,
+          39,
+          30,
+          23
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -64,
+          -11,
+          0,
+          42,
+          21,
+          "smooth"
+        ],
+        [
+          241,
+          -44,
+          -16,
+          0,
+          9,
+          -3,
+          "out"
+        ],
+        [
+          506,
+          -25,
+          -12,
+          34,
+          -3,
+          2,
+          "out"
+        ],
+        [
+          816,
+          -7,
+          0,
+          80,
+          -1,
+          0,
+          "out"
+        ],
+        [
+          1149,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1306,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1477,
+          -7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1652,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2346,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2347,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1149,
+      "stop": 157,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          287,
+          "Material cue"
+        ],
+        [
+          574,
+          "Lead trait"
+        ],
+        [
+          1149,
+          "Contact"
+        ],
+        [
+          1306,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          140,
+          498
+        ],
+        [
+          516,
+          595
+        ],
+        [
+          985,
+          692
+        ],
+        [
+          1455,
+          789
+        ],
+        [
+          1924,
+          886
+        ]
+      ],
+      "fx": [
+        [
+          143,
+          "glint",
+          -22,
+          -52,
+          989,
+          16
+        ],
+        [
+          1149,
+          "ring",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1336,
+          "wave",
+          -16,
+          -55,
+          570,
+          16
+        ]
+      ],
+      "age": "waterbear",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4567,
+      "base": 93,
+      "sha256": "b7e76dadc8f6f97e8219269c2cae8fc95dbac8cdf3918605d73352feaffc991e",
+      "duration": 2347
+    },
+    {
+      "id": "waterbear-umbral",
+      "name": "Waterbear - Umbral",
+      "lead": "the cyan ringed snout and dangling red pods",
+      "anchor": [
+        45,
+        62
+      ],
+      "tint": "#43c4d1",
+      "line": "dark navy segmented aquatic flesh; the cyan ringed snout and dangling red pods.",
+      "forms": "dark curled body with striped cyan trunk, fin crests, and bright red pods. Motion: the ringed snout sweeps a water ring while the pods sway. Pacing: balanced and braced.",
+      "mask": "ground",
+      "part": [
+        [
+          13,
+          55,
+          34,
+          31
+        ],
+        [
+          36,
+          35,
+          39,
+          45
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -65,
+          -12,
+          0,
+          40,
+          5,
+          "smooth"
+        ],
+        [
+          247,
+          -45,
+          -17,
+          0,
+          11,
+          -3,
+          "out"
+        ],
+        [
+          518,
+          -26,
+          -13,
+          34,
+          -3,
+          2,
+          "out"
+        ],
+        [
+          836,
+          -7,
+          0,
+          80,
+          -1,
+          0,
+          "out"
+        ],
+        [
+          1178,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1287,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1458,
+          -7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1633,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2383,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2384,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1178,
+      "stop": 109,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          294,
+          "Material cue"
+        ],
+        [
+          589,
+          "Lead trait"
+        ],
+        [
+          1178,
+          "Contact"
+        ],
+        [
+          1287,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          143,
+          551
+        ],
+        [
+          524,
+          648
+        ],
+        [
+          1001,
+          745
+        ],
+        [
+          1478,
+          842
+        ],
+        [
+          1954,
+          939
+        ]
+      ],
+      "fx": [
+        [
+          147,
+          "ring",
+          -5,
+          -35,
+          1018,
+          16
+        ],
+        [
+          1178,
+          "ring",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1317,
+          "bubbles",
+          1,
+          -38,
+          570,
+          16
+        ]
+      ],
+      "age": "waterbear",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5396,
+      "base": 97,
+      "sha256": "20846c531e232fc2743b1ec998929a284046f73b24108e4fc6f408c346b32c98",
+      "duration": 2384
+    },
+    {
+      "id": "waterbear-goofy",
+      "name": "Waterbear - Goofy",
+      "lead": "the spinning barrel face",
+      "anchor": [
+        67,
+        47
+      ],
+      "tint": "#d88432",
+      "line": "orange-brown ribbed barrel wood; the spinning barrel face.",
+      "forms": "rounded barrel body wrapped by a visible spiral motion band. Motion: the barrel spins once along the ribbon before the feet catch. Pacing: balanced and braced.",
+      "mask": "top",
+      "part": [
+        [
+          50,
+          28,
+          36,
+          38
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          76,
+          -12,
+          0,
+          -42,
+          16,
+          "smooth"
+        ],
+        [
+          193,
+          55,
+          -17,
+          0,
+          -12,
+          -5,
+          "out"
+        ],
+        [
+          416,
+          33,
+          -13,
+          34,
+          4,
+          4,
+          "out"
+        ],
+        [
+          667,
+          9,
+          -2,
+          79,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          967,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1083,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1254,
+          7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1429,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2420,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2421,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 967,
+      "stop": 116,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          241,
+          "Material cue"
+        ],
+        [
+          483,
+          "Lead trait"
+        ],
+        [
+          967,
+          "Contact"
+        ],
+        [
+          1083,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          145,
+          604
+        ],
+        [
+          532,
+          701
+        ],
+        [
+          1016,
+          798
+        ],
+        [
+          1501,
+          895
+        ],
+        [
+          1985,
+          232
+        ]
+      ],
+      "fx": [
+        [
+          120,
+          "dust",
+          17,
+          -46,
+          807,
+          16
+        ],
+        [
+          967,
+          "dust",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1113,
+          "spring",
+          11,
+          -49,
+          570,
+          16
+        ]
+      ],
+      "age": "waterbear",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4910,
+      "base": 93,
+      "sha256": "ad512fb92115e30af3ffc58f968ba8aaec16337bbd3fb9d2b2209a66028c1d2c",
+      "duration": 2421
+    },
+    {
+      "id": "waterbear-prismatic",
+      "name": "Waterbear - Prismatic",
+      "lead": "the ridged glass back plates",
+      "anchor": [
+        29,
+        46
+      ],
+      "tint": "#55c7d5",
+      "line": "teal-green segmented flesh under clear blue glass armor; the ridged glass back plates.",
+      "forms": "overlapping cobalt scales arching over a teal body and small clawed feet. Motion: the glass plates fan open and catch blue edge light. Pacing: balanced and braced.",
+      "mask": "sparkle",
+      "part": [
+        [
+          4,
+          29,
+          24,
+          52
+        ],
+        [
+          28,
+          24,
+          39,
+          18
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          56,
+          -9,
+          0,
+          -5,
+          5,
+          "smooth"
+        ],
+        [
+          229,
+          39,
+          -8,
+          0,
+          -8,
+          2,
+          "out"
+        ],
+        [
+          478,
+          23,
+          -9,
+          38,
+          2,
+          -1,
+          "out"
+        ],
+        [
+          727,
+          6,
+          0,
+          82,
+          0,
+          0,
+          "out"
+        ],
+        [
+          996,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1119,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1290,
+          7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1465,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2457,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2458,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 996,
+      "stop": 123,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          249,
+          "Material cue"
+        ],
+        [
+          498,
+          "Lead trait"
+        ],
+        [
+          996,
+          "Contact"
+        ],
+        [
+          1119,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          147,
+          657
+        ],
+        [
+          540,
+          754
+        ],
+        [
+          1032,
+          851
+        ],
+        [
+          1523,
+          188
+        ],
+        [
+          2015,
+          285
+        ]
+      ],
+      "fx": [
+        [
+          124,
+          "prism",
+          -21,
+          -38,
+          836,
+          16
+        ],
+        [
+          996,
+          "dust",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1149,
+          "glint",
+          -27,
+          -41,
+          570,
+          16
+        ]
+      ],
+      "age": "waterbear",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5151,
+      "base": 84,
+      "sha256": "3888b08e2cc082acecb4013d25c1df19bc8d906c29214007014f9a199942cc34",
+      "duration": 2458
+    },
+    {
+      "id": "waterbear-ultimate",
+      "name": "Waterbear - Ultimate",
+      "lead": "the high leaf shoot",
+      "anchor": [
+        61,
+        24
+      ],
+      "tint": "#9db762",
+      "line": "brown mossy segmented hide with cream stripes; the high leaf shoot.",
+      "forms": "green spiral flank marks, earth-colored bands, and a heavier upright torso. Motion: the tall sprout sways while the grounded segments settle one by one. Pacing: balanced and braced.",
+      "mask": "ground",
+      "part": [
+        [
+          51,
+          8,
+          29,
+          38
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -19,
+          -65,
+          0,
+          -22,
+          42,
+          "smooth"
+        ],
+        [
+          226,
+          -26,
+          -53,
+          0,
+          -4,
+          -17,
+          "out"
+        ],
+        [
+          472,
+          -8,
+          -19,
+          36,
+          3,
+          -5,
+          "out"
+        ],
+        [
+          738,
+          4,
+          -5,
+          82,
+          0,
+          1,
+          "out"
+        ],
+        [
+          1025,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1155,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1326,
+          -7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1501,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2074,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2075,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1025,
+      "stop": 130,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          256,
+          "Material cue"
+        ],
+        [
+          512,
+          "Lead trait"
+        ],
+        [
+          1025,
+          "Contact"
+        ],
+        [
+          1155,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          124,
+          710
+        ],
+        [
+          456,
+          807
+        ],
+        [
+          871,
+          904
+        ],
+        [
+          1286,
+          241
+        ],
+        [
+          1701,
+          338
+        ]
+      ],
+      "fx": [
+        [
+          128,
+          "leaf",
+          11,
+          -73,
+          865,
+          16
+        ],
+        [
+          1025,
+          "leaf",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1185,
+          "glint",
+          17,
+          -76,
+          570,
+          16
+        ]
+      ],
+      "age": "waterbear",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3866,
+      "base": 97,
+      "sha256": "c2af3c91d5d81892af4592dd945aa36a494a7cbc873c09204ce359910b9e1955",
+      "duration": 2075
+    },
+    {
+      "id": "survivor-normal",
+      "name": "Survivor - Normal",
+      "lead": "the broad orange face and crushing claws",
+      "anchor": [
+        35,
+        68
+      ],
+      "tint": "#c77ac2",
+      "line": "massive purple armor plates over pink-orange skin; the broad orange face and crushing claws.",
+      "forms": "boulder-like plated back with debris hovering around the body. Motion: floating debris drops in as the steam bursts and the claws stomp. Pacing: heavy and deliberate.",
+      "mask": "top",
+      "part": [
+        [
+          10,
+          43,
+          32,
+          32
+        ],
+        [
+          10,
+          71,
+          69,
+          22
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -61,
+          -13,
+          0,
+          42,
+          -7,
+          "smooth"
+        ],
+        [
+          263,
+          -44,
+          -12,
+          0,
+          11,
+          2,
+          "out"
+        ],
+        [
+          549,
+          -28,
+          -13,
+          38,
+          -2,
+          -1,
+          "out"
+        ],
+        [
+          835,
+          -6,
+          0,
+          82,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1144,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1286,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1475,
+          -8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1650,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2281,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2282,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1144,
+      "stop": 142,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          286,
+          "Material cue"
+        ],
+        [
+          572,
+          "Lead trait"
+        ],
+        [
+          1144,
+          "Contact"
+        ],
+        [
+          1286,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          136,
+          763
+        ],
+        [
+          502,
+          860
+        ],
+        [
+          958,
+          197
+        ],
+        [
+          1414,
+          294
+        ],
+        [
+          1871,
+          391
+        ]
+      ],
+      "fx": [
+        [
+          143,
+          "dust",
+          -15,
+          -22,
+          984,
+          20
+        ],
+        [
+          1144,
+          "dust",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1316,
+          "ring",
+          -9,
+          -25,
+          640,
+          19
+        ]
+      ],
+      "age": "survivor",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5457,
+      "base": 90,
+      "sha256": "2d4abd132bb3bc72d421e849c8e3506b8792b7aeca45661e0e0a2b94849c7054",
+      "duration": 2282
+    },
+    {
+      "id": "survivor-alter",
+      "name": "Survivor - Alter",
+      "lead": "the low teal eye and reaching forefoot",
+      "anchor": [
+        27,
+        72
+      ],
+      "tint": "#f1a7cb",
+      "line": "pale pink translucent gelatinous plates; the low teal eye and reaching forefoot.",
+      "forms": "larger jelly mass with cream-pink swirls and no rigid armor. Motion: the jelly mass undulates from rear lobes into the reaching foot. Pacing: heavy and deliberate.",
+      "mask": "ground",
+      "part": [
+        [
+          10,
+          62,
+          22,
+          21
+        ],
+        [
+          25,
+          65,
+          28,
+          25
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -67,
+          -15,
+          0,
+          42,
+          -12,
+          "smooth"
+        ],
+        [
+          246,
+          -47,
+          -20,
+          0,
+          13,
+          -3,
+          "out"
+        ],
+        [
+          516,
+          -28,
+          -16,
+          34,
+          -3,
+          2,
+          "out"
+        ],
+        [
+          833,
+          -7,
+          0,
+          80,
+          -1,
+          0,
+          "out"
+        ],
+        [
+          1173,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1322,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1511,
+          -8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1686,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2318,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2319,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1173,
+      "stop": 149,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          293,
+          "Material cue"
+        ],
+        [
+          586,
+          "Lead trait"
+        ],
+        [
+          1173,
+          "Contact"
+        ],
+        [
+          1322,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          139,
+          816
+        ],
+        [
+          510,
+          913
+        ],
+        [
+          973,
+          250
+        ],
+        [
+          1437,
+          347
+        ],
+        [
+          1901,
+          444
+        ]
+      ],
+      "fx": [
+        [
+          146,
+          "glint",
+          -23,
+          -15,
+          1013,
+          20
+        ],
+        [
+          1173,
+          "ring",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1352,
+          "wave",
+          -17,
+          -18,
+          640,
+          19
+        ]
+      ],
+      "age": "survivor",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5301,
+      "base": 87,
+      "sha256": "a83126c51ad0e5c0e0a28ad561731d13206d92e32268805560e03b32fe1a38a4",
+      "duration": 2319
+    },
+    {
+      "id": "survivor-umbral",
+      "name": "Survivor - Umbral",
+      "lead": "the gaping spiral cyan snout",
+      "anchor": [
+        23,
+        54
+      ],
+      "tint": "#45c7d0",
+      "line": "dark navy armored aquatic flesh; the gaping spiral cyan snout.",
+      "forms": "massive coiled body with a ribbed trumpet-like snout and red hanging pods. Motion: the spiral snout pulls a water ring toward it. Pacing: heavy and deliberate.",
+      "mask": "ground",
+      "part": [
+        [
+          5,
+          34,
+          34,
+          42
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -67,
+          -14,
+          0,
+          42,
+          14,
+          "smooth"
+        ],
+        [
+          252,
+          -47,
+          -19,
+          0,
+          13,
+          -3,
+          "out"
+        ],
+        [
+          529,
+          -28,
+          -15,
+          34,
+          -3,
+          2,
+          "out"
+        ],
+        [
+          853,
+          -7,
+          0,
+          80,
+          -1,
+          0,
+          "out"
+        ],
+        [
+          1202,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1358,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1547,
+          -8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1722,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2355,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2356,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1202,
+      "stop": 156,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          300,
+          "Material cue"
+        ],
+        [
+          601,
+          "Lead trait"
+        ],
+        [
+          1202,
+          "Contact"
+        ],
+        [
+          1358,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          141,
+          869
+        ],
+        [
+          518,
+          206
+        ],
+        [
+          989,
+          303
+        ],
+        [
+          1460,
+          400
+        ],
+        [
+          1931,
+          497
+        ]
+      ],
+      "fx": [
+        [
+          150,
+          "ring",
+          -27,
+          -42,
+          1042,
+          20
+        ],
+        [
+          1202,
+          "ring",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1388,
+          "wave",
+          -21,
+          -45,
+          640,
+          19
+        ]
+      ],
+      "age": "survivor",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6764,
+      "base": 96,
+      "sha256": "02bdcd9dfda605325143bb6aa060c70a9a654dd8b7574099e92b2c1c05745a90",
+      "duration": 2356
+    },
+    {
+      "id": "survivor-goofy",
+      "name": "Survivor - Goofy",
+      "lead": "the rolling barrel hoop",
+      "anchor": [
+        50,
+        49
+      ],
+      "tint": "#d88634",
+      "line": "thick orange-brown barrel staves; the rolling barrel hoop.",
+      "forms": "almost spherical shell with motion ribbon orbiting around it. Motion: the complete ribbon loop spins the barrel like a wheel. Pacing: heavy and deliberate.",
+      "mask": "top",
+      "part": [
+        [
+          15,
+          34,
+          14,
+          49
+        ],
+        [
+          71,
+          25,
+          16,
+          51
+        ],
+        [
+          26,
+          20,
+          49,
+          13
+        ],
+        [
+          28,
+          76,
+          47,
+          13
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          78,
+          -14,
+          0,
+          -42,
+          20,
+          "smooth"
+        ],
+        [
+          246,
+          57,
+          -19,
+          0,
+          -13,
+          -5,
+          "out"
+        ],
+        [
+          529,
+          35,
+          -15,
+          34,
+          4,
+          4,
+          "out"
+        ],
+        [
+          849,
+          9,
+          -2,
+          79,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          1231,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1339,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1528,
+          8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1703,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2392,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2393,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1231,
+      "stop": 108,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          307,
+          "Material cue"
+        ],
+        [
+          615,
+          "Lead trait"
+        ],
+        [
+          1231,
+          "Contact"
+        ],
+        [
+          1339,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          143,
+          922
+        ],
+        [
+          526,
+          259
+        ],
+        [
+          1005,
+          356
+        ],
+        [
+          1483,
+          453
+        ],
+        [
+          1962,
+          550
+        ]
+      ],
+      "fx": [
+        [
+          153,
+          "dust",
+          0,
+          -48,
+          1071,
+          20
+        ],
+        [
+          1231,
+          "dust",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1369,
+          "spring",
+          -6,
+          -51,
+          640,
+          19
+        ]
+      ],
+      "age": "survivor",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6125,
+      "base": 97,
+      "sha256": "867c28db45d71174f08f2c41dba625037dee1c3812667959fb21034ad6992e6b",
+      "duration": 2393
+    },
+    {
+      "id": "survivor-prismatic",
+      "name": "Survivor - Prismatic",
+      "lead": "the armadillo-like row of glass scales",
+      "anchor": [
+        37,
+        49
+      ],
+      "tint": "#54c6d6",
+      "line": "teal flesh beneath segmented transparent cobalt armor; the armadillo-like row of glass scales.",
+      "forms": "large stepped shell plates running head-to-tail with bright orange segments beneath. Motion: the overlapping scales fan upward in sequence. Pacing: heavy and deliberate.",
+      "mask": "sparkle",
+      "part": [
+        [
+          5,
+          32,
+          28,
+          52
+        ],
+        [
+          33,
+          24,
+          48,
+          20
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          62,
+          -12,
+          0,
+          -42,
+          17,
+          "smooth"
+        ],
+        [
+          290,
+          45,
+          -11,
+          0,
+          -11,
+          2,
+          "out"
+        ],
+        [
+          605,
+          29,
+          -12,
+          38,
+          2,
+          -1,
+          "out"
+        ],
+        [
+          920,
+          6,
+          0,
+          82,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1260,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1375,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1564,
+          8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1739,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2429,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2430,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1260,
+      "stop": 115,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          315,
+          "Material cue"
+        ],
+        [
+          630,
+          "Lead trait"
+        ],
+        [
+          1260,
+          "Contact"
+        ],
+        [
+          1375,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          145,
+          215
+        ],
+        [
+          534,
+          312
+        ],
+        [
+          1020,
+          409
+        ],
+        [
+          1506,
+          506
+        ],
+        [
+          1992,
+          603
+        ]
+      ],
+      "fx": [
+        [
+          157,
+          "prism",
+          -13,
+          -47,
+          1100,
+          20
+        ],
+        [
+          1260,
+          "dust",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1405,
+          "glint",
+          -19,
+          -50,
+          640,
+          19
+        ]
+      ],
+      "age": "survivor",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5545,
+      "base": 96,
+      "sha256": "e2bd7862e91d069808d05243ddb54dcff0f7a4aae8410da7775ada9e4945d5a8",
+      "duration": 2430
+    },
+    {
+      "id": "survivor-ultimate",
+      "name": "Survivor - Ultimate",
+      "lead": "the vertical leaf shoot",
+      "anchor": [
+        63,
+        28
+      ],
+      "tint": "#a2b965",
+      "line": "stacked brown soil-like segments marked with green spirals; the vertical leaf shoot.",
+      "forms": "tall columnar torso, spiral bark-like markings, and broad grounded base. Motion: the sprout rises first and the stacked body settles heavily underneath. Pacing: heavy and deliberate.",
+      "mask": "ground",
+      "part": [
+        [
+          49,
+          5,
+          28,
+          41
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -19,
+          -73,
+          0,
+          -24,
+          42,
+          "smooth"
+        ],
+        [
+          231,
+          -26,
+          -61,
+          0,
+          -4,
+          -19,
+          "out"
+        ],
+        [
+          483,
+          -8,
+          -19,
+          36,
+          3,
+          -5,
+          "out"
+        ],
+        [
+          755,
+          4,
+          -5,
+          82,
+          0,
+          1,
+          "out"
+        ],
+        [
+          1049,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1171,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1360,
+          -8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1535,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2466,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2467,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1049,
+      "stop": 122,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          262,
+          "Material cue"
+        ],
+        [
+          524,
+          "Lead trait"
+        ],
+        [
+          1049,
+          "Contact"
+        ],
+        [
+          1171,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          148,
+          268
+        ],
+        [
+          542,
+          365
+        ],
+        [
+          1036,
+          462
+        ],
+        [
+          1529,
+          559
+        ],
+        [
+          2022,
+          656
+        ]
+      ],
+      "fx": [
+        [
+          131,
+          "leaf",
+          13,
+          -70,
+          889,
+          20
+        ],
+        [
+          1049,
+          "leaf",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1201,
+          "glint",
+          19,
+          -73,
+          640,
+          19
+        ]
+      ],
+      "age": "survivor",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6368,
+      "base": 98,
+      "sha256": "cb1de102506d9f3b5d87ff7a36cfc7963cf3e919fbf0e26fbbbb342148b76dae",
+      "duration": 2467
+    }
+  ]
+}

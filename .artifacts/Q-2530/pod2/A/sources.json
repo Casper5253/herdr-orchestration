@@ -1,0 +1,593 @@
+{
+  "manifest": "C:/Users/caspe/Documents/Projects/herdr-orchestration/.artifacts/Q-2530/EXPECTED-POD2.json",
+  "manifest_sha256": "cc4fb9f086228cccc5435d1284d70b583fd48fab88280b063fe8e3eb8b8f074e",
+  "source_revision": "0db11a88",
+  "q2492_recipes": "C:/Users/caspe/Documents/Projects/herdr-orchestration/.artifacts/Q-2492/recipes.json",
+  "q2492_sha256": "e6233307e86be3451845148b4e5e12615aec54f3b1dc1a711787f19832eaf595",
+  "families": {
+    "speck": {
+      "sources": {
+        "family_normal": {
+          "sprite": "art/creatures/speck/normal.png",
+          "sha256": "e1e8e33b7773cf40cfbe4a2356f6fcb079a0cfdfcfcbe369500fdec0eaecbeda"
+        },
+        "speck-alter": {
+          "sprite": "art/creatures/speck/alter.png",
+          "sha256": "456afcdf44d96c0dac321ca004359834e11c8ab19b10c6df4f7a47db4e7319ec",
+          "count": 4958,
+          "base": 91,
+          "stage": 1
+        },
+        "speck-umbral": {
+          "sprite": "art/creatures/speck/umbral.png",
+          "sha256": "080c36c5b71cc599151984b1dbf5d3160540bc901977b6723848fbdf3eb5480d",
+          "count": 3673,
+          "base": 86,
+          "stage": 1
+        },
+        "speck-goofy": {
+          "sprite": "art/creatures/speck/goofy.png",
+          "sha256": "8cc8744d1e1535ad2bce7be50848b57a3e312c1d24c172e19b0cb3fd13f45391",
+          "count": 4648,
+          "base": 94,
+          "stage": 1
+        },
+        "speck-prismatic": {
+          "sprite": "art/creatures/speck/prismatic.png",
+          "sha256": "ba3dc204f7210b5c5823c9c3778d979f8470ba040329c9dcec07ed784d78c536",
+          "count": 3956,
+          "base": 83,
+          "stage": 1
+        },
+        "speck-ultimate": {
+          "sprite": "art/creatures/speck/ultimate.png",
+          "sha256": "a458d4a0c5dc1387a621e0a48b292c2eb7fee19c8e541d63b0a9da3fb8b3f554",
+          "count": 4279,
+          "base": 85,
+          "stage": 1
+        },
+        "waterbear-normal": {
+          "sprite": "art/creatures/waterbear/normal.png",
+          "sha256": "6c598868db91e1a1b1e5206fe96887269b40231faf5278d12062839836d0d6b9",
+          "count": 4518,
+          "base": 93,
+          "stage": 2
+        },
+        "waterbear-alter": {
+          "sprite": "art/creatures/waterbear/alter.png",
+          "sha256": "b7e76dadc8f6f97e8219269c2cae8fc95dbac8cdf3918605d73352feaffc991e",
+          "count": 4567,
+          "base": 93,
+          "stage": 2
+        },
+        "waterbear-umbral": {
+          "sprite": "art/creatures/waterbear/umbral.png",
+          "sha256": "20846c531e232fc2743b1ec998929a284046f73b24108e4fc6f408c346b32c98",
+          "count": 5396,
+          "base": 97,
+          "stage": 2
+        },
+        "waterbear-goofy": {
+          "sprite": "art/creatures/waterbear/goofy.png",
+          "sha256": "ad512fb92115e30af3ffc58f968ba8aaec16337bbd3fb9d2b2209a66028c1d2c",
+          "count": 4910,
+          "base": 93,
+          "stage": 2
+        },
+        "waterbear-prismatic": {
+          "sprite": "art/creatures/waterbear/prismatic.png",
+          "sha256": "3888b08e2cc082acecb4013d25c1df19bc8d906c29214007014f9a199942cc34",
+          "count": 5151,
+          "base": 84,
+          "stage": 2
+        },
+        "waterbear-ultimate": {
+          "sprite": "art/creatures/waterbear/ultimate.png",
+          "sha256": "c2af3c91d5d81892af4592dd945aa36a494a7cbc873c09204ce359910b9e1955",
+          "count": 3866,
+          "base": 97,
+          "stage": 2
+        },
+        "survivor-normal": {
+          "sprite": "art/creatures/survivor/normal.png",
+          "sha256": "2d4abd132bb3bc72d421e849c8e3506b8792b7aeca45661e0e0a2b94849c7054",
+          "count": 5457,
+          "base": 90,
+          "stage": 3
+        },
+        "survivor-alter": {
+          "sprite": "art/creatures/survivor/alter.png",
+          "sha256": "a83126c51ad0e5c0e0a28ad561731d13206d92e32268805560e03b32fe1a38a4",
+          "count": 5301,
+          "base": 87,
+          "stage": 3
+        },
+        "survivor-umbral": {
+          "sprite": "art/creatures/survivor/umbral.png",
+          "sha256": "02bdcd9dfda605325143bb6aa060c70a9a654dd8b7574099e92b2c1c05745a90",
+          "count": 6764,
+          "base": 96,
+          "stage": 3
+        },
+        "survivor-goofy": {
+          "sprite": "art/creatures/survivor/goofy.png",
+          "sha256": "867c28db45d71174f08f2c41dba625037dee1c3812667959fb21034ad6992e6b",
+          "count": 6125,
+          "base": 97,
+          "stage": 3
+        },
+        "survivor-prismatic": {
+          "sprite": "art/creatures/survivor/prismatic.png",
+          "sha256": "e2bd7862e91d069808d05243ddb54dcff0f7a4aae8410da7775ada9e4945d5a8",
+          "count": 5545,
+          "base": 96,
+          "stage": 3
+        },
+        "survivor-ultimate": {
+          "sprite": "art/creatures/survivor/ultimate.png",
+          "sha256": "cb1de102506d9f3b5d87ff7a36cfc7963cf3e919fbf0e26fbbbb342148b76dae",
+          "count": 6368,
+          "base": 98,
+          "stage": 3
+        }
+      },
+      "recipe_ids": [
+        "speck-alter",
+        "speck-umbral",
+        "speck-goofy",
+        "speck-prismatic",
+        "speck-ultimate",
+        "waterbear-normal",
+        "waterbear-alter",
+        "waterbear-umbral",
+        "waterbear-goofy",
+        "waterbear-prismatic",
+        "waterbear-ultimate",
+        "survivor-normal",
+        "survivor-alter",
+        "survivor-umbral",
+        "survivor-goofy",
+        "survivor-prismatic",
+        "survivor-ultimate"
+      ]
+    },
+    "moocalf": {
+      "sources": {
+        "family_normal": {
+          "sprite": "art/creatures/moocalf/normal.png",
+          "sha256": "0d315c8a1a80409838ee506311c5675a39e447231e5ac77d1541b73585b6419b"
+        },
+        "moocalf-alter": {
+          "sprite": "art/creatures/moocalf/alter.png",
+          "sha256": "4dbe5a1fac28b9e2cdefff79781235dd0932e62aeb663fc040aa1c391df2ba9b",
+          "count": 4659,
+          "base": 91,
+          "stage": 1
+        },
+        "moocalf-umbral": {
+          "sprite": "art/creatures/moocalf/umbral.png",
+          "sha256": "fed92d2b56fa061afb10d6832287259332f5eaad79283c0b8b797ada1460eb26",
+          "count": 4471,
+          "base": 96,
+          "stage": 1
+        },
+        "moocalf-goofy": {
+          "sprite": "art/creatures/moocalf/goofy.png",
+          "sha256": "51b1544f69ded2abedc18f1561fcd80a2e98800d738e08851c4fd1ab9e089531",
+          "count": 3966,
+          "base": 84,
+          "stage": 1
+        },
+        "moocalf-prismatic": {
+          "sprite": "art/creatures/moocalf/prismatic.png",
+          "sha256": "224def5e5cf3d7e63e2bce436e52246a7662edb99b7fb575884f106be19b496c",
+          "count": 4740,
+          "base": 94,
+          "stage": 1
+        },
+        "moocalf-ultimate": {
+          "sprite": "art/creatures/moocalf/ultimate.png",
+          "sha256": "3df3cca60912726c39825b6e2ad85c00e3c89f658d8a89edf414423526e1cd46",
+          "count": 4128,
+          "base": 88,
+          "stage": 1
+        },
+        "hornheft-normal": {
+          "sprite": "art/creatures/hornheft/normal.png",
+          "sha256": "3a3f86582a673066c29701be403d96376ef565ddc7a48fb28509afae8bc0b518",
+          "count": 4006,
+          "base": 96,
+          "stage": 2
+        },
+        "hornheft-alter": {
+          "sprite": "art/creatures/hornheft/alter.png",
+          "sha256": "2c00040b2900ed7fd9c37f8b8be6616dea99de980711556e654005cf6b61839d",
+          "count": 5203,
+          "base": 95,
+          "stage": 2
+        },
+        "hornheft-umbral": {
+          "sprite": "art/creatures/hornheft/umbral.png",
+          "sha256": "c49da2cee36b6f2b67702f8f77e3a41b4ab5350a5445398fb1aad95fcc4ae39c",
+          "count": 3585,
+          "base": 97,
+          "stage": 2
+        },
+        "hornheft-goofy": {
+          "sprite": "art/creatures/hornheft/goofy.png",
+          "sha256": "917a7271d546a4ecd80ee787ad9feaed7eb8fdbea8f9fff1796b0bf5820ee932",
+          "count": 4436,
+          "base": 95,
+          "stage": 2
+        },
+        "hornheft-prismatic": {
+          "sprite": "art/creatures/hornheft/prismatic.png",
+          "sha256": "410541889ef0683d33301d3f83afa178659473d62a2e999cf66a0291264c71e9",
+          "count": 3136,
+          "base": 97,
+          "stage": 2
+        },
+        "hornheft-ultimate": {
+          "sprite": "art/creatures/hornheft/ultimate.png",
+          "sha256": "61db552bad20e7cf51b75a92c38e4c0d2d12e6aa87026304db46ae6ac9db4163",
+          "count": 4569,
+          "base": 99,
+          "stage": 2
+        },
+        "thunderhorn-normal": {
+          "sprite": "art/creatures/thunderhorn/normal.png",
+          "sha256": "14f62c0aec6ddf6c52285ec4e956e460ccc715d995a63a511a9ef19e23f0c572",
+          "count": 4972,
+          "base": 87,
+          "stage": 3
+        },
+        "thunderhorn-alter": {
+          "sprite": "art/creatures/thunderhorn/alter.png",
+          "sha256": "9ec04ac7e671a5578cb6a5161f55f403f12474e152b766c904bd2c8cb4b30dad",
+          "count": 5883,
+          "base": 94,
+          "stage": 3
+        },
+        "thunderhorn-umbral": {
+          "sprite": "art/creatures/thunderhorn/umbral.png",
+          "sha256": "59c1c71abe55569cd38beb31a94f6aaf235ed696810af4af5a0b085ad367bab9",
+          "count": 4915,
+          "base": 99,
+          "stage": 3
+        },
+        "thunderhorn-goofy": {
+          "sprite": "art/creatures/thunderhorn/goofy.png",
+          "sha256": "053328fac3ebcd0ba292dc868deb7b89c81c85fa62746109e291b3685a393c40",
+          "count": 5311,
+          "base": 97,
+          "stage": 3
+        },
+        "thunderhorn-prismatic": {
+          "sprite": "art/creatures/thunderhorn/prismatic.png",
+          "sha256": "0c812251b8ca83eb168a97ac908a82cf0ed223d859aa88e02889f4ae3321afc3",
+          "count": 4713,
+          "base": 90,
+          "stage": 3
+        },
+        "thunderhorn-ultimate": {
+          "sprite": "art/creatures/thunderhorn/ultimate.png",
+          "sha256": "19fe8e407116e71fb42dbf0f9a541a4dddb3d0be52c7624b748d42370e1c2650",
+          "count": 5554,
+          "base": 98,
+          "stage": 3
+        }
+      },
+      "recipe_ids": [
+        "moocalf-alter",
+        "moocalf-umbral",
+        "moocalf-goofy",
+        "moocalf-prismatic",
+        "moocalf-ultimate",
+        "hornheft-normal",
+        "hornheft-alter",
+        "hornheft-umbral",
+        "hornheft-goofy",
+        "hornheft-prismatic",
+        "hornheft-ultimate",
+        "thunderhorn-normal",
+        "thunderhorn-alter",
+        "thunderhorn-umbral",
+        "thunderhorn-goofy",
+        "thunderhorn-prismatic",
+        "thunderhorn-ultimate"
+      ]
+    },
+    "mistling": {
+      "sources": {
+        "family_normal": {
+          "sprite": "art/creatures/mistling/normal.png",
+          "sha256": "f5c396d96b7685d80f3f138f58f591ee0cd54f248c1da46277d92a47186368ed"
+        },
+        "mistling-alter": {
+          "sprite": "art/creatures/mistling/alter.png",
+          "sha256": "a247ac95d6a716e334c2bdf6f62de24dfd859ca595294e1610c553c60f719307",
+          "count": 6500,
+          "base": 96,
+          "stage": 1
+        },
+        "mistling-umbral": {
+          "sprite": "art/creatures/mistling/umbral.png",
+          "sha256": "b6946c37146448f57e087d31df79235e884bbd2445ffcd41839e5a35c6731384",
+          "count": 6372,
+          "base": 96,
+          "stage": 1
+        },
+        "mistling-goofy": {
+          "sprite": "art/creatures/mistling/goofy.png",
+          "sha256": "a014eaef5bf1a5041788c36cec979f9b7a13ee1b6006f2dabc90b95479e67fce",
+          "count": 5156,
+          "base": 91,
+          "stage": 1
+        },
+        "mistling-prismatic": {
+          "sprite": "art/creatures/mistling/prismatic.png",
+          "sha256": "bb8275879f77d8acea68c0afc2bb6772b90f8861c822b7a97e8cf41e2e6516f3",
+          "count": 6435,
+          "base": 97,
+          "stage": 1
+        },
+        "mistling-ultimate": {
+          "sprite": "art/creatures/mistling/ultimate.png",
+          "sha256": "c72469299c22fb091909232a131926ba8f68657bfb9d80653483c475c96194c5",
+          "count": 4650,
+          "base": 95,
+          "stage": 1
+        },
+        "gustwing-normal": {
+          "sprite": "art/creatures/gustwing/normal.png",
+          "sha256": "7855aba4ff444c2a0e1f99e8bd2f02801695c2cf6574604d4c101f18a387e84f",
+          "count": 6221,
+          "base": 97,
+          "stage": 2
+        },
+        "gustwing-alter": {
+          "sprite": "art/creatures/gustwing/alter.png",
+          "sha256": "099578062562d1b5c78610ce24e874d509fb3374cfd4792fa643f64e0fa2fd27",
+          "count": 6337,
+          "base": 97,
+          "stage": 2
+        },
+        "gustwing-umbral": {
+          "sprite": "art/creatures/gustwing/umbral.png",
+          "sha256": "c730003c8c1c6ced89d899cbef4365ffcc3cec346aa939ba7872005901259fb4",
+          "count": 5896,
+          "base": 95,
+          "stage": 2
+        },
+        "gustwing-goofy": {
+          "sprite": "art/creatures/gustwing/goofy.png",
+          "sha256": "3d87e9c186114fd1ef741087759273edde590669b8060e7982b08756ca4b6e66",
+          "count": 4771,
+          "base": 97,
+          "stage": 2
+        },
+        "gustwing-prismatic": {
+          "sprite": "art/creatures/gustwing/prismatic.png",
+          "sha256": "3b07b63f851d2cb42b8ececa4467a2571457a3df35f81578b88b1ea22e930af6",
+          "count": 6005,
+          "base": 94,
+          "stage": 2
+        },
+        "gustwing-ultimate": {
+          "sprite": "art/creatures/gustwing/ultimate.png",
+          "sha256": "9c71a344dceb7a1405d219ae5ae9605aca384fb0494dae2566f408fce5fdeb58",
+          "count": 5396,
+          "base": 99,
+          "stage": 2
+        },
+        "zephyrax-normal": {
+          "sprite": "art/creatures/zephyrax/normal.png",
+          "sha256": "27c4a8366c4a58638544903019b33d435a18f655eec31f2cd178d1863c77fc35",
+          "count": 6035,
+          "base": 96,
+          "stage": 3
+        },
+        "zephyrax-alter": {
+          "sprite": "art/creatures/zephyrax/alter.png",
+          "sha256": "45a6270a9f9bfb0832cb3b52d1e3616e7a0781e8b8bb984b013ee62bc1d26dcd",
+          "count": 6859,
+          "base": 99,
+          "stage": 3
+        },
+        "zephyrax-umbral": {
+          "sprite": "art/creatures/zephyrax/umbral.png",
+          "sha256": "27e06bb4082136c23064a559acb85d0f63e7b9c32325bbbe1e12284221206307",
+          "count": 5798,
+          "base": 95,
+          "stage": 3
+        },
+        "zephyrax-goofy": {
+          "sprite": "art/creatures/zephyrax/goofy.png",
+          "sha256": "b4671f5dac428fd039f4ed1db4a070759c4b79be31be733c82c94957b7043ce5",
+          "count": 5631,
+          "base": 98,
+          "stage": 3
+        },
+        "zephyrax-prismatic": {
+          "sprite": "art/creatures/zephyrax/prismatic.png",
+          "sha256": "5145127fbce5e518cd643f5347f55f6b54b93c8932a58208dcd93b11a3656f81",
+          "count": 6518,
+          "base": 99,
+          "stage": 3
+        },
+        "zephyrax-ultimate": {
+          "sprite": "art/creatures/zephyrax/ultimate.png",
+          "sha256": "289099a29de2cf62958848326c7632a58c6b16df74645d55d0b40c4e5e7e13b1",
+          "count": 6610,
+          "base": 99,
+          "stage": 3
+        }
+      },
+      "recipe_ids": [
+        "mistling-alter",
+        "mistling-umbral",
+        "mistling-goofy",
+        "mistling-prismatic",
+        "mistling-ultimate",
+        "gustwing-normal",
+        "gustwing-alter",
+        "gustwing-umbral",
+        "gustwing-goofy",
+        "gustwing-prismatic",
+        "gustwing-ultimate",
+        "zephyrax-normal",
+        "zephyrax-alter",
+        "zephyrax-umbral",
+        "zephyrax-goofy",
+        "zephyrax-prismatic",
+        "zephyrax-ultimate"
+      ]
+    },
+    "axlet": {
+      "sources": {
+        "family_normal": {
+          "sprite": "art/creatures/axlet/normal.png",
+          "sha256": "aacf1b24b2c799da56fb90b62dd5b88186749b95b9dd5ad9767bb12eeadd16a9"
+        },
+        "axlet-alter": {
+          "sprite": "art/creatures/axlet/alter.png",
+          "sha256": "f26f78a905e1303d71e14768181c90920ac6939a92b2180b6ebd33bc0351fd06",
+          "count": 4136,
+          "base": 92,
+          "stage": 1
+        },
+        "axlet-umbral": {
+          "sprite": "art/creatures/axlet/umbral.png",
+          "sha256": "9970ea08337549bcdf58ceea7dab4b336accf03971442bce7a49c1979eac8e83",
+          "count": 4575,
+          "base": 92,
+          "stage": 1
+        },
+        "axlet-goofy": {
+          "sprite": "art/creatures/axlet/goofy.png",
+          "sha256": "86504f7bda18764762eb26bb9d015863aad65edc986ac4cd3d84c610958b1ed2",
+          "count": 4920,
+          "base": 91,
+          "stage": 1
+        },
+        "axlet-prismatic": {
+          "sprite": "art/creatures/axlet/prismatic.png",
+          "sha256": "be3936a9b4de9273df149f67268d7bdcbafb474696adf3440ffda4c74a8adf51",
+          "count": 4374,
+          "base": 93,
+          "stage": 1
+        },
+        "axlet-ultimate": {
+          "sprite": "art/creatures/axlet/ultimate.png",
+          "sha256": "28885ee4d00d24ae4d76fd3afb90d4bc74cabdc3e16ec01a442fcf9014ab420b",
+          "count": 4122,
+          "base": 93,
+          "stage": 1
+        },
+        "gillfrill-normal": {
+          "sprite": "art/creatures/gillfrill/normal.png",
+          "sha256": "4463bdb1d7323524ab7c7998c0ba2002dfc30f699767250915cb8d4dc5d65f60",
+          "count": 3863,
+          "base": 83,
+          "stage": 2
+        },
+        "gillfrill-alter": {
+          "sprite": "art/creatures/gillfrill/alter.png",
+          "sha256": "66d72eb6a5fd4c8533c1ec806bc4b21133449104af063148aff951bbdc4620e4",
+          "count": 4597,
+          "base": 98,
+          "stage": 2
+        },
+        "gillfrill-umbral": {
+          "sprite": "art/creatures/gillfrill/umbral.png",
+          "sha256": "358adc4edc98060e36f24120effaaf3d9a2b6eff19c9031d2e04ee67ed885af7",
+          "count": 5300,
+          "base": 96,
+          "stage": 2
+        },
+        "gillfrill-goofy": {
+          "sprite": "art/creatures/gillfrill/goofy.png",
+          "sha256": "ba65ae8c39beffa3167ed6e4e867fd9ef4f894901823c69e63a334ecd751f764",
+          "count": 5202,
+          "base": 96,
+          "stage": 2
+        },
+        "gillfrill-prismatic": {
+          "sprite": "art/creatures/gillfrill/prismatic.png",
+          "sha256": "b80f0363d40904aa1dd6b8f771c43becc2309620fd23c7d51614265420745e50",
+          "count": 4769,
+          "base": 96,
+          "stage": 2
+        },
+        "gillfrill-ultimate": {
+          "sprite": "art/creatures/gillfrill/ultimate.png",
+          "sha256": "8864b3bd6fd1d2d486e6492eb6d6d4d05d8856585f2805b48a1d2a8b58b0509f",
+          "count": 4837,
+          "base": 94,
+          "stage": 2
+        },
+        "gillcrown-normal": {
+          "sprite": "art/creatures/gillcrown/normal.png",
+          "sha256": "6b479dd8df8940d78890a5917557d949a63f11fdbd1d4bb2a0a216cbef23876c",
+          "count": 5683,
+          "base": 90,
+          "stage": 3
+        },
+        "gillcrown-alter": {
+          "sprite": "art/creatures/gillcrown/alter.png",
+          "sha256": "adda40fd1a46bdd750576dc4d36e40349d806940f544ca31f8a9541b35727b16",
+          "count": 6615,
+          "base": 97,
+          "stage": 3
+        },
+        "gillcrown-umbral": {
+          "sprite": "art/creatures/gillcrown/umbral.png",
+          "sha256": "671a1f3b14877a74c0a7ac64b1897b2ef32fbd3dfdb975397bbaffd6b0b2566d",
+          "count": 6388,
+          "base": 98,
+          "stage": 3
+        },
+        "gillcrown-goofy": {
+          "sprite": "art/creatures/gillcrown/goofy.png",
+          "sha256": "3b9c12554f1d8fb3c20f5165132eb054e669c51060da1472d565cb9396164bab",
+          "count": 6861,
+          "base": 99,
+          "stage": 3
+        },
+        "gillcrown-prismatic": {
+          "sprite": "art/creatures/gillcrown/prismatic.png",
+          "sha256": "ec50be63dd50b19b00bc8fa1a3b5aa0ee133ebc174052c5189b43ac094554bcb",
+          "count": 6002,
+          "base": 99,
+          "stage": 3
+        },
+        "gillcrown-ultimate": {
+          "sprite": "art/creatures/gillcrown/ultimate.png",
+          "sha256": "5fa8e8d76dfbcfe2a7b7a5b97445771c47c219e7576c5b9e890fd9159785fb78",
+          "count": 5363,
+          "base": 98,
+          "stage": 3
+        }
+      },
+      "recipe_ids": [
+        "axlet-alter",
+        "axlet-umbral",
+        "axlet-goofy",
+        "axlet-prismatic",
+        "axlet-ultimate",
+        "gillfrill-normal",
+        "gillfrill-alter",
+        "gillfrill-umbral",
+        "gillfrill-goofy",
+        "gillfrill-prismatic",
+        "gillfrill-ultimate",
+        "gillcrown-normal",
+        "gillcrown-alter",
+        "gillcrown-umbral",
+        "gillcrown-goofy",
+        "gillcrown-prismatic",
+        "gillcrown-ultimate"
+      ]
+    }
+  }
+}

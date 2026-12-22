@@ -1,0 +1,3853 @@
+{
+  "family": "mistling",
+  "status": "candidate-data-only; offline full-stage proof generated; independent review and browser proof pending",
+  "source_revision": "0db11a88",
+  "source_root": "C:\\Users\\caspe\\.worktrees\\todo-rpg\\Q-2464",
+  "manifest": "C:/Users/caspe/Documents/Projects/herdr-orchestration/.artifacts/Q-2530/EXPECTED-POD2.json",
+  "manifest_sha256": "cc4fb9f086228cccc5435d1284d70b583fd48fab88280b063fe8e3eb8b8f074e",
+  "approved_base_source": {
+    "file": "C:/Users/caspe/Documents/Projects/herdr-orchestration/.artifacts/Q-2492/recipes.json",
+    "sha256": "e6233307e86be3451845148b4e5e12615aec54f3b1dc1a711787f19832eaf595",
+    "entry": {
+      "id": "mistling",
+      "name": "Mistling",
+      "lead": "loose feather",
+      "anchor": [
+        84,
+        26
+      ],
+      "tint": "#ffe1b3",
+      "line": "A feather fell. Somebody followed it down to apologise.",
+      "forms": "Sleepy button eyes need a soft landing and bob in place of the loose feather. Check the wing tips on every variant.",
+      "mask": "top",
+      "part": [
+        [
+          79,
+          12,
+          16,
+          11
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          0,
+          0,
+          0,
+          -68,
+          -39,
+          "smooth"
+        ],
+        [
+          350,
+          0,
+          0,
+          0,
+          -16,
+          -18,
+          "smooth"
+        ],
+        [
+          694,
+          0,
+          0,
+          0,
+          -56,
+          21,
+          "smooth"
+        ],
+        [
+          921,
+          0,
+          0,
+          0,
+          -33,
+          32,
+          "smooth"
+        ],
+        [
+          928,
+          -22,
+          -171,
+          100,
+          -11,
+          203,
+          "line"
+        ],
+        [
+          1294,
+          5,
+          -11,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1412,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1506,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1848,
+          0,
+          0,
+          100,
+          6,
+          18,
+          "smooth"
+        ],
+        [
+          2019,
+          0,
+          -3,
+          100,
+          3,
+          2,
+          "out"
+        ],
+        [
+          2224,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1412,
+      "stop": 94,
+      "beats": [
+        [
+          0,
+          "Drifting"
+        ],
+        [
+          921,
+          "Shadow"
+        ],
+        [
+          928,
+          "Glide"
+        ],
+        [
+          1412,
+          "Contact"
+        ],
+        [
+          1506,
+          "Feather escapes"
+        ],
+        [
+          1848,
+          "Fetch"
+        ]
+      ],
+      "notes": [
+        [
+          100,
+          620
+        ],
+        [
+          519,
+          488
+        ],
+        [
+          913,
+          327
+        ],
+        [
+          1327,
+          188
+        ],
+        [
+          1922,
+          546
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "trail",
+          20,
+          -101,
+          950,
+          6
+        ],
+        [
+          934,
+          "leaves",
+          12,
+          -105,
+          640,
+          5
+        ],
+        [
+          1412,
+          "wave",
+          0,
+          0,
+          400,
+          15
+        ],
+        [
+          1990,
+          "heart",
+          29,
+          -92,
+          274,
+          1
+        ]
+      ],
+      "count": 6047,
+      "base": 97,
+      "sha256": "f5c396d96b7685d80f3f138f58f591ee0cd54f248c1da46277d92a47186368ed",
+      "duration": 2224
+    }
+  },
+  "sources": {
+    "family_normal": {
+      "sprite": "art/creatures/mistling/normal.png",
+      "sha256": "f5c396d96b7685d80f3f138f58f591ee0cd54f248c1da46277d92a47186368ed"
+    },
+    "mistling-alter": {
+      "sprite": "art/creatures/mistling/alter.png",
+      "sha256": "a247ac95d6a716e334c2bdf6f62de24dfd859ca595294e1610c553c60f719307",
+      "count": 6500,
+      "base": 96,
+      "stage": 1
+    },
+    "mistling-umbral": {
+      "sprite": "art/creatures/mistling/umbral.png",
+      "sha256": "b6946c37146448f57e087d31df79235e884bbd2445ffcd41839e5a35c6731384",
+      "count": 6372,
+      "base": 96,
+      "stage": 1
+    },
+    "mistling-goofy": {
+      "sprite": "art/creatures/mistling/goofy.png",
+      "sha256": "a014eaef5bf1a5041788c36cec979f9b7a13ee1b6006f2dabc90b95479e67fce",
+      "count": 5156,
+      "base": 91,
+      "stage": 1
+    },
+    "mistling-prismatic": {
+      "sprite": "art/creatures/mistling/prismatic.png",
+      "sha256": "bb8275879f77d8acea68c0afc2bb6772b90f8861c822b7a97e8cf41e2e6516f3",
+      "count": 6435,
+      "base": 97,
+      "stage": 1
+    },
+    "mistling-ultimate": {
+      "sprite": "art/creatures/mistling/ultimate.png",
+      "sha256": "c72469299c22fb091909232a131926ba8f68657bfb9d80653483c475c96194c5",
+      "count": 4650,
+      "base": 95,
+      "stage": 1
+    },
+    "gustwing-normal": {
+      "sprite": "art/creatures/gustwing/normal.png",
+      "sha256": "7855aba4ff444c2a0e1f99e8bd2f02801695c2cf6574604d4c101f18a387e84f",
+      "count": 6221,
+      "base": 97,
+      "stage": 2
+    },
+    "gustwing-alter": {
+      "sprite": "art/creatures/gustwing/alter.png",
+      "sha256": "099578062562d1b5c78610ce24e874d509fb3374cfd4792fa643f64e0fa2fd27",
+      "count": 6337,
+      "base": 97,
+      "stage": 2
+    },
+    "gustwing-umbral": {
+      "sprite": "art/creatures/gustwing/umbral.png",
+      "sha256": "c730003c8c1c6ced89d899cbef4365ffcc3cec346aa939ba7872005901259fb4",
+      "count": 5896,
+      "base": 95,
+      "stage": 2
+    },
+    "gustwing-goofy": {
+      "sprite": "art/creatures/gustwing/goofy.png",
+      "sha256": "3d87e9c186114fd1ef741087759273edde590669b8060e7982b08756ca4b6e66",
+      "count": 4771,
+      "base": 97,
+      "stage": 2
+    },
+    "gustwing-prismatic": {
+      "sprite": "art/creatures/gustwing/prismatic.png",
+      "sha256": "3b07b63f851d2cb42b8ececa4467a2571457a3df35f81578b88b1ea22e930af6",
+      "count": 6005,
+      "base": 94,
+      "stage": 2
+    },
+    "gustwing-ultimate": {
+      "sprite": "art/creatures/gustwing/ultimate.png",
+      "sha256": "9c71a344dceb7a1405d219ae5ae9605aca384fb0494dae2566f408fce5fdeb58",
+      "count": 5396,
+      "base": 99,
+      "stage": 2
+    },
+    "zephyrax-normal": {
+      "sprite": "art/creatures/zephyrax/normal.png",
+      "sha256": "27c4a8366c4a58638544903019b33d435a18f655eec31f2cd178d1863c77fc35",
+      "count": 6035,
+      "base": 96,
+      "stage": 3
+    },
+    "zephyrax-alter": {
+      "sprite": "art/creatures/zephyrax/alter.png",
+      "sha256": "45a6270a9f9bfb0832cb3b52d1e3616e7a0781e8b8bb984b013ee62bc1d26dcd",
+      "count": 6859,
+      "base": 99,
+      "stage": 3
+    },
+    "zephyrax-umbral": {
+      "sprite": "art/creatures/zephyrax/umbral.png",
+      "sha256": "27e06bb4082136c23064a559acb85d0f63e7b9c32325bbbe1e12284221206307",
+      "count": 5798,
+      "base": 95,
+      "stage": 3
+    },
+    "zephyrax-goofy": {
+      "sprite": "art/creatures/zephyrax/goofy.png",
+      "sha256": "b4671f5dac428fd039f4ed1db4a070759c4b79be31be733c82c94957b7043ce5",
+      "count": 5631,
+      "base": 98,
+      "stage": 3
+    },
+    "zephyrax-prismatic": {
+      "sprite": "art/creatures/zephyrax/prismatic.png",
+      "sha256": "5145127fbce5e518cd643f5347f55f6b54b93c8932a58208dcd93b11a3656f81",
+      "count": 6518,
+      "base": 99,
+      "stage": 3
+    },
+    "zephyrax-ultimate": {
+      "sprite": "art/creatures/zephyrax/ultimate.png",
+      "sha256": "289099a29de2cf62958848326c7632a58c6b16df74645d55d0b40c4e5e7e13b1",
+      "count": 6610,
+      "base": 99,
+      "stage": 3
+    }
+  },
+  "visual": {
+    "mistling-alter": {
+      "made_of": "warm gold and cream downy feathers",
+      "carries": "tiny purple butterflies and drifting golden sparks around the wings",
+      "leads_with": "the bright amber wings",
+      "distinctive": "small round owl-like body, cream face disc, gold wing fans, and butterfly motes",
+      "effect_reason": "wing fans sweep once and the butterfly motes scatter outward"
+    },
+    "mistling-umbral": {
+      "made_of": "deep violet down with bright orange-gold wing edges",
+      "carries": "pink-purple butterflies and curling magenta wisps",
+      "leads_with": "the wide dark wings and large amber-orange eyes",
+      "distinctive": "round night-colored body, warm cream face, oversized amber eyes, orange-edged feathers, and butterfly trails",
+      "effect_reason": "the dark orange-edged wings fold around the face before magenta wisps escape"
+    },
+    "mistling-goofy": {
+      "made_of": "blue-and-cream striped plush cloth",
+      "carries": "a bandit-like striped hood, cream paws, and a little orange beak",
+      "leads_with": "the striped bandit face",
+      "distinctive": "round pajama-striped creature with short wings and a mask-like face pattern",
+      "effect_reason": "the soft striped body squashes and the little wings flap late"
+    },
+    "mistling-prismatic": {
+      "made_of": "pastel iridescent downy feathers",
+      "carries": "visible rainbow wing fans, rainbow ear tufts, and a multicolored curled tail",
+      "leads_with": "the rainbow wing fans",
+      "distinctive": "large cyan eyes, pale face, and full rainbow plumage rather than a plain recolor",
+      "effect_reason": "the visible rainbow wings shimmer and the curled tail trails colored light"
+    },
+    "mistling-ultimate": {
+      "made_of": "white-lavender dreamlike down",
+      "carries": "a spiral violet chest marking and a ring of white feather-clouds",
+      "leads_with": "the sleeping closed-eyed face",
+      "distinctive": "curled sleepy creature with purple spiral cheek/chest marks and orbiting feathers",
+      "effect_reason": "the feather ring circles while the sleeping body floats down gently"
+    },
+    "gustwing-normal": {
+      "made_of": "cream feathers with blue-tipped flight plumage",
+      "carries": "long blue ribbon-tail streamers and loose leaves in the air",
+      "leads_with": "the broad outstretched wings",
+      "distinctive": "flying owl-griffin silhouette with blue-edged wings and trailing wind ribbons",
+      "effect_reason": "the wings brake in midair as ribbon streamers keep moving"
+    },
+    "gustwing-alter": {
+      "made_of": "golden-brown layered feathers",
+      "carries": "trailing golden leaves and feather fragments",
+      "leads_with": "the diving golden wings",
+      "distinctive": "steep diving pose with spread brown-gold wing layers and autumn debris",
+      "effect_reason": "the wing beat flings golden leaves into a spiral trail"
+    },
+    "gustwing-umbral": {
+      "made_of": "dark purple feathered wings and body",
+      "carries": "pink-purple butterflies, magenta flame wisps, and a spiral foreground wing",
+      "leads_with": "the huge spiral dark wing",
+      "distinctive": "one violet wing curls forward like a vortex while butterflies orbit",
+      "effect_reason": "the spiral wing pulls the butterfly trails inward"
+    },
+    "gustwing-goofy": {
+      "made_of": "blue-and-cream striped plush feathers",
+      "carries": "a red string tied near one foot and oversized cream talons",
+      "leads_with": "the sprawling striped wings",
+      "distinctive": "bandit-faced flier stretched horizontally with flailing wings and dangling red cord",
+      "effect_reason": "the loose red string snags the landing after the wings flap"
+    },
+    "gustwing-prismatic": {
+      "made_of": "white feathers with vivid rainbow flight plumage",
+      "carries": "long rainbow tail ribbons and multicolored wing layers",
+      "leads_with": "the long rainbow tail streamers",
+      "distinctive": "full-spectrum wings and tail ribbons sweeping behind a pale flying body",
+      "effect_reason": "the rainbow ribbons stream behind and curl after the wing beat"
+    },
+    "gustwing-ultimate": {
+      "made_of": "silver-lavender storm feathers",
+      "carries": "a spiral tornado column and white wind rings",
+      "leads_with": "the rising wind vortex",
+      "distinctive": "owl-griffin lifted inside a coiling storm with crescent wing tips and cloud bands",
+      "effect_reason": "the tornado column spins upward before releasing the creature"
+    },
+    "zephyrax-normal": {
+      "made_of": "cream-brown layered feathers with blue wind-fire tips",
+      "carries": "blue-edged wing plumes, horn feathers, and streaming tail gusts",
+      "leads_with": "the blue-tipped beating wings",
+      "distinctive": "large owl-griffin with feathered forelegs, dark wing claws, and electric-blue edges",
+      "effect_reason": "blue-edged feathers snap outward as the wings brake"
+    },
+    "zephyrax-alter": {
+      "made_of": "golden layered feathers",
+      "carries": "dense swirling golden leaves and feather crests around the whole body",
+      "leads_with": "the spinning golden feather storm",
+      "distinctive": "large gold bird-griffin almost wrapped in an autumn feather spiral",
+      "effect_reason": "the surrounding feather storm tightens then bursts outward"
+    },
+    "zephyrax-umbral": {
+      "made_of": "dark violet feathers edged in orange fire",
+      "carries": "a crescent moon charm at the head and a curled spiral flame tail",
+      "leads_with": "the crescent-marked horn and fire-edged wings",
+      "distinctive": "purple night griffin with orange wing tips, crescent ornament, and spiral tail flame",
+      "effect_reason": "the flame-edged wings fan open as the spiral tail uncurls"
+    },
+    "zephyrax-goofy": {
+      "made_of": "navy-and-cream striped plush feathers",
+      "carries": "several flailing striped wings, cream talons, and a thick striped tail",
+      "leads_with": "the many flailing costume wings",
+      "distinctive": "plump bandit-faced body crowded with too many striped wings and a wide tail",
+      "effect_reason": "the extra wings flap out of sync before the round body drops"
+    },
+    "zephyrax-prismatic": {
+      "made_of": "cream feathers with brilliant rainbow plumage",
+      "carries": "rainbow wings, rainbow horn crest, curled rainbow tail, and small star sparkles",
+      "leads_with": "the rainbow horn crest",
+      "distinctive": "large pale griffin with full-spectrum wings and a curled multicolored tail plume",
+      "effect_reason": "star sparkles follow the visible rainbow crest and tail arc"
+    },
+    "zephyrax-ultimate": {
+      "made_of": "white and silver celestial feathers",
+      "carries": "crescent wind rings, spiral tail currents, and sweeping white wing blades",
+      "leads_with": "the silver crescent wing sweep",
+      "distinctive": "large pale celestial griffin framed by crescent-shaped wind rings and spiral gusts",
+      "effect_reason": "crescent wind rings rotate around the wings before the landing shock"
+    }
+  },
+  "recipes": [
+    {
+      "id": "mistling-alter",
+      "name": "Mistling - Alter",
+      "lead": "the bright amber wings",
+      "anchor": [
+        51,
+        40
+      ],
+      "tint": "#e6b75e",
+      "line": "warm gold and cream downy feathers; the bright amber wings.",
+      "forms": "small round owl-like body, cream face disc, gold wing fans, and butterfly motes. Motion: wing fans sweep once and the butterfly motes scatter outward. Pacing: light and quick.",
+      "mask": "sparkle",
+      "part": [
+        [
+          6,
+          9,
+          27,
+          52
+        ],
+        [
+          62,
+          18,
+          30,
+          60
+        ],
+        [
+          22,
+          5,
+          35,
+          19
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -58,
+          -54,
+          0,
+          42,
+          42,
+          "smooth"
+        ],
+        [
+          181,
+          -38,
+          -44,
+          0,
+          10,
+          -9,
+          "out"
+        ],
+        [
+          390,
+          -21,
+          -30,
+          28,
+          -5,
+          4,
+          "out"
+        ],
+        [
+          634,
+          -8,
+          -7,
+          78,
+          2,
+          1,
+          "out"
+        ],
+        [
+          906,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1016,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1169,
+          -6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1344,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1987,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          1988,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 906,
+      "stop": 110,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          226,
+          "Material cue"
+        ],
+        [
+          453,
+          "Lead trait"
+        ],
+        [
+          906,
+          "Contact"
+        ],
+        [
+          1016,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          119,
+          180
+        ],
+        [
+          437,
+          277
+        ],
+        [
+          834,
+          374
+        ],
+        [
+          1232,
+          471
+        ],
+        [
+          1630,
+          568
+        ]
+      ],
+      "fx": [
+        [
+          113,
+          "glint",
+          1,
+          -56,
+          746,
+          12
+        ],
+        [
+          906,
+          "dust",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1046,
+          "leaf",
+          7,
+          -59,
+          500,
+          13
+        ]
+      ],
+      "age": "mistling",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6500,
+      "base": 96,
+      "sha256": "a247ac95d6a716e334c2bdf6f62de24dfd859ca595294e1610c553c60f719307",
+      "duration": 1988
+    },
+    {
+      "id": "mistling-umbral",
+      "name": "Mistling - Umbral",
+      "lead": "the wide dark wings and large amber-orange eyes",
+      "anchor": [
+        49,
+        44
+      ],
+      "tint": "#9a6fc8",
+      "line": "deep violet down with bright orange-gold wing edges; the wide dark wings and large amber-orange eyes.",
+      "forms": "round night-colored body, warm cream face, oversized amber eyes, orange-edged feathers, and butterfly trails. Motion: the dark orange-edged wings fold around the face before magenta wisps escape. Pacing: light and quick.",
+      "mask": "sparkle",
+      "part": [
+        [
+          9,
+          20,
+          25,
+          56
+        ],
+        [
+          65,
+          14,
+          27,
+          60
+        ],
+        [
+          34,
+          28,
+          29,
+          20
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          58,
+          -55,
+          0,
+          -42,
+          39,
+          "smooth"
+        ],
+        [
+          187,
+          38,
+          -45,
+          0,
+          -10,
+          -9,
+          "out"
+        ],
+        [
+          402,
+          21,
+          -31,
+          28,
+          5,
+          4,
+          "out"
+        ],
+        [
+          654,
+          8,
+          -7,
+          78,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          935,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1052,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1205,
+          6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1380,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2024,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2025,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 935,
+      "stop": 117,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          233,
+          "Material cue"
+        ],
+        [
+          467,
+          "Lead trait"
+        ],
+        [
+          935,
+          "Contact"
+        ],
+        [
+          1052,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          121,
+          233
+        ],
+        [
+          445,
+          330
+        ],
+        [
+          850,
+          427
+        ],
+        [
+          1255,
+          524
+        ],
+        [
+          1660,
+          621
+        ]
+      ],
+      "fx": [
+        [
+          116,
+          "orbit",
+          -1,
+          -52,
+          775,
+          12
+        ],
+        [
+          935,
+          "dust",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1082,
+          "glint",
+          -7,
+          -55,
+          500,
+          13
+        ]
+      ],
+      "age": "mistling",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6372,
+      "base": 96,
+      "sha256": "b6946c37146448f57e087d31df79235e884bbd2445ffcd41839e5a35c6731384",
+      "duration": 2025
+    },
+    {
+      "id": "mistling-goofy",
+      "name": "Mistling - Goofy",
+      "lead": "the striped bandit face",
+      "anchor": [
+        49,
+        35
+      ],
+      "tint": "#7f83c9",
+      "line": "blue-and-cream striped plush cloth; the striped bandit face.",
+      "forms": "round pajama-striped creature with short wings and a mask-like face pattern. Motion: the soft striped body squashes and the little wings flap late. Pacing: light and quick.",
+      "mask": "ground",
+      "part": [
+        [
+          24,
+          14,
+          52,
+          42
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          70,
+          -9,
+          0,
+          -39,
+          23,
+          "smooth"
+        ],
+        [
+          193,
+          49,
+          -14,
+          0,
+          -9,
+          -5,
+          "out"
+        ],
+        [
+          415,
+          27,
+          -10,
+          34,
+          4,
+          4,
+          "out"
+        ],
+        [
+          665,
+          9,
+          -2,
+          79,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          964,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1088,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1241,
+          6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1416,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2061,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2062,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 964,
+      "stop": 124,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          241,
+          "Material cue"
+        ],
+        [
+          482,
+          "Lead trait"
+        ],
+        [
+          964,
+          "Contact"
+        ],
+        [
+          1088,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          123,
+          286
+        ],
+        [
+          453,
+          383
+        ],
+        [
+          866,
+          480
+        ],
+        [
+          1278,
+          577
+        ],
+        [
+          1690,
+          674
+        ]
+      ],
+      "fx": [
+        [
+          120,
+          "spring",
+          -1,
+          -56,
+          804,
+          12
+        ],
+        [
+          964,
+          "spring",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1118,
+          "dust",
+          -1,
+          -59,
+          500,
+          13
+        ]
+      ],
+      "age": "mistling",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5156,
+      "base": 91,
+      "sha256": "a014eaef5bf1a5041788c36cec979f9b7a13ee1b6006f2dabc90b95479e67fce",
+      "duration": 2062
+    },
+    {
+      "id": "mistling-prismatic",
+      "name": "Mistling - Prismatic",
+      "lead": "the rainbow wing fans",
+      "anchor": [
+        52,
+        45
+      ],
+      "tint": "#a9b9f2",
+      "line": "pastel iridescent downy feathers; the rainbow wing fans.",
+      "forms": "large cyan eyes, pale face, and full rainbow plumage rather than a plain recolor. Motion: the visible rainbow wings shimmer and the curled tail trails colored light. Pacing: light and quick.",
+      "mask": "sparkle",
+      "part": [
+        [
+          1,
+          13,
+          25,
+          62
+        ],
+        [
+          72,
+          13,
+          23,
+          70
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -58,
+          -55,
+          0,
+          42,
+          39,
+          "smooth"
+        ],
+        [
+          199,
+          -38,
+          -45,
+          0,
+          12,
+          -9,
+          "out"
+        ],
+        [
+          427,
+          -21,
+          -31,
+          28,
+          -5,
+          4,
+          "out"
+        ],
+        [
+          695,
+          -8,
+          -7,
+          78,
+          2,
+          1,
+          "out"
+        ],
+        [
+          993,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1124,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1277,
+          -6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1452,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2098,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2099,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 993,
+      "stop": 131,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          248,
+          "Material cue"
+        ],
+        [
+          496,
+          "Lead trait"
+        ],
+        [
+          993,
+          "Contact"
+        ],
+        [
+          1124,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          125,
+          339
+        ],
+        [
+          461,
+          436
+        ],
+        [
+          881,
+          533
+        ],
+        [
+          1301,
+          630
+        ],
+        [
+          1721,
+          727
+        ]
+      ],
+      "fx": [
+        [
+          124,
+          "prism",
+          2,
+          -52,
+          833,
+          12
+        ],
+        [
+          993,
+          "dust",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1154,
+          "trail",
+          8,
+          -55,
+          500,
+          13
+        ]
+      ],
+      "age": "mistling",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6435,
+      "base": 97,
+      "sha256": "bb8275879f77d8acea68c0afc2bb6772b90f8861c822b7a97e8cf41e2e6516f3",
+      "duration": 2099
+    },
+    {
+      "id": "mistling-ultimate",
+      "name": "Mistling - Ultimate",
+      "lead": "the sleeping closed-eyed face",
+      "anchor": [
+        46,
+        38
+      ],
+      "tint": "#c6b5e8",
+      "line": "white-lavender dreamlike down; the sleeping closed-eyed face.",
+      "forms": "curled sleepy creature with purple spiral cheek/chest marks and orbiting feathers. Motion: the feather ring circles while the sleeping body floats down gently. Pacing: light and quick.",
+      "mask": "light",
+      "part": [
+        [
+          29,
+          23,
+          38,
+          29
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          58,
+          -54,
+          0,
+          -24,
+          42,
+          "smooth"
+        ],
+        [
+          204,
+          38,
+          -44,
+          0,
+          -12,
+          -9,
+          "out"
+        ],
+        [
+          439,
+          21,
+          -30,
+          28,
+          5,
+          4,
+          "out"
+        ],
+        [
+          715,
+          8,
+          -7,
+          78,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          1022,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1160,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1313,
+          6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1488,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2135,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2136,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1022,
+      "stop": 138,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          255,
+          "Material cue"
+        ],
+        [
+          511,
+          "Lead trait"
+        ],
+        [
+          1022,
+          "Contact"
+        ],
+        [
+          1160,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          128,
+          392
+        ],
+        [
+          469,
+          489
+        ],
+        [
+          897,
+          586
+        ],
+        [
+          1324,
+          683
+        ],
+        [
+          1751,
+          780
+        ]
+      ],
+      "fx": [
+        [
+          127,
+          "ring",
+          -4,
+          -57,
+          862,
+          12
+        ],
+        [
+          1022,
+          "fog",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1190,
+          "fog",
+          -4,
+          -60,
+          500,
+          13
+        ]
+      ],
+      "age": "mistling",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4650,
+      "base": 95,
+      "sha256": "c72469299c22fb091909232a131926ba8f68657bfb9d80653483c475c96194c5",
+      "duration": 2136
+    },
+    {
+      "id": "gustwing-normal",
+      "name": "Gustwing - Normal",
+      "lead": "the broad outstretched wings",
+      "anchor": [
+        51,
+        33
+      ],
+      "tint": "#8ea6d8",
+      "line": "cream feathers with blue-tipped flight plumage; the broad outstretched wings.",
+      "forms": "flying owl-griffin silhouette with blue-edged wings and trailing wind ribbons. Motion: the wings brake in midair as ribbon streamers keep moving. Pacing: balanced and braced.",
+      "mask": "light",
+      "part": [
+        [
+          5,
+          13,
+          30,
+          44
+        ],
+        [
+          57,
+          5,
+          38,
+          54
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          63,
+          -60,
+          0,
+          -42,
+          42,
+          "smooth"
+        ],
+        [
+          228,
+          43,
+          -50,
+          0,
+          -12,
+          -9,
+          "out"
+        ],
+        [
+          491,
+          26,
+          -36,
+          28,
+          5,
+          4,
+          "out"
+        ],
+        [
+          799,
+          8,
+          -7,
+          78,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          1141,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1291,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1462,
+          7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1637,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2342,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2343,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1141,
+      "stop": 150,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          285,
+          "Material cue"
+        ],
+        [
+          570,
+          "Lead trait"
+        ],
+        [
+          1141,
+          "Contact"
+        ],
+        [
+          1291,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          140,
+          445
+        ],
+        [
+          515,
+          542
+        ],
+        [
+          984,
+          639
+        ],
+        [
+          1452,
+          736
+        ],
+        [
+          1921,
+          833
+        ]
+      ],
+      "fx": [
+        [
+          142,
+          "wave",
+          1,
+          -64,
+          981,
+          16
+        ],
+        [
+          1141,
+          "dust",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1321,
+          "glint",
+          -5,
+          -67,
+          570,
+          16
+        ]
+      ],
+      "age": "gustwing",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6221,
+      "base": 97,
+      "sha256": "7855aba4ff444c2a0e1f99e8bd2f02801695c2cf6574604d4c101f18a387e84f",
+      "duration": 2343
+    },
+    {
+      "id": "gustwing-alter",
+      "name": "Gustwing - Alter",
+      "lead": "the diving golden wings",
+      "anchor": [
+        53,
+        36
+      ],
+      "tint": "#d99a43",
+      "line": "golden-brown layered feathers; the diving golden wings.",
+      "forms": "steep diving pose with spread brown-gold wing layers and autumn debris. Motion: the wing beat flings golden leaves into a spiral trail. Pacing: balanced and braced.",
+      "mask": "top",
+      "part": [
+        [
+          5,
+          15,
+          29,
+          45
+        ],
+        [
+          60,
+          8,
+          35,
+          55
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -63,
+          -60,
+          0,
+          42,
+          42,
+          "smooth"
+        ],
+        [
+          234,
+          -43,
+          -50,
+          0,
+          14,
+          -9,
+          "out"
+        ],
+        [
+          503,
+          -26,
+          -36,
+          28,
+          -5,
+          4,
+          "out"
+        ],
+        [
+          819,
+          -8,
+          -7,
+          78,
+          2,
+          1,
+          "out"
+        ],
+        [
+          1170,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1327,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1498,
+          -7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1673,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2379,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2380,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1170,
+      "stop": 157,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          292,
+          "Material cue"
+        ],
+        [
+          585,
+          "Lead trait"
+        ],
+        [
+          1170,
+          "Contact"
+        ],
+        [
+          1327,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          142,
+          498
+        ],
+        [
+          523,
+          595
+        ],
+        [
+          999,
+          692
+        ],
+        [
+          1475,
+          789
+        ],
+        [
+          1951,
+          886
+        ]
+      ],
+      "fx": [
+        [
+          146,
+          "leaf",
+          3,
+          -61,
+          1010,
+          16
+        ],
+        [
+          1170,
+          "dust",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1357,
+          "trail",
+          9,
+          -64,
+          570,
+          16
+        ]
+      ],
+      "age": "gustwing",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6337,
+      "base": 97,
+      "sha256": "099578062562d1b5c78610ce24e874d509fb3374cfd4792fa643f64e0fa2fd27",
+      "duration": 2380
+    },
+    {
+      "id": "gustwing-umbral",
+      "name": "Gustwing - Umbral",
+      "lead": "the huge spiral dark wing",
+      "anchor": [
+        43,
+        47
+      ],
+      "tint": "#8056b8",
+      "line": "dark purple feathered wings and body; the huge spiral dark wing.",
+      "forms": "one violet wing curls forward like a vortex while butterflies orbit. Motion: the spiral wing pulls the butterfly trails inward. Pacing: balanced and braced.",
+      "mask": "sparkle",
+      "part": [
+        [
+          5,
+          27,
+          39,
+          58
+        ],
+        [
+          65,
+          9,
+          30,
+          42
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          62,
+          -62,
+          0,
+          -42,
+          42,
+          "smooth"
+        ],
+        [
+          192,
+          42,
+          -52,
+          0,
+          -12,
+          -9,
+          "out"
+        ],
+        [
+          412,
+          25,
+          -38,
+          28,
+          5,
+          4,
+          "out"
+        ],
+        [
+          671,
+          8,
+          -7,
+          78,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          959,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1068,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1239,
+          7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1414,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2416,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2417,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 959,
+      "stop": 109,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          239,
+          "Material cue"
+        ],
+        [
+          479,
+          "Lead trait"
+        ],
+        [
+          959,
+          "Contact"
+        ],
+        [
+          1068,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          145,
+          551
+        ],
+        [
+          531,
+          648
+        ],
+        [
+          1015,
+          745
+        ],
+        [
+          1498,
+          842
+        ],
+        [
+          1981,
+          939
+        ]
+      ],
+      "fx": [
+        [
+          119,
+          "orbit",
+          -7,
+          -48,
+          799,
+          16
+        ],
+        [
+          959,
+          "dust",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1098,
+          "trail",
+          -13,
+          -51,
+          570,
+          16
+        ]
+      ],
+      "age": "gustwing",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5896,
+      "base": 95,
+      "sha256": "c730003c8c1c6ced89d899cbef4365ffcc3cec346aa939ba7872005901259fb4",
+      "duration": 2417
+    },
+    {
+      "id": "gustwing-goofy",
+      "name": "Gustwing - Goofy",
+      "lead": "the sprawling striped wings",
+      "anchor": [
+        47,
+        38
+      ],
+      "tint": "#7f83c9",
+      "line": "blue-and-cream striped plush feathers; the sprawling striped wings.",
+      "forms": "bandit-faced flier stretched horizontally with flailing wings and dangling red cord. Motion: the loose red string snags the landing after the wings flap. Pacing: balanced and braced.",
+      "mask": "ground",
+      "part": [
+        [
+          5,
+          18,
+          28,
+          46
+        ],
+        [
+          67,
+          18,
+          28,
+          46
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -63,
+          -61,
+          0,
+          42,
+          42,
+          "smooth"
+        ],
+        [
+          198,
+          -43,
+          -51,
+          0,
+          14,
+          -9,
+          "out"
+        ],
+        [
+          425,
+          -26,
+          -37,
+          28,
+          -5,
+          4,
+          "out"
+        ],
+        [
+          692,
+          -8,
+          -7,
+          78,
+          2,
+          1,
+          "out"
+        ],
+        [
+          988,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1104,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1275,
+          -7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1450,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2453,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2454,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 988,
+      "stop": 116,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          247,
+          "Material cue"
+        ],
+        [
+          494,
+          "Lead trait"
+        ],
+        [
+          988,
+          "Contact"
+        ],
+        [
+          1104,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          147,
+          604
+        ],
+        [
+          539,
+          701
+        ],
+        [
+          1030,
+          798
+        ],
+        [
+          1521,
+          895
+        ],
+        [
+          2012,
+          232
+        ]
+      ],
+      "fx": [
+        [
+          123,
+          "spring",
+          -3,
+          -59,
+          828,
+          16
+        ],
+        [
+          988,
+          "dust",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1134,
+          "dust",
+          3,
+          -62,
+          570,
+          16
+        ]
+      ],
+      "age": "gustwing",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4771,
+      "base": 97,
+      "sha256": "3d87e9c186114fd1ef741087759273edde590669b8060e7982b08756ca4b6e66",
+      "duration": 2454
+    },
+    {
+      "id": "gustwing-prismatic",
+      "name": "Gustwing - Prismatic",
+      "lead": "the long rainbow tail streamers",
+      "anchor": [
+        76,
+        64
+      ],
+      "tint": "#b7a8f0",
+      "line": "white feathers with vivid rainbow flight plumage; the long rainbow tail streamers.",
+      "forms": "full-spectrum wings and tail ribbons sweeping behind a pale flying body. Motion: the rainbow ribbons stream behind and curl after the wing beat. Pacing: balanced and braced.",
+      "mask": "sparkle",
+      "part": [
+        [
+          59,
+          36,
+          36,
+          58
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          66,
+          -64,
+          0,
+          -42,
+          26,
+          "smooth"
+        ],
+        [
+          203,
+          46,
+          -54,
+          0,
+          -16,
+          -9,
+          "out"
+        ],
+        [
+          437,
+          29,
+          -40,
+          28,
+          5,
+          4,
+          "out"
+        ],
+        [
+          712,
+          8,
+          -7,
+          78,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          1017,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1140,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1311,
+          7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1486,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2070,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2071,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1017,
+      "stop": 123,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          254,
+          "Material cue"
+        ],
+        [
+          508,
+          "Lead trait"
+        ],
+        [
+          1017,
+          "Contact"
+        ],
+        [
+          1140,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          124,
+          657
+        ],
+        [
+          455,
+          754
+        ],
+        [
+          869,
+          851
+        ],
+        [
+          1284,
+          188
+        ],
+        [
+          1698,
+          285
+        ]
+      ],
+      "fx": [
+        [
+          127,
+          "prism",
+          26,
+          -30,
+          857,
+          16
+        ],
+        [
+          1017,
+          "dust",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1170,
+          "trail",
+          20,
+          -33,
+          570,
+          16
+        ]
+      ],
+      "age": "gustwing",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6005,
+      "base": 94,
+      "sha256": "3b07b63f851d2cb42b8ececa4467a2571457a3df35f81578b88b1ea22e930af6",
+      "duration": 2071
+    },
+    {
+      "id": "gustwing-ultimate",
+      "name": "Gustwing - Ultimate",
+      "lead": "the rising wind vortex",
+      "anchor": [
+        52,
+        65
+      ],
+      "tint": "#b8bde8",
+      "line": "silver-lavender storm feathers; the rising wind vortex.",
+      "forms": "owl-griffin lifted inside a coiling storm with crescent wing tips and cloud bands. Motion: the tornado column spins upward before releasing the creature. Pacing: balanced and braced.",
+      "mask": "light",
+      "part": [
+        [
+          19,
+          45,
+          72,
+          50
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          63,
+          -64,
+          0,
+          -42,
+          30,
+          "smooth"
+        ],
+        [
+          209,
+          43,
+          -54,
+          0,
+          -14,
+          -9,
+          "out"
+        ],
+        [
+          450,
+          26,
+          -40,
+          28,
+          5,
+          4,
+          "out"
+        ],
+        [
+          732,
+          8,
+          -7,
+          78,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          1046,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1176,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1347,
+          7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1522,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2107,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2108,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1046,
+      "stop": 130,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          261,
+          "Material cue"
+        ],
+        [
+          523,
+          "Lead trait"
+        ],
+        [
+          1046,
+          "Contact"
+        ],
+        [
+          1176,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          126,
+          710
+        ],
+        [
+          463,
+          807
+        ],
+        [
+          885,
+          904
+        ],
+        [
+          1306,
+          241
+        ],
+        [
+          1728,
+          338
+        ]
+      ],
+      "fx": [
+        [
+          130,
+          "wave",
+          2,
+          -34,
+          886,
+          16
+        ],
+        [
+          1046,
+          "wave",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1206,
+          "fog",
+          2,
+          -37,
+          570,
+          16
+        ]
+      ],
+      "age": "gustwing",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5396,
+      "base": 99,
+      "sha256": "9c71a344dceb7a1405d219ae5ae9605aca384fb0494dae2566f408fce5fdeb58",
+      "duration": 2108
+    },
+    {
+      "id": "zephyrax-normal",
+      "name": "Zephyrax - Normal",
+      "lead": "the blue-tipped beating wings",
+      "anchor": [
+        57,
+        34
+      ],
+      "tint": "#93a9d9",
+      "line": "cream-brown layered feathers with blue wind-fire tips; the blue-tipped beating wings.",
+      "forms": "large owl-griffin with feathered forelegs, dark wing claws, and electric-blue edges. Motion: blue-edged feathers snap outward as the wings brake. Pacing: heavy and deliberate.",
+      "mask": "light",
+      "part": [
+        [
+          5,
+          10,
+          28,
+          43
+        ],
+        [
+          61,
+          5,
+          34,
+          55
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          69,
+          -67,
+          0,
+          -42,
+          42,
+          "smooth"
+        ],
+        [
+          233,
+          49,
+          -57,
+          0,
+          -16,
+          -9,
+          "out"
+        ],
+        [
+          501,
+          32,
+          -43,
+          28,
+          5,
+          4,
+          "out"
+        ],
+        [
+          816,
+          8,
+          -7,
+          78,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          1165,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1307,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1496,
+          8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1671,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2314,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2315,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1165,
+      "stop": 142,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          291,
+          "Material cue"
+        ],
+        [
+          582,
+          "Lead trait"
+        ],
+        [
+          1165,
+          "Contact"
+        ],
+        [
+          1307,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          138,
+          763
+        ],
+        [
+          509,
+          860
+        ],
+        [
+          972,
+          197
+        ],
+        [
+          1435,
+          294
+        ],
+        [
+          1898,
+          391
+        ]
+      ],
+      "fx": [
+        [
+          145,
+          "wave",
+          7,
+          -62,
+          1005,
+          20
+        ],
+        [
+          1165,
+          "dust",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1337,
+          "glint",
+          1,
+          -65,
+          640,
+          19
+        ]
+      ],
+      "age": "zephyrax",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6035,
+      "base": 96,
+      "sha256": "27c4a8366c4a58638544903019b33d435a18f655eec31f2cd178d1863c77fc35",
+      "duration": 2315
+    },
+    {
+      "id": "zephyrax-alter",
+      "name": "Zephyrax - Alter",
+      "lead": "the spinning golden feather storm",
+      "anchor": [
+        54,
+        47
+      ],
+      "tint": "#d89a43",
+      "line": "golden layered feathers; the spinning golden feather storm.",
+      "forms": "large gold bird-griffin almost wrapped in an autumn feather spiral. Motion: the surrounding feather storm tightens then bursts outward. Pacing: heavy and deliberate.",
+      "mask": "top",
+      "part": [
+        [
+          57,
+          8,
+          38,
+          58
+        ],
+        [
+          4,
+          43,
+          34,
+          43
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -68,
+          -69,
+          0,
+          42,
+          42,
+          "smooth"
+        ],
+        [
+          239,
+          -48,
+          -59,
+          0,
+          14,
+          -9,
+          "out"
+        ],
+        [
+          513,
+          -31,
+          -45,
+          28,
+          -5,
+          4,
+          "out"
+        ],
+        [
+          836,
+          -8,
+          -7,
+          78,
+          2,
+          1,
+          "out"
+        ],
+        [
+          1194,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1343,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1532,
+          -8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1707,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2351,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2352,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1194,
+      "stop": 149,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          298,
+          "Material cue"
+        ],
+        [
+          597,
+          "Lead trait"
+        ],
+        [
+          1194,
+          "Contact"
+        ],
+        [
+          1343,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          141,
+          816
+        ],
+        [
+          517,
+          913
+        ],
+        [
+          987,
+          250
+        ],
+        [
+          1458,
+          347
+        ],
+        [
+          1928,
+          444
+        ]
+      ],
+      "fx": [
+        [
+          149,
+          "leaf",
+          4,
+          -52,
+          1034,
+          20
+        ],
+        [
+          1194,
+          "wave",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1373,
+          "orbit",
+          10,
+          -55,
+          640,
+          19
+        ]
+      ],
+      "age": "zephyrax",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6859,
+      "base": 99,
+      "sha256": "45a6270a9f9bfb0832cb3b52d1e3616e7a0781e8b8bb984b013ee62bc1d26dcd",
+      "duration": 2352
+    },
+    {
+      "id": "zephyrax-umbral",
+      "name": "Zephyrax - Umbral",
+      "lead": "the crescent-marked horn and fire-edged wings",
+      "anchor": [
+        68,
+        38
+      ],
+      "tint": "#7e5eb8",
+      "line": "dark violet feathers edged in orange fire; the crescent-marked horn and fire-edged wings.",
+      "forms": "purple night griffin with orange wing tips, crescent ornament, and spiral tail flame. Motion: the flame-edged wings fan open as the spiral tail uncurls. Pacing: heavy and deliberate.",
+      "mask": "sparkle",
+      "part": [
+        [
+          29,
+          10,
+          22,
+          24
+        ],
+        [
+          57,
+          14,
+          38,
+          55
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          70,
+          -68,
+          0,
+          -42,
+          42,
+          "smooth"
+        ],
+        [
+          245,
+          50,
+          -58,
+          0,
+          -17,
+          -9,
+          "out"
+        ],
+        [
+          526,
+          33,
+          -44,
+          28,
+          5,
+          4,
+          "out"
+        ],
+        [
+          856,
+          8,
+          -7,
+          78,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          1223,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1379,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1568,
+          8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1743,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2388,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2389,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1223,
+      "stop": 156,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          305,
+          "Material cue"
+        ],
+        [
+          611,
+          "Lead trait"
+        ],
+        [
+          1223,
+          "Contact"
+        ],
+        [
+          1379,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          143,
+          869
+        ],
+        [
+          525,
+          206
+        ],
+        [
+          1003,
+          303
+        ],
+        [
+          1481,
+          400
+        ],
+        [
+          1958,
+          497
+        ]
+      ],
+      "fx": [
+        [
+          152,
+          "ember",
+          18,
+          -57,
+          1063,
+          20
+        ],
+        [
+          1223,
+          "dust",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1409,
+          "trail",
+          12,
+          -60,
+          640,
+          19
+        ]
+      ],
+      "age": "zephyrax",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5798,
+      "base": 95,
+      "sha256": "27e06bb4082136c23064a559acb85d0f63e7b9c32325bbbe1e12284221206307",
+      "duration": 2389
+    },
+    {
+      "id": "zephyrax-goofy",
+      "name": "Zephyrax - Goofy",
+      "lead": "the many flailing costume wings",
+      "anchor": [
+        46,
+        52
+      ],
+      "tint": "#777ec5",
+      "line": "navy-and-cream striped plush feathers; the many flailing costume wings.",
+      "forms": "plump bandit-faced body crowded with too many striped wings and a wide tail. Motion: the extra wings flap out of sync before the round body drops. Pacing: heavy and deliberate.",
+      "mask": "ground",
+      "part": [
+        [
+          5,
+          24,
+          27,
+          53
+        ],
+        [
+          65,
+          24,
+          26,
+          53
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -68,
+          -69,
+          0,
+          42,
+          42,
+          "smooth"
+        ],
+        [
+          250,
+          -48,
+          -59,
+          0,
+          16,
+          -9,
+          "out"
+        ],
+        [
+          538,
+          -31,
+          -45,
+          28,
+          -5,
+          4,
+          "out"
+        ],
+        [
+          876,
+          -8,
+          -7,
+          78,
+          2,
+          1,
+          "out"
+        ],
+        [
+          1252,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1360,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1549,
+          -8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1724,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2425,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2426,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1252,
+      "stop": 108,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          313,
+          "Material cue"
+        ],
+        [
+          626,
+          "Lead trait"
+        ],
+        [
+          1252,
+          "Contact"
+        ],
+        [
+          1360,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          145,
+          922
+        ],
+        [
+          533,
+          259
+        ],
+        [
+          1018,
+          356
+        ],
+        [
+          1504,
+          453
+        ],
+        [
+          1989,
+          550
+        ]
+      ],
+      "fx": [
+        [
+          156,
+          "spring",
+          -4,
+          -46,
+          1092,
+          20
+        ],
+        [
+          1252,
+          "dust",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1390,
+          "dust",
+          2,
+          -49,
+          640,
+          19
+        ]
+      ],
+      "age": "zephyrax",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5631,
+      "base": 98,
+      "sha256": "b4671f5dac428fd039f4ed1db4a070759c4b79be31be733c82c94957b7043ce5",
+      "duration": 2426
+    },
+    {
+      "id": "zephyrax-prismatic",
+      "name": "Zephyrax - Prismatic",
+      "lead": "the rainbow horn crest",
+      "anchor": [
+        37,
+        29
+      ],
+      "tint": "#b5a6ef",
+      "line": "cream feathers with brilliant rainbow plumage; the rainbow horn crest.",
+      "forms": "large pale griffin with full-spectrum wings and a curled multicolored tail plume. Motion: star sparkles follow the visible rainbow crest and tail arc. Pacing: heavy and deliberate.",
+      "mask": "sparkle",
+      "part": [
+        [
+          19,
+          9,
+          38,
+          38
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          67,
+          -67,
+          0,
+          -24,
+          42,
+          "smooth"
+        ],
+        [
+          208,
+          47,
+          -57,
+          0,
+          -15,
+          -9,
+          "out"
+        ],
+        [
+          448,
+          30,
+          -43,
+          28,
+          5,
+          4,
+          "out"
+        ],
+        [
+          729,
+          8,
+          -7,
+          78,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          1041,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1156,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1345,
+          8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1520,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2462,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2463,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1041,
+      "stop": 115,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          260,
+          "Material cue"
+        ],
+        [
+          520,
+          "Lead trait"
+        ],
+        [
+          1041,
+          "Contact"
+        ],
+        [
+          1156,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          147,
+          215
+        ],
+        [
+          541,
+          312
+        ],
+        [
+          1034,
+          409
+        ],
+        [
+          1527,
+          506
+        ],
+        [
+          2019,
+          603
+        ]
+      ],
+      "fx": [
+        [
+          130,
+          "prism",
+          -13,
+          -70,
+          881,
+          20
+        ],
+        [
+          1041,
+          "dust",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1186,
+          "glint",
+          -19,
+          -73,
+          640,
+          19
+        ]
+      ],
+      "age": "zephyrax",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6518,
+      "base": 99,
+      "sha256": "5145127fbce5e518cd643f5347f55f6b54b93c8932a58208dcd93b11a3656f81",
+      "duration": 2463
+    },
+    {
+      "id": "zephyrax-ultimate",
+      "name": "Zephyrax - Ultimate",
+      "lead": "the silver crescent wing sweep",
+      "anchor": [
+        49,
+        44
+      ],
+      "tint": "#c7c9ea",
+      "line": "white and silver celestial feathers; the silver crescent wing sweep.",
+      "forms": "large pale celestial griffin framed by crescent-shaped wind rings and spiral gusts. Motion: crescent wind rings rotate around the wings before the landing shock. Pacing: heavy and deliberate.",
+      "mask": "light",
+      "part": [
+        [
+          5,
+          18,
+          28,
+          53
+        ],
+        [
+          66,
+          18,
+          29,
+          53
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -68,
+          -69,
+          0,
+          42,
+          42,
+          "smooth"
+        ],
+        [
+          214,
+          -48,
+          -59,
+          0,
+          16,
+          -9,
+          "out"
+        ],
+        [
+          460,
+          -31,
+          -45,
+          28,
+          -5,
+          4,
+          "out"
+        ],
+        [
+          749,
+          -8,
+          -7,
+          78,
+          2,
+          1,
+          "out"
+        ],
+        [
+          1070,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1192,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1381,
+          -8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1556,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2499,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2500,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1070,
+      "stop": 122,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          267,
+          "Material cue"
+        ],
+        [
+          535,
+          "Lead trait"
+        ],
+        [
+          1070,
+          "Contact"
+        ],
+        [
+          1192,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          150,
+          268
+        ],
+        [
+          550,
+          365
+        ],
+        [
+          1050,
+          462
+        ],
+        [
+          1550,
+          559
+        ],
+        [
+          2050,
+          656
+        ]
+      ],
+      "fx": [
+        [
+          133,
+          "ring",
+          -1,
+          -55,
+          910,
+          20
+        ],
+        [
+          1070,
+          "dust",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1222,
+          "wave",
+          5,
+          -58,
+          640,
+          19
+        ]
+      ],
+      "age": "zephyrax",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 6610,
+      "base": 99,
+      "sha256": "289099a29de2cf62958848326c7632a58c6b16df74645d55d0b40c4e5e7e13b1",
+      "duration": 2500
+    }
+  ]
+}

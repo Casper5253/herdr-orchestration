@@ -1,0 +1,4667 @@
+{
+  "frames_per_strip": 7,
+  "tile": [
+    220,
+    156
+  ],
+  "note": "Offline full-stage strips rendered through the exact Q-2529 stage/effect code in a deterministic fake canvas; browser proof remains separate.",
+  "families": {
+    "speck": [
+      {
+        "id": "speck-alter",
+        "file": "fullstage-strips/speck/speck-alter.png",
+        "sha256": "ed67423cf50989c10b40150d1536e9dc5f50587e15c72c2fc7c05b695fb7c466",
+        "frames": [
+          0,
+          336,
+          602,
+          885,
+          995,
+          1105,
+          1955
+        ],
+        "duration": 1955,
+        "contact": 885,
+        "hold": 110,
+        "part": [
+          [
+            22,
+            20,
+            20,
+            18
+          ],
+          [
+            30,
+            48,
+            30,
+            24
+          ]
+        ],
+        "leadCells": 1080,
+        "leadRatio": 0.2178,
+        "leadOffsetPoses": 40,
+        "maxLeadTravel": 51,
+        "effectDiffs": [
+          0,
+          36,
+          0,
+          0,
+          0,
+          47,
+          0
+        ],
+        "petCounts": [
+          1080,
+          2030,
+          4470,
+          4958,
+          4958,
+          4958,
+          4958
+        ]
+      },
+      {
+        "id": "speck-umbral",
+        "file": "fullstage-strips/speck/speck-umbral.png",
+        "sha256": "88860928554bac281dad90cceba752c339b03f5340ad433b49f4a1f81d37bd90",
+        "frames": [
+          0,
+          347,
+          622,
+          914,
+          1031,
+          1141,
+          1992
+        ],
+        "duration": 1992,
+        "contact": 914,
+        "hold": 117,
+        "part": [
+          [
+            34,
+            10,
+            42,
+            30
+          ],
+          [
+            61,
+            24,
+            18,
+            18
+          ],
+          [
+            57,
+            51,
+            22,
+            20
+          ],
+          [
+            23,
+            61,
+            20,
+            15
+          ]
+        ],
+        "leadCells": 1373,
+        "leadRatio": 0.3738,
+        "leadOffsetPoses": 39,
+        "maxLeadTravel": 37,
+        "effectDiffs": [
+          0,
+          71,
+          55,
+          0,
+          13,
+          62,
+          0
+        ],
+        "petCounts": [
+          1373,
+          1863,
+          3518,
+          3673,
+          3673,
+          3673,
+          3673
+        ]
+      },
+      {
+        "id": "speck-goofy",
+        "file": "fullstage-strips/speck/speck-goofy.png",
+        "sha256": "e2babe6f95d5396705e4e3a8497521ec404ebddc9eeb92cdbd0d983aeb837ce9",
+        "frames": [
+          0,
+          358,
+          641,
+          943,
+          1067,
+          1177,
+          2029
+        ],
+        "duration": 2029,
+        "contact": 943,
+        "hold": 124,
+        "part": [
+          [
+            29,
+            13,
+            42,
+            43
+          ]
+        ],
+        "leadCells": 1794,
+        "leadRatio": 0.386,
+        "leadOffsetPoses": 46,
+        "maxLeadTravel": 67,
+        "effectDiffs": [
+          0,
+          32,
+          18,
+          0,
+          20,
+          42,
+          0
+        ],
+        "petCounts": [
+          1794,
+          2090,
+          3868,
+          4648,
+          4648,
+          4648,
+          4648
+        ]
+      },
+      {
+        "id": "speck-prismatic",
+        "file": "fullstage-strips/speck/speck-prismatic.png",
+        "sha256": "1fb7a7ddee2173c6488b8c8805101308cb7aca9ec3d533a10e579ba360892a76",
+        "frames": [
+          0,
+          369,
+          661,
+          972,
+          1103,
+          1213,
+          2066
+        ],
+        "duration": 2066,
+        "contact": 972,
+        "hold": 131,
+        "part": [
+          [
+            5,
+            29,
+            22,
+            51
+          ],
+          [
+            27,
+            25,
+            53,
+            17
+          ]
+        ],
+        "leadCells": 1674,
+        "leadRatio": 0.4232,
+        "leadOffsetPoses": 35,
+        "maxLeadTravel": 40,
+        "effectDiffs": [
+          0,
+          2342,
+          2728,
+          0,
+          0,
+          23,
+          0
+        ],
+        "petCounts": [
+          1674,
+          2495,
+          3551,
+          3956,
+          3956,
+          3956,
+          3956
+        ]
+      },
+      {
+        "id": "speck-ultimate",
+        "file": "fullstage-strips/speck/speck-ultimate.png",
+        "sha256": "fe14ceed2d081c241322f67b3bc2c81bf8132b723f5e93117faa2bfde804a92e",
+        "frames": [
+          0,
+          380,
+          681,
+          1001,
+          1139,
+          1249,
+          2103
+        ],
+        "duration": 2103,
+        "contact": 1001,
+        "hold": 138,
+        "part": [
+          [
+            50,
+            5,
+            28,
+            31
+          ],
+          [
+            28,
+            33,
+            18,
+            17
+          ]
+        ],
+        "leadCells": 649,
+        "leadRatio": 0.1517,
+        "leadOffsetPoses": 55,
+        "maxLeadTravel": 55,
+        "effectDiffs": [
+          0,
+          42,
+          42,
+          0,
+          0,
+          12,
+          0
+        ],
+        "petCounts": [
+          649,
+          1941,
+          4253,
+          4279,
+          4279,
+          4279,
+          4279
+        ]
+      },
+      {
+        "id": "waterbear-normal",
+        "file": "fullstage-strips/speck/waterbear-normal.png",
+        "sha256": "25a91c48439dc04be98a6208365806626643ee44d8d31f456e8f7ec60108d45a",
+        "frames": [
+          0,
+          426,
+          762,
+          1120,
+          1270,
+          1380,
+          2310
+        ],
+        "duration": 2310,
+        "contact": 1120,
+        "hold": 150,
+        "part": [
+          [
+            28,
+            43,
+            30,
+            28
+          ],
+          [
+            18,
+            72,
+            58,
+            20
+          ]
+        ],
+        "leadCells": 1441,
+        "leadRatio": 0.3189,
+        "leadOffsetPoses": 39,
+        "maxLeadTravel": 37,
+        "effectDiffs": [
+          0,
+          43,
+          17,
+          0,
+          5,
+          71,
+          0
+        ],
+        "petCounts": [
+          1441,
+          1680,
+          4148,
+          4518,
+          4518,
+          4518,
+          4518
+        ]
+      },
+      {
+        "id": "waterbear-alter",
+        "file": "fullstage-strips/speck/waterbear-alter.png",
+        "sha256": "6120927e18d1e94743eb8f70ab9f8c5677452cafed38287b203d02b78b5e8438",
+        "frames": [
+          0,
+          437,
+          781,
+          1149,
+          1306,
+          1416,
+          2347
+        ],
+        "duration": 2347,
+        "contact": 1149,
+        "hold": 157,
+        "part": [
+          [
+            18,
+            17,
+            20,
+            17
+          ],
+          [
+            13,
+            39,
+            30,
+            23
+          ]
+        ],
+        "leadCells": 970,
+        "leadRatio": 0.2124,
+        "leadOffsetPoses": 48,
+        "maxLeadTravel": 63,
+        "effectDiffs": [
+          0,
+          57,
+          1,
+          0,
+          23,
+          67,
+          0
+        ],
+        "petCounts": [
+          970,
+          2000,
+          4235,
+          4567,
+          4567,
+          4567,
+          4567
+        ]
+      },
+      {
+        "id": "waterbear-umbral",
+        "file": "fullstage-strips/speck/waterbear-umbral.png",
+        "sha256": "95f6f61367216af5fbf4f15f56defd48450a134c970e3dfa2e5bcfa4ee245480",
+        "frames": [
+          0,
+          448,
+          801,
+          1178,
+          1287,
+          1397,
+          2384
+        ],
+        "duration": 2384,
+        "contact": 1178,
+        "hold": 109,
+        "part": [
+          [
+            13,
+            55,
+            34,
+            31
+          ],
+          [
+            36,
+            35,
+            39,
+            45
+          ]
+        ],
+        "leadCells": 2038,
+        "leadRatio": 0.3777,
+        "leadOffsetPoses": 46,
+        "maxLeadTravel": 45,
+        "effectDiffs": [
+          0,
+          61,
+          20,
+          0,
+          11,
+          81,
+          0
+        ],
+        "petCounts": [
+          2038,
+          2663,
+          4914,
+          5396,
+          5396,
+          5396,
+          5396
+        ]
+      },
+      {
+        "id": "waterbear-goofy",
+        "file": "fullstage-strips/speck/waterbear-goofy.png",
+        "sha256": "a3c7c16ae0881c9a699dcc5746d8428515da1d96e7c174e06671f44342062457",
+        "frames": [
+          0,
+          367,
+          658,
+          967,
+          1083,
+          1193,
+          2421
+        ],
+        "duration": 2421,
+        "contact": 967,
+        "hold": 116,
+        "part": [
+          [
+            50,
+            28,
+            36,
+            38
+          ]
+        ],
+        "leadCells": 1349,
+        "leadRatio": 0.2747,
+        "leadOffsetPoses": 48,
+        "maxLeadTravel": 58,
+        "effectDiffs": [
+          0,
+          41,
+          15,
+          0,
+          35,
+          45,
+          0
+        ],
+        "petCounts": [
+          1349,
+          2448,
+          4443,
+          4910,
+          4910,
+          4910,
+          4910
+        ]
+      },
+      {
+        "id": "waterbear-prismatic",
+        "file": "fullstage-strips/speck/waterbear-prismatic.png",
+        "sha256": "54118cf34a0d1b43a65f5498e1fa142f6563237f6c56d378a7fa181272e26d77",
+        "frames": [
+          0,
+          378,
+          677,
+          996,
+          1119,
+          1229,
+          2458
+        ],
+        "duration": 2458,
+        "contact": 996,
+        "hold": 123,
+        "part": [
+          [
+            4,
+            29,
+            24,
+            52
+          ],
+          [
+            28,
+            24,
+            39,
+            18
+          ]
+        ],
+        "leadCells": 1748,
+        "leadRatio": 0.3394,
+        "leadOffsetPoses": 17,
+        "maxLeadTravel": 10,
+        "effectDiffs": [
+          0,
+          2230,
+          2642,
+          0,
+          0,
+          14,
+          0
+        ],
+        "petCounts": [
+          1748,
+          2985,
+          4561,
+          5151,
+          5151,
+          5151,
+          5151
+        ]
+      },
+      {
+        "id": "waterbear-ultimate",
+        "file": "fullstage-strips/speck/waterbear-ultimate.png",
+        "sha256": "bbd5b1060f042a83b421c1d35983c641624b88414973d855b0bedc31d88e3376",
+        "frames": [
+          0,
+          390,
+          697,
+          1025,
+          1155,
+          1265,
+          2075
+        ],
+        "duration": 2075,
+        "contact": 1025,
+        "hold": 130,
+        "part": [
+          [
+            51,
+            8,
+            29,
+            38
+          ]
+        ],
+        "leadCells": 507,
+        "leadRatio": 0.1311,
+        "leadOffsetPoses": 59,
+        "maxLeadTravel": 64,
+        "effectDiffs": [
+          0,
+          42,
+          19,
+          0,
+          0,
+          33,
+          0
+        ],
+        "petCounts": [
+          507,
+          1641,
+          3515,
+          3866,
+          3866,
+          3866,
+          3866
+        ]
+      },
+      {
+        "id": "survivor-normal",
+        "file": "fullstage-strips/speck/survivor-normal.png",
+        "sha256": "cd9e80b527dd7ec98328b515c1b7d2a6fbab2b576dfc88583fd198fdd197d7b4",
+        "frames": [
+          0,
+          435,
+          778,
+          1144,
+          1286,
+          1396,
+          2282
+        ],
+        "duration": 2282,
+        "contact": 1144,
+        "hold": 142,
+        "part": [
+          [
+            10,
+            43,
+            32,
+            32
+          ],
+          [
+            10,
+            71,
+            69,
+            22
+          ]
+        ],
+        "leadCells": 1907,
+        "leadRatio": 0.3495,
+        "leadOffsetPoses": 44,
+        "maxLeadTravel": 49,
+        "effectDiffs": [
+          0,
+          49,
+          17,
+          0,
+          0,
+          16,
+          0
+        ],
+        "petCounts": [
+          1907,
+          3131,
+          5331,
+          5457,
+          5457,
+          5457,
+          5457
+        ]
+      },
+      {
+        "id": "survivor-alter",
+        "file": "fullstage-strips/speck/survivor-alter.png",
+        "sha256": "f8b3c3cfef30a81c9b700f0d6dfb25880dff8916b637167676701a848a8d2a69",
+        "frames": [
+          0,
+          446,
+          798,
+          1173,
+          1322,
+          1432,
+          2319
+        ],
+        "duration": 2319,
+        "contact": 1173,
+        "hold": 149,
+        "part": [
+          [
+            10,
+            62,
+            22,
+            21
+          ],
+          [
+            25,
+            65,
+            28,
+            25
+          ]
+        ],
+        "leadCells": 653,
+        "leadRatio": 0.1232,
+        "leadOffsetPoses": 48,
+        "maxLeadTravel": 54,
+        "effectDiffs": [
+          0,
+          69,
+          18,
+          1,
+          16,
+          47,
+          0
+        ],
+        "petCounts": [
+          653,
+          1204,
+          4952,
+          5301,
+          5301,
+          5301,
+          5301
+        ]
+      },
+      {
+        "id": "survivor-umbral",
+        "file": "fullstage-strips/speck/survivor-umbral.png",
+        "sha256": "9449d1eae4a963cef9113822a970763a3e4836627246b9e27a12cc72d1bc149a",
+        "frames": [
+          0,
+          457,
+          817,
+          1202,
+          1358,
+          1468,
+          2356
+        ],
+        "duration": 2356,
+        "contact": 1202,
+        "hold": 156,
+        "part": [
+          [
+            5,
+            34,
+            34,
+            42
+          ]
+        ],
+        "leadCells": 1092,
+        "leadRatio": 0.1614,
+        "leadOffsetPoses": 50,
+        "maxLeadTravel": 56,
+        "effectDiffs": [
+          0,
+          64,
+          42,
+          1,
+          14,
+          40,
+          0
+        ],
+        "petCounts": [
+          1092,
+          2541,
+          5675,
+          6764,
+          6764,
+          6764,
+          6764
+        ]
+      },
+      {
+        "id": "survivor-goofy",
+        "file": "fullstage-strips/speck/survivor-goofy.png",
+        "sha256": "f49461304f52f5d9bb61a9767808f75634245bfea3aef8148e62bad92154f358",
+        "frames": [
+          0,
+          468,
+          837,
+          1231,
+          1339,
+          1449,
+          2393
+        ],
+        "duration": 2393,
+        "contact": 1231,
+        "hold": 108,
+        "part": [
+          [
+            15,
+            34,
+            14,
+            49
+          ],
+          [
+            71,
+            25,
+            16,
+            51
+          ],
+          [
+            26,
+            20,
+            49,
+            13
+          ],
+          [
+            28,
+            76,
+            47,
+            13
+          ]
+        ],
+        "leadCells": 2267,
+        "leadRatio": 0.3701,
+        "leadOffsetPoses": 54,
+        "maxLeadTravel": 62,
+        "effectDiffs": [
+          0,
+          99,
+          17,
+          8,
+          14,
+          58,
+          0
+        ],
+        "petCounts": [
+          2267,
+          3403,
+          5485,
+          6125,
+          6125,
+          6125,
+          6125
+        ]
+      },
+      {
+        "id": "survivor-prismatic",
+        "file": "fullstage-strips/speck/survivor-prismatic.png",
+        "sha256": "4ce50b649bb0171a21e6802c0c3e3c9858eeea8132a9fb4280459a207b3f0687",
+        "frames": [
+          0,
+          479,
+          857,
+          1260,
+          1375,
+          1485,
+          2430
+        ],
+        "duration": 2430,
+        "contact": 1260,
+        "hold": 115,
+        "part": [
+          [
+            5,
+            32,
+            28,
+            52
+          ],
+          [
+            33,
+            24,
+            48,
+            20
+          ]
+        ],
+        "leadCells": 2099,
+        "leadRatio": 0.3785,
+        "leadOffsetPoses": 49,
+        "maxLeadTravel": 59,
+        "effectDiffs": [
+          0,
+          2001,
+          2436,
+          0,
+          12,
+          47,
+          0
+        ],
+        "petCounts": [
+          2099,
+          3354,
+          4953,
+          5545,
+          5545,
+          5545,
+          5545
+        ]
+      },
+      {
+        "id": "survivor-ultimate",
+        "file": "fullstage-strips/speck/survivor-ultimate.png",
+        "sha256": "6e35bfacf6d53162219b1737fe421b286bdaa48594fc1f6c2d5bd9156fca5aa3",
+        "frames": [
+          0,
+          399,
+          713,
+          1049,
+          1171,
+          1281,
+          2467
+        ],
+        "duration": 2467,
+        "contact": 1049,
+        "hold": 122,
+        "part": [
+          [
+            49,
+            5,
+            28,
+            41
+          ]
+        ],
+        "leadCells": 902,
+        "leadRatio": 0.1416,
+        "leadOffsetPoses": 59,
+        "maxLeadTravel": 66,
+        "effectDiffs": [
+          0,
+          36,
+          42,
+          0,
+          0,
+          4,
+          0
+        ],
+        "petCounts": [
+          902,
+          3080,
+          5681,
+          6368,
+          6368,
+          6368,
+          6368
+        ]
+      }
+    ],
+    "moocalf": [
+      {
+        "id": "moocalf-alter",
+        "file": "fullstage-strips/moocalf/moocalf-alter.png",
+        "sha256": "cc9b88dd9641a2897ae54d1468f183727fe3d4c0155c6f45e176be087ed79ee2",
+        "frames": [
+          0,
+          342,
+          611,
+          899,
+          1009,
+          1119,
+          1977
+        ],
+        "duration": 1977,
+        "contact": 899,
+        "hold": 110,
+        "part": [
+          [
+            8,
+            8,
+            40,
+            33
+          ],
+          [
+            15,
+            33,
+            32,
+            24
+          ]
+        ],
+        "leadCells": 1307,
+        "leadRatio": 0.2805,
+        "leadOffsetPoses": 43,
+        "maxLeadTravel": 65,
+        "effectDiffs": [
+          0,
+          17,
+          0,
+          0,
+          0,
+          34,
+          0
+        ],
+        "petCounts": [
+          1307,
+          1766,
+          4111,
+          4659,
+          4659,
+          4659,
+          4659
+        ]
+      },
+      {
+        "id": "moocalf-umbral",
+        "file": "fullstage-strips/moocalf/moocalf-umbral.png",
+        "sha256": "cd2ac5ed0c072e023f9f651797fab3049baca57187e146b6ed767ca689d05233",
+        "frames": [
+          0,
+          353,
+          631,
+          928,
+          1045,
+          1155,
+          2014
+        ],
+        "duration": 2014,
+        "contact": 928,
+        "hold": 117,
+        "part": [
+          [
+            37,
+            54,
+            24,
+            23
+          ]
+        ],
+        "leadCells": 552,
+        "leadRatio": 0.1235,
+        "leadOffsetPoses": 34,
+        "maxLeadTravel": 18,
+        "effectDiffs": [
+          0,
+          36,
+          39,
+          0,
+          4,
+          13,
+          0
+        ],
+        "petCounts": [
+          552,
+          1698,
+          4117,
+          4471,
+          4471,
+          4471,
+          4471
+        ]
+      },
+      {
+        "id": "moocalf-goofy",
+        "file": "fullstage-strips/moocalf/moocalf-goofy.png",
+        "sha256": "e0f3c21ac09cb1831970526b7068a1c0db66416ef263a744ac00f7277f93e6b1",
+        "frames": [
+          0,
+          364,
+          651,
+          957,
+          1081,
+          1191,
+          2051
+        ],
+        "duration": 2051,
+        "contact": 957,
+        "hold": 124,
+        "part": [
+          [
+            10,
+            45,
+            32,
+            30
+          ],
+          [
+            49,
+            10,
+            33,
+            35
+          ]
+        ],
+        "leadCells": 1707,
+        "leadRatio": 0.4304,
+        "leadOffsetPoses": 45,
+        "maxLeadTravel": 48,
+        "effectDiffs": [
+          0,
+          59,
+          47,
+          0,
+          8,
+          57,
+          0
+        ],
+        "petCounts": [
+          1707,
+          2532,
+          3829,
+          3966,
+          3966,
+          3966,
+          3966
+        ]
+      },
+      {
+        "id": "moocalf-prismatic",
+        "file": "fullstage-strips/moocalf/moocalf-prismatic.png",
+        "sha256": "71d01891af8e58064f2ce13d56f1f99c2e0d6533ddd82f72c903e7c059238ef7",
+        "frames": [
+          0,
+          375,
+          670,
+          986,
+          1117,
+          1227,
+          2088
+        ],
+        "duration": 2088,
+        "contact": 986,
+        "hold": 131,
+        "part": [
+          [
+            15,
+            22,
+            39,
+            22
+          ],
+          [
+            50,
+            43,
+            32,
+            42
+          ]
+        ],
+        "leadCells": 1919,
+        "leadRatio": 0.4049,
+        "leadOffsetPoses": 56,
+        "maxLeadTravel": 72,
+        "effectDiffs": [
+          0,
+          810,
+          1103,
+          20,
+          571,
+          1186,
+          0
+        ],
+        "petCounts": [
+          1919,
+          2692,
+          4004,
+          4740,
+          4740,
+          4740,
+          4740
+        ]
+      },
+      {
+        "id": "moocalf-ultimate",
+        "file": "fullstage-strips/moocalf/moocalf-ultimate.png",
+        "sha256": "01b4b5c9c8e68850f4a288edbc21694ba74821277c49e8f632fde6c5fabad6a7",
+        "frames": [
+          0,
+          386,
+          690,
+          1015,
+          1153,
+          1263,
+          2125
+        ],
+        "duration": 2125,
+        "contact": 1015,
+        "hold": 138,
+        "part": [
+          [
+            34,
+            54,
+            28,
+            26
+          ]
+        ],
+        "leadCells": 666,
+        "leadRatio": 0.1613,
+        "leadOffsetPoses": 38,
+        "maxLeadTravel": 37,
+        "effectDiffs": [
+          0,
+          17,
+          0,
+          8,
+          33,
+          40,
+          0
+        ],
+        "petCounts": [
+          666,
+          1809,
+          4003,
+          4128,
+          4128,
+          4128,
+          4128
+        ]
+      },
+      {
+        "id": "hornheft-normal",
+        "file": "fullstage-strips/moocalf/hornheft-normal.png",
+        "sha256": "e18bce448f9fc07b443a122a9b921fead77a3742720c772679899ff97904efec",
+        "frames": [
+          0,
+          431,
+          771,
+          1134,
+          1284,
+          1394,
+          2332
+        ],
+        "duration": 2332,
+        "contact": 1134,
+        "hold": 150,
+        "part": [
+          [
+            56,
+            9,
+            37,
+            38
+          ]
+        ],
+        "leadCells": 972,
+        "leadRatio": 0.2426,
+        "leadOffsetPoses": 54,
+        "maxLeadTravel": 81,
+        "effectDiffs": [
+          0,
+          57,
+          1,
+          0,
+          31,
+          89,
+          0
+        ],
+        "petCounts": [
+          972,
+          1877,
+          3825,
+          4006,
+          4006,
+          4006,
+          4006
+        ]
+      },
+      {
+        "id": "hornheft-alter",
+        "file": "fullstage-strips/moocalf/hornheft-alter.png",
+        "sha256": "59358e5d265774078274cab4d55c585fb33f85fc886dcfa2b8745f9b07487e25",
+        "frames": [
+          0,
+          442,
+          791,
+          1163,
+          1320,
+          1430,
+          2369
+        ],
+        "duration": 2369,
+        "contact": 1163,
+        "hold": 157,
+        "part": [
+          [
+            5,
+            8,
+            78,
+            21
+          ],
+          [
+            10,
+            28,
+            38,
+            32
+          ]
+        ],
+        "leadCells": 2152,
+        "leadRatio": 0.4136,
+        "leadOffsetPoses": 51,
+        "maxLeadTravel": 75,
+        "effectDiffs": [
+          0,
+          17,
+          0,
+          2,
+          13,
+          1,
+          0
+        ],
+        "petCounts": [
+          2152,
+          3428,
+          5153,
+          5203,
+          5203,
+          5203,
+          5203
+        ]
+      },
+      {
+        "id": "hornheft-umbral",
+        "file": "fullstage-strips/moocalf/hornheft-umbral.png",
+        "sha256": "f4aabd1f0a79327f452b388da13a2668ad7ee319c919bec88bd3d75500638777",
+        "frames": [
+          0,
+          362,
+          647,
+          952,
+          1061,
+          1171,
+          2406
+        ],
+        "duration": 2406,
+        "contact": 952,
+        "hold": 109,
+        "part": [
+          [
+            35,
+            48,
+            27,
+            30
+          ]
+        ],
+        "leadCells": 671,
+        "leadRatio": 0.1872,
+        "leadOffsetPoses": 41,
+        "maxLeadTravel": 31,
+        "effectDiffs": [
+          0,
+          57,
+          76,
+          0,
+          22,
+          35,
+          0
+        ],
+        "petCounts": [
+          671,
+          2824,
+          3585,
+          3585,
+          3585,
+          3585,
+          3585
+        ]
+      },
+      {
+        "id": "hornheft-goofy",
+        "file": "fullstage-strips/moocalf/hornheft-goofy.png",
+        "sha256": "ede7e69cc26877d9044775547286d170b417a6383b6235ad8527d1a9f2fa6280",
+        "frames": [
+          0,
+          373,
+          667,
+          981,
+          1097,
+          1207,
+          2443
+        ],
+        "duration": 2443,
+        "contact": 981,
+        "hold": 116,
+        "part": [
+          [
+            14,
+            8,
+            72,
+            43
+          ]
+        ],
+        "leadCells": 2078,
+        "leadRatio": 0.4684,
+        "leadOffsetPoses": 49,
+        "maxLeadTravel": 75,
+        "effectDiffs": [
+          0,
+          62,
+          59,
+          0,
+          5,
+          32,
+          0
+        ],
+        "petCounts": [
+          2078,
+          2132,
+          3937,
+          4436,
+          4436,
+          4436,
+          4436
+        ]
+      },
+      {
+        "id": "hornheft-prismatic",
+        "file": "fullstage-strips/moocalf/hornheft-prismatic.png",
+        "sha256": "096f6d3a9fc9089a4e5f90095e3a403ab5e140de37228b8992a344c0813094c9",
+        "frames": [
+          0,
+          384,
+          687,
+          1010,
+          1133,
+          1243,
+          2480
+        ],
+        "duration": 2480,
+        "contact": 1010,
+        "hold": 123,
+        "part": [
+          [
+            15,
+            20,
+            35,
+            22
+          ],
+          [
+            45,
+            37,
+            35,
+            51
+          ]
+        ],
+        "leadCells": 1524,
+        "leadRatio": 0.486,
+        "leadOffsetPoses": 58,
+        "maxLeadTravel": 73,
+        "effectDiffs": [
+          0,
+          1360,
+          1429,
+          33,
+          926,
+          1739,
+          0
+        ],
+        "petCounts": [
+          1524,
+          1958,
+          2728,
+          3136,
+          3136,
+          3136,
+          3136
+        ]
+      },
+      {
+        "id": "hornheft-ultimate",
+        "file": "fullstage-strips/moocalf/hornheft-ultimate.png",
+        "sha256": "a054dede4ad11ffc89f3117eac5d007fdadd2da4cfb2fb11dfbaa6efe479f116",
+        "frames": [
+          0,
+          395,
+          707,
+          1039,
+          1169,
+          1279,
+          2097
+        ],
+        "duration": 2097,
+        "contact": 1039,
+        "hold": 130,
+        "part": [
+          [
+            34,
+            7,
+            29,
+            29
+          ]
+        ],
+        "leadCells": 506,
+        "leadRatio": 0.1107,
+        "leadOffsetPoses": 49,
+        "maxLeadTravel": 71,
+        "effectDiffs": [
+          0,
+          63,
+          18,
+          16,
+          62,
+          72,
+          0
+        ],
+        "petCounts": [
+          506,
+          1563,
+          4201,
+          4569,
+          4569,
+          4569,
+          4569
+        ]
+      },
+      {
+        "id": "thunderhorn-normal",
+        "file": "fullstage-strips/moocalf/thunderhorn-normal.png",
+        "sha256": "2bd6a565744f3149d5874f4b2935f631b9eb25136c1a1dd942e3a9a4a68f95e6",
+        "frames": [
+          0,
+          440,
+          787,
+          1158,
+          1300,
+          1410,
+          2304
+        ],
+        "duration": 2304,
+        "contact": 1158,
+        "hold": 142,
+        "part": [
+          [
+            69,
+            18,
+            29,
+            43
+          ]
+        ],
+        "leadCells": 912,
+        "leadRatio": 0.1834,
+        "leadOffsetPoses": 53,
+        "maxLeadTravel": 60,
+        "effectDiffs": [
+          0,
+          64,
+          1,
+          0,
+          2,
+          41,
+          0
+        ],
+        "petCounts": [
+          912,
+          1833,
+          4770,
+          4972,
+          4972,
+          4972,
+          4972
+        ]
+      },
+      {
+        "id": "thunderhorn-alter",
+        "file": "fullstage-strips/moocalf/thunderhorn-alter.png",
+        "sha256": "2d82221d4ec5ab2bff90ddaa566f903903e02a8867ec2217c6b9b4c5896c8a58",
+        "frames": [
+          0,
+          451,
+          807,
+          1187,
+          1336,
+          1446,
+          2341
+        ],
+        "duration": 2341,
+        "contact": 1187,
+        "hold": 149,
+        "part": [
+          [
+            4,
+            8,
+            80,
+            20
+          ],
+          [
+            12,
+            27,
+            40,
+            27
+          ]
+        ],
+        "leadCells": 2183,
+        "leadRatio": 0.3711,
+        "leadOffsetPoses": 55,
+        "maxLeadTravel": 79,
+        "effectDiffs": [
+          0,
+          17,
+          6,
+          1,
+          6,
+          33,
+          0
+        ],
+        "petCounts": [
+          2183,
+          3487,
+          5739,
+          5883,
+          5883,
+          5883,
+          5883
+        ]
+      },
+      {
+        "id": "thunderhorn-umbral",
+        "file": "fullstage-strips/moocalf/thunderhorn-umbral.png",
+        "sha256": "3ef35b78cb134364008ab92ca7eb2b8d686e8547daec31916579d838da2187c5",
+        "frames": [
+          0,
+          462,
+          827,
+          1216,
+          1372,
+          1482,
+          2378
+        ],
+        "duration": 2378,
+        "contact": 1216,
+        "hold": 156,
+        "part": [
+          [
+            29,
+            44,
+            43,
+            42
+          ]
+        ],
+        "leadCells": 1624,
+        "leadRatio": 0.3304,
+        "leadOffsetPoses": 46,
+        "maxLeadTravel": 35,
+        "effectDiffs": [
+          0,
+          59,
+          59,
+          0,
+          18,
+          62,
+          0
+        ],
+        "petCounts": [
+          1624,
+          3292,
+          4915,
+          4915,
+          4915,
+          4915,
+          4915
+        ]
+      },
+      {
+        "id": "thunderhorn-goofy",
+        "file": "fullstage-strips/moocalf/thunderhorn-goofy.png",
+        "sha256": "dacc9199d4472d535af131837d5139b6d478d6afd789fecf1d0943941f4b996c",
+        "frames": [
+          0,
+          473,
+          847,
+          1245,
+          1353,
+          1463,
+          2415
+        ],
+        "duration": 2415,
+        "contact": 1245,
+        "hold": 108,
+        "part": [
+          [
+            5,
+            8,
+            90,
+            44
+          ]
+        ],
+        "leadCells": 3065,
+        "leadRatio": 0.5771,
+        "leadOffsetPoses": 58,
+        "maxLeadTravel": 78,
+        "effectDiffs": [
+          0,
+          41,
+          96,
+          0,
+          0,
+          31,
+          0
+        ],
+        "petCounts": [
+          3065,
+          3108,
+          4655,
+          5311,
+          5311,
+          5311,
+          5311
+        ]
+      },
+      {
+        "id": "thunderhorn-prismatic",
+        "file": "fullstage-strips/moocalf/thunderhorn-prismatic.png",
+        "sha256": "7918538bae6863c761b4fdb86a405ddc746ddc3752d3521389840b4193c059f5",
+        "frames": [
+          0,
+          393,
+          703,
+          1034,
+          1149,
+          1259,
+          2452
+        ],
+        "duration": 2452,
+        "contact": 1034,
+        "hold": 115,
+        "part": [
+          [
+            10,
+            19,
+            39,
+            22
+          ],
+          [
+            48,
+            38,
+            36,
+            51
+          ]
+        ],
+        "leadCells": 1895,
+        "leadRatio": 0.4021,
+        "leadOffsetPoses": 59,
+        "maxLeadTravel": 84,
+        "effectDiffs": [
+          0,
+          1340,
+          1220,
+          33,
+          717,
+          1148,
+          0
+        ],
+        "petCounts": [
+          1895,
+          2651,
+          3995,
+          4713,
+          4713,
+          4713,
+          4713
+        ]
+      },
+      {
+        "id": "thunderhorn-ultimate",
+        "file": "fullstage-strips/moocalf/thunderhorn-ultimate.png",
+        "sha256": "a469279af3d89a70e994e75821e800a3825b26119da7ae54e2dce24f828ebf35",
+        "frames": [
+          0,
+          404,
+          723,
+          1063,
+          1185,
+          1295,
+          2489
+        ],
+        "duration": 2489,
+        "contact": 1063,
+        "hold": 122,
+        "part": [
+          [
+            19,
+            27,
+            37,
+            30
+          ],
+          [
+            36,
+            49,
+            20,
+            18
+          ]
+        ],
+        "leadCells": 1303,
+        "leadRatio": 0.2346,
+        "leadOffsetPoses": 44,
+        "maxLeadTravel": 63,
+        "effectDiffs": [
+          0,
+          17,
+          0,
+          0,
+          43,
+          113,
+          0
+        ],
+        "petCounts": [
+          1303,
+          2731,
+          5005,
+          5554,
+          5554,
+          5554,
+          5554
+        ]
+      }
+    ],
+    "mistling": [
+      {
+        "id": "mistling-alter",
+        "file": "fullstage-strips/mistling/mistling-alter.png",
+        "sha256": "55b79adfc0836d263584f5ef7ead39a4aec36f19d7623cbdb18e0cbdbb147fde",
+        "frames": [
+          0,
+          344,
+          616,
+          906,
+          1016,
+          1126,
+          1988
+        ],
+        "duration": 1988,
+        "contact": 906,
+        "hold": 110,
+        "part": [
+          [
+            6,
+            9,
+            27,
+            52
+          ],
+          [
+            62,
+            18,
+            30,
+            60
+          ],
+          [
+            22,
+            5,
+            35,
+            19
+          ]
+        ],
+        "leadCells": 3016,
+        "leadRatio": 0.464,
+        "leadOffsetPoses": 54,
+        "maxLeadTravel": 84,
+        "effectDiffs": [
+          0,
+          17,
+          5,
+          0,
+          23,
+          42,
+          0
+        ],
+        "petCounts": [
+          3016,
+          3847,
+          5569,
+          6500,
+          6500,
+          6500,
+          6500
+        ]
+      },
+      {
+        "id": "mistling-umbral",
+        "file": "fullstage-strips/mistling/mistling-umbral.png",
+        "sha256": "2a55dd9403466be6ef80459caa94261a46b6b8b56a37300b44bc62af2f12faa4",
+        "frames": [
+          0,
+          355,
+          636,
+          935,
+          1052,
+          1162,
+          2025
+        ],
+        "duration": 2025,
+        "contact": 935,
+        "hold": 117,
+        "part": [
+          [
+            9,
+            20,
+            25,
+            56
+          ],
+          [
+            65,
+            14,
+            27,
+            60
+          ],
+          [
+            34,
+            28,
+            29,
+            20
+          ]
+        ],
+        "leadCells": 3097,
+        "leadRatio": 0.486,
+        "leadOffsetPoses": 56,
+        "maxLeadTravel": 81,
+        "effectDiffs": [
+          0,
+          52,
+          4,
+          0,
+          32,
+          25,
+          0
+        ],
+        "petCounts": [
+          3097,
+          3897,
+          5465,
+          6372,
+          6372,
+          6372,
+          6372
+        ]
+      },
+      {
+        "id": "mistling-goofy",
+        "file": "fullstage-strips/mistling/mistling-goofy.png",
+        "sha256": "0a879576f33e395622ef3c835fe88f6648d30ad7d0855c49b2aff259a32cd678",
+        "frames": [
+          0,
+          366,
+          656,
+          964,
+          1088,
+          1198,
+          2062
+        ],
+        "duration": 2062,
+        "contact": 964,
+        "hold": 124,
+        "part": [
+          [
+            24,
+            14,
+            52,
+            42
+          ]
+        ],
+        "leadCells": 2018,
+        "leadRatio": 0.3914,
+        "leadOffsetPoses": 46,
+        "maxLeadTravel": 62,
+        "effectDiffs": [
+          0,
+          62,
+          39,
+          0,
+          4,
+          30,
+          0
+        ],
+        "petCounts": [
+          2018,
+          3587,
+          4898,
+          5156,
+          5156,
+          5156,
+          5156
+        ]
+      },
+      {
+        "id": "mistling-prismatic",
+        "file": "fullstage-strips/mistling/mistling-prismatic.png",
+        "sha256": "a712b65388de15c919adb51829f59ef89f14aed34c5e235d1515927a37ba930b",
+        "frames": [
+          0,
+          377,
+          675,
+          993,
+          1124,
+          1234,
+          2099
+        ],
+        "duration": 2099,
+        "contact": 993,
+        "hold": 131,
+        "part": [
+          [
+            1,
+            13,
+            25,
+            62
+          ],
+          [
+            72,
+            13,
+            23,
+            70
+          ]
+        ],
+        "leadCells": 2265,
+        "leadRatio": 0.352,
+        "leadOffsetPoses": 59,
+        "maxLeadTravel": 81,
+        "effectDiffs": [
+          0,
+          1987,
+          1968,
+          0,
+          27,
+          22,
+          0
+        ],
+        "petCounts": [
+          2265,
+          3401,
+          5377,
+          6435,
+          6435,
+          6435,
+          6435
+        ]
+      },
+      {
+        "id": "mistling-ultimate",
+        "file": "fullstage-strips/mistling/mistling-ultimate.png",
+        "sha256": "80c06715b9a0bf1103ce9bcb585149b926d2b22a3b7e4885449658acab527565",
+        "frames": [
+          0,
+          388,
+          695,
+          1022,
+          1160,
+          1270,
+          2136
+        ],
+        "duration": 2136,
+        "contact": 1022,
+        "hold": 138,
+        "part": [
+          [
+            29,
+            23,
+            38,
+            29
+          ]
+        ],
+        "leadCells": 974,
+        "leadRatio": 0.2095,
+        "leadOffsetPoses": 56,
+        "maxLeadTravel": 66,
+        "effectDiffs": [
+          0,
+          47,
+          38,
+          20,
+          829,
+          1551,
+          0
+        ],
+        "petCounts": [
+          974,
+          2241,
+          4564,
+          4650,
+          4650,
+          4650,
+          4650
+        ]
+      },
+      {
+        "id": "gustwing-normal",
+        "file": "fullstage-strips/mistling/gustwing-normal.png",
+        "sha256": "887d2a461c14fbe291453531f925ec6af8679a6ce60ee5ed6cd77fea7290e6d3",
+        "frames": [
+          0,
+          434,
+          776,
+          1141,
+          1291,
+          1401,
+          2343
+        ],
+        "duration": 2343,
+        "contact": 1141,
+        "hold": 150,
+        "part": [
+          [
+            5,
+            13,
+            30,
+            44
+          ],
+          [
+            57,
+            5,
+            38,
+            54
+          ]
+        ],
+        "leadCells": 2882,
+        "leadRatio": 0.4633,
+        "leadOffsetPoses": 57,
+        "maxLeadTravel": 84,
+        "effectDiffs": [
+          0,
+          97,
+          57,
+          0,
+          0,
+          33,
+          0
+        ],
+        "petCounts": [
+          2882,
+          3553,
+          6066,
+          6221,
+          6221,
+          6221,
+          6221
+        ]
+      },
+      {
+        "id": "gustwing-alter",
+        "file": "fullstage-strips/mistling/gustwing-alter.png",
+        "sha256": "d3a7e0e80cfb1cb1f27b7ff8d26c12000599d551fad8a641fd868eb5f740c542",
+        "frames": [
+          0,
+          445,
+          796,
+          1170,
+          1327,
+          1437,
+          2380
+        ],
+        "duration": 2380,
+        "contact": 1170,
+        "hold": 157,
+        "part": [
+          [
+            5,
+            15,
+            29,
+            45
+          ],
+          [
+            60,
+            8,
+            35,
+            55
+          ]
+        ],
+        "leadCells": 2798,
+        "leadRatio": 0.4415,
+        "leadOffsetPoses": 61,
+        "maxLeadTravel": 84,
+        "effectDiffs": [
+          0,
+          42,
+          42,
+          4,
+          8,
+          25,
+          0
+        ],
+        "petCounts": [
+          2798,
+          3248,
+          5368,
+          6337,
+          6337,
+          6337,
+          6337
+        ]
+      },
+      {
+        "id": "gustwing-umbral",
+        "file": "fullstage-strips/mistling/gustwing-umbral.png",
+        "sha256": "de4c71bc13e18f61ad1ee27e21d633e72de0c9875ecd851fdee3374154fcf78b",
+        "frames": [
+          0,
+          364,
+          652,
+          959,
+          1068,
+          1178,
+          2417
+        ],
+        "duration": 2417,
+        "contact": 959,
+        "hold": 109,
+        "part": [
+          [
+            5,
+            27,
+            39,
+            58
+          ],
+          [
+            65,
+            9,
+            30,
+            42
+          ]
+        ],
+        "leadCells": 2728,
+        "leadRatio": 0.4627,
+        "leadOffsetPoses": 58,
+        "maxLeadTravel": 84,
+        "effectDiffs": [
+          0,
+          85,
+          7,
+          5,
+          8,
+          42,
+          0
+        ],
+        "petCounts": [
+          2728,
+          3556,
+          5105,
+          5896,
+          5896,
+          5896,
+          5896
+        ]
+      },
+      {
+        "id": "gustwing-goofy",
+        "file": "fullstage-strips/mistling/gustwing-goofy.png",
+        "sha256": "f44632e0e602f3dac361dbcd1a0232ac338b729e3f8363e371eb24cdbbcbb707",
+        "frames": [
+          0,
+          375,
+          672,
+          988,
+          1104,
+          1214,
+          2454
+        ],
+        "duration": 2454,
+        "contact": 988,
+        "hold": 116,
+        "part": [
+          [
+            5,
+            18,
+            28,
+            46
+          ],
+          [
+            67,
+            18,
+            28,
+            46
+          ]
+        ],
+        "leadCells": 1917,
+        "leadRatio": 0.4018,
+        "leadOffsetPoses": 56,
+        "maxLeadTravel": 84,
+        "effectDiffs": [
+          0,
+          30,
+          65,
+          8,
+          42,
+          60,
+          0
+        ],
+        "petCounts": [
+          1917,
+          2516,
+          4211,
+          4771,
+          4771,
+          4771,
+          4771
+        ]
+      },
+      {
+        "id": "gustwing-prismatic",
+        "file": "fullstage-strips/mistling/gustwing-prismatic.png",
+        "sha256": "fdca3c7a43baa1a7f8328bc60f7e6fc100cb44542d25730f1529c234e0a63751",
+        "frames": [
+          0,
+          386,
+          692,
+          1017,
+          1140,
+          1250,
+          2071
+        ],
+        "duration": 2071,
+        "contact": 1017,
+        "hold": 123,
+        "part": [
+          [
+            59,
+            36,
+            36,
+            58
+          ]
+        ],
+        "leadCells": 1469,
+        "leadRatio": 0.2446,
+        "leadOffsetPoses": 57,
+        "maxLeadTravel": 68,
+        "effectDiffs": [
+          0,
+          1863,
+          2716,
+          4,
+          4,
+          36,
+          0
+        ],
+        "petCounts": [
+          1469,
+          2748,
+          4927,
+          6005,
+          6005,
+          6005,
+          6005
+        ]
+      },
+      {
+        "id": "gustwing-ultimate",
+        "file": "fullstage-strips/mistling/gustwing-ultimate.png",
+        "sha256": "7e692302ba48bf31bd24bc258b4f95063e56555630b9d6194324d0f1e6ce2a60",
+        "frames": [
+          0,
+          397,
+          711,
+          1046,
+          1176,
+          1286,
+          2108
+        ],
+        "duration": 2108,
+        "contact": 1046,
+        "hold": 130,
+        "part": [
+          [
+            19,
+            45,
+            72,
+            50
+          ]
+        ],
+        "leadCells": 2356,
+        "leadRatio": 0.4366,
+        "leadOffsetPoses": 56,
+        "maxLeadTravel": 72,
+        "effectDiffs": [
+          0,
+          100,
+          80,
+          0,
+          44,
+          492,
+          0
+        ],
+        "petCounts": [
+          2356,
+          2717,
+          5365,
+          5396,
+          5396,
+          5396,
+          5396
+        ]
+      },
+      {
+        "id": "zephyrax-normal",
+        "file": "fullstage-strips/mistling/zephyrax-normal.png",
+        "sha256": "bc3535bdad858d895eb00f497dc37a5780ba718f7e3ee136e40992306fd8731c",
+        "frames": [
+          0,
+          443,
+          792,
+          1165,
+          1307,
+          1417,
+          2315
+        ],
+        "duration": 2315,
+        "contact": 1165,
+        "hold": 142,
+        "part": [
+          [
+            5,
+            10,
+            28,
+            43
+          ],
+          [
+            61,
+            5,
+            34,
+            55
+          ]
+        ],
+        "leadCells": 2335,
+        "leadRatio": 0.3869,
+        "leadOffsetPoses": 61,
+        "maxLeadTravel": 84,
+        "effectDiffs": [
+          0,
+          124,
+          77,
+          2,
+          11,
+          42,
+          0
+        ],
+        "petCounts": [
+          2335,
+          3417,
+          5872,
+          6035,
+          6035,
+          6035,
+          6035
+        ]
+      },
+      {
+        "id": "zephyrax-alter",
+        "file": "fullstage-strips/mistling/zephyrax-alter.png",
+        "sha256": "40cb19a2d7579fbf54f355449d2f6573c304a7c3b3c0dfd7774072421dea569a",
+        "frames": [
+          0,
+          454,
+          812,
+          1194,
+          1343,
+          1453,
+          2352
+        ],
+        "duration": 2352,
+        "contact": 1194,
+        "hold": 149,
+        "part": [
+          [
+            57,
+            8,
+            38,
+            58
+          ],
+          [
+            4,
+            43,
+            34,
+            43
+          ]
+        ],
+        "leadCells": 3164,
+        "leadRatio": 0.4613,
+        "leadOffsetPoses": 63,
+        "maxLeadTravel": 84,
+        "effectDiffs": [
+          0,
+          42,
+          42,
+          0,
+          17,
+          89,
+          0
+        ],
+        "petCounts": [
+          3164,
+          3689,
+          5739,
+          6859,
+          6859,
+          6859,
+          6859
+        ]
+      },
+      {
+        "id": "zephyrax-umbral",
+        "file": "fullstage-strips/mistling/zephyrax-umbral.png",
+        "sha256": "849f341033cdc9edb5a2199e8517c668a59fd7ea0e1850ad7476c031351ae905",
+        "frames": [
+          0,
+          465,
+          832,
+          1223,
+          1379,
+          1489,
+          2389
+        ],
+        "duration": 2389,
+        "contact": 1223,
+        "hold": 156,
+        "part": [
+          [
+            29,
+            10,
+            22,
+            24
+          ],
+          [
+            57,
+            14,
+            38,
+            55
+          ]
+        ],
+        "leadCells": 1802,
+        "leadRatio": 0.3108,
+        "leadOffsetPoses": 66,
+        "maxLeadTravel": 84,
+        "effectDiffs": [
+          0,
+          14,
+          1,
+          6,
+          13,
+          43,
+          0
+        ],
+        "petCounts": [
+          1802,
+          2877,
+          4778,
+          5798,
+          5798,
+          5798,
+          5798
+        ]
+      },
+      {
+        "id": "zephyrax-goofy",
+        "file": "fullstage-strips/mistling/zephyrax-goofy.png",
+        "sha256": "69493b01f74b31d73e2ea0c0cfc7dc3eaade431f17b99a2862c425415ab976b8",
+        "frames": [
+          0,
+          476,
+          851,
+          1252,
+          1360,
+          1470,
+          2426
+        ],
+        "duration": 2426,
+        "contact": 1252,
+        "hold": 108,
+        "part": [
+          [
+            5,
+            24,
+            27,
+            53
+          ],
+          [
+            65,
+            24,
+            26,
+            53
+          ]
+        ],
+        "leadCells": 2206,
+        "leadRatio": 0.3918,
+        "leadOffsetPoses": 64,
+        "maxLeadTravel": 84,
+        "effectDiffs": [
+          0,
+          13,
+          57,
+          5,
+          18,
+          62,
+          0
+        ],
+        "petCounts": [
+          2206,
+          3257,
+          4919,
+          5631,
+          5631,
+          5631,
+          5631
+        ]
+      },
+      {
+        "id": "zephyrax-prismatic",
+        "file": "fullstage-strips/mistling/zephyrax-prismatic.png",
+        "sha256": "311fdad89ced457684ab88b00f133eeb005eab866f3ec3aa32968629a08adb3a",
+        "frames": [
+          0,
+          396,
+          708,
+          1041,
+          1156,
+          1266,
+          2463
+        ],
+        "duration": 2463,
+        "contact": 1041,
+        "hold": 115,
+        "part": [
+          [
+            19,
+            9,
+            38,
+            38
+          ]
+        ],
+        "leadCells": 1265,
+        "leadRatio": 0.1941,
+        "leadOffsetPoses": 59,
+        "maxLeadTravel": 66,
+        "effectDiffs": [
+          0,
+          1376,
+          1280,
+          8,
+          18,
+          35,
+          0
+        ],
+        "petCounts": [
+          1265,
+          2666,
+          5286,
+          6518,
+          6518,
+          6518,
+          6518
+        ]
+      },
+      {
+        "id": "zephyrax-ultimate",
+        "file": "fullstage-strips/mistling/zephyrax-ultimate.png",
+        "sha256": "c28e58db92664388bd8d50f3950d982f172d54e8d95270076d09c23fca1cf912",
+        "frames": [
+          0,
+          407,
+          728,
+          1070,
+          1192,
+          1302,
+          2500
+        ],
+        "duration": 2500,
+        "contact": 1070,
+        "hold": 122,
+        "part": [
+          [
+            5,
+            18,
+            28,
+            53
+          ],
+          [
+            66,
+            18,
+            29,
+            53
+          ]
+        ],
+        "leadCells": 2447,
+        "leadRatio": 0.3702,
+        "leadOffsetPoses": 60,
+        "maxLeadTravel": 84,
+        "effectDiffs": [
+          0,
+          101,
+          34,
+          0,
+          28,
+          25,
+          0
+        ],
+        "petCounts": [
+          2447,
+          4014,
+          6435,
+          6610,
+          6610,
+          6610,
+          6610
+        ]
+      }
+    ],
+    "axlet": [
+      {
+        "id": "axlet-alter",
+        "file": "fullstage-strips/axlet/axlet-alter.png",
+        "sha256": "b5bfaca90a12e4f1d0746cff281a6b76e4e8ce8b1853ff0b77458065b9bbff84",
+        "frames": [
+          0,
+          336,
+          602,
+          885,
+          995,
+          1105,
+          1955
+        ],
+        "duration": 1955,
+        "contact": 885,
+        "hold": 110,
+        "part": [
+          [
+            34,
+            4,
+            33,
+            23
+          ]
+        ],
+        "leadCells": 380,
+        "leadRatio": 0.0919,
+        "leadOffsetPoses": 50,
+        "maxLeadTravel": 54,
+        "effectDiffs": [
+          0,
+          29,
+          4,
+          0,
+          0,
+          8,
+          0
+        ],
+        "petCounts": [
+          380,
+          1712,
+          3431,
+          4136,
+          4136,
+          4136,
+          4136
+        ]
+      },
+      {
+        "id": "axlet-umbral",
+        "file": "fullstage-strips/axlet/axlet-umbral.png",
+        "sha256": "0100e115918908a8766cbb4eec68a5214b2f4eaa01f0634dca19bbe990ebc26a",
+        "frames": [
+          0,
+          347,
+          622,
+          914,
+          1031,
+          1141,
+          1992
+        ],
+        "duration": 1992,
+        "contact": 914,
+        "hold": 117,
+        "part": [
+          [
+            9,
+            4,
+            78,
+            38
+          ]
+        ],
+        "leadCells": 1657,
+        "leadRatio": 0.3622,
+        "leadOffsetPoses": 51,
+        "maxLeadTravel": 59,
+        "effectDiffs": [
+          0,
+          17,
+          0,
+          0,
+          6,
+          31,
+          0
+        ],
+        "petCounts": [
+          1657,
+          2950,
+          4501,
+          4575,
+          4575,
+          4575,
+          4575
+        ]
+      },
+      {
+        "id": "axlet-goofy",
+        "file": "fullstage-strips/axlet/axlet-goofy.png",
+        "sha256": "77fbebe9b79c79ef3f3c3907901d0d9c90e8e1be5211eaf27632216d345e6d95",
+        "frames": [
+          0,
+          358,
+          641,
+          943,
+          1067,
+          1177,
+          2029
+        ],
+        "duration": 2029,
+        "contact": 943,
+        "hold": 124,
+        "part": [
+          [
+            24,
+            43,
+            33,
+            48
+          ]
+        ],
+        "leadCells": 1512,
+        "leadRatio": 0.3073,
+        "leadOffsetPoses": 41,
+        "maxLeadTravel": 45,
+        "effectDiffs": [
+          0,
+          51,
+          15,
+          0,
+          6,
+          29,
+          0
+        ],
+        "petCounts": [
+          1512,
+          2154,
+          4629,
+          4920,
+          4920,
+          4920,
+          4920
+        ]
+      },
+      {
+        "id": "axlet-prismatic",
+        "file": "fullstage-strips/axlet/axlet-prismatic.png",
+        "sha256": "d33a5d62936e73348124752bc1cdcb854473c2aeddd701000dbc889a847bf5de",
+        "frames": [
+          0,
+          369,
+          661,
+          972,
+          1103,
+          1213,
+          2066
+        ],
+        "duration": 2066,
+        "contact": 972,
+        "hold": 131,
+        "part": [
+          [
+            9,
+            4,
+            77,
+            48
+          ]
+        ],
+        "leadCells": 1982,
+        "leadRatio": 0.4531,
+        "leadOffsetPoses": 52,
+        "maxLeadTravel": 52,
+        "effectDiffs": [
+          0,
+          42,
+          0,
+          0,
+          8,
+          55,
+          0
+        ],
+        "petCounts": [
+          1982,
+          3437,
+          4307,
+          4374,
+          4374,
+          4374,
+          4374
+        ]
+      },
+      {
+        "id": "axlet-ultimate",
+        "file": "fullstage-strips/axlet/axlet-ultimate.png",
+        "sha256": "743d5d6c16b9c2e87dfec7689faa7f749fcc675365211d3edf619476d51bdaf3",
+        "frames": [
+          0,
+          380,
+          681,
+          1001,
+          1139,
+          1249,
+          2103
+        ],
+        "duration": 2103,
+        "contact": 1001,
+        "hold": 138,
+        "part": [
+          [
+            5,
+            4,
+            31,
+            43
+          ],
+          [
+            61,
+            4,
+            29,
+            43
+          ]
+        ],
+        "leadCells": 1631,
+        "leadRatio": 0.3957,
+        "leadOffsetPoses": 51,
+        "maxLeadTravel": 58,
+        "effectDiffs": [
+          0,
+          42,
+          42,
+          0,
+          0,
+          11,
+          0
+        ],
+        "petCounts": [
+          1631,
+          2413,
+          4034,
+          4122,
+          4122,
+          4122,
+          4122
+        ]
+      },
+      {
+        "id": "gillfrill-normal",
+        "file": "fullstage-strips/axlet/gillfrill-normal.png",
+        "sha256": "5dab180120db2b4718bd0fa71cc9b3ebaf5d7e191eafdbb7f307b4656faa75df",
+        "frames": [
+          0,
+          426,
+          762,
+          1120,
+          1270,
+          1380,
+          2310
+        ],
+        "duration": 2310,
+        "contact": 1120,
+        "hold": 150,
+        "part": [
+          [
+            30,
+            4,
+            30,
+            45
+          ],
+          [
+            62,
+            5,
+            34,
+            45
+          ]
+        ],
+        "leadCells": 1390,
+        "leadRatio": 0.3598,
+        "leadOffsetPoses": 48,
+        "maxLeadTravel": 63,
+        "effectDiffs": [
+          0,
+          85,
+          63,
+          0,
+          0,
+          7,
+          0
+        ],
+        "petCounts": [
+          1390,
+          1909,
+          3842,
+          3863,
+          3863,
+          3863,
+          3863
+        ]
+      },
+      {
+        "id": "gillfrill-alter",
+        "file": "fullstage-strips/axlet/gillfrill-alter.png",
+        "sha256": "5443569e3598b4c80f80ac0e0f22e60e24faa97ec38e6842a3c06987c49e0cca",
+        "frames": [
+          0,
+          437,
+          781,
+          1149,
+          1306,
+          1416,
+          2347
+        ],
+        "duration": 2347,
+        "contact": 1149,
+        "hold": 157,
+        "part": [
+          [
+            30,
+            4,
+            41,
+            28
+          ]
+        ],
+        "leadCells": 829,
+        "leadRatio": 0.1803,
+        "leadOffsetPoses": 60,
+        "maxLeadTravel": 55,
+        "effectDiffs": [
+          0,
+          37,
+          4,
+          0,
+          13,
+          34,
+          0
+        ],
+        "petCounts": [
+          829,
+          2161,
+          3890,
+          4597,
+          4597,
+          4597,
+          4597
+        ]
+      },
+      {
+        "id": "gillfrill-umbral",
+        "file": "fullstage-strips/axlet/gillfrill-umbral.png",
+        "sha256": "848246b77c6cad92b4b1a041b2417b3b7f43983ad2f11f8fcfc642d513563063",
+        "frames": [
+          0,
+          448,
+          801,
+          1178,
+          1287,
+          1397,
+          2384
+        ],
+        "duration": 2384,
+        "contact": 1178,
+        "hold": 109,
+        "part": [
+          [
+            9,
+            4,
+            32,
+            44
+          ],
+          [
+            59,
+            4,
+            32,
+            44
+          ]
+        ],
+        "leadCells": 1927,
+        "leadRatio": 0.3636,
+        "leadOffsetPoses": 53,
+        "maxLeadTravel": 78,
+        "effectDiffs": [
+          0,
+          16,
+          1,
+          0,
+          11,
+          5,
+          0
+        ],
+        "petCounts": [
+          1927,
+          3449,
+          5238,
+          5300,
+          5300,
+          5300,
+          5300
+        ]
+      },
+      {
+        "id": "gillfrill-goofy",
+        "file": "fullstage-strips/axlet/gillfrill-goofy.png",
+        "sha256": "21cd7124210e0d9c5e9fd7df245ec28f6ca0b5996fd34706296d6b9e7c6dadd0",
+        "frames": [
+          0,
+          367,
+          658,
+          967,
+          1083,
+          1193,
+          2421
+        ],
+        "duration": 2421,
+        "contact": 967,
+        "hold": 116,
+        "part": [
+          [
+            19,
+            35,
+            66,
+            58
+          ]
+        ],
+        "leadCells": 2664,
+        "leadRatio": 0.5121,
+        "leadOffsetPoses": 42,
+        "maxLeadTravel": 48,
+        "effectDiffs": [
+          0,
+          39,
+          30,
+          1,
+          12,
+          69,
+          0
+        ],
+        "petCounts": [
+          2664,
+          3096,
+          4691,
+          5202,
+          5202,
+          5202,
+          5202
+        ]
+      },
+      {
+        "id": "gillfrill-prismatic",
+        "file": "fullstage-strips/axlet/gillfrill-prismatic.png",
+        "sha256": "a8eee46cd505f18a85ff5dc9af202c3b85b68a0c8d163d1419dfe5989ec5e454",
+        "frames": [
+          0,
+          378,
+          677,
+          996,
+          1119,
+          1229,
+          2458
+        ],
+        "duration": 2458,
+        "contact": 996,
+        "hold": 123,
+        "part": [
+          [
+            5,
+            4,
+            28,
+            48
+          ],
+          [
+            60,
+            4,
+            30,
+            48
+          ]
+        ],
+        "leadCells": 1431,
+        "leadRatio": 0.3001,
+        "leadOffsetPoses": 52,
+        "maxLeadTravel": 54,
+        "effectDiffs": [
+          0,
+          57,
+          10,
+          1,
+          24,
+          34,
+          0
+        ],
+        "petCounts": [
+          1431,
+          3178,
+          4617,
+          4769,
+          4769,
+          4769,
+          4769
+        ]
+      },
+      {
+        "id": "gillfrill-ultimate",
+        "file": "fullstage-strips/axlet/gillfrill-ultimate.png",
+        "sha256": "fa5a365f57a2ba97fa7cd8ae11b62881b0cf3effc5fcce4e8dd54aa8b84911bd",
+        "frames": [
+          0,
+          390,
+          697,
+          1025,
+          1155,
+          1265,
+          2075
+        ],
+        "duration": 2075,
+        "contact": 1025,
+        "hold": 130,
+        "part": [
+          [
+            10,
+            20,
+            29,
+            39
+          ],
+          [
+            61,
+            9,
+            29,
+            50
+          ]
+        ],
+        "leadCells": 2015,
+        "leadRatio": 0.4166,
+        "leadOffsetPoses": 56,
+        "maxLeadTravel": 56,
+        "effectDiffs": [
+          0,
+          42,
+          42,
+          20,
+          0,
+          8,
+          0
+        ],
+        "petCounts": [
+          2015,
+          3528,
+          4666,
+          4837,
+          4837,
+          4837,
+          4837
+        ]
+      },
+      {
+        "id": "gillcrown-normal",
+        "file": "fullstage-strips/axlet/gillcrown-normal.png",
+        "sha256": "f84ad2a7a5a75bd413cf524b7e7890ffb5747811e1c8951c296668e430df170b",
+        "frames": [
+          0,
+          435,
+          778,
+          1144,
+          1286,
+          1396,
+          2282
+        ],
+        "duration": 2282,
+        "contact": 1144,
+        "hold": 142,
+        "part": [
+          [
+            9,
+            1,
+            31,
+            51
+          ],
+          [
+            65,
+            1,
+            31,
+            51
+          ]
+        ],
+        "leadCells": 2068,
+        "leadRatio": 0.3639,
+        "leadOffsetPoses": 51,
+        "maxLeadTravel": 73,
+        "effectDiffs": [
+          0,
+          111,
+          65,
+          0,
+          0,
+          1,
+          0
+        ],
+        "petCounts": [
+          2068,
+          3447,
+          5561,
+          5683,
+          5683,
+          5683,
+          5683
+        ]
+      },
+      {
+        "id": "gillcrown-alter",
+        "file": "fullstage-strips/axlet/gillcrown-alter.png",
+        "sha256": "56aca738cf5a97dac2d980ff947b287697a7899976064931b5c19edd0340041e",
+        "frames": [
+          0,
+          446,
+          798,
+          1173,
+          1322,
+          1432,
+          2319
+        ],
+        "duration": 2319,
+        "contact": 1173,
+        "hold": 149,
+        "part": [
+          [
+            9,
+            9,
+            67,
+            30
+          ],
+          [
+            15,
+            38,
+            35,
+            18
+          ]
+        ],
+        "leadCells": 2157,
+        "leadRatio": 0.3261,
+        "leadOffsetPoses": 50,
+        "maxLeadTravel": 78,
+        "effectDiffs": [
+          0,
+          36,
+          20,
+          0,
+          0,
+          22,
+          0
+        ],
+        "petCounts": [
+          2157,
+          3842,
+          5841,
+          6615,
+          6615,
+          6615,
+          6615
+        ]
+      },
+      {
+        "id": "gillcrown-umbral",
+        "file": "fullstage-strips/axlet/gillcrown-umbral.png",
+        "sha256": "bcc7d6ae1e762b37b190c32ed359d553ac4629bddb4188d51adc4f26c51ac6d7",
+        "frames": [
+          0,
+          457,
+          817,
+          1202,
+          1358,
+          1468,
+          2356
+        ],
+        "duration": 2356,
+        "contact": 1202,
+        "hold": 156,
+        "part": [
+          [
+            14,
+            4,
+            30,
+            49
+          ],
+          [
+            61,
+            4,
+            30,
+            49
+          ]
+        ],
+        "leadCells": 2408,
+        "leadRatio": 0.377,
+        "leadOffsetPoses": 53,
+        "maxLeadTravel": 82,
+        "effectDiffs": [
+          0,
+          17,
+          0,
+          1,
+          0,
+          8,
+          0
+        ],
+        "petCounts": [
+          2408,
+          4004,
+          6051,
+          6388,
+          6388,
+          6388,
+          6388
+        ]
+      },
+      {
+        "id": "gillcrown-goofy",
+        "file": "fullstage-strips/axlet/gillcrown-goofy.png",
+        "sha256": "ba649e57a20098fb255dd96f614cebe58e2d6473a328978601116c20daa9588e",
+        "frames": [
+          0,
+          468,
+          837,
+          1231,
+          1339,
+          1449,
+          2393
+        ],
+        "duration": 2393,
+        "contact": 1231,
+        "hold": 108,
+        "part": [
+          [
+            15,
+            34,
+            70,
+            60
+          ]
+        ],
+        "leadCells": 4008,
+        "leadRatio": 0.5842,
+        "leadOffsetPoses": 48,
+        "maxLeadTravel": 52,
+        "effectDiffs": [
+          0,
+          54,
+          47,
+          0,
+          0,
+          40,
+          0
+        ],
+        "petCounts": [
+          4008,
+          4203,
+          5967,
+          6861,
+          6861,
+          6861,
+          6861
+        ]
+      },
+      {
+        "id": "gillcrown-prismatic",
+        "file": "fullstage-strips/axlet/gillcrown-prismatic.png",
+        "sha256": "5d7aef1a79016cf1a3e9ddd150eb33b1d2c38b10a3fbb40858438ca1d386689b",
+        "frames": [
+          0,
+          479,
+          857,
+          1260,
+          1375,
+          1485,
+          2430
+        ],
+        "duration": 2430,
+        "contact": 1260,
+        "hold": 115,
+        "part": [
+          [
+            5,
+            0,
+            29,
+            52
+          ],
+          [
+            66,
+            0,
+            29,
+            52
+          ]
+        ],
+        "leadCells": 1901,
+        "leadRatio": 0.3167,
+        "leadOffsetPoses": 59,
+        "maxLeadTravel": 60,
+        "effectDiffs": [
+          0,
+          69,
+          23,
+          0,
+          10,
+          45,
+          0
+        ],
+        "petCounts": [
+          1901,
+          3890,
+          5652,
+          6002,
+          6002,
+          6002,
+          6002
+        ]
+      },
+      {
+        "id": "gillcrown-ultimate",
+        "file": "fullstage-strips/axlet/gillcrown-ultimate.png",
+        "sha256": "c340689a305a06ac2ebe83403df7b0f1d923dd87cd8730c80107e2b5c1ac9354",
+        "frames": [
+          0,
+          399,
+          713,
+          1049,
+          1171,
+          1281,
+          2467
+        ],
+        "duration": 2467,
+        "contact": 1049,
+        "hold": 122,
+        "part": [
+          [
+            9,
+            0,
+            35,
+            45
+          ],
+          [
+            55,
+            0,
+            36,
+            45
+          ],
+          [
+            42,
+            30,
+            20,
+            35
+          ]
+        ],
+        "leadCells": 2581,
+        "leadRatio": 0.4813,
+        "leadOffsetPoses": 50,
+        "maxLeadTravel": 64,
+        "effectDiffs": [
+          0,
+          42,
+          42,
+          11,
+          0,
+          13,
+          0
+        ],
+        "petCounts": [
+          2581,
+          4077,
+          5118,
+          5363,
+          5363,
+          5363,
+          5363
+        ]
+      }
+    ]
+  },
+  "records": [
+    {
+      "id": "speck-alter",
+      "family": "speck",
+      "leadCells": 1080,
+      "leadRatio": 0.2178,
+      "leadOffsetPoses": 40,
+      "maxLeadTravel": 51,
+      "effectDiffs": [
+        0,
+        36,
+        0,
+        0,
+        0,
+        47,
+        0
+      ]
+    },
+    {
+      "id": "speck-umbral",
+      "family": "speck",
+      "leadCells": 1373,
+      "leadRatio": 0.3738,
+      "leadOffsetPoses": 39,
+      "maxLeadTravel": 37,
+      "effectDiffs": [
+        0,
+        71,
+        55,
+        0,
+        13,
+        62,
+        0
+      ]
+    },
+    {
+      "id": "speck-goofy",
+      "family": "speck",
+      "leadCells": 1794,
+      "leadRatio": 0.386,
+      "leadOffsetPoses": 46,
+      "maxLeadTravel": 67,
+      "effectDiffs": [
+        0,
+        32,
+        18,
+        0,
+        20,
+        42,
+        0
+      ]
+    },
+    {
+      "id": "speck-prismatic",
+      "family": "speck",
+      "leadCells": 1674,
+      "leadRatio": 0.4232,
+      "leadOffsetPoses": 35,
+      "maxLeadTravel": 40,
+      "effectDiffs": [
+        0,
+        2342,
+        2728,
+        0,
+        0,
+        23,
+        0
+      ]
+    },
+    {
+      "id": "speck-ultimate",
+      "family": "speck",
+      "leadCells": 649,
+      "leadRatio": 0.1517,
+      "leadOffsetPoses": 55,
+      "maxLeadTravel": 55,
+      "effectDiffs": [
+        0,
+        42,
+        42,
+        0,
+        0,
+        12,
+        0
+      ]
+    },
+    {
+      "id": "waterbear-normal",
+      "family": "speck",
+      "leadCells": 1441,
+      "leadRatio": 0.3189,
+      "leadOffsetPoses": 39,
+      "maxLeadTravel": 37,
+      "effectDiffs": [
+        0,
+        43,
+        17,
+        0,
+        5,
+        71,
+        0
+      ]
+    },
+    {
+      "id": "waterbear-alter",
+      "family": "speck",
+      "leadCells": 970,
+      "leadRatio": 0.2124,
+      "leadOffsetPoses": 48,
+      "maxLeadTravel": 63,
+      "effectDiffs": [
+        0,
+        57,
+        1,
+        0,
+        23,
+        67,
+        0
+      ]
+    },
+    {
+      "id": "waterbear-umbral",
+      "family": "speck",
+      "leadCells": 2038,
+      "leadRatio": 0.3777,
+      "leadOffsetPoses": 46,
+      "maxLeadTravel": 45,
+      "effectDiffs": [
+        0,
+        61,
+        20,
+        0,
+        11,
+        81,
+        0
+      ]
+    },
+    {
+      "id": "waterbear-goofy",
+      "family": "speck",
+      "leadCells": 1349,
+      "leadRatio": 0.2747,
+      "leadOffsetPoses": 48,
+      "maxLeadTravel": 58,
+      "effectDiffs": [
+        0,
+        41,
+        15,
+        0,
+        35,
+        45,
+        0
+      ]
+    },
+    {
+      "id": "waterbear-prismatic",
+      "family": "speck",
+      "leadCells": 1748,
+      "leadRatio": 0.3394,
+      "leadOffsetPoses": 17,
+      "maxLeadTravel": 10,
+      "effectDiffs": [
+        0,
+        2230,
+        2642,
+        0,
+        0,
+        14,
+        0
+      ]
+    },
+    {
+      "id": "waterbear-ultimate",
+      "family": "speck",
+      "leadCells": 507,
+      "leadRatio": 0.1311,
+      "leadOffsetPoses": 59,
+      "maxLeadTravel": 64,
+      "effectDiffs": [
+        0,
+        42,
+        19,
+        0,
+        0,
+        33,
+        0
+      ]
+    },
+    {
+      "id": "survivor-normal",
+      "family": "speck",
+      "leadCells": 1907,
+      "leadRatio": 0.3495,
+      "leadOffsetPoses": 44,
+      "maxLeadTravel": 49,
+      "effectDiffs": [
+        0,
+        49,
+        17,
+        0,
+        0,
+        16,
+        0
+      ]
+    },
+    {
+      "id": "survivor-alter",
+      "family": "speck",
+      "leadCells": 653,
+      "leadRatio": 0.1232,
+      "leadOffsetPoses": 48,
+      "maxLeadTravel": 54,
+      "effectDiffs": [
+        0,
+        69,
+        18,
+        1,
+        16,
+        47,
+        0
+      ]
+    },
+    {
+      "id": "survivor-umbral",
+      "family": "speck",
+      "leadCells": 1092,
+      "leadRatio": 0.1614,
+      "leadOffsetPoses": 50,
+      "maxLeadTravel": 56,
+      "effectDiffs": [
+        0,
+        64,
+        42,
+        1,
+        14,
+        40,
+        0
+      ]
+    },
+    {
+      "id": "survivor-goofy",
+      "family": "speck",
+      "leadCells": 2267,
+      "leadRatio": 0.3701,
+      "leadOffsetPoses": 54,
+      "maxLeadTravel": 62,
+      "effectDiffs": [
+        0,
+        99,
+        17,
+        8,
+        14,
+        58,
+        0
+      ]
+    },
+    {
+      "id": "survivor-prismatic",
+      "family": "speck",
+      "leadCells": 2099,
+      "leadRatio": 0.3785,
+      "leadOffsetPoses": 49,
+      "maxLeadTravel": 59,
+      "effectDiffs": [
+        0,
+        2001,
+        2436,
+        0,
+        12,
+        47,
+        0
+      ]
+    },
+    {
+      "id": "survivor-ultimate",
+      "family": "speck",
+      "leadCells": 902,
+      "leadRatio": 0.1416,
+      "leadOffsetPoses": 59,
+      "maxLeadTravel": 66,
+      "effectDiffs": [
+        0,
+        36,
+        42,
+        0,
+        0,
+        4,
+        0
+      ]
+    },
+    {
+      "id": "moocalf-alter",
+      "family": "moocalf",
+      "leadCells": 1307,
+      "leadRatio": 0.2805,
+      "leadOffsetPoses": 43,
+      "maxLeadTravel": 65,
+      "effectDiffs": [
+        0,
+        17,
+        0,
+        0,
+        0,
+        34,
+        0
+      ]
+    },
+    {
+      "id": "moocalf-umbral",
+      "family": "moocalf",
+      "leadCells": 552,
+      "leadRatio": 0.1235,
+      "leadOffsetPoses": 34,
+      "maxLeadTravel": 18,
+      "effectDiffs": [
+        0,
+        36,
+        39,
+        0,
+        4,
+        13,
+        0
+      ]
+    },
+    {
+      "id": "moocalf-goofy",
+      "family": "moocalf",
+      "leadCells": 1707,
+      "leadRatio": 0.4304,
+      "leadOffsetPoses": 45,
+      "maxLeadTravel": 48,
+      "effectDiffs": [
+        0,
+        59,
+        47,
+        0,
+        8,
+        57,
+        0
+      ]
+    },
+    {
+      "id": "moocalf-prismatic",
+      "family": "moocalf",
+      "leadCells": 1919,
+      "leadRatio": 0.4049,
+      "leadOffsetPoses": 56,
+      "maxLeadTravel": 72,
+      "effectDiffs": [
+        0,
+        810,
+        1103,
+        20,
+        571,
+        1186,
+        0
+      ]
+    },
+    {
+      "id": "moocalf-ultimate",
+      "family": "moocalf",
+      "leadCells": 666,
+      "leadRatio": 0.1613,
+      "leadOffsetPoses": 38,
+      "maxLeadTravel": 37,
+      "effectDiffs": [
+        0,
+        17,
+        0,
+        8,
+        33,
+        40,
+        0
+      ]
+    },
+    {
+      "id": "hornheft-normal",
+      "family": "moocalf",
+      "leadCells": 972,
+      "leadRatio": 0.2426,
+      "leadOffsetPoses": 54,
+      "maxLeadTravel": 81,
+      "effectDiffs": [
+        0,
+        57,
+        1,
+        0,
+        31,
+        89,
+        0
+      ]
+    },
+    {
+      "id": "hornheft-alter",
+      "family": "moocalf",
+      "leadCells": 2152,
+      "leadRatio": 0.4136,
+      "leadOffsetPoses": 51,
+      "maxLeadTravel": 75,
+      "effectDiffs": [
+        0,
+        17,
+        0,
+        2,
+        13,
+        1,
+        0
+      ]
+    },
+    {
+      "id": "hornheft-umbral",
+      "family": "moocalf",
+      "leadCells": 671,
+      "leadRatio": 0.1872,
+      "leadOffsetPoses": 41,
+      "maxLeadTravel": 31,
+      "effectDiffs": [
+        0,
+        57,
+        76,
+        0,
+        22,
+        35,
+        0
+      ]
+    },
+    {
+      "id": "hornheft-goofy",
+      "family": "moocalf",
+      "leadCells": 2078,
+      "leadRatio": 0.4684,
+      "leadOffsetPoses": 49,
+      "maxLeadTravel": 75,
+      "effectDiffs": [
+        0,
+        62,
+        59,
+        0,
+        5,
+        32,
+        0
+      ]
+    },
+    {
+      "id": "hornheft-prismatic",
+      "family": "moocalf",
+      "leadCells": 1524,
+      "leadRatio": 0.486,
+      "leadOffsetPoses": 58,
+      "maxLeadTravel": 73,
+      "effectDiffs": [
+        0,
+        1360,
+        1429,
+        33,
+        926,
+        1739,
+        0
+      ]
+    },
+    {
+      "id": "hornheft-ultimate",
+      "family": "moocalf",
+      "leadCells": 506,
+      "leadRatio": 0.1107,
+      "leadOffsetPoses": 49,
+      "maxLeadTravel": 71,
+      "effectDiffs": [
+        0,
+        63,
+        18,
+        16,
+        62,
+        72,
+        0
+      ]
+    },
+    {
+      "id": "thunderhorn-normal",
+      "family": "moocalf",
+      "leadCells": 912,
+      "leadRatio": 0.1834,
+      "leadOffsetPoses": 53,
+      "maxLeadTravel": 60,
+      "effectDiffs": [
+        0,
+        64,
+        1,
+        0,
+        2,
+        41,
+        0
+      ]
+    },
+    {
+      "id": "thunderhorn-alter",
+      "family": "moocalf",
+      "leadCells": 2183,
+      "leadRatio": 0.3711,
+      "leadOffsetPoses": 55,
+      "maxLeadTravel": 79,
+      "effectDiffs": [
+        0,
+        17,
+        6,
+        1,
+        6,
+        33,
+        0
+      ]
+    },
+    {
+      "id": "thunderhorn-umbral",
+      "family": "moocalf",
+      "leadCells": 1624,
+      "leadRatio": 0.3304,
+      "leadOffsetPoses": 46,
+      "maxLeadTravel": 35,
+      "effectDiffs": [
+        0,
+        59,
+        59,
+        0,
+        18,
+        62,
+        0
+      ]
+    },
+    {
+      "id": "thunderhorn-goofy",
+      "family": "moocalf",
+      "leadCells": 3065,
+      "leadRatio": 0.5771,
+      "leadOffsetPoses": 58,
+      "maxLeadTravel": 78,
+      "effectDiffs": [
+        0,
+        41,
+        96,
+        0,
+        0,
+        31,
+        0
+      ]
+    },
+    {
+      "id": "thunderhorn-prismatic",
+      "family": "moocalf",
+      "leadCells": 1895,
+      "leadRatio": 0.4021,
+      "leadOffsetPoses": 59,
+      "maxLeadTravel": 84,
+      "effectDiffs": [
+        0,
+        1340,
+        1220,
+        33,
+        717,
+        1148,
+        0
+      ]
+    },
+    {
+      "id": "thunderhorn-ultimate",
+      "family": "moocalf",
+      "leadCells": 1303,
+      "leadRatio": 0.2346,
+      "leadOffsetPoses": 44,
+      "maxLeadTravel": 63,
+      "effectDiffs": [
+        0,
+        17,
+        0,
+        0,
+        43,
+        113,
+        0
+      ]
+    },
+    {
+      "id": "mistling-alter",
+      "family": "mistling",
+      "leadCells": 3016,
+      "leadRatio": 0.464,
+      "leadOffsetPoses": 54,
+      "maxLeadTravel": 84,
+      "effectDiffs": [
+        0,
+        17,
+        5,
+        0,
+        23,
+        42,
+        0
+      ]
+    },
+    {
+      "id": "mistling-umbral",
+      "family": "mistling",
+      "leadCells": 3097,
+      "leadRatio": 0.486,
+      "leadOffsetPoses": 56,
+      "maxLeadTravel": 81,
+      "effectDiffs": [
+        0,
+        52,
+        4,
+        0,
+        32,
+        25,
+        0
+      ]
+    },
+    {
+      "id": "mistling-goofy",
+      "family": "mistling",
+      "leadCells": 2018,
+      "leadRatio": 0.3914,
+      "leadOffsetPoses": 46,
+      "maxLeadTravel": 62,
+      "effectDiffs": [
+        0,
+        62,
+        39,
+        0,
+        4,
+        30,
+        0
+      ]
+    },
+    {
+      "id": "mistling-prismatic",
+      "family": "mistling",
+      "leadCells": 2265,
+      "leadRatio": 0.352,
+      "leadOffsetPoses": 59,
+      "maxLeadTravel": 81,
+      "effectDiffs": [
+        0,
+        1987,
+        1968,
+        0,
+        27,
+        22,
+        0
+      ]
+    },
+    {
+      "id": "mistling-ultimate",
+      "family": "mistling",
+      "leadCells": 974,
+      "leadRatio": 0.2095,
+      "leadOffsetPoses": 56,
+      "maxLeadTravel": 66,
+      "effectDiffs": [
+        0,
+        47,
+        38,
+        20,
+        829,
+        1551,
+        0
+      ]
+    },
+    {
+      "id": "gustwing-normal",
+      "family": "mistling",
+      "leadCells": 2882,
+      "leadRatio": 0.4633,
+      "leadOffsetPoses": 57,
+      "maxLeadTravel": 84,
+      "effectDiffs": [
+        0,
+        97,
+        57,
+        0,
+        0,
+        33,
+        0
+      ]
+    },
+    {
+      "id": "gustwing-alter",
+      "family": "mistling",
+      "leadCells": 2798,
+      "leadRatio": 0.4415,
+      "leadOffsetPoses": 61,
+      "maxLeadTravel": 84,
+      "effectDiffs": [
+        0,
+        42,
+        42,
+        4,
+        8,
+        25,
+        0
+      ]
+    },
+    {
+      "id": "gustwing-umbral",
+      "family": "mistling",
+      "leadCells": 2728,
+      "leadRatio": 0.4627,
+      "leadOffsetPoses": 58,
+      "maxLeadTravel": 84,
+      "effectDiffs": [
+        0,
+        85,
+        7,
+        5,
+        8,
+        42,
+        0
+      ]
+    },
+    {
+      "id": "gustwing-goofy",
+      "family": "mistling",
+      "leadCells": 1917,
+      "leadRatio": 0.4018,
+      "leadOffsetPoses": 56,
+      "maxLeadTravel": 84,
+      "effectDiffs": [
+        0,
+        30,
+        65,
+        8,
+        42,
+        60,
+        0
+      ]
+    },
+    {
+      "id": "gustwing-prismatic",
+      "family": "mistling",
+      "leadCells": 1469,
+      "leadRatio": 0.2446,
+      "leadOffsetPoses": 57,
+      "maxLeadTravel": 68,
+      "effectDiffs": [
+        0,
+        1863,
+        2716,
+        4,
+        4,
+        36,
+        0
+      ]
+    },
+    {
+      "id": "gustwing-ultimate",
+      "family": "mistling",
+      "leadCells": 2356,
+      "leadRatio": 0.4366,
+      "leadOffsetPoses": 56,
+      "maxLeadTravel": 72,
+      "effectDiffs": [
+        0,
+        100,
+        80,
+        0,
+        44,
+        492,
+        0
+      ]
+    },
+    {
+      "id": "zephyrax-normal",
+      "family": "mistling",
+      "leadCells": 2335,
+      "leadRatio": 0.3869,
+      "leadOffsetPoses": 61,
+      "maxLeadTravel": 84,
+      "effectDiffs": [
+        0,
+        124,
+        77,
+        2,
+        11,
+        42,
+        0
+      ]
+    },
+    {
+      "id": "zephyrax-alter",
+      "family": "mistling",
+      "leadCells": 3164,
+      "leadRatio": 0.4613,
+      "leadOffsetPoses": 63,
+      "maxLeadTravel": 84,
+      "effectDiffs": [
+        0,
+        42,
+        42,
+        0,
+        17,
+        89,
+        0
+      ]
+    },
+    {
+      "id": "zephyrax-umbral",
+      "family": "mistling",
+      "leadCells": 1802,
+      "leadRatio": 0.3108,
+      "leadOffsetPoses": 66,
+      "maxLeadTravel": 84,
+      "effectDiffs": [
+        0,
+        14,
+        1,
+        6,
+        13,
+        43,
+        0
+      ]
+    },
+    {
+      "id": "zephyrax-goofy",
+      "family": "mistling",
+      "leadCells": 2206,
+      "leadRatio": 0.3918,
+      "leadOffsetPoses": 64,
+      "maxLeadTravel": 84,
+      "effectDiffs": [
+        0,
+        13,
+        57,
+        5,
+        18,
+        62,
+        0
+      ]
+    },
+    {
+      "id": "zephyrax-prismatic",
+      "family": "mistling",
+      "leadCells": 1265,
+      "leadRatio": 0.1941,
+      "leadOffsetPoses": 59,
+      "maxLeadTravel": 66,
+      "effectDiffs": [
+        0,
+        1376,
+        1280,
+        8,
+        18,
+        35,
+        0
+      ]
+    },
+    {
+      "id": "zephyrax-ultimate",
+      "family": "mistling",
+      "leadCells": 2447,
+      "leadRatio": 0.3702,
+      "leadOffsetPoses": 60,
+      "maxLeadTravel": 84,
+      "effectDiffs": [
+        0,
+        101,
+        34,
+        0,
+        28,
+        25,
+        0
+      ]
+    },
+    {
+      "id": "axlet-alter",
+      "family": "axlet",
+      "leadCells": 380,
+      "leadRatio": 0.0919,
+      "leadOffsetPoses": 50,
+      "maxLeadTravel": 54,
+      "effectDiffs": [
+        0,
+        29,
+        4,
+        0,
+        0,
+        8,
+        0
+      ]
+    },
+    {
+      "id": "axlet-umbral",
+      "family": "axlet",
+      "leadCells": 1657,
+      "leadRatio": 0.3622,
+      "leadOffsetPoses": 51,
+      "maxLeadTravel": 59,
+      "effectDiffs": [
+        0,
+        17,
+        0,
+        0,
+        6,
+        31,
+        0
+      ]
+    },
+    {
+      "id": "axlet-goofy",
+      "family": "axlet",
+      "leadCells": 1512,
+      "leadRatio": 0.3073,
+      "leadOffsetPoses": 41,
+      "maxLeadTravel": 45,
+      "effectDiffs": [
+        0,
+        51,
+        15,
+        0,
+        6,
+        29,
+        0
+      ]
+    },
+    {
+      "id": "axlet-prismatic",
+      "family": "axlet",
+      "leadCells": 1982,
+      "leadRatio": 0.4531,
+      "leadOffsetPoses": 52,
+      "maxLeadTravel": 52,
+      "effectDiffs": [
+        0,
+        42,
+        0,
+        0,
+        8,
+        55,
+        0
+      ]
+    },
+    {
+      "id": "axlet-ultimate",
+      "family": "axlet",
+      "leadCells": 1631,
+      "leadRatio": 0.3957,
+      "leadOffsetPoses": 51,
+      "maxLeadTravel": 58,
+      "effectDiffs": [
+        0,
+        42,
+        42,
+        0,
+        0,
+        11,
+        0
+      ]
+    },
+    {
+      "id": "gillfrill-normal",
+      "family": "axlet",
+      "leadCells": 1390,
+      "leadRatio": 0.3598,
+      "leadOffsetPoses": 48,
+      "maxLeadTravel": 63,
+      "effectDiffs": [
+        0,
+        85,
+        63,
+        0,
+        0,
+        7,
+        0
+      ]
+    },
+    {
+      "id": "gillfrill-alter",
+      "family": "axlet",
+      "leadCells": 829,
+      "leadRatio": 0.1803,
+      "leadOffsetPoses": 60,
+      "maxLeadTravel": 55,
+      "effectDiffs": [
+        0,
+        37,
+        4,
+        0,
+        13,
+        34,
+        0
+      ]
+    },
+    {
+      "id": "gillfrill-umbral",
+      "family": "axlet",
+      "leadCells": 1927,
+      "leadRatio": 0.3636,
+      "leadOffsetPoses": 53,
+      "maxLeadTravel": 78,
+      "effectDiffs": [
+        0,
+        16,
+        1,
+        0,
+        11,
+        5,
+        0
+      ]
+    },
+    {
+      "id": "gillfrill-goofy",
+      "family": "axlet",
+      "leadCells": 2664,
+      "leadRatio": 0.5121,
+      "leadOffsetPoses": 42,
+      "maxLeadTravel": 48,
+      "effectDiffs": [
+        0,
+        39,
+        30,
+        1,
+        12,
+        69,
+        0
+      ]
+    },
+    {
+      "id": "gillfrill-prismatic",
+      "family": "axlet",
+      "leadCells": 1431,
+      "leadRatio": 0.3001,
+      "leadOffsetPoses": 52,
+      "maxLeadTravel": 54,
+      "effectDiffs": [
+        0,
+        57,
+        10,
+        1,
+        24,
+        34,
+        0
+      ]
+    },
+    {
+      "id": "gillfrill-ultimate",
+      "family": "axlet",
+      "leadCells": 2015,
+      "leadRatio": 0.4166,
+      "leadOffsetPoses": 56,
+      "maxLeadTravel": 56,
+      "effectDiffs": [
+        0,
+        42,
+        42,
+        20,
+        0,
+        8,
+        0
+      ]
+    },
+    {
+      "id": "gillcrown-normal",
+      "family": "axlet",
+      "leadCells": 2068,
+      "leadRatio": 0.3639,
+      "leadOffsetPoses": 51,
+      "maxLeadTravel": 73,
+      "effectDiffs": [
+        0,
+        111,
+        65,
+        0,
+        0,
+        1,
+        0
+      ]
+    },
+    {
+      "id": "gillcrown-alter",
+      "family": "axlet",
+      "leadCells": 2157,
+      "leadRatio": 0.3261,
+      "leadOffsetPoses": 50,
+      "maxLeadTravel": 78,
+      "effectDiffs": [
+        0,
+        36,
+        20,
+        0,
+        0,
+        22,
+        0
+      ]
+    },
+    {
+      "id": "gillcrown-umbral",
+      "family": "axlet",
+      "leadCells": 2408,
+      "leadRatio": 0.377,
+      "leadOffsetPoses": 53,
+      "maxLeadTravel": 82,
+      "effectDiffs": [
+        0,
+        17,
+        0,
+        1,
+        0,
+        8,
+        0
+      ]
+    },
+    {
+      "id": "gillcrown-goofy",
+      "family": "axlet",
+      "leadCells": 4008,
+      "leadRatio": 0.5842,
+      "leadOffsetPoses": 48,
+      "maxLeadTravel": 52,
+      "effectDiffs": [
+        0,
+        54,
+        47,
+        0,
+        0,
+        40,
+        0
+      ]
+    },
+    {
+      "id": "gillcrown-prismatic",
+      "family": "axlet",
+      "leadCells": 1901,
+      "leadRatio": 0.3167,
+      "leadOffsetPoses": 59,
+      "maxLeadTravel": 60,
+      "effectDiffs": [
+        0,
+        69,
+        23,
+        0,
+        10,
+        45,
+        0
+      ]
+    },
+    {
+      "id": "gillcrown-ultimate",
+      "family": "axlet",
+      "leadCells": 2581,
+      "leadRatio": 0.4813,
+      "leadOffsetPoses": 50,
+      "maxLeadTravel": 64,
+      "effectDiffs": [
+        0,
+        42,
+        42,
+        11,
+        0,
+        13,
+        0
+      ]
+    }
+  ],
+  "total": 68
+}

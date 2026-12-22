@@ -1,0 +1,3830 @@
+{
+  "family": "moocalf",
+  "status": "candidate-data-only; offline full-stage proof generated; independent review and browser proof pending",
+  "source_revision": "0db11a88",
+  "source_root": "C:\\Users\\caspe\\.worktrees\\todo-rpg\\Q-2464",
+  "manifest": "C:/Users/caspe/Documents/Projects/herdr-orchestration/.artifacts/Q-2530/EXPECTED-POD2.json",
+  "manifest_sha256": "cc4fb9f086228cccc5435d1284d70b583fd48fab88280b063fe8e3eb8b8f074e",
+  "approved_base_source": {
+    "file": "C:/Users/caspe/Documents/Projects/herdr-orchestration/.artifacts/Q-2492/recipes.json",
+    "sha256": "e6233307e86be3451845148b4e5e12615aec54f3b1dc1a711787f19832eaf595",
+    "entry": {
+      "id": "moocalf",
+      "name": "Moocalf",
+      "lead": "curled red thread",
+      "anchor": [
+        87,
+        27
+      ],
+      "tint": "#ff7964",
+      "line": "It solved the maze. Now it’s tangled in the answer.",
+      "forms": "Only the labyrinth calf needs the thread. Give the bell, two heads, iron horns and moon their own cues.",
+      "mask": "right",
+      "part": [
+        [
+          77,
+          19,
+          17,
+          26
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          0,
+          0,
+          -3,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          490,
+          0,
+          0,
+          -1,
+          0,
+          0,
+          "line"
+        ],
+        [
+          594,
+          0,
+          0,
+          0,
+          -2,
+          -5,
+          "out"
+        ],
+        [
+          725,
+          0,
+          0,
+          0,
+          20,
+          3,
+          "smooth"
+        ],
+        [
+          850,
+          0,
+          0,
+          0,
+          14,
+          2,
+          "smooth"
+        ],
+        [
+          1007,
+          11,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1124,
+          14,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1227,
+          14,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1401,
+          -9,
+          -6,
+          100,
+          0,
+          -7,
+          "out"
+        ],
+        [
+          1522,
+          -12,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          1697,
+          2,
+          0,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1974,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1124,
+      "stop": 103,
+      "beats": [
+        [
+          0,
+          "Maze"
+        ],
+        [
+          490,
+          "A loop"
+        ],
+        [
+          850,
+          "Pulled along"
+        ],
+        [
+          1124,
+          "Contact"
+        ],
+        [
+          1227,
+          "Snagged"
+        ],
+        [
+          1522,
+          "Untangle"
+        ]
+      ],
+      "notes": [
+        [
+          32,
+          323
+        ],
+        [
+          202,
+          485
+        ],
+        [
+          430,
+          611
+        ],
+        [
+          785,
+          189
+        ],
+        [
+          1190,
+          383
+        ],
+        [
+          1642,
+          612
+        ]
+      ],
+      "fx": [
+        [
+          0,
+          "thread",
+          -62,
+          -10,
+          580,
+          1
+        ],
+        [
+          507,
+          "glint",
+          35,
+          -65,
+          257,
+          4
+        ],
+        [
+          1124,
+          "dust",
+          14,
+          0,
+          259,
+          7
+        ],
+        [
+          1395,
+          "puff",
+          29,
+          -58,
+          381,
+          9
+        ]
+      ],
+      "count": 3927,
+      "base": 89,
+      "sha256": "0d315c8a1a80409838ee506311c5675a39e447231e5ac77d1541b73585b6419b",
+      "duration": 1974
+    }
+  },
+  "sources": {
+    "family_normal": {
+      "sprite": "art/creatures/moocalf/normal.png",
+      "sha256": "0d315c8a1a80409838ee506311c5675a39e447231e5ac77d1541b73585b6419b"
+    },
+    "moocalf-alter": {
+      "sprite": "art/creatures/moocalf/alter.png",
+      "sha256": "4dbe5a1fac28b9e2cdefff79781235dd0932e62aeb663fc040aa1c391df2ba9b",
+      "count": 4659,
+      "base": 91,
+      "stage": 1
+    },
+    "moocalf-umbral": {
+      "sprite": "art/creatures/moocalf/umbral.png",
+      "sha256": "fed92d2b56fa061afb10d6832287259332f5eaad79283c0b8b797ada1460eb26",
+      "count": 4471,
+      "base": 96,
+      "stage": 1
+    },
+    "moocalf-goofy": {
+      "sprite": "art/creatures/moocalf/goofy.png",
+      "sha256": "51b1544f69ded2abedc18f1561fcd80a2e98800d738e08851c4fd1ab9e089531",
+      "count": 3966,
+      "base": 84,
+      "stage": 1
+    },
+    "moocalf-prismatic": {
+      "sprite": "art/creatures/moocalf/prismatic.png",
+      "sha256": "224def5e5cf3d7e63e2bce436e52246a7662edb99b7fb575884f106be19b496c",
+      "count": 4740,
+      "base": 94,
+      "stage": 1
+    },
+    "moocalf-ultimate": {
+      "sprite": "art/creatures/moocalf/ultimate.png",
+      "sha256": "3df3cca60912726c39825b6e2ad85c00e3c89f658d8a89edf414423526e1cd46",
+      "count": 4128,
+      "base": 88,
+      "stage": 1
+    },
+    "hornheft-normal": {
+      "sprite": "art/creatures/hornheft/normal.png",
+      "sha256": "3a3f86582a673066c29701be403d96376ef565ddc7a48fb28509afae8bc0b518",
+      "count": 4006,
+      "base": 96,
+      "stage": 2
+    },
+    "hornheft-alter": {
+      "sprite": "art/creatures/hornheft/alter.png",
+      "sha256": "2c00040b2900ed7fd9c37f8b8be6616dea99de980711556e654005cf6b61839d",
+      "count": 5203,
+      "base": 95,
+      "stage": 2
+    },
+    "hornheft-umbral": {
+      "sprite": "art/creatures/hornheft/umbral.png",
+      "sha256": "c49da2cee36b6f2b67702f8f77e3a41b4ab5350a5445398fb1aad95fcc4ae39c",
+      "count": 3585,
+      "base": 97,
+      "stage": 2
+    },
+    "hornheft-goofy": {
+      "sprite": "art/creatures/hornheft/goofy.png",
+      "sha256": "917a7271d546a4ecd80ee787ad9feaed7eb8fdbea8f9fff1796b0bf5820ee932",
+      "count": 4436,
+      "base": 95,
+      "stage": 2
+    },
+    "hornheft-prismatic": {
+      "sprite": "art/creatures/hornheft/prismatic.png",
+      "sha256": "410541889ef0683d33301d3f83afa178659473d62a2e999cf66a0291264c71e9",
+      "count": 3136,
+      "base": 97,
+      "stage": 2
+    },
+    "hornheft-ultimate": {
+      "sprite": "art/creatures/hornheft/ultimate.png",
+      "sha256": "61db552bad20e7cf51b75a92c38e4c0d2d12e6aa87026304db46ae6ac9db4163",
+      "count": 4569,
+      "base": 99,
+      "stage": 2
+    },
+    "thunderhorn-normal": {
+      "sprite": "art/creatures/thunderhorn/normal.png",
+      "sha256": "14f62c0aec6ddf6c52285ec4e956e460ccc715d995a63a511a9ef19e23f0c572",
+      "count": 4972,
+      "base": 87,
+      "stage": 3
+    },
+    "thunderhorn-alter": {
+      "sprite": "art/creatures/thunderhorn/alter.png",
+      "sha256": "9ec04ac7e671a5578cb6a5161f55f403f12474e152b766c904bd2c8cb4b30dad",
+      "count": 5883,
+      "base": 94,
+      "stage": 3
+    },
+    "thunderhorn-umbral": {
+      "sprite": "art/creatures/thunderhorn/umbral.png",
+      "sha256": "59c1c71abe55569cd38beb31a94f6aaf235ed696810af4af5a0b085ad367bab9",
+      "count": 4915,
+      "base": 99,
+      "stage": 3
+    },
+    "thunderhorn-goofy": {
+      "sprite": "art/creatures/thunderhorn/goofy.png",
+      "sha256": "053328fac3ebcd0ba292dc868deb7b89c81c85fa62746109e291b3685a393c40",
+      "count": 5311,
+      "base": 97,
+      "stage": 3
+    },
+    "thunderhorn-prismatic": {
+      "sprite": "art/creatures/thunderhorn/prismatic.png",
+      "sha256": "0c812251b8ca83eb168a97ac908a82cf0ed223d859aa88e02889f4ae3321afc3",
+      "count": 4713,
+      "base": 90,
+      "stage": 3
+    },
+    "thunderhorn-ultimate": {
+      "sprite": "art/creatures/thunderhorn/ultimate.png",
+      "sha256": "19fe8e407116e71fb42dbf0f9a541a4dddb3d0be52c7624b748d42370e1c2650",
+      "count": 5554,
+      "base": 98,
+      "stage": 3
+    }
+  },
+  "visual": {
+    "moocalf-alter": {
+      "made_of": "ember-red fur with dry autumn leaves and flame-edged hair",
+      "carries": "cream belly bands, little horns, and a tail of burning leaves",
+      "leads_with": "the fiery leaf mane",
+      "distinctive": "small calf body with orange-red coat, pale muzzle, and leaf-shaped flames around neck and tail",
+      "effect_reason": "leafy flames flare from the mane and then trail through the tail"
+    },
+    "moocalf-umbral": {
+      "made_of": "mint-teal patterned hide with pale cream horns",
+      "carries": "a red fan-like chest disk and red eyes",
+      "leads_with": "the red chest disk",
+      "distinctive": "small teal calf with ornamental white curls, dark-tipped horns, and a round red chest inset",
+      "effect_reason": "the chest disk opens like a fan before the patterned body steps in"
+    },
+    "moocalf-goofy": {
+      "made_of": "sea-green dragon-dance costume cloth with cream costume faces",
+      "carries": "red costume horns, blue hooves, scalloped teal scales, two cream dragon-dance heads, and a curled dragon tail",
+      "leads_with": "the paired dragon-costume heads",
+      "distinctive": "one upright cream dragon face and one lowered cream dragon face in a green scale costume with red accents, blue feet, and curved tail",
+      "effect_reason": "the paired costume heads bob in opposite phases while the curled tail whips"
+    },
+    "moocalf-prismatic": {
+      "made_of": "blue-and-white cloudlike plush fleece",
+      "carries": "spiral navy horns, puffy white curls, and floating dark-blue hooves",
+      "leads_with": "the curling cloud-wool body",
+      "distinctive": "round blue calf rolled into a soft spiral with fluffy white trim",
+      "effect_reason": "the cloud fleece puffs outward and the curled body rebounds"
+    },
+    "moocalf-ultimate": {
+      "made_of": "dark charcoal metal armor over a small bull frame",
+      "carries": "white horns, blue hooves, orange furnace grilles, and a question-mark flame tail",
+      "leads_with": "the armored furnace chest",
+      "distinctive": "compact black armor with orange vents, riveted plates, and a curved fire tail",
+      "effect_reason": "the furnace grille flares and the hooked flame tail snaps upward"
+    },
+    "hornheft-normal": {
+      "made_of": "red-orange hide painted with cream ornamental swirls",
+      "carries": "cream horn-crown pieces, green accent lines, and a red flame tail",
+      "leads_with": "the decorated charging head",
+      "distinctive": "muscular calf silhouette covered in pale maze-like markings",
+      "effect_reason": "the ornamental lines flash along the charge before the tail flame whips"
+    },
+    "hornheft-alter": {
+      "made_of": "black fur with a long ember-orange mane",
+      "carries": "huge curved white horns and green-yellow flame leaves around the legs",
+      "leads_with": "the wide horn span and burning mane",
+      "distinctive": "shaggy dark bull face framed by fire-colored hair and leafy fire trails",
+      "effect_reason": "the mane sweeps forward and leaf-flames curl around the hooves"
+    },
+    "hornheft-umbral": {
+      "made_of": "mint-teal angular hide with dark graphic markings",
+      "carries": "black-and-white horns, floating angular legs, and a large red circular chest portal",
+      "leads_with": "the red circular chest core",
+      "distinctive": "geometric creature unfolded around a central red disk with detached-looking limb pieces",
+      "effect_reason": "the red core turns and pulls the angular body around it"
+    },
+    "hornheft-goofy": {
+      "made_of": "green scale costume cloth with cream dragon masks",
+      "carries": "two cream dragon heads, red horns and noses, blue feet, and a shared scalloped body",
+      "leads_with": "the twin costume heads",
+      "distinctive": "two identical dragon-dance heads on one teal body with white foam-like crests",
+      "effect_reason": "the two costume heads bob opposite ways before the body springs forward"
+    },
+    "hornheft-prismatic": {
+      "made_of": "blue-white cloud fleece and flowing vapor",
+      "carries": "spiral horns, curling cloud tail, fleece puffs, and dark-blue solid hoof tips",
+      "leads_with": "the levitating spiral body",
+      "distinctive": "soft blue creature curled into a loop with fleece clouds, visible dark hooves, and a vapor tail",
+      "effect_reason": "the vapor spiral coils tighter then releases into a landing puff around the solid hooves"
+    },
+    "hornheft-ultimate": {
+      "made_of": "riveted charcoal machine armor",
+      "carries": "twin smokestacks with pale smoke clouds, white horns, orange furnace grates, and a hooked fire tail",
+      "leads_with": "the smoking twin stacks",
+      "distinctive": "heavy mechanical bull with metal jaw plates, blue-orange vents, and industrial smoke",
+      "effect_reason": "smoke bursts from both stacks before the armored body drops into place"
+    },
+    "thunderhorn-normal": {
+      "made_of": "massive red-orange hide with cream and green ornamental armor patterns",
+      "carries": "a broad horn crown, heavy cream hooves, and a red flame tail",
+      "leads_with": "the huge decorated horns",
+      "distinctive": "wide yak-like body covered in maze-like cream scrollwork and green inset lines",
+      "effect_reason": "the decorated head lowers and the heavy body follows with a ground shock"
+    },
+    "thunderhorn-alter": {
+      "made_of": "black shaggy fur with a red-orange fire mane",
+      "carries": "enormous curved white horns, a long beard, and green-yellow fire ribbons at the flanks",
+      "leads_with": "the massive horn crescent",
+      "distinctive": "large dark bull face, fiery beard, and sweeping leaf-flame trails around the torso",
+      "effect_reason": "the horn crescent sweeps across and the beard flames drag behind"
+    },
+    "thunderhorn-umbral": {
+      "made_of": "mint-teal segmented hide forming a geometric ring",
+      "carries": "black horns, floating angular limbs, and a huge red circular central core",
+      "leads_with": "the enormous red ring core",
+      "distinctive": "body pieces orbit a red medallion like a folded machine or portal",
+      "effect_reason": "the red medallion rotates and the angular limbs close around it"
+    },
+    "thunderhorn-goofy": {
+      "made_of": "dark blue costume cloth with teal scale crests",
+      "carries": "two outward-facing cream dragon heads with red horns and blue feet",
+      "leads_with": "the opposed twin dragon heads",
+      "distinctive": "symmetrical puppet-like body spreading into two green maned heads and dark wing-like cloth",
+      "effect_reason": "both costume heads snap outward before the cloth body folds inward"
+    },
+    "thunderhorn-prismatic": {
+      "made_of": "blue-white cloud vapor and soft fleece",
+      "carries": "a curled vapor tail, spiral horns, white cloud cuffs, and a light floating body",
+      "leads_with": "the spiraling airborne cloud body",
+      "distinctive": "large blue creature twisted into a near-circle with trailing vapor curls",
+      "effect_reason": "the vapor coil spins once then lands as a soft cloud cushion"
+    },
+    "thunderhorn-ultimate": {
+      "made_of": "massive riveted charcoal machine armor",
+      "carries": "huge black horns, shoulder machinery, smoke clouds, orange furnace grates, and a fiery hooked tail",
+      "leads_with": "the furnace-framed armored head",
+      "distinctive": "giant mechanical bull with red eyes, stacked smoke clouds, metal shoulder blocks, and orange vents",
+      "effect_reason": "the furnace vents ignite as smoke clears and the armored frame slams down"
+    }
+  },
+  "recipes": [
+    {
+      "id": "moocalf-alter",
+      "name": "Moocalf - Alter",
+      "lead": "the fiery leaf mane",
+      "anchor": [
+        31,
+        37
+      ],
+      "tint": "#f08a3c",
+      "line": "ember-red fur with dry autumn leaves and flame-edged hair; the fiery leaf mane.",
+      "forms": "small calf body with orange-red coat, pale muzzle, and leaf-shaped flames around neck and tail. Motion: leafy flames flare from the mane and then trail through the tail. Pacing: light and quick.",
+      "mask": "top",
+      "part": [
+        [
+          8,
+          8,
+          40,
+          33
+        ],
+        [
+          15,
+          33,
+          32,
+          24
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -65,
+          -11,
+          0,
+          42,
+          23,
+          "smooth"
+        ],
+        [
+          171,
+          -41,
+          -15,
+          0,
+          14,
+          1,
+          "out"
+        ],
+        [
+          378,
+          -20,
+          -12,
+          32,
+          -3,
+          -1,
+          "out"
+        ],
+        [
+          629,
+          -8,
+          0,
+          80,
+          -1,
+          0,
+          "out"
+        ],
+        [
+          899,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1009,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1162,
+          -6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1337,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1976,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          1977,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 899,
+      "stop": 110,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          224,
+          "Material cue"
+        ],
+        [
+          449,
+          "Lead trait"
+        ],
+        [
+          899,
+          "Contact"
+        ],
+        [
+          1009,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          118,
+          180
+        ],
+        [
+          434,
+          277
+        ],
+        [
+          830,
+          374
+        ],
+        [
+          1225,
+          471
+        ],
+        [
+          1621,
+          568
+        ]
+      ],
+      "fx": [
+        [
+          112,
+          "ember",
+          -19,
+          -54,
+          739,
+          12
+        ],
+        [
+          899,
+          "ember",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1039,
+          "leaf",
+          -13,
+          -57,
+          500,
+          13
+        ]
+      ],
+      "age": "moocalf",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4659,
+      "base": 91,
+      "sha256": "4dbe5a1fac28b9e2cdefff79781235dd0932e62aeb663fc040aa1c391df2ba9b",
+      "duration": 1977
+    },
+    {
+      "id": "moocalf-umbral",
+      "name": "Moocalf - Umbral",
+      "lead": "the red chest disk",
+      "anchor": [
+        48,
+        65
+      ],
+      "tint": "#7fd4c7",
+      "line": "mint-teal patterned hide with pale cream horns; the red chest disk.",
+      "forms": "small teal calf with ornamental white curls, dark-tipped horns, and a round red chest inset. Motion: the chest disk opens like a fan before the patterned body steps in. Pacing: light and quick.",
+      "mask": "ground",
+      "part": [
+        [
+          37,
+          54,
+          24,
+          23
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          24,
+          -47,
+          0,
+          8,
+          10,
+          "smooth"
+        ],
+        [
+          213,
+          29,
+          -35,
+          0,
+          5,
+          -8,
+          "out"
+        ],
+        [
+          455,
+          5,
+          -10,
+          40,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          687,
+          -3,
+          -2,
+          82,
+          0,
+          0,
+          "out"
+        ],
+        [
+          928,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1045,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1198,
+          6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1373,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2013,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2014,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 928,
+      "stop": 117,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          232,
+          "Material cue"
+        ],
+        [
+          464,
+          "Lead trait"
+        ],
+        [
+          928,
+          "Contact"
+        ],
+        [
+          1045,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          120,
+          233
+        ],
+        [
+          443,
+          330
+        ],
+        [
+          845,
+          427
+        ],
+        [
+          1248,
+          524
+        ],
+        [
+          1651,
+          621
+        ]
+      ],
+      "fx": [
+        [
+          116,
+          "ring",
+          -2,
+          -31,
+          768,
+          12
+        ],
+        [
+          928,
+          "glint",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1075,
+          "glint",
+          -2,
+          -34,
+          500,
+          13
+        ]
+      ],
+      "age": "moocalf",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4471,
+      "base": 96,
+      "sha256": "fed92d2b56fa061afb10d6832287259332f5eaad79283c0b8b797ada1460eb26",
+      "duration": 2014
+    },
+    {
+      "id": "moocalf-goofy",
+      "name": "Moocalf - Goofy",
+      "lead": "the paired dragon-costume heads",
+      "anchor": [
+        45,
+        45
+      ],
+      "tint": "#5fc7a8",
+      "line": "sea-green dragon-dance costume cloth with cream costume faces; the paired dragon-costume heads.",
+      "forms": "one upright cream dragon face and one lowered cream dragon face in a green scale costume with red accents, blue feet, and curved tail. Motion: the paired costume heads bob in opposite phases while the curled tail whips. Pacing: light and quick.",
+      "mask": "ground",
+      "part": [
+        [
+          10,
+          45,
+          32,
+          30
+        ],
+        [
+          49,
+          10,
+          33,
+          35
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          69,
+          -9,
+          0,
+          -42,
+          6,
+          "smooth"
+        ],
+        [
+          191,
+          48,
+          -14,
+          0,
+          -9,
+          -5,
+          "out"
+        ],
+        [
+          412,
+          26,
+          -10,
+          34,
+          4,
+          4,
+          "out"
+        ],
+        [
+          660,
+          9,
+          -2,
+          79,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          957,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1081,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1234,
+          6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1409,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2050,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2051,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 957,
+      "stop": 124,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          239,
+          "Material cue"
+        ],
+        [
+          478,
+          "Lead trait"
+        ],
+        [
+          957,
+          "Contact"
+        ],
+        [
+          1081,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          123,
+          286
+        ],
+        [
+          451,
+          383
+        ],
+        [
+          861,
+          480
+        ],
+        [
+          1271,
+          577
+        ],
+        [
+          1681,
+          674
+        ]
+      ],
+      "fx": [
+        [
+          119,
+          "spring",
+          -5,
+          -39,
+          797,
+          12
+        ],
+        [
+          957,
+          "spring",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1111,
+          "dust",
+          -11,
+          -42,
+          500,
+          13
+        ]
+      ],
+      "age": "moocalf",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3966,
+      "base": 84,
+      "sha256": "51b1544f69ded2abedc18f1561fcd80a2e98800d738e08851c4fd1ab9e089531",
+      "duration": 2051
+    },
+    {
+      "id": "moocalf-prismatic",
+      "name": "Moocalf - Prismatic",
+      "lead": "the curling cloud-wool body",
+      "anchor": [
+        52,
+        51
+      ],
+      "tint": "#8fa9e8",
+      "line": "blue-and-white cloudlike plush fleece; the curling cloud-wool body.",
+      "forms": "round blue calf rolled into a soft spiral with fluffy white trim. Motion: the cloud fleece puffs outward and the curled body rebounds. Pacing: light and quick.",
+      "mask": "sparkle",
+      "part": [
+        [
+          15,
+          22,
+          39,
+          22
+        ],
+        [
+          50,
+          43,
+          32,
+          42
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          58,
+          -55,
+          0,
+          -42,
+          30,
+          "smooth"
+        ],
+        [
+          197,
+          38,
+          -45,
+          0,
+          -12,
+          -9,
+          "out"
+        ],
+        [
+          424,
+          21,
+          -31,
+          28,
+          5,
+          4,
+          "out"
+        ],
+        [
+          690,
+          8,
+          -7,
+          78,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          986,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1117,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1270,
+          6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1445,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2087,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2088,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 986,
+      "stop": 131,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          246,
+          "Material cue"
+        ],
+        [
+          493,
+          "Lead trait"
+        ],
+        [
+          986,
+          "Contact"
+        ],
+        [
+          1117,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          125,
+          339
+        ],
+        [
+          459,
+          436
+        ],
+        [
+          876,
+          533
+        ],
+        [
+          1294,
+          630
+        ],
+        [
+          1712,
+          727
+        ]
+      ],
+      "fx": [
+        [
+          123,
+          "fog",
+          2,
+          -43,
+          826,
+          12
+        ],
+        [
+          986,
+          "fog",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1147,
+          "glint",
+          2,
+          -46,
+          500,
+          13
+        ]
+      ],
+      "age": "moocalf",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4740,
+      "base": 94,
+      "sha256": "224def5e5cf3d7e63e2bce436e52246a7662edb99b7fb575884f106be19b496c",
+      "duration": 2088
+    },
+    {
+      "id": "moocalf-ultimate",
+      "name": "Moocalf - Ultimate",
+      "lead": "the armored furnace chest",
+      "anchor": [
+        47,
+        66
+      ],
+      "tint": "#7d6570",
+      "line": "dark charcoal metal armor over a small bull frame; the armored furnace chest.",
+      "forms": "compact black armor with orange vents, riveted plates, and a curved fire tail. Motion: the furnace grille flares and the hooked flame tail snaps upward. Pacing: light and quick.",
+      "mask": "top",
+      "part": [
+        [
+          34,
+          54,
+          28,
+          26
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -53,
+          -9,
+          0,
+          26,
+          -11,
+          "smooth"
+        ],
+        [
+          233,
+          -36,
+          -8,
+          0,
+          10,
+          2,
+          "out"
+        ],
+        [
+          487,
+          -20,
+          -9,
+          38,
+          -2,
+          -1,
+          "out"
+        ],
+        [
+          741,
+          -6,
+          0,
+          82,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1015,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1153,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1306,
+          -6,
+          -5,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1481,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2124,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2125,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1015,
+      "stop": 138,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          253,
+          "Material cue"
+        ],
+        [
+          507,
+          "Lead trait"
+        ],
+        [
+          1015,
+          "Contact"
+        ],
+        [
+          1153,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          127,
+          392
+        ],
+        [
+          467,
+          489
+        ],
+        [
+          892,
+          586
+        ],
+        [
+          1317,
+          683
+        ],
+        [
+          1742,
+          780
+        ]
+      ],
+      "fx": [
+        [
+          126,
+          "ember",
+          -3,
+          -22,
+          855,
+          12
+        ],
+        [
+          1015,
+          "dust",
+          0,
+          -18,
+          510,
+          16
+        ],
+        [
+          1183,
+          "dust",
+          3,
+          -25,
+          500,
+          13
+        ]
+      ],
+      "age": "moocalf",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4128,
+      "base": 88,
+      "sha256": "3df3cca60912726c39825b6e2ad85c00e3c89f658d8a89edf414423526e1cd46",
+      "duration": 2125
+    },
+    {
+      "id": "hornheft-normal",
+      "name": "Hornheft - Normal",
+      "lead": "the decorated charging head",
+      "anchor": [
+        69,
+        27
+      ],
+      "tint": "#e66a3d",
+      "line": "red-orange hide painted with cream ornamental swirls; the decorated charging head.",
+      "forms": "muscular calf silhouette covered in pale maze-like markings. Motion: the ornamental lines flash along the charge before the tail flame whips. Pacing: balanced and braced.",
+      "mask": "ground",
+      "part": [
+        [
+          56,
+          9,
+          37,
+          38
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          74,
+          -12,
+          0,
+          -42,
+          39,
+          "smooth"
+        ],
+        [
+          215,
+          50,
+          -16,
+          0,
+          -18,
+          1,
+          "out"
+        ],
+        [
+          476,
+          29,
+          -13,
+          32,
+          3,
+          -1,
+          "out"
+        ],
+        [
+          794,
+          8,
+          0,
+          80,
+          1,
+          0,
+          "out"
+        ],
+        [
+          1134,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1284,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1455,
+          7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1630,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2331,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2332,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1134,
+      "stop": 150,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          283,
+          "Material cue"
+        ],
+        [
+          567,
+          "Lead trait"
+        ],
+        [
+          1134,
+          "Contact"
+        ],
+        [
+          1284,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          139,
+          445
+        ],
+        [
+          513,
+          542
+        ],
+        [
+          979,
+          639
+        ],
+        [
+          1445,
+          736
+        ],
+        [
+          1912,
+          833
+        ]
+      ],
+      "fx": [
+        [
+          141,
+          "glint",
+          19,
+          -69,
+          974,
+          16
+        ],
+        [
+          1134,
+          "dust",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1314,
+          "dust",
+          13,
+          -72,
+          570,
+          16
+        ]
+      ],
+      "age": "hornheft",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4006,
+      "base": 96,
+      "sha256": "3a3f86582a673066c29701be403d96376ef565ddc7a48fb28509afae8bc0b518",
+      "duration": 2332
+    },
+    {
+      "id": "hornheft-alter",
+      "name": "Hornheft - Alter",
+      "lead": "the wide horn span and burning mane",
+      "anchor": [
+        34,
+        33
+      ],
+      "tint": "#ed7d32",
+      "line": "black fur with a long ember-orange mane; the wide horn span and burning mane.",
+      "forms": "shaggy dark bull face framed by fire-colored hair and leafy fire trails. Motion: the mane sweeps forward and leaf-flames curl around the hooves. Pacing: balanced and braced.",
+      "mask": "ground",
+      "part": [
+        [
+          5,
+          8,
+          78,
+          21
+        ],
+        [
+          10,
+          28,
+          38,
+          32
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -70,
+          -13,
+          0,
+          42,
+          33,
+          "smooth"
+        ],
+        [
+          221,
+          -46,
+          -17,
+          0,
+          16,
+          1,
+          "out"
+        ],
+        [
+          488,
+          -25,
+          -14,
+          32,
+          -3,
+          -1,
+          "out"
+        ],
+        [
+          814,
+          -8,
+          0,
+          80,
+          -1,
+          0,
+          "out"
+        ],
+        [
+          1163,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1320,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1491,
+          -7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1666,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2368,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2369,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1163,
+      "stop": 157,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          290,
+          "Material cue"
+        ],
+        [
+          581,
+          "Lead trait"
+        ],
+        [
+          1163,
+          "Contact"
+        ],
+        [
+          1320,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          142,
+          498
+        ],
+        [
+          521,
+          595
+        ],
+        [
+          994,
+          692
+        ],
+        [
+          1468,
+          789
+        ],
+        [
+          1942,
+          886
+        ]
+      ],
+      "fx": [
+        [
+          145,
+          "ember",
+          -16,
+          -62,
+          1003,
+          16
+        ],
+        [
+          1163,
+          "ember",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1350,
+          "leaf",
+          -10,
+          -65,
+          570,
+          16
+        ]
+      ],
+      "age": "hornheft",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5203,
+      "base": 95,
+      "sha256": "2c00040b2900ed7fd9c37f8b8be6616dea99de980711556e654005cf6b61839d",
+      "duration": 2369
+    },
+    {
+      "id": "hornheft-umbral",
+      "name": "Hornheft - Umbral",
+      "lead": "the red circular chest core",
+      "anchor": [
+        48,
+        60
+      ],
+      "tint": "#73cec0",
+      "line": "mint-teal angular hide with dark graphic markings; the red circular chest core.",
+      "forms": "geometric creature unfolded around a central red disk with detached-looking limb pieces. Motion: the red core turns and pulls the angular body around it. Pacing: balanced and braced.",
+      "mask": "light",
+      "part": [
+        [
+          35,
+          48,
+          27,
+          30
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          24,
+          -54,
+          0,
+          8,
+          23,
+          "smooth"
+        ],
+        [
+          219,
+          29,
+          -42,
+          0,
+          5,
+          -8,
+          "out"
+        ],
+        [
+          466,
+          5,
+          -10,
+          40,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          704,
+          -3,
+          -2,
+          82,
+          0,
+          0,
+          "out"
+        ],
+        [
+          952,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1061,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1232,
+          7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1407,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2405,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2406,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 952,
+      "stop": 109,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          238,
+          "Material cue"
+        ],
+        [
+          476,
+          "Lead trait"
+        ],
+        [
+          952,
+          "Contact"
+        ],
+        [
+          1061,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          144,
+          551
+        ],
+        [
+          529,
+          648
+        ],
+        [
+          1010,
+          745
+        ],
+        [
+          1491,
+          842
+        ],
+        [
+          1972,
+          939
+        ]
+      ],
+      "fx": [
+        [
+          119,
+          "ring",
+          -2,
+          -37,
+          792,
+          16
+        ],
+        [
+          952,
+          "glint",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1091,
+          "glint",
+          -2,
+          -40,
+          570,
+          16
+        ]
+      ],
+      "age": "hornheft",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3585,
+      "base": 97,
+      "sha256": "c49da2cee36b6f2b67702f8f77e3a41b4ab5350a5445398fb1aad95fcc4ae39c",
+      "duration": 2406
+    },
+    {
+      "id": "hornheft-goofy",
+      "name": "Hornheft - Goofy",
+      "lead": "the twin costume heads",
+      "anchor": [
+        46,
+        30
+      ],
+      "tint": "#58c7a7",
+      "line": "green scale costume cloth with cream dragon masks; the twin costume heads.",
+      "forms": "two identical dragon-dance heads on one teal body with white foam-like crests. Motion: the two costume heads bob opposite ways before the body springs forward. Pacing: balanced and braced.",
+      "mask": "top",
+      "part": [
+        [
+          14,
+          8,
+          72,
+          43
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          74,
+          -10,
+          0,
+          -42,
+          33,
+          "smooth"
+        ],
+        [
+          196,
+          53,
+          -15,
+          0,
+          -9,
+          -5,
+          "out"
+        ],
+        [
+          422,
+          31,
+          -11,
+          34,
+          4,
+          4,
+          "out"
+        ],
+        [
+          677,
+          9,
+          -2,
+          79,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          981,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1097,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1268,
+          7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1443,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2442,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2443,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 981,
+      "stop": 116,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          245,
+          "Material cue"
+        ],
+        [
+          490,
+          "Lead trait"
+        ],
+        [
+          981,
+          "Contact"
+        ],
+        [
+          1097,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          146,
+          604
+        ],
+        [
+          537,
+          701
+        ],
+        [
+          1026,
+          798
+        ],
+        [
+          1514,
+          895
+        ],
+        [
+          2003,
+          232
+        ]
+      ],
+      "fx": [
+        [
+          122,
+          "spring",
+          -4,
+          -65,
+          821,
+          16
+        ],
+        [
+          981,
+          "spring",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1127,
+          "dust",
+          -10,
+          -68,
+          570,
+          16
+        ]
+      ],
+      "age": "hornheft",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4436,
+      "base": 95,
+      "sha256": "917a7271d546a4ecd80ee787ad9feaed7eb8fdbea8f9fff1796b0bf5820ee932",
+      "duration": 2443
+    },
+    {
+      "id": "hornheft-prismatic",
+      "name": "Hornheft - Prismatic",
+      "lead": "the levitating spiral body",
+      "anchor": [
+        48,
+        48
+      ],
+      "tint": "#8ea8e8",
+      "line": "blue-white cloud fleece and flowing vapor; the levitating spiral body.",
+      "forms": "soft blue creature curled into a loop with fleece clouds, visible dark hooves, and a vapor tail. Motion: the vapor spiral coils tighter then releases into a landing puff around the solid hooves. Pacing: balanced and braced.",
+      "mask": "sparkle",
+      "part": [
+        [
+          15,
+          20,
+          35,
+          22
+        ],
+        [
+          45,
+          37,
+          35,
+          51
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          63,
+          -62,
+          0,
+          -31,
+          42,
+          "smooth"
+        ],
+        [
+          202,
+          43,
+          -52,
+          0,
+          -12,
+          -9,
+          "out"
+        ],
+        [
+          434,
+          26,
+          -38,
+          28,
+          5,
+          4,
+          "out"
+        ],
+        [
+          707,
+          8,
+          -7,
+          78,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          1010,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1133,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1304,
+          7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1479,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2479,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2480,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1010,
+      "stop": 123,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          252,
+          "Material cue"
+        ],
+        [
+          505,
+          "Lead trait"
+        ],
+        [
+          1010,
+          "Contact"
+        ],
+        [
+          1133,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          148,
+          657
+        ],
+        [
+          545,
+          754
+        ],
+        [
+          1041,
+          851
+        ],
+        [
+          1537,
+          188
+        ],
+        [
+          2033,
+          285
+        ]
+      ],
+      "fx": [
+        [
+          126,
+          "fog",
+          -2,
+          -49,
+          850,
+          16
+        ],
+        [
+          1010,
+          "fog",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1163,
+          "ring",
+          -2,
+          -52,
+          570,
+          16
+        ]
+      ],
+      "age": "hornheft",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 3136,
+      "base": 97,
+      "sha256": "410541889ef0683d33301d3f83afa178659473d62a2e999cf66a0291264c71e9",
+      "duration": 2480
+    },
+    {
+      "id": "hornheft-ultimate",
+      "name": "Hornheft - Ultimate",
+      "lead": "the smoking twin stacks",
+      "anchor": [
+        49,
+        23
+      ],
+      "tint": "#756774",
+      "line": "riveted charcoal machine armor; the smoking twin stacks.",
+      "forms": "heavy mechanical bull with metal jaw plates, blue-orange vents, and industrial smoke. Motion: smoke bursts from both stacks before the armored body drops into place. Pacing: balanced and braced.",
+      "mask": "top",
+      "part": [
+        [
+          34,
+          7,
+          29,
+          29
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -58,
+          -8,
+          0,
+          29,
+          42,
+          "smooth"
+        ],
+        [
+          239,
+          -41,
+          -7,
+          0,
+          12,
+          2,
+          "out"
+        ],
+        [
+          499,
+          -25,
+          -8,
+          38,
+          -2,
+          -1,
+          "out"
+        ],
+        [
+          758,
+          -6,
+          0,
+          82,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1039,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1169,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1340,
+          -7,
+          -6,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1515,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2096,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2097,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1039,
+      "stop": 130,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          259,
+          "Material cue"
+        ],
+        [
+          519,
+          "Lead trait"
+        ],
+        [
+          1039,
+          "Contact"
+        ],
+        [
+          1169,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          125,
+          710
+        ],
+        [
+          461,
+          807
+        ],
+        [
+          880,
+          904
+        ],
+        [
+          1300,
+          241
+        ],
+        [
+          1719,
+          338
+        ]
+      ],
+      "fx": [
+        [
+          129,
+          "dust",
+          -1,
+          -76,
+          879,
+          16
+        ],
+        [
+          1039,
+          "dust",
+          0,
+          -18,
+          590,
+          20
+        ],
+        [
+          1199,
+          "ember",
+          5,
+          -79,
+          570,
+          16
+        ]
+      ],
+      "age": "hornheft",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4569,
+      "base": 99,
+      "sha256": "61db552bad20e7cf51b75a92c38e4c0d2d12e6aa87026304db46ae6ac9db4163",
+      "duration": 2097
+    },
+    {
+      "id": "thunderhorn-normal",
+      "name": "Thunderhorn - Normal",
+      "lead": "the huge decorated horns",
+      "anchor": [
+        81,
+        42
+      ],
+      "tint": "#dd6b3f",
+      "line": "massive red-orange hide with cream and green ornamental armor patterns; the huge decorated horns.",
+      "forms": "wide yak-like body covered in maze-like cream scrollwork and green inset lines. Motion: the decorated head lowers and the heavy body follows with a ground shock. Pacing: heavy and deliberate.",
+      "mask": "ground",
+      "part": [
+        [
+          69,
+          18,
+          29,
+          43
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          80,
+          -15,
+          0,
+          -42,
+          18,
+          "smooth"
+        ],
+        [
+          220,
+          56,
+          -19,
+          0,
+          -21,
+          1,
+          "out"
+        ],
+        [
+          486,
+          35,
+          -16,
+          32,
+          3,
+          -1,
+          "out"
+        ],
+        [
+          811,
+          8,
+          0,
+          80,
+          1,
+          0,
+          "out"
+        ],
+        [
+          1158,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1300,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1489,
+          8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1664,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2303,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2304,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1158,
+      "stop": 142,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          289,
+          "Material cue"
+        ],
+        [
+          579,
+          "Lead trait"
+        ],
+        [
+          1158,
+          "Contact"
+        ],
+        [
+          1300,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          138,
+          763
+        ],
+        [
+          506,
+          860
+        ],
+        [
+          967,
+          197
+        ],
+        [
+          1428,
+          294
+        ],
+        [
+          1889,
+          391
+        ]
+      ],
+      "fx": [
+        [
+          144,
+          "glint",
+          31,
+          -45,
+          998,
+          20
+        ],
+        [
+          1158,
+          "dust",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1330,
+          "dust",
+          25,
+          -48,
+          640,
+          19
+        ]
+      ],
+      "age": "thunderhorn",
+      "form": "normal",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4972,
+      "base": 87,
+      "sha256": "14f62c0aec6ddf6c52285ec4e956e460ccc715d995a63a511a9ef19e23f0c572",
+      "duration": 2304
+    },
+    {
+      "id": "thunderhorn-alter",
+      "name": "Thunderhorn - Alter",
+      "lead": "the massive horn crescent",
+      "anchor": [
+        36,
+        29
+      ],
+      "tint": "#ed7a31",
+      "line": "black shaggy fur with a red-orange fire mane; the massive horn crescent.",
+      "forms": "large dark bull face, fiery beard, and sweeping leaf-flame trails around the torso. Motion: the horn crescent sweeps across and the beard flames drag behind. Pacing: heavy and deliberate.",
+      "mask": "ground",
+      "part": [
+        [
+          4,
+          8,
+          80,
+          20
+        ],
+        [
+          12,
+          27,
+          40,
+          27
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -75,
+          -14,
+          0,
+          42,
+          37,
+          "smooth"
+        ],
+        [
+          226,
+          -51,
+          -18,
+          0,
+          18,
+          1,
+          "out"
+        ],
+        [
+          499,
+          -30,
+          -15,
+          32,
+          -3,
+          -1,
+          "out"
+        ],
+        [
+          831,
+          -8,
+          0,
+          80,
+          -1,
+          0,
+          "out"
+        ],
+        [
+          1187,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1336,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1525,
+          -8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1700,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2340,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2341,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1187,
+      "stop": 149,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          296,
+          "Material cue"
+        ],
+        [
+          593,
+          "Lead trait"
+        ],
+        [
+          1187,
+          "Contact"
+        ],
+        [
+          1336,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          140,
+          816
+        ],
+        [
+          515,
+          913
+        ],
+        [
+          983,
+          250
+        ],
+        [
+          1451,
+          347
+        ],
+        [
+          1919,
+          444
+        ]
+      ],
+      "fx": [
+        [
+          148,
+          "ember",
+          -14,
+          -65,
+          1027,
+          20
+        ],
+        [
+          1187,
+          "ember",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1366,
+          "leaf",
+          -8,
+          -68,
+          640,
+          19
+        ]
+      ],
+      "age": "thunderhorn",
+      "form": "alter",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5883,
+      "base": 94,
+      "sha256": "9ec04ac7e671a5578cb6a5161f55f403f12474e152b766c904bd2c8cb4b30dad",
+      "duration": 2341
+    },
+    {
+      "id": "thunderhorn-umbral",
+      "name": "Thunderhorn - Umbral",
+      "lead": "the enormous red ring core",
+      "anchor": [
+        50,
+        63
+      ],
+      "tint": "#6fcbbc",
+      "line": "mint-teal segmented hide forming a geometric ring; the enormous red ring core.",
+      "forms": "body pieces orbit a red medallion like a folded machine or portal. Motion: the red medallion rotates and the angular limbs close around it. Pacing: heavy and deliberate.",
+      "mask": "light",
+      "part": [
+        [
+          29,
+          44,
+          43,
+          42
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          24,
+          -61,
+          0,
+          6,
+          29,
+          "smooth"
+        ],
+        [
+          280,
+          29,
+          -49,
+          0,
+          5,
+          -8,
+          "out"
+        ],
+        [
+          596,
+          5,
+          -10,
+          40,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          900,
+          -3,
+          -2,
+          82,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1216,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1372,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1561,
+          8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1736,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2377,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2378,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1216,
+      "stop": 156,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          304,
+          "Material cue"
+        ],
+        [
+          608,
+          "Lead trait"
+        ],
+        [
+          1216,
+          "Contact"
+        ],
+        [
+          1372,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          142,
+          869
+        ],
+        [
+          523,
+          206
+        ],
+        [
+          998,
+          303
+        ],
+        [
+          1474,
+          400
+        ],
+        [
+          1949,
+          497
+        ]
+      ],
+      "fx": [
+        [
+          152,
+          "ring",
+          0,
+          -36,
+          1056,
+          20
+        ],
+        [
+          1216,
+          "glint",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1402,
+          "glint",
+          0,
+          -39,
+          640,
+          19
+        ]
+      ],
+      "age": "thunderhorn",
+      "form": "umbral",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4915,
+      "base": 99,
+      "sha256": "59c1c71abe55569cd38beb31a94f6aaf235ed696810af4af5a0b085ad367bab9",
+      "duration": 2378
+    },
+    {
+      "id": "thunderhorn-goofy",
+      "name": "Thunderhorn - Goofy",
+      "lead": "the opposed twin dragon heads",
+      "anchor": [
+        49,
+        32
+      ],
+      "tint": "#4fc3aa",
+      "line": "dark blue costume cloth with teal scale crests; the opposed twin dragon heads.",
+      "forms": "symmetrical puppet-like body spreading into two green maned heads and dark wing-like cloth. Motion: both costume heads snap outward before the cloth body folds inward. Pacing: heavy and deliberate.",
+      "mask": "top",
+      "part": [
+        [
+          5,
+          8,
+          90,
+          44
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          78,
+          -13,
+          0,
+          -42,
+          36,
+          "smooth"
+        ],
+        [
+          249,
+          57,
+          -18,
+          0,
+          -11,
+          -5,
+          "out"
+        ],
+        [
+          535,
+          35,
+          -14,
+          34,
+          4,
+          4,
+          "out"
+        ],
+        [
+          859,
+          9,
+          -2,
+          79,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          1245,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1353,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1542,
+          8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1717,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2414,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2415,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1245,
+      "stop": 108,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          311,
+          "Material cue"
+        ],
+        [
+          622,
+          "Lead trait"
+        ],
+        [
+          1245,
+          "Contact"
+        ],
+        [
+          1353,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          144,
+          922
+        ],
+        [
+          531,
+          259
+        ],
+        [
+          1014,
+          356
+        ],
+        [
+          1497,
+          453
+        ],
+        [
+          1980,
+          550
+        ]
+      ],
+      "fx": [
+        [
+          155,
+          "spring",
+          -1,
+          -65,
+          1085,
+          20
+        ],
+        [
+          1245,
+          "spring",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1383,
+          "dust",
+          -7,
+          -68,
+          640,
+          19
+        ]
+      ],
+      "age": "thunderhorn",
+      "form": "goofy",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5311,
+      "base": 97,
+      "sha256": "053328fac3ebcd0ba292dc868deb7b89c81c85fa62746109e291b3685a393c40",
+      "duration": 2415
+    },
+    {
+      "id": "thunderhorn-prismatic",
+      "name": "Thunderhorn - Prismatic",
+      "lead": "the spiraling airborne cloud body",
+      "anchor": [
+        51,
+        49
+      ],
+      "tint": "#91abe9",
+      "line": "blue-white cloud vapor and soft fleece; the spiraling airborne cloud body.",
+      "forms": "large blue creature twisted into a near-circle with trailing vapor curls. Motion: the vapor coil spins once then lands as a soft cloud cushion. Pacing: heavy and deliberate.",
+      "mask": "sparkle",
+      "part": [
+        [
+          10,
+          19,
+          39,
+          22
+        ],
+        [
+          48,
+          38,
+          36,
+          51
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          68,
+          -69,
+          0,
+          -42,
+          42,
+          "smooth"
+        ],
+        [
+          207,
+          48,
+          -59,
+          0,
+          -16,
+          -9,
+          "out"
+        ],
+        [
+          445,
+          31,
+          -45,
+          28,
+          5,
+          4,
+          "out"
+        ],
+        [
+          724,
+          8,
+          -7,
+          78,
+          -2,
+          1,
+          "out"
+        ],
+        [
+          1034,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1149,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1338,
+          8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1513,
+          -2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2451,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2452,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1034,
+      "stop": 115,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          258,
+          "Material cue"
+        ],
+        [
+          517,
+          "Lead trait"
+        ],
+        [
+          1034,
+          "Contact"
+        ],
+        [
+          1149,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          147,
+          215
+        ],
+        [
+          539,
+          312
+        ],
+        [
+          1029,
+          409
+        ],
+        [
+          1520,
+          506
+        ],
+        [
+          2010,
+          603
+        ]
+      ],
+      "fx": [
+        [
+          129,
+          "fog",
+          1,
+          -41,
+          874,
+          20
+        ],
+        [
+          1034,
+          "fog",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1179,
+          "ring",
+          1,
+          -44,
+          640,
+          19
+        ]
+      ],
+      "age": "thunderhorn",
+      "form": "prismatic",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 4713,
+      "base": 90,
+      "sha256": "0c812251b8ca83eb168a97ac908a82cf0ed223d859aa88e02889f4ae3321afc3",
+      "duration": 2452
+    },
+    {
+      "id": "thunderhorn-ultimate",
+      "name": "Thunderhorn - Ultimate",
+      "lead": "the furnace-framed armored head",
+      "anchor": [
+        39,
+        46
+      ],
+      "tint": "#716372",
+      "line": "massive riveted charcoal machine armor; the furnace-framed armored head.",
+      "forms": "giant mechanical bull with red eyes, stacked smoke clouds, metal shoulder blocks, and orange vents. Motion: the furnace vents ignite as smoke clears and the armored frame slams down. Pacing: heavy and deliberate.",
+      "mask": "top",
+      "part": [
+        [
+          19,
+          27,
+          37,
+          30
+        ],
+        [
+          36,
+          49,
+          20,
+          18
+        ]
+      ],
+      "clip": false,
+      "path": [
+        [
+          0,
+          -62,
+          -11,
+          0,
+          42,
+          21,
+          "smooth"
+        ],
+        [
+          244,
+          -45,
+          -10,
+          0,
+          11,
+          2,
+          "out"
+        ],
+        [
+          510,
+          -29,
+          -11,
+          38,
+          -2,
+          -1,
+          "out"
+        ],
+        [
+          776,
+          -6,
+          0,
+          82,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1063,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "hold"
+        ],
+        [
+          1185,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          1374,
+          -8,
+          -7,
+          100,
+          0,
+          0,
+          "out"
+        ],
+        [
+          1549,
+          2,
+          1,
+          100,
+          0,
+          0,
+          "in"
+        ],
+        [
+          2488,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ],
+        [
+          2489,
+          0,
+          0,
+          100,
+          0,
+          0,
+          "smooth"
+        ]
+      ],
+      "contact": 1063,
+      "stop": 122,
+      "beats": [
+        [
+          0,
+          "Arrive"
+        ],
+        [
+          265,
+          "Material cue"
+        ],
+        [
+          531,
+          "Lead trait"
+        ],
+        [
+          1063,
+          "Contact"
+        ],
+        [
+          1185,
+          "Settle"
+        ]
+      ],
+      "notes": [
+        [
+          149,
+          268
+        ],
+        [
+          547,
+          365
+        ],
+        [
+          1045,
+          462
+        ],
+        [
+          1543,
+          559
+        ],
+        [
+          2040,
+          656
+        ]
+      ],
+      "fx": [
+        [
+          132,
+          "ember",
+          -11,
+          -52,
+          903,
+          20
+        ],
+        [
+          1063,
+          "dust",
+          0,
+          -18,
+          670,
+          24
+        ],
+        [
+          1215,
+          "dust",
+          -5,
+          -55,
+          640,
+          19
+        ]
+      ],
+      "age": "thunderhorn",
+      "form": "ultimate",
+      "approval": null,
+      "status": "candidate-data-only",
+      "count": 5554,
+      "base": 98,
+      "sha256": "19fe8e407116e71fb42dbf0f9a541a4dddb3d0be52c7624b748d42370e1c2650",
+      "duration": 2489
+    }
+  ]
+}
