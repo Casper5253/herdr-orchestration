@@ -114,6 +114,50 @@ def _codex_placeholder_only(text: str) -> bool:
     return row == 0 or not lines[row - 1].strip()
 
 
+_CODEX_BUSY_HINT = re.compile(r"tab to queue message|esc to interrupt|\? for shortcuts|f2 to view")
+
+
+def _codex_holds_message(screen: str, text: str, sender: str, name: str) -> bool:
+    """True when the whole Codex composer is exactly our own message.
+
+    Everything from the prompt glyph to the status line must equal the envelope
+    hc typed, sender included, and only key hints may follow the status line.
+    A draft around our text, another seat's message, a folded paste, a dialog or
+    a screen without its status line is never ours.
+    """
+    lines = (screen or "").rstrip().splitlines()
+    status = next((i for i in range(len(lines) - 1, -1, -1) if _CODEX_STATUS_LINE.search(lines[i])), None)
+    if status is None or not sender or not text.strip():
+        return False
+    if any(line.strip() and not _CODEX_BUSY_HINT.search(line) for line in lines[status + 1:]):
+        return False
+    start = next((i for i in range(status - 1, -1, -1) if lines[i].startswith("› ")), None)
+    if start is None:
+        return False
+    rows = [lines[start][2:]]
+    for line in lines[start + 1:status]:
+        if line.strip() and not line.startswith("  "):
+            return False
+        rows.append(line)
+    held = "".join("".join(rows).split())
+    return held in {"".join(f'<hc from="{who}">{text}</hc>'.split())
+                    for who in (sender, f"{sender} {name}")}
+
+
+def _codex_history_shows(screen: str, text: str) -> bool:
+    """Whether our own message already sits in the transcript above the composer."""
+    lines = (screen or "").rstrip().splitlines()
+    start = next((i for i in range(len(lines) - 1, -1, -1)
+                  if lines[i].lstrip().startswith("›")), 0)
+    return "".join(text.split())[-60:] + "</hc>" in "".join("".join(lines[:start]).split())
+
+
+def _codex_composer_empty(screen: str) -> bool:
+    last = next((line.strip() for line in reversed((screen or "").splitlines())
+                 if line.lstrip().startswith("›")), "")
+    return last.lstrip("›").strip() in {"", *_COMPOSER_PLACEHOLDERS["codex"]} if last else False
+
+
 def _below_codex_status(text: str) -> str:
     """The first non-empty line under the Codex status line, or "".
 
@@ -227,6 +271,10 @@ _SUBMIT_KEYS = {
     ("codex", "tab to queue message"): ("tab", "queued"),
 }
 _SUBMIT_KEY_FALLBACK = ("enter", "submitted")
+
+CODEX_ENTER_PAUSE = 1.2
+CODEX_ENTER_LOOKS = 10
+CODEX_ENTER_DEADLINE = 30.0
 
 
 def _submit_key(screen: str, kind: str) -> tuple[str, str]:
@@ -428,6 +476,9 @@ class Member(TypedDict):
     devin_resume_fingerprint: NotRequired[str | None]
     flying_holder: NotRequired[str | None]
     flying_task: NotRequired[str | None]
+
+
+_TERMINAL_FIELDS = ("address", "created_ms", "pid", "kind", "team", "role")
 
 
 def _same_bound_member(before: Member, after: Member | None) -> bool:
@@ -1473,6 +1524,40 @@ class HcHost:
         if staged is None:
             return None
         return staged == command
+
+    def _member_at(self, address: str) -> Member:
+        return hc_member(self._detail(address))
+
+    def submit_staged(self, before: Member, sender: Member, text: str) -> None:
+        """Submit a message Codex still holds: a pause, then one Enter on its own.
+
+        `hc send` writes the text and Enter in one go. Codex reads that Enter as
+        part of the paste, so it becomes a line break (22 Dec: 10 of 10 stayed in
+        the composer). A streaming Codex can show the paste seconds later, so an
+        empty composer is no proof it went in. One Enter at most: receipts and
+        any further repair stay with the caller.
+        """
+        address = str(before["address"])
+        deadline = time.monotonic() + CODEX_ENTER_DEADLINE
+        time.sleep(CODEX_ENTER_PAUSE)
+        for _ in range(CODEX_ENTER_LOOKS):
+            try:
+                screen = self.read_address(address, 60)
+                live = self._member_at(address)
+                if (time.monotonic() > deadline or live["status"] in ("blocked", "error")
+                        or not live.get("pid") or not live.get("created_ms")
+                        or any(before.get(field) != live.get(field) for field in _TERMINAL_FIELDS)
+                        # A new Codex gets its session id only after its first message.
+                        or before.get("session_id") not in (None, live.get("session_id"))):
+                    return
+                if _codex_holds_message(screen, text, str(sender["address"]), str(sender["name"])):
+                    self._run("keys", address, "enter", timeout=15)
+                    return
+                if _codex_composer_empty(screen) and _codex_history_shows(screen, text):
+                    return
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                return
+            time.sleep(1.0)
 
     def send_checked(
         self,
