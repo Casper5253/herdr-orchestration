@@ -1736,7 +1736,7 @@ def test_t80_kept_report_submits_only_its_exact_unchanged_idle_draft(
     hc.members["dev-astra"] = astra
     monkeypatch.setattr(hc, "own", lambda: astra)
     recipient = hc.members["dev-sol2"]
-    recipient.update(status="idle", session_id=None if scenario == "no-session" else "isolated-q1968", created_ms=42)
+    recipient.update(status="idle", session_id=None if scenario == "no-session" else "isolated-q1968", created_ms=42, pid=7)
     checks = []
     monkeypatch.setattr(say.handoff_check, "launch", lambda path, check: checks.append(path))
     report = ("[team report from dev-astra] Q-1965 live 20bcb54. Q-1966 reviewed PASS and merged abbde10. "

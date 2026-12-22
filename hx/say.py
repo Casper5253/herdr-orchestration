@@ -295,9 +295,9 @@ def _codex_followups(screen: str) -> list[str]:
 
 
 def _codex_pop_followup(detected: host.Host, member: host.Member, name: str,
-                        screen: str, staged: str | None, key: str) -> bool:
+                        screen: str, staged: str | None, text: str, sender: host.Member) -> bool:
     return say_receipts._codex_pop_followup(
-        detected, member, name, screen, staged, key)
+        detected, member, name, screen, staged, text, sender)
 
 
 def _steering_receipt(detected: host.Host, member: host.Member, name: str,
@@ -880,7 +880,7 @@ def _drop_codex_followup(detected: host.Host, sender: host.Member, destination: 
     if _claim(path) != "claimed":
         return "superseded follow-up delivery is in flight"
     try:
-        if not _codex_pop_followup(detected, destination, name, screen, staged, key):
+        if not _codex_pop_followup(detected, destination, name, screen, staged, text, sender):
             return "superseded follow-up is not the last uniquely identified Codex queue entry"
         if not detected.press(destination, "ctrl+u"):
             return "could not clear superseded Codex draft"

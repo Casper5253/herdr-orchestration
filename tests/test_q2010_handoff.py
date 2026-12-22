@@ -98,6 +98,7 @@ class AdvisoryHc(host.HcHost):
                 return host.SendResult(started=None, status="idle", turn=None, ended=False, reason=None)
             current["turn"] += 1
             current["status"] = "working"
+            self.views[name] = f'› <hc from="t80 dev-sol2">{text}</hc>\n\n{EMPTY}'
             return self.result
 
     def press(self, member, *keys: str) -> bool:
