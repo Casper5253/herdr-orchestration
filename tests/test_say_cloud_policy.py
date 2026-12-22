@@ -26,7 +26,7 @@ def _policy() -> dict:
             "cloud1": {"kind": "devin", "slot": "DEVIN-CLOUD-02", "parent": "sol1"},
             "sol2": {"kind": "codex", "cloud": "cloud2"},
             "cloud2": {"kind": "devin", "slot": "DEVIN-CLOUD-01", "parent": "sol2"},
-            "opencode": {"kind": "opencode"},
+            "opencode1": {"kind": "opencode", "pod": "1", "parent": "sol1"},
         },
         "context": {"pressure_threshold": 0.75},
         "devin": {"enabled": True, "promo": {"ends_at": "2999-01-01T00:00:00Z"}},
@@ -126,7 +126,7 @@ def _members() -> dict[str, host.Member]:
         "dev-cloud2": _cloud_member(),
         "dev-devin": _member("dev-devin", role="devin", kind=devin.PROVIDER, address="t46",
                              process_mode="local", devin_resume_fingerprint=None),
-        "dev-opencode": _member("dev-opencode", role="opencode", kind="opencode", address="t13"),
+        "dev-opencode1": _member("dev-opencode1", role="opencode1", kind="opencode", address="t13"),
     }
 
 
@@ -224,6 +224,33 @@ def test_cloud_short_control_escalation_retains_boundary_without_long_paste(clou
     assert boundary.cloud_summary() in text
     assert "current task" in text and "full cloud boundary policy" in text
     assert CLOUD_LINE not in text and len(text) <= 1000
+
+
+def test_q2503_q2510_replay_pod_opencode_skips_claim_check_but_keeps_cloud_policy(cloud_host, monkeypatch):
+    detected = cloud_host.host
+    cloud_host.policy["team_v1"]["opencode2"] = {
+        "kind": devin.PROVIDER, "pod": "2", "parent": "sol2", "slot": "DEVIN-CLOUD-SYNTHETIC",
+    }
+    target = _cloud_member("dev-opencode2", "opencode2", "t85")
+    detected.members["dev-opencode2"] = target
+    sender = detected.members["dev-sol2"]
+    body = "A short follow-up for the current pod builder task."
+    path = say._write_outbox(
+        say._sender_key(sender), sender["name"], target["name"], body, body,
+        session_id=target.get("session_id"))
+    say._write_state(path, "queued-busy")
+    monkeypatch.setattr(say.team_structure, "cloud_pane_problem", lambda *args: None)
+    monkeypatch.setattr(say, "_cloud_prompt_policy_applies", lambda *args: True)
+
+    outcome, note, _delivery = say._deliver(
+        detected, sender, "opencode2", body, path, retry=True,
+        roster=detected.members, ram={"free_gb": 4.0})
+
+    assert outcome == "failed"
+    assert "cloud work requires a published brief carrying the cloud policy" in str(note)
+    assert "flying" not in str(note).casefold()
+    assert "claim" not in str(note).casefold()
+    assert detected.sent == []
 
 
 def test_cloud_published_pointer_and_policy_are_rechecked_on_retry(cloud_host, monkeypatch):

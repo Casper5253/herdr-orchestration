@@ -308,10 +308,7 @@ def render_tui(
     if isinstance(layout, dict):
         ram = layout.get("free_gb")
         memory = f"{ram:.2f} GB free RAM" if isinstance(ram, (int, float)) else "Free RAM unavailable"
-        flying = layout.get("flying") or {}
-        owner = flying.get("holder") or ("holder unavailable" if flying.get("unknown") else "available")
-        task = f" / {flying['task']}" if flying.get("task") else ""
-        lines.append(f"{memory} | Flying seat: {owner}{task}")
+        lines.append(memory)
         for space in layout.get("spaces", []):
             names = ", ".join(seat["role"] for seat in space["seats"])
             lines.append(f"  {space['name']}: {names}")

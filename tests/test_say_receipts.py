@@ -148,9 +148,10 @@ def test_uncertain_receipt_records_submission_evidence(fake, capsys):
 
 
 def _member(name, role=None, kind="codex", status="idle", address="t1"):
-    team = name.rsplit("-", 1)[0]
+    team, parsed = host._split_name(name, policy={
+        "team_prefix": "dev-", "seat_name_compound_roles": ["sol-orch", "astra-deep"]})
     return host.Member(
-        name=name, team=team, role=role or name.rsplit("-", 1)[-1],
+        name=name, team=team, role=role or parsed,
         kind=kind, status=status, cwd="C:\\repo", address=address,
         session_id=None, session_reason=None, focused=None, turn=4)
 
@@ -345,29 +346,29 @@ def _send_as_lead(fake, target: str, brief: Path) -> int:
 
 
 def test_q1709_arm_replay_to_the_wrong_worker_is_refused_before_sending(fake, capsys, tmp_path):
-    brief = _arm_brief(tmp_path, "Arm: astra")
+    brief = _arm_brief(tmp_path, "Arm: sol-orch")
 
     with pytest.raises(briefs.BriefError) as exc:
         _send_as_lead(fake, "codex", brief)
 
     message = str(exc.value)
-    assert "expected worker astra" in message
+    assert "expected worker sol-orch" in message
     assert "actual receiver codex" in message
-    assert "send this brief to astra" in message
+    assert "send this brief to sol-orch" in message
     assert fake.sent == []
 
 
 def test_the_same_arm_brief_passes_to_the_named_worker(fake, capsys, tmp_path):
-    brief = _arm_brief(tmp_path, "Arm: astra")
-    fake.members["dev-astra"] = _member("dev-astra", kind="codex", address="t55")
+    brief = _arm_brief(tmp_path, "Arm: sol-orch")
+    fake.members["dev-sol-orch"] = _member("dev-sol-orch", kind="codex", address="t55")
 
-    assert _send_as_lead(fake, "astra", brief) == 0
+    assert _send_as_lead(fake, "sol-orch", brief) == 0
 
-    assert fake.sent and fake.sent[0][0] == "dev-astra"
+    assert fake.sent and fake.sent[0][0] == "dev-sol-orch"
 
 
 def test_force_still_bypasses_arm_validation_as_before(fake, capsys, tmp_path):
-    brief = _arm_brief(tmp_path, "Arm: astra")
+    brief = _arm_brief(tmp_path, "Arm: sol-orch")
     fake.own = lambda: fake.members["dev-lead"]
 
     assert say.say("codex", f"New brief: read {brief} and do exactly that.", force=True) == 0
@@ -385,9 +386,9 @@ def test_a_brief_without_an_arm_line_is_unaffected(fake, capsys, tmp_path):
 
 
 def test_an_observed_model_mismatch_is_refused_with_the_fix(fake, capsys, tmp_path, monkeypatch):
-    brief = _arm_brief(tmp_path, "Arm: astra gpt-6.3-astra")
-    fake.members["dev-astra"] = _member("dev-astra", kind="codex", address="t55")
-    fake.members["dev-astra"]["session_id"] = "sid-astra"
+    brief = _arm_brief(tmp_path, "Arm: sol-orch gpt-6.3-astra")
+    fake.members["dev-sol-orch"] = _member("dev-sol-orch", kind="codex", address="t55")
+    fake.members["dev-sol-orch"]["session_id"] = "sid-astra"
     monkeypatch.setattr(
         say.context,
         "_codex_applied_model",
@@ -396,7 +397,7 @@ def test_an_observed_model_mismatch_is_refused_with_the_fix(fake, capsys, tmp_pa
     )
 
     with pytest.raises(briefs.BriefError) as exc:
-        _send_as_lead(fake, "astra", brief)
+        _send_as_lead(fake, "sol-orch", brief)
 
     message = str(exc.value)
     assert "expected model gpt-6.3-astra" in message
@@ -406,11 +407,11 @@ def test_an_observed_model_mismatch_is_refused_with_the_fix(fake, capsys, tmp_pa
 
 
 def test_a_codex_footer_model_mismatch_is_refused(fake, capsys, tmp_path):
-    brief = _arm_brief(tmp_path, "Arm: astra gpt-6.3-astra")
-    fake.members["dev-astra"] = _member("dev-astra", kind="codex", address="t55")
+    brief = _arm_brief(tmp_path, "Arm: sol-orch gpt-6.3-astra")
+    fake.members["dev-sol-orch"] = _member("dev-sol-orch", kind="codex", address="t55")
 
     with pytest.raises(briefs.BriefError) as exc:
-        _send_as_lead(fake, "astra", brief)
+        _send_as_lead(fake, "sol-orch", brief)
 
     message = str(exc.value)
     assert "expected model gpt-6.3-astra" in message
@@ -419,15 +420,15 @@ def test_a_codex_footer_model_mismatch_is_refused(fake, capsys, tmp_path):
 
 
 def test_an_unobservable_model_is_not_checked_and_does_not_block_a_matching_worker(fake, capsys, tmp_path):
-    brief = _arm_brief(tmp_path, "Arm: astra gpt-6.3-astra")
-    fake.members["dev-astra"] = _member("dev-astra", kind="codex", address="t55")
-    fake.views["dev-astra"] = "output\n› \n  91% context left\n"
+    brief = _arm_brief(tmp_path, "Arm: sol-orch gpt-6.3-astra")
+    fake.members["dev-sol-orch"] = _member("dev-sol-orch", kind="codex", address="t55")
+    fake.views["dev-sol-orch"] = "output\n› \n  91% context left\n"
 
-    assert _send_as_lead(fake, "astra", brief) == 0
+    assert _send_as_lead(fake, "sol-orch", brief) == 0
 
     captured = capsys.readouterr()
     assert "model was not checked" in captured.err
-    assert fake.sent and fake.sent[0][0] == "dev-astra"
+    assert fake.sent and fake.sent[0][0] == "dev-sol-orch"
 
 
 def test_a_busy_receiver_is_reported_queued(fake, capsys):
@@ -1262,11 +1263,14 @@ def test_cli_pending_drains_every_idle_queued_busy_worker(fake, capsys, tmp_path
     assert all("submitted" in line for line in lines)
 
 
-def test_team_watch_drains_the_real_q1914_queued_busy_replay(fake, capsys, tmp_path):
+def test_team_watch_drains_the_real_q1914_queued_busy_replay(fake, capsys, tmp_path, monkeypatch):
     """The watcher drains an actual queued-busy outbox record on the ready edge."""
     from hx import team_watch
 
     fake.own = lambda: fake.members["dev-lead"]
+    director = _member("dev-sol-orch", kind="codex", address="t55")
+    director.update(session_id="sid-astra", created_ms=1, pid=101)
+    fake.members["dev-sol-orch"] = director
     worker = fake.members["dev-opencode"]
     worker["status"] = "working"
     assert say.say("opencode", "brief ends here") == 0
@@ -1274,6 +1278,12 @@ def test_team_watch_drains_the_real_q1914_queued_busy_replay(fake, capsys, tmp_p
     assert _record_for(tmp_path)["state"] == "queued-busy"
 
     class KeepController:
+        policy = {
+            "team_prefix": "dev-",
+            "seat_name_compound_roles": ["sol-orch"],
+            "coordinator": {"role": "sol-orch"},
+        }
+
         def decide(self, name):
             return {"disposition": "keep", "action": "keep"}
 
@@ -1287,13 +1297,20 @@ def test_team_watch_drains_the_real_q1914_queued_busy_replay(fake, capsys, tmp_p
         except StopIteration:
             pass
 
+    notices = []
+    monkeypatch.setattr(
+        team_watch.say, "notify",
+        lambda target, text: notices.append((target, text)) or ("delivered", None))
+    events = []
     rc = team_watch.watch(
         "dev", interval=1.0, timeout=30, detected=fake,
-        controller=KeepController(), emit=lambda line: None,
-        sleep=sleep, clock=lambda: clock[0])
+        controller=KeepController(), emit=events.append,
+        sleep=sleep, clock=lambda: clock[0],
+        incident_state_path=tmp_path / "team-incidents.json")
 
-    assert rc == 0
-    assert len(fake.sent) == 1
+    assert rc == 0, events
+    assert [name for name, _text in fake.sent] == ["dev-opencode"]
+    assert [target for target, _text in notices] == ["dev-sol-orch"]
     assert _record_for(tmp_path)["state"] == "delivered"
 
 
@@ -1505,13 +1522,13 @@ def test_astra_message_to_busy_deep_astra_steers_without_flags(v1_steering, monk
     """A persistent deep Astra turn can run for hours, so a queued correction
     may never land (19 Dec: Astra's Q-1816 HOLD sat in its queue)."""
     hc = v1_steering
-    hc.members["dev-astra"] = _member("dev-astra", status="idle", address="t8m")
+    hc.members["dev-sol-orch"] = _member("dev-sol-orch", status="idle", address="t8m")
     hc.members["dev-astra-deep"] = host.Member(
         name="dev-astra-deep", team="dev", role="astra-deep", kind="codex", status="working",
         cwd=r"C:\repo", address="t94", session_id=None, session_reason=None, focused=None, turn=4)
     hc.views["dev-astra-deep"] = _CODEX_IDLE_EMPTY
-    monkeypatch.setattr(hc, "own", lambda: hc.members["dev-astra"])
-    note = "[team from dev-astra] Q-1816 HOLD: isolate the measured inputs before the replay."
+    monkeypatch.setattr(hc, "own", lambda: hc.members["dev-sol-orch"])
+    note = "[team from dev-sol-orch] Q-1816 HOLD: isolate the measured inputs before the replay."
     hc.on_send = lambda name: hc.views.update({
         name: f'› <hc from="t8m">{note}</hc>\n\n{_CODEX_IDLE_EMPTY}',
     })
@@ -1619,7 +1636,7 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
         address: {"address": address, "pid": terminal_pid + i, "created_ms": 1, "state": "live",
                   "labels": {"team": "dev", "role": role}, "turn": 4,
                   "status": {"app": "codex", "state": "idle"}}
-        for i, (address, role) in enumerate((("t80", "sol2"), ("t7z", "sol1"), ("t7y", "astra")))
+        for i, (address, role) in enumerate((("t80", "sol2"), ("t7z", "sol1"), ("t7y", "sol-orch")))
     }
     calls = []
     screen = (f"\u203a existing operator draft\n\n{_CODEX_STATUS}"
@@ -1633,7 +1650,7 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
         def all_members(self):
             members = super().all_members()
             for member in members:
-                if member["name"] == "dev-astra":
+                if member["name"] == "dev-sol-orch":
                     member["session_id"] = "isolated-alert"
             return members
 
@@ -1694,7 +1711,7 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
 
     path = tmp_path / "report.json"
     check = {"recipient": "dev-sol1", "sender": "dev-sol2", "source": "local report",
-             "sent_at": 100.0, "flag_to": "astra", "address": "t7z", "created_ms": 1, "turn": 4}
+             "sent_at": 100.0, "flag_to": "sol-orch", "address": "t7z", "created_ms": 1, "turn": 4}
     say.handoff_check.run(path, check, detected=detected, ready=ready, clock=lambda: now, sleep=sleep)
     parents[os.getpid()] = terminal_pid
     say.handoff_check.run(path, check, detected=detected, ready=ready, clock=lambda: now, sleep=sleep)
@@ -1732,25 +1749,25 @@ def test_t80_kept_report_submits_only_its_exact_unchanged_idle_draft(
     v1_steering, monkeypatch, scenario,
 ):
     hc = v1_steering
-    astra = _member("dev-astra", address="t7y")
-    hc.members["dev-astra"] = astra
+    astra = _member("dev-sol-orch", address="t7y")
+    hc.members["dev-sol-orch"] = astra
     monkeypatch.setattr(hc, "own", lambda: astra)
     recipient = hc.members["dev-sol2"]
     recipient.update(status="idle", session_id=None if scenario == "no-session" else "isolated-q1968", created_ms=42, pid=7)
     checks = []
     monkeypatch.setattr(say.handoff_check, "launch", lambda path, check: checks.append(path))
-    report = ("[team report from dev-astra] Q-1965 live 20bcb54. Q-1966 reviewed PASS and merged abbde10. "
+    report = ("[team report from dev-sol-orch] Q-1965 live 20bcb54. Q-1966 reviewed PASS and merged abbde10. "
               "Record the full seat RAM measurement once a normal v1 relaunch uses the new overrides, "
               "no forced restart. Keep Q-1965 live trial separate and ensure Q-1967 receipt handoff starts when Cloud1 is free.")
     middle = " RAM measurement"
     top, tail = report.split(middle, 1)
-    draft = f'\u203a <hc from="t7y dev-astra">{top}\n  {middle.strip()}{tail}</hc>'
+    draft = f'\u203a <hc from="t7y dev-sol-orch">{top}\n  {middle.strip()}{tail}</hc>'
     reads = 0
 
     def on_send(name):
         nonlocal draft
         if scenario == "other-sender":
-            draft = draft.replace("t7y dev-astra", "t81 dev-opencode")
+            draft = draft.replace("t7y dev-sol-orch", "t81 dev-opencode")
         if scenario == "edit":
             draft = draft.replace("Cloud1", "Cloud2")
         if scenario == "space-edit":
@@ -1777,7 +1794,7 @@ def test_t80_kept_report_submits_only_its_exact_unchanged_idle_draft(
     def press(member, *keys):
         hc.keys.append(list(keys))
         if scenario == "concurrent-replay":
-            ((path, current, _),) = say.records_for("dev__astra")
+            ((path, current, _),) = say.records_for("dev__sol-orch")
             assert current["idle_enter_attempted"] is True
             state, note, _ = say._deliver(hc, astra, "sol2", report, path, retry=True, roster=hc.members)
             assert (state, note) == ("pending", "delivery in flight")
@@ -1793,7 +1810,7 @@ def test_t80_kept_report_submits_only_its_exact_unchanged_idle_draft(
     expected_success = scenario in {"exact", "concurrent-replay"}
     assert say.say("sol2", report) == int(not expected_success)
     assert len(hc.sent) == 1
-    (path,) = say._outbox_dir("dev__astra").glob("*.json")
+    (path,) = say._outbox_dir("dev__sol-orch").glob("*.json")
     record = json.loads(path.read_text(encoding="utf-8"))
     assert checks == ([] if expected_success else [path])
     assert record["state"] == ("delivered" if expected_success else "accepted")

@@ -9,12 +9,12 @@ CODEX_EMPTY = "› \n\n  gpt-6.2-sol medium · 91% context left\n"
 DEVIN_EMPTY = "❭ Guide Devin while it works\n" + "─" * 20 + "\nSWE-2 High · accept edits"
 OPENCODE_EMPTY = "┃  \nBuild · opencode"
 TERMINALS = {
-    "lead": "t5n", "astra": "t8m", "sol1": "t8n", "sol2": "t8r",
-    "cloud1": "t8p", "cloud2": "t8s", "opencode": "t8w", "astra-deep": "t8t",
+    "lead": "t5n", "sol-orch": "t8m", "sol1": "t8n", "sol2": "t8r",
+    "cloud1": "t8p", "cloud2": "t8s", "astra-deep": "t8t",
 }
 KINDS = {
-    "lead": "claude", "astra": "codex", "sol1": "codex", "sol2": "codex",
-    "cloud1": "devin", "cloud2": "devin", "opencode": "opencode", "astra-deep": "codex",
+    "lead": "claude", "sol-orch": "codex", "sol1": "codex", "sol2": "codex",
+    "cloud1": "devin", "cloud2": "devin", "astra-deep": "codex",
 }
 
 
@@ -129,7 +129,7 @@ def test_conflicting_report_owner_forms_are_rejected_before_delivery(v1_host, tm
 
 
 def test_wrong_report_heading_owner_is_rejected_as_mismatch(v1_host, tmp_path):
-    brief = valid_brief(tmp_path, "# Report\nhx say astra\n")
+    brief = valid_brief(tmp_path, "# Report\nhx say sol-orch\n")
     with pytest.raises(briefs.BriefError, match="owner mismatch"):
         say.say("cloud1", f"New brief: read {brief} and do exactly that.")
     assert v1_host.sent == []
@@ -192,13 +192,12 @@ def test_verified_team_envelope_preserves_merge_ram_and_release_purposes(v1_host
         return say._v1_route_refusal(rows[f"dev-{source}"], rows[f"dev-{target}"], body, say._policy(), rows)
 
     assert refusal("sol2", "lead", "[team from dev-sol2] MERGE repo abc123 receipt=/tmp/r jotarium=Q-2") is None
-    assert refusal("sol2", "astra", "[team from dev-sol2] RAM request: 1.1 GB free") is None
-    assert refusal("sol2", "astra", "[team from dev-sol2] RELEASED opencode Q-3 accepted") is None
-    assert refusal("sol1", "astra", "[team from dev-sol1] MERGE repo abc123 receipt=/tmp/r jotarium=Q-1") is None
+    assert refusal("sol2", "sol-orch", "[team from dev-sol2] RAM request: 1.1 GB free") is None
+    assert refusal("sol1", "sol-orch", "[team from dev-sol1] MERGE repo abc123 receipt=/tmp/r jotarium=Q-1") is None
 
 @pytest.mark.parametrize("own_role,target,report_text", [
     ("sol1", "cloud1", "# Report\nhx say sol1 '[team report from dev-cloud1] STATUS: done. WHY: sample'\n"),
-    ("sol2", "cloud2", "# Report\nhx say sol2 '[team report from dev-opencode] STATUS: done|blocked. WHY: Q-2046 ... CHANGED: ... TESTS: ... NOTES: red/green SHAs and paths ...'\n"),
+    ("sol2", "cloud2", "# Report\nhx say sol2 '[team report from dev-devin2] STATUS: done|blocked. WHY: Q-2046 ... CHANGED: ... TESTS: ... NOTES: red/green SHAs and paths ...'\n"),
 ])
 def test_canonical_full_report_command_passes_real_entry(v1_host, tmp_path, own_role, target, report_text):
     v1_host.own_role = own_role
@@ -216,6 +215,6 @@ def test_lead_routes_deep_astra_directly_and_pods_stay_closed(v1_host):
 
     assert refusal("lead", "astra-deep", "[team from dev-lead] Next: queue item 5.") is None
     assert refusal("astra-deep", "lead", "[team report from dev-astra-deep] ITEM: 5 done") is None
-    assert refusal("astra", "astra-deep", "[team from dev-astra] review note") is None
+    assert refusal("sol-orch", "astra-deep", "[team from dev-sol-orch] review note") is None
     assert refusal("sol1", "astra-deep", "[team from dev-sol1] hello")
     assert refusal("astra-deep", "sol2", "[team from dev-astra-deep] hello")

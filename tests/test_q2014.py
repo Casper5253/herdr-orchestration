@@ -19,12 +19,12 @@ from hx import briefs, capability, host, ocrun, say, say_intent, say_receipts, s
 # ---------- synthetic interactive roster (same conventions as test_q2013) ----------
 
 TERMINALS = {
-    "lead": "t5n", "astra": "t8m", "sol1": "t8n", "sol2": "t8r",
-    "cloud1": "t8p", "cloud2": "t8s", "opencode": "t8w", "astra-deep": "t8t",
+    "lead": "t5n", "sol-orch": "t8m", "sol1": "t8n", "sol2": "t8r",
+    "cloud1": "t8p", "cloud2": "t8s", "astra-deep": "t8t",
 }
 KINDS = {
-    "lead": "claude", "astra": "codex", "sol1": "codex", "sol2": "codex",
-    "cloud1": "devin", "cloud2": "devin", "opencode": "opencode", "astra-deep": "codex",
+    "lead": "claude", "sol-orch": "codex", "sol1": "codex", "sol2": "codex",
+    "cloud1": "devin", "cloud2": "devin", "astra-deep": "codex",
 }
 KIND_EMPTY = {
     "codex": "› \n\n  gpt-6.2-sol medium · 91% context left\n",

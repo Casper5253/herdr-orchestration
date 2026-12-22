@@ -17,7 +17,7 @@ Input contract (one JSON object):
       ],
       "assignments": [
         {"task_id": "Q-100", "worker": "dev-cloud1", "owner": "dev-sol1",
-         "lead": "dev-astra", "assignment_id": "a-100", "generation": 2,
+         "lead": "dev-sol-orch", "assignment_id": "a-100", "generation": 2,
          "state": "completed",
          "completion": {"state": "confirmed", "task_id": "Q-100",
                         "worker": "dev-cloud1", "assignment_id": "a-100",

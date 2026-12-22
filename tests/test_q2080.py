@@ -20,7 +20,7 @@ POLICY = {
         "reset_commands": {"devin": "/clear", "codex": "/clear", "opencode": "/new"},
     },
     "team_v1": {
-        "astra": {"kind": "codex"},
+        "sol-orch": {"kind": "codex"},
         "sol1": {"kind": "codex", "cloud": "cloud1"},
         "cloud1": {"kind": "devin", "slot": "DEVIN-CLOUD-02", "parent": "sol1"},
         "sol2": {"kind": "codex", "cloud": "cloud2"},

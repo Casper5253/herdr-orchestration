@@ -28,7 +28,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from hx import capability, cloud_worker, context, host, paths, runtime, team_structure, usage, worktree
+from hx import capability, cloud_worker, context, host, opencode_db, paths, runtime, team_structure, usage, worktree
 from hx import devin as devin_mod
 
 REQUIRED_SKILLS = ("herdr-team", "hx-router", "poteto-mode")
@@ -117,23 +117,33 @@ def _opencode_model(roots: dict[str, Path], policy: dict[str, Any]) -> tuple[str
         return None, str(db) if db else None
     source = str(db)
     try:
-        agent = context.agent_info(usage.team_prefix(policy) + "opencode")
-        sid = agent.get("session_id")
-        if agent.get("kind") != "opencode" or not isinstance(sid, str) or not sid:
-            return None, source
-        source += f" session={sid}"
-        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-            rows = conn.execute(
-                "SELECT data FROM message WHERE session_id = ? ORDER BY time_created DESC, rowid DESC", (sid,))
-            for (raw,) in rows:
-                data = json.loads(raw)
-                if data.get("role") not in {"assistant", "user"}:
-                    continue
-                model = data.get("modelID") or (data.get("model") or {}).get("modelID")
-                provider = data.get("providerID") or (data.get("model") or {}).get("providerID")
-                if not isinstance(model, str) or not model or not isinstance(provider, str) or not provider:
-                    return None, source
-                return (model if provider == "opencode-go" else f"{provider}/{model}"), source
+        prefix = usage.team_prefix(policy)
+        roles = [role for role, spec in team_structure.builder_seats(policy).items()
+                 if spec.get("kind") == "opencode"]
+        candidates = [(role, opencode_db.seat_db_path(role, db, policy=policy))
+                      for role in sorted(roles)]
+        if not candidates:
+            candidates = [("opencode", db)]
+        for role, seat_db in candidates:
+            agent = context.agent_info(prefix + role)
+            sid = agent.get("session_id")
+            if agent.get("kind") != "opencode" or not isinstance(sid, str) or not sid:
+                continue
+            if not seat_db.is_file():
+                continue
+            source += f" seat={role} session={sid}"
+            with closing(sqlite3.connect(seat_db.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+                rows = conn.execute(
+                    "SELECT data FROM message WHERE session_id = ? ORDER BY time_created DESC, rowid DESC", (sid,))
+                for (raw,) in rows:
+                    data = json.loads(raw)
+                    if data.get("role") not in {"assistant", "user"}:
+                        continue
+                    model = data.get("modelID") or (data.get("model") or {}).get("modelID")
+                    provider = data.get("providerID") or (data.get("model") or {}).get("providerID")
+                    if not isinstance(model, str) or not model or not isinstance(provider, str) or not provider:
+                        return None, source
+                    return (model if provider == "opencode-go" else f"{provider}/{model}"), source
     except Exception:
         return None, source
     return None, source

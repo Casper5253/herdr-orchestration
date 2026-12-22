@@ -50,10 +50,10 @@ def _observe_info(hc):
             watch["seen"] += 1
             seen = watch["seen"]
             if seen in watch["change_at"]:
-                hc.astra.update(pid=999, created_ms=999, session_id="replacement")
+                hc.sol_orch.update(pid=999, created_ms=999, session_id="replacement")
             if seen in watch["drops"] or (watch["drop_from"] is not None and seen >= watch["drop_from"]):
                 if watch["change_on_drop"]:
-                    hc.astra.update(pid=999, created_ms=999, session_id="replacement")
+                    hc.sol_orch.update(pid=999, created_ms=999, session_id="replacement")
                 watch["missing_at"].append(hc.now)
                 raise ValueError("synthetic empty receiver observation")
         return original(name)
@@ -74,10 +74,10 @@ class FlatCodex:
     def info(self, name):
         self.calls += 1
         if self.calls in self.change_at:
-            self.hc.astra.update(pid=999, created_ms=999, session_id="replacement")
+            self.hc.sol_orch.update(pid=999, created_ms=999, session_id="replacement")
         if self.calls in self.drops or (self.drop_from is not None and self.calls >= self.drop_from):
             raise ValueError("synthetic empty receiver observation")
-        return self.hc.astra.copy()
+        return self.hc.sol_orch.copy()
 
     def read(self, name, lines=60):
         return self.hc.read(name, lines)
@@ -159,7 +159,7 @@ def test_missing_observation_then_real_change_stops_at_the_positive_change(scena
 
 
 def _primed_queue_steering(hc):
-    before = str(hc.read("dev-astra"))
+    before = str(hc.read("dev-sol-orch"))
     _queued_delivery(hc)
     hc.on_transport()
     return before
@@ -167,7 +167,7 @@ def _primed_queue_steering(hc):
 
 def _steer_primed_queue(hc, before):
     return say_receipts._steering_receipt(
-        hc, hc.astra.copy(), "dev-astra", TEXT, before, hc.lead.copy())
+        hc, hc.sol_orch.copy(), "dev-sol-orch", TEXT, before, hc.lead.copy())
 
 
 def _post_pop_observer(hc, on_read=None, on_info=None):
@@ -208,7 +208,7 @@ def test_replacement_during_final_queue_recovered_draft_read_gets_no_enter(scena
 
     def replace(reads, _probe):
         if reads == 2:
-            hc.astra.update(pid=999, created_ms=999, session_id="replacement")
+            hc.sol_orch.update(pid=999, created_ms=999, session_id="replacement")
 
     probe = _post_pop_observer(hc, on_read=replace)
 
@@ -245,7 +245,7 @@ def test_missing_final_observation_then_change_refuses_without_enter(scenario): 
         if infos == 2:
             raise ValueError("synthetic empty receiver observation")
         if infos == 3:
-            hc.astra.update(pid=999, created_ms=999, session_id="replacement")
+            hc.sol_orch.update(pid=999, created_ms=999, session_id="replacement")
 
     probe = _post_pop_observer(hc, on_info=missing_then_change)
 
@@ -327,8 +327,8 @@ def test_positive_real_change_stops_without_a_retry(scenario):  # noqa: F811
 
 
 def _idle_codex_receipt(hc):
-    hc.astra["status"] = "idle"
-    before = hc.astra.copy()
+    hc.sol_orch["status"] = "idle"
+    before = hc.sol_orch.copy()
     hc.draft = ENVELOPE
     read = hc.read
 
@@ -340,7 +340,7 @@ def _idle_codex_receipt(hc):
     _accept_after_enter(hc)
     result = host.SendResult(started=False, status="idle", turn=before["turn"], ended=False, reason=None)
     return say_receipts._idle_codex_receipt(
-        hc, "dev-astra", before, hc.lead.copy(), TEXT, "", result, lambda: None)
+        hc, "dev-sol-orch", before, hc.lead.copy(), TEXT, "", result, lambda: None)
 
 
 def test_missing_observation_after_idle_enter_is_retried(scenario):  # noqa: F811
@@ -379,7 +379,7 @@ def test_missing_observation_then_same_seat_still_receipts_the_codex_transcript(
     evidence = {"samples": []}
 
     outcome, reason = say_receipts._codex_receipt(
-        hc, "dev-astra", hc.astra.copy(), hc.lead.copy(), TEXT, "", evidence)
+        hc, "dev-sol-orch", hc.sol_orch.copy(), hc.lead.copy(), TEXT, "", evidence)
 
     assert (outcome, reason) == ("submitted", None)
     assert watch["seen"] >= 2
@@ -395,7 +395,7 @@ def test_persistent_missing_observation_in_the_transcript_receipt_is_not_a_chang
     evidence = {"samples": []}
 
     outcome, reason = say_receipts._codex_receipt(
-        hc, "dev-astra", hc.astra.copy(), hc.lead.copy(), TEXT, "", evidence)
+        hc, "dev-sol-orch", hc.sol_orch.copy(), hc.lead.copy(), TEXT, "", evidence)
 
     assert (outcome, reason) == ("uncertain", "receiver observation missing during submission check")
     assert watch["seen"] > 1
@@ -408,7 +408,7 @@ def _flat_submission(flat, receiver, sender):
     result = host.SendResult(started=True, status="idle", turn=7, ended=False, reason=None)
     evidence = {"samples": []}
     return (*say_receipts._submission_evidence(
-        flat, "dev-astra", result, TEXT, 0, "idle", evidence, "",
+        flat, "dev-sol-orch", result, TEXT, 0, "idle", evidence, "",
         sender=sender, receiver=receiver), evidence)
 
 
@@ -416,8 +416,8 @@ def test_missing_observation_then_same_seat_still_uses_turn_evidence(scenario): 
     hc = scenario("flat-missing-then-same")
     flat = FlatCodex(hc)
     flat.drops = {2}
-    receiver = hc.astra.copy()
-    hc.astra["turn"] = 8
+    receiver = hc.sol_orch.copy()
+    hc.sol_orch["turn"] = 8
 
     outcome, reason, evidence = _flat_submission(flat, receiver, hc.lead.copy())
 
@@ -430,8 +430,8 @@ def test_initial_missing_observation_is_retried_before_judging(scenario):  # noq
     hc = scenario("flat-initial-missing")
     flat = FlatCodex(hc)
     flat.drops = {1, 2}
-    receiver = hc.astra.copy()
-    hc.astra["turn"] = 8
+    receiver = hc.sol_orch.copy()
+    hc.sol_orch["turn"] = 8
 
     outcome, reason, evidence = _flat_submission(flat, receiver, hc.lead.copy())
 
@@ -444,8 +444,8 @@ def test_persistent_missing_observation_with_turn_evidence_is_not_a_change(scena
     hc = scenario("flat-persistent-missing")
     flat = FlatCodex(hc)
     flat.drop_from = 2
-    receiver = hc.astra.copy()
-    hc.astra["turn"] = 8
+    receiver = hc.sol_orch.copy()
+    hc.sol_orch["turn"] = 8
 
     outcome, reason, evidence = _flat_submission(flat, receiver, hc.lead.copy())
 
@@ -460,8 +460,8 @@ def test_positive_real_change_stops_the_ordinary_check_without_a_retry(scenario)
     hc = scenario("flat-positive-change")
     flat = FlatCodex(hc)
     flat.change_at = {2}
-    receiver = hc.astra.copy()
-    hc.astra["turn"] = 8
+    receiver = hc.sol_orch.copy()
+    hc.sol_orch["turn"] = 8
 
     outcome, reason, _ = _flat_submission(flat, receiver, hc.lead.copy())
 

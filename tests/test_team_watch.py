@@ -11,12 +11,13 @@ def _member(name, status="idle", address="t1", turn=7, kind="codex"):
     team, role = name.rsplit("-", 1)
     return host.Member(name=name, team=team, role=role, kind=kind,
                        status=status, cwd="C:\\repo", address=address,
-                       session_id=None, session_reason=None, focused=None, turn=turn)
+                       session_id=f"session-{role}", session_reason="fixture", focused=None, turn=turn,
+                       created_ms=1, pid=1001)
 
 
 class FakeHost:
     def __init__(self):
-        self.members = {}
+        self.members = {"dev-astra": _member("dev-astra", "idle", "t-astra")}
         self.screen = ""
 
     def own(self):
@@ -34,11 +35,21 @@ class FakeHost:
 
 class FakeController:
     def __init__(self):
+        self.policy = {"lead_role": "lead", "context": {"lead_peer": "astra"}}
         self.decisions = []
 
     def decide(self, name):
         self.decisions.append(name)
         return {"disposition": "keep", "action": "keep"}
+
+
+@pytest.fixture(autouse=True)
+def isolated_incident_state(tmp_path, monkeypatch):
+    path = tmp_path / "team-incidents.json"
+    monkeypatch.setattr(team_watch.team_stalls, "_incident_state_path", lambda: path)
+    monkeypatch.setattr(team_watch.say, "notify", lambda target, text: ("delivered", None))
+    monkeypatch.setattr(team_watch.say, "retry_pending_for",
+                        lambda detected, name: {"considered": 0, "delivered": 0})
 
 
 def _watch(host, controller, steps):
@@ -59,7 +70,7 @@ def _watch(host, controller, steps):
     return rc, [json.loads(line) for line in out]
 
 
-def test_a_worker_going_idle_wakes_the_lead():
+def test_a_worker_going_idle_wakes_the_director():
     hc = FakeHost()
     hc.members["dev-codex"] = _member("dev-codex", "working", "t24")
     controller = FakeController()
@@ -205,7 +216,7 @@ def test_a_turn_advance_between_scans_is_an_event():
     assert controller.decisions == ["dev-codex"]
 
 
-def test_a_task_starting_does_not_wake_the_lead():
+def test_a_task_starting_does_not_wake_the_director():
     hc = FakeHost()
     hc.members["dev-codex"] = _member("dev-codex", "idle", "t24", turn=4)
     controller = FakeController()
@@ -248,7 +259,7 @@ def test_a_blocked_line_outside_the_tail_is_not_a_current_stop():
     assert team_watch.blocked_command(" ✓ tests pass\n ✓ reported") is None
 
 
-def test_a_devin_stop_on_a_blocked_command_notifies_the_lead(monkeypatch):
+def test_a_devin_stop_on_a_blocked_command_notifies_the_director(monkeypatch):
     hc = FakeHost()
     hc.members["dev-devin"] = _member("dev-devin", "working", "t46", kind="devin")
     hc.screen = " working\n\n ✗ cd repo && npm test\n\n❭ Ask Devin to build features"
@@ -263,10 +274,10 @@ def test_a_devin_stop_on_a_blocked_command_notifies_the_lead(monkeypatch):
     assert rc == 0
     assert events[-1]["notice"] == (
         "[hx] dev-devin stopped on a blocked command: cd repo && npm test")
-    assert notices == [("dev-lead", events[-1]["notice"])]
+    assert notices == [("dev-astra", events[-1]["notice"])]
 
 
-def test_a_devin_stop_with_a_report_since_the_brief_is_quiet(monkeypatch):
+def test_a_devin_stop_with_a_report_since_the_brief_is_only_a_finish_notice(monkeypatch):
     hc = FakeHost()
     hc.members["dev-devin"] = _member("dev-devin", "working", "t46", kind="devin")
     hc.screen = " ✗ cd repo && npm test"
@@ -278,10 +289,13 @@ def test_a_devin_stop_with_a_report_since_the_brief_is_quiet(monkeypatch):
         lambda target, text: notices.append((target, text)) or ("delivered", None))
     _watch(hc, FakeController(), [
         lambda: hc.members["dev-devin"].update(status="idle")])
-    assert notices == []
+    assert len(notices) == 1
+    assert notices[0][0] == "dev-astra"
+    assert "finished" in notices[0][1]
+    assert "blocked command" not in notices[0][1]
 
 
-def test_only_a_devin_stop_with_a_blocked_line_notifies(monkeypatch):
+def test_a_blocked_line_only_changes_the_notice_for_devin(monkeypatch):
     hc = FakeHost()
     hc.members["dev-codex"] = _member("dev-codex", "working", "t24")
     hc.screen = " ✗ cd repo && npm test"
@@ -293,14 +307,18 @@ def test_only_a_devin_stop_with_a_blocked_line_notifies(monkeypatch):
         lambda target, text: notices.append((target, text)) or ("delivered", None))
     _watch(hc, FakeController(), [
         lambda: hc.members["dev-codex"].update(status="idle")])
-    assert notices == []
+    assert len(notices) == 1
+    assert "finished" in notices[0][1]
+    assert "blocked command" not in notices[0][1]
 
     hc = FakeHost()
     hc.members["dev-devin"] = _member("dev-devin", "working", "t46", kind="devin")
     hc.screen = " ✓ tests pass\n ✓ report sent"
     _watch(hc, FakeController(), [
         lambda: hc.members["dev-devin"].update(status="idle")])
-    assert notices == []
+    assert len(notices) == 2
+    assert "finished" in notices[1][1]
+    assert "blocked command" not in notices[1][1]
 
 
 @pytest.mark.parametrize("terminal_outcome", ["uncertain", "accepted"])
@@ -459,7 +477,7 @@ def test_a_same_poll_source_replacement_blocks_the_first_notice_send(monkeypatch
     assert stale
 
 
-def test_a_source_lookup_failure_blocks_the_first_notice_send(monkeypatch):
+def test_a_source_lookup_failure_blocks_the_first_notice_send_without_closing(monkeypatch):
     hc = FakeHost()
     source = _member("dev-devin", "working", "t46", kind="devin")
     source["created_ms"] = 44
@@ -480,9 +498,7 @@ def test_a_source_lookup_failure_blocks_the_first_notice_send(monkeypatch):
         lambda: hc.members["dev-devin"].update(status="idle")])
     assert attempts == []
     assert rc == 1
-    stale = [event for event in events if event.get("type") == "notice-held"
-             and event.get("outcome") == "stale-source"]
-    assert stale
+    assert not [event for event in events if event.get("type") == "notice-held"]
 
 def test_an_idle_replacement_is_a_new_baseline_not_old_work_completing():
     hc = FakeHost()

@@ -404,6 +404,8 @@ def test_dry_run_one_missing_role(stage):
     assert len(runs) == 1
     assert runs[0].startswith("hc run --bg --outlive-parent --name dev-devin")
     assert "hx devin-rules init dev-devin" in lines
+    assert [line for line in lines if line.startswith("hx devin-rules init")] == [
+        "hx devin-rules init dev-devin"]
     assert not (stage.home / ".herdr-team" / "state" / "dev-devin" / "command-rules.md").exists()
     keeps = [line for line in lines if line.startswith("herdr-app do terminal.keep")]
     assert keeps == ["herdr-app do terminal.keep --terminal t-new-devin --place down"]
@@ -819,7 +821,6 @@ def _v1_full_app(stage):
         ("sp-leads", "Leads", str(stage.home), ("t1", "t7")),
         ("sp-pod1", "Pod 1", str(stage.pod1), ("t8", "t9")),
         ("sp-pod2", "Pod 2", str(stage.project), ("t10", "t11")),
-        ("sp-opencode", "OpenCode", str(stage.project), ("t12",)),
     )
 
 
@@ -831,14 +832,13 @@ def _v1_full_roster(stage):
         "cwd": str(stage.project), "argv": ["claude"],
     }
     workers = [
-        _v1_worker("t7", "dev-astra", "astra", "codex", stage.project),
+        _v1_worker("t7", "dev-sol-orch", "sol-orch", "codex", stage.project),
         _v1_worker("t8", "dev-sol1", "sol1", "codex", stage.pod1, pod="1"),
         _v1_worker("t9", "dev-cloud1", "cloud1", "devin", stage.pod1,
                    pod="1", slot="DEVIN-CLOUD-02"),
         _v1_worker("t10", "dev-sol2", "sol2", "codex", stage.project, pod="2"),
         _v1_worker("t11", "dev-cloud2", "cloud2", "devin", stage.project,
                    pod="2", slot="DEVIN-CLOUD-01"),
-        _v1_worker("t12", "dev-opencode", "opencode", "opencode", stage.project),
     ]
     return {"hidden_finished": 0, "terminals": [lead, *workers]}
 
@@ -861,12 +861,11 @@ def _v1_builder_policy(stage, builders=None):
     ]
     policy = json.loads(stage.policy.read_text(encoding="utf-8"))
     team = {
-        "astra": {"kind": "codex", "model": "gpt-6.3-astra", "space": "Leads"},
+        "sol-orch": {"kind": "codex", "model": "gpt-6.3-astra", "space": "Leads"},
         "sol1": {"kind": "codex", "space": "Pod 1", "cloud": "cloud1"},
         "cloud1": {"kind": "devin", "space": "Pod 1", "slot": "DEVIN-CLOUD-02", "parent": "sol1"},
         "sol2": {"kind": "codex", "space": "Pod 2", "cloud": "cloud2"},
         "cloud2": {"kind": "devin", "space": "Pod 2", "slot": "DEVIN-CLOUD-01", "parent": "sol2"},
-        "opencode": {"kind": "opencode", "space": "OpenCode"},
     }
     for builder in builders:
         team[builder["role"]] = {key: value for key, value in builder.items() if key != "role"}
@@ -906,7 +905,6 @@ def _v1_builder_app(stage):
         ("sp-leads", "Leads", str(stage.home), ("t1", "t7")),
         ("sp-pod1", "Pod 1", str(stage.pod1), ("t8", "t9", "t14", "t15")),
         ("sp-pod2", "Pod 2", str(stage.project), ("t10", "t11", "t16", "t17")),
-        ("sp-opencode", "OpenCode", str(stage.project), ("t12",)),
     )
 
 
@@ -924,24 +922,23 @@ def test_v1_dry_run_prints_full_layout_without_real_session_ids(stage):
     assert "fake-session-01-secret" not in out
     assert "fake-session-02-secret" not in out
 
-    astra_run = next(line for line in lines
-                     if line.startswith("hc run --bg --outlive-parent --name dev-astra"))
-    assert "-m gpt-6.3-astra" in astra_run
-    assert "-c model_reasoning_effort=medium" in astra_run
-    assert "-c mcp_servers.codedb.enabled=false" in astra_run
-    assert "-c mcp_servers.davinci_resolve.enabled=false" in astra_run
+    coordinator_run = next(line for line in lines
+                     if line.startswith("hc run --bg --outlive-parent --name dev-sol-orch"))
+    assert "-m gpt-6.3-astra" in coordinator_run
+    assert "-c model_reasoning_effort=medium" in coordinator_run
+    assert "-c mcp_servers.codedb.enabled=false" in coordinator_run
+    assert "-c mcp_servers.davinci_resolve.enabled=false" in coordinator_run
 
     assert out.count("-c mcp_servers.codedb.enabled=false") == 3
     assert out.count("-c mcp_servers.davinci_resolve.enabled=false") == 3
     for plugin in ("computer-use", "unified-computer-use"):
         flag = f"-c plugins.{plugin}@openai-bundled.enabled=false"
-        assert flag in astra_run
+        assert flag in coordinator_run
         assert out.count(flag) == 3
     assert out.count("-m gpt-6.2-sol") == 2
 
     assert f"herdr-app do space.new --name 'Pod 1' --folder {stage.pod1}" in out
     assert f"herdr-app do space.new --name 'Pod 2' --folder {stage.project}" in out
-    assert f"herdr-app do space.new --name OpenCode --folder {stage.project}" in out
 
     sol1_run = next(line for line in lines
                     if line.startswith("hc run --bg --outlive-parent --name dev-sol1"))
@@ -972,18 +969,16 @@ def test_v1_dry_run_prints_full_layout_without_real_session_ids(stage):
 
     keeps = [line for line in lines if line.startswith("herdr-app do terminal.keep")]
     assert keeps == [
-        "herdr-app do terminal.keep --terminal t-new-astra --place right",
+        "herdr-app do terminal.keep --terminal t-new-sol-orch --place right",
         "herdr-app do terminal.keep --terminal t-new-sol1 --place right",
         "herdr-app do terminal.keep --terminal t-new-cloud1 --place right",
         "herdr-app do terminal.keep --terminal t-new-sol2 --place right",
         "herdr-app do terminal.keep --terminal t-new-cloud2 --place right",
-        "herdr-app do terminal.keep --terminal t-new-opencode --place tab",
     ]
     kills = [line for line in lines if line.startswith("herdr-app do terminal.kill")]
     assert kills == [
         "herdr-app do terminal.kill --terminal t-new-shell-sol1",
         "herdr-app do terminal.kill --terminal t-new-shell-sol2",
-        "herdr-app do terminal.kill --terminal t-new-shell-opencode",
     ]
     for slot, cloud in (("DEVIN-CLOUD-02", "cloud1"), ("DEVIN-CLOUD-01", "cloud2")):
         wait = f"hc wait t-new-{cloud} --timeout 10 --json"
@@ -1021,6 +1016,10 @@ def test_v1_builders_missing_start_beside_their_sol_in_dry_run(stage):
     assert "devin --cloud" not in devin_run
     assert "hx devin-rules init dev-devin1" in lines
     assert "hx devin-rules init dev-devin2" in lines
+    assert sorted(line for line in lines if line.startswith("hx devin-rules init")) == [
+        "hx devin-rules init dev-devin1", "hx devin-rules init dev-devin2"]
+    assert not [line for line in lines if line.startswith("hx devin-rules init")
+                and ("sol-orch" in line or "astra-deep" in line)]
     assert not (stage.home / ".herdr-team" / "state" / "dev-devin1" / "command-rules.md").exists()
     assert not (stage.home / ".herdr-team" / "state" / "dev-devin2" / "command-rules.md").exists()
     for role in ("opencode1", "opencode2"):
@@ -1119,7 +1118,7 @@ def test_v1_live_devin_builder_still_requires_a_free_configured_model(stage):
 def test_v1_astra_and_deep_astra_models_and_efforts_are_independent(stage):
     policy = json.loads(stage.policy.read_text(encoding="utf-8"))
     policy["team_v1"] = {
-        "astra": {"kind": "codex", "model": "gpt-6.3-astra-main", "effort": "medium", "space": "Leads"},
+        "sol-orch": {"kind": "codex", "model": "gpt-6.3-astra-main", "effort": "medium", "space": "Leads"},
         "astra-deep": {"kind": "codex", "model": "gpt-6.3-astra-deep", "effort": "xhigh", "space": "Leads"},
     }
     stage.policy.write_text(json.dumps(policy), encoding="utf-8")
@@ -1129,10 +1128,10 @@ def test_v1_astra_and_deep_astra_models_and_efforts_are_independent(stage):
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     lines = proc.stdout.splitlines()
-    astra_run = next(line for line in lines if line.startswith("hc run --bg --outlive-parent --name dev-astra "))
+    coordinator_run = next(line for line in lines if line.startswith("hc run --bg --outlive-parent --name dev-sol-orch "))
     deep_run = next(line for line in lines if line.startswith("hc run --bg --outlive-parent --name dev-astra-deep "))
-    assert "-m gpt-6.3-astra-main" in astra_run
-    assert "-c model_reasoning_effort=medium" in astra_run
+    assert "-m gpt-6.3-astra-main" in coordinator_run
+    assert "-c model_reasoning_effort=medium" in coordinator_run
     assert "-m gpt-6.3-astra-deep" in deep_run
     assert "-c model_reasoning_effort=xhigh" in deep_run
 
@@ -1239,26 +1238,24 @@ def test_v1_deep_astra_flag_adds_the_opt_in_seat_in_leads(stage):
         assert flag in deep_run
     assert proc.stdout.count("-c mcp_servers.codedb.enabled=false") == 4
     assert proc.stdout.count("-m gpt-6.3-astra") == 2
-    astra_run = next(line for line in lines if line.startswith(
-        "hc run --bg --outlive-parent --name dev-astra "))
-    assert "-m gpt-6.3-astra" in astra_run
+    coordinator_run = next(line for line in lines if line.startswith(
+        "hc run --bg --outlive-parent --name dev-sol-orch "))
+    assert "-m gpt-6.3-astra" in coordinator_run
 
     assert [line for line in lines if line.startswith("herdr-app do space.new")] == [
         f"herdr-app do space.new --name 'Pod 1' --folder {stage.pod1} --tab 1 --focus false",
         f"herdr-app do space.new --name 'Pod 2' --folder {stage.project} --tab 1 --focus false",
-        f"herdr-app do space.new --name OpenCode --folder {stage.project} --tab 1 --focus false",
     ]
     keeps = [line for line in lines if line.startswith("herdr-app do terminal.keep")]
     assert keeps == [
-        "herdr-app do terminal.keep --terminal t-new-astra --place right",
+        "herdr-app do terminal.keep --terminal t-new-sol-orch --place right",
         "herdr-app do terminal.keep --terminal t-new-astra-deep --place right",
         "herdr-app do terminal.keep --terminal t-new-sol1 --place right",
         "herdr-app do terminal.keep --terminal t-new-cloud1 --place right",
         "herdr-app do terminal.keep --terminal t-new-sol2 --place right",
         "herdr-app do terminal.keep --terminal t-new-cloud2 --place right",
-        "herdr-app do terminal.keep --terminal t-new-opencode --place tab",
     ]
-    anchor_focus = lines.index("herdr-app do pane.focus --terminal t-new-astra")
+    anchor_focus = lines.index("herdr-app do pane.focus --terminal t-new-sol-orch")
     deep_keep = lines.index(
         "herdr-app do terminal.keep --terminal t-new-astra-deep --place right")
     assert anchor_focus < deep_keep
@@ -1266,7 +1263,7 @@ def test_v1_deep_astra_flag_adds_the_opt_in_seat_in_leads(stage):
     assert calls == [["ls", "--json"], ["ls"], ["get", "t1", "--json"]]
 
 
-def test_v1_deep_astra_restores_beside_an_existing_astra_in_leads(stage):
+def test_v1_deep_astra_restores_beside_an_existing_coordinator_in_leads(stage):
     stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
     _v1_attached_registry(stage)
 
@@ -1277,7 +1274,7 @@ def test_v1_deep_astra_restores_beside_an_existing_astra_in_leads(stage):
     runs = [line for line in lines if line.startswith("hc run ")]
     assert len(runs) == 1
     assert runs[0].startswith("hc run --bg --outlive-parent --name dev-astra-deep ")
-    assert "astra t7 already has a pane" in lines
+    assert "sol-orch t7 already has a pane" in lines
     assert "herdr-app do pane.focus --terminal t7" in lines
     assert ("herdr-app do terminal.keep --terminal t-new-astra-deep --place right"
             in lines)
@@ -1290,7 +1287,6 @@ def test_v1_deep_astra_is_reused_when_already_live(stage):
         ("sp-leads", "Leads", str(stage.home), ("t1", "t7", "t13")),
         ("sp-pod1", "Pod 1", str(stage.pod1), ("t8", "t9")),
         ("sp-pod2", "Pod 2", str(stage.project), ("t10", "t11")),
-        ("sp-opencode", "OpenCode", str(stage.project), ("t12",)),
     )))
     _v1_attached_registry(stage)
     roster = _v1_full_roster(stage)
@@ -1335,8 +1331,8 @@ def test_v1_repeated_dry_run_reuses_everything_and_adopts_cloud_panes(stage):
     assert all("--reservation" not in line for line in lines)
     assert "fake-session-01-secret" not in out
     assert "fake-session-02-secret" not in out
-    for role, terminal in (("astra", "t7"), ("sol1", "t8"), ("cloud1", "t9"),
-                           ("sol2", "t10"), ("cloud2", "t11"), ("opencode", "t12")):
+    for role, terminal in (("sol-orch", "t7"), ("sol1", "t8"), ("cloud1", "t9"),
+                           ("sol2", "t10"), ("cloud2", "t11")):
         assert f"{role} {terminal} already has a pane" in lines
     assert "already live t7" in lines
     assert "already live t9" in lines
@@ -1406,6 +1402,33 @@ def test_v1_conflicting_live_roster_is_refused_before_mutation(stage):
     assert not [c for c in calls if c[0] in {"run", "label", "do"}]
 
 
+def test_q2503_all_live_legacy_director_and_flying_panes_refused_without_mutation(stage):
+    stage.app_ls.write_text(json.dumps(_v1_app_ls(
+        ("sp-leads", "Leads", str(stage.home), ("t1", "t7")),
+        ("sp-pod1", "Pod 1", str(stage.pod1), ("t8", "t9")),
+        ("sp-pod2", "Pod 2", str(stage.project), ("t10", "t11")),
+        ("sp-opencode", "OpenCode", str(stage.project), ("t12",)),
+    )))
+    _v1_attached_registry(stage)
+    roster = _v1_full_roster(stage)
+    coordinator = next(t for t in roster["terminals"] if t.get("address") == "t7")
+    coordinator.update(name="dev-astra", labels={"team": "dev", "role": "astra"})
+    roster["terminals"].append(
+        _v1_worker("t12", "dev-opencode", "opencode", "opencode", stage.project))
+
+    proc, calls = stage.run(roster, structure="v1", dry=False, muse=False)
+
+    assert proc.returncode != 0, proc.stdout
+    assert "Legacy coordinator role astra is still live at t7" in proc.stdout
+    assert "Retired flying seat role opencode is still live at t12" in proc.stdout
+    assert "hc label t7 team=dev role=sol-orch" in proc.stdout
+    assert "hx alias activate --team dev" in proc.stdout
+    assert "herdr-app do terminal.kill --terminal t12" in proc.stdout
+    assert not [c for c in calls if c[0] in {"run", "label", "do", "kill"}]
+    assert not [line for line in proc.stdout.splitlines()
+                if line.startswith(("hc run ", "hc label ", "herdr-app do "))]
+
+
 # --- Q-2403: omitted -Structure with -Muse on an existing v1 team -------------
 
 
@@ -1429,7 +1452,7 @@ def test_q2403_omitted_structure_muse_on_existing_v1_starts_only_the_watcher(sta
     assert "--outlive-parent" not in watcher
     # Exact call trace: roster + app reads, one get per live terminal, the one
     # watcher run. No label, no herdr-app do, no worker run, no cloud attach.
-    gets = [["get", a, "--json"] for a in ("t1", "t7", "t8", "t9", "t10", "t11", "t12")]
+    gets = [["get", a, "--json"] for a in ("t1", "t7", "t8", "t9", "t10", "t11")]
     assert calls == [["ls", "--json"], ["ls"], *gets, watcher]
     assert not [c for c in calls if c[0] in {"label", "do"}]
     lines = proc.stdout.splitlines()
@@ -1589,7 +1612,7 @@ def test_q2404_watcher_only_does_not_require_flat_devin_model_offer(stage):
     watcher = runs[0]
     assert "service=muse" in watcher
     assert watcher[watcher.index("--parent") + 1] == "t1"
-    gets = [["get", a, "--json"] for a in ("t1", "t7", "t8", "t9", "t10", "t11", "t12")]
+    gets = [["get", a, "--json"] for a in ("t1", "t7", "t8", "t9", "t10", "t11")]
     assert calls == [["ls", "--json"], ["ls"], *gets, watcher]
     assert not [c for c in calls if c[0] in {"label", "do"}]
 
@@ -1620,7 +1643,7 @@ def test_q2404_name_only_v1_hint_refused_before_mutation(stage):
     stage.set_watcher_lock(False)
     roster = _hc_ls()
     roster["terminals"].append({
-        "address": "t20", "name": "dev-astra", "state": "live", "agent": "codex",
+        "address": "t20", "name": "dev-sol-orch", "state": "live", "agent": "codex",
         "cwd": str(stage.project), "labels": {}, "argv": ["powershell"],
     })
 

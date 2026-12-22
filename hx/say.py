@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from hx import briefs, cloud_brief, context, devin, fly, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, say_intent, say_outbox, say_receipts, say_replay, say_routing, seat_memory, team_structure, usage
+from hx import briefs, cloud_brief, context, coordinator, devin, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, say_intent, say_outbox, say_receipts, say_replay, say_routing, seat_memory, team_structure, usage
 from hx.say_intent import (
     BRIEF_POINTER_MAX_AGE_S,
     DEFAULT_PENDING_MAX_AGE_S,
@@ -798,11 +798,6 @@ def _route_error(sender: host.Member, destination: host.Member, correct: str) ->
     return say_routing._route_error(sender, destination, correct)
 
 
-def _opencode_ownership(sender: host.Member, roster: dict[str, host.Member],
-                        destination: host.Member) -> tuple[dict | None, str | None]:
-    return say_routing._opencode_ownership(sender, roster, destination)
-
-
 def _v1_route_refusal(sender: host.Member, destination: host.Member, message: str,
                       policy: dict, roster: dict[str, host.Member]) -> str | None:
     return say_routing._v1_route_refusal(sender, destination, message, policy, roster)
@@ -1015,18 +1010,6 @@ def _deliver(
         if route_refusal:
             note = f"refused: {route_refusal}"
             return _record_outcome(path, where, "failed", note)
-        if (destination.get("role") == "opencode"
-                and team_structure.v1_seats(policy, (member.get("role") for member in (roster or {}).values()))):
-            ownership, problem = _opencode_ownership(sender_member, roster or {}, destination)
-            record_task = str(current.get("task_id") or "")
-            claim_task = str((ownership or {}).get("task") or "")
-            if problem or ownership is None:
-                note = "refused: flying seat ownership unavailable"
-                return _record_outcome(path, where, "failed", note)
-            if not record_task or claim_task.casefold() != record_task.casefold():
-                note = (f"refused: flying seat claim is for {claim_task or 'no task'}, "
-                        f"not {record_task or 'an unbound message'}; claim the exact task before replay")
-                return _record_outcome(path, where, "failed", note)
         lead_seat = _v1_codex_lead(detected, destination, policy, roster)
         brief = _is_brief_pointer_message(body)
         steering = explicit_now or (lead_seat and not brief and not marker)
@@ -1329,8 +1312,9 @@ def _deliver(
                 "sent_at": sent_ms / 1000,
                 "sender": sender,
                 "source": "cloud finish" if source_role in {"cloud1", "cloud2"} else "local report",
-                "flag_to": "astra" if roster and f"{sender_member['team']}-astra" in roster
-                           else str(policy.get("lead_role", "lead")),
+                "flag_to": (coordinator.coordinator_role(policy)
+                            if roster and f"{sender_member['team']}-{coordinator.coordinator_role(policy)}" in roster
+                            else str(policy.get("lead_role", "lead"))),
             }
             state, outcome, reason = "accepted", "kept", reason or "checking for a new turn, do not retry"
         elif state == "delivered" and not idle_codex:
@@ -1404,8 +1388,10 @@ def _deliver(
                                        for field in ("address", "created_ms", "turn", "status")},
                 "child": name, "child_address": where, "child_created_ms": destination.get("created_ms"),
                 "child_turn": result["turn"], "sender": name, "recipient": sender, "sent_at": sent_ms / 1000,
-                "source": "cloud finish", "flag_to": "astra" if roster and f"{sender_member['team']}-astra" in roster
-                                                     else str(policy.get("lead_role", "lead")),
+                "source": "cloud finish",
+                "flag_to": (coordinator.coordinator_role(policy)
+                            if roster and f"{sender_member['team']}-{coordinator.coordinator_role(policy)}" in roster
+                            else str(policy.get("lead_role", "lead"))),
             }
         if check is not None:
             try:
@@ -1747,12 +1733,6 @@ def say(target: str | None, message: str, *, force: bool = False,
                 return 0
             if _record_state(saved) != "pending" or path.parent != directory:
                 return 1
-    if (task is None and destination.get("role") == "opencode" and roster
-            and team_structure.v1_seats(policy, (member.get("role") for member in roster.values()))):
-        ownership, problem = _opencode_ownership(sender_member, roster, destination)
-        if (ownership is not None and fly.is_holder(sender_member, ownership)
-                and _task_from_brief_pointer(message) is None):
-            task = ownership.get("task")
     if path is None:
         path = _write_outbox(key, sender, name, message, text,
                              task_id=task, session_id=destination.get("session_id"),

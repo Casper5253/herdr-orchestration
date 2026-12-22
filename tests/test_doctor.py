@@ -305,7 +305,8 @@ def test_every_manifest_copy_drift_and_missing_file(tmp_path):
 
 
 def _member(name, kind="codex", status="idle", sid="s1", address="t1", reason="bound session"):
-    team, role = name.rsplit("-", 1)
+    team, role = doctor.host._split_name(name, policy={
+        "team_prefix": "dev-", "seat_name_compound_roles": ["sol-orch", "astra-deep"]})
     return doctor.host.Member(
         name=name, team=team, role=role, kind=kind, status=status,
         cwd="C:\repo", address=address, session_id=sid,
@@ -819,11 +820,12 @@ def test_v1_roles_have_independent_models_and_cloud_free_readiness(monkeypatch):
     monkeypatch.setattr(doctor.host, "tool_path", lambda exe: exe)
     policy = _policy()
     policy["team_v1"] = {
-        "astra": {"kind": "codex", "model": "gpt-6.3-astra"},
+        "sol-orch": {"kind": "codex", "model": "gpt-6.3-astra"},
         "sol1": {"kind": "codex"}, "sol2": {"kind": "codex"},
         "cloud1": {"kind": "devin", "slot": "DEVIN-CLOUD-02", "parent": "sol1"},
         "cloud2": {"kind": "devin", "slot": "DEVIN-CLOUD-01", "parent": "sol2"},
-        "opencode": {"kind": "opencode"},
+        "opencode1": {"kind": "opencode", "pod": "1", "parent": "sol1"},
+        "opencode2": {"kind": "opencode", "pod": "2", "parent": "sol2"},
     }
     roster = {
         f"dev-{role}": _member(f"dev-{role}", kind=spec["kind"], status="idle", address=f"t-{role}")
@@ -831,13 +833,13 @@ def test_v1_roles_have_independent_models_and_cloud_free_readiness(monkeypatch):
     }
     roster["dev-lead"] = _member("dev-lead", kind="claude", status="idle", sid="lead-session")
     selected = doctor._selected_models(policy)
-    for role in ("astra", "sol1", "sol2", "opencode"):
+    for role in ("sol-orch", "sol1", "sol2", "opencode1", "opencode2"):
         roster[f"dev-{role}"]["launch_model"] = policy["team_v1"][role].get("model") or selected[roster[f"dev-{role}"]["kind"]]
     monkeypatch.setattr(doctor, "_member_model", lambda *args: doctor._model_unknown("no binding"))
     monkeypatch.setattr(doctor.team_structure, "cloud_pane_problem", lambda *args: None)
     assert doctor.ready(policy, {}, detected=FakeHost(roster)) == {"ready": True, "missing": []}
 
-    roster["dev-astra"]["launch_model"] = selected["codex"]
+    roster["dev-sol-orch"]["launch_model"] = selected["codex"]
     assert any("gpt-6.3-astra" in reason for reason in doctor.ready(policy, {}, detected=FakeHost(roster))["missing"])
     del roster["dev-cloud2"]
     assert "worker role missing from roster: cloud2" in doctor.ready(policy, {}, detected=FakeHost(roster))["missing"]

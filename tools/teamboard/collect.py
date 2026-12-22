@@ -22,7 +22,7 @@ from typing import Any, Iterable, Sequence
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from hx import busy_minutes, fly, host, ledger, seat_memory, team_structure, usage
+from hx import busy_minutes, host, ledger, seat_memory, team_structure, usage
 
 from jotarium_adapter import JotariumAdapter, JotariumAdapterError
 
@@ -377,8 +377,6 @@ def read_hc_workers(exe: str | None = None, *, trusted_team: str | None = None) 
                 "terminal": address,
                 "pid": data.get("pid") if isinstance(data.get("pid"), int) else None,
                 "created_ms": data.get("created_ms"),
-                "flying_holder": _safe_label(raw_labels.get("held_by")) or None,
-                "flying_task": _safe_label(str(raw_labels.get("task") or "").lower()) or None,
                 "cwd": str(data.get("cwd") or row.get("cwd") or ""),
                 "status": state,
                 "turn": turn,
@@ -796,11 +794,7 @@ def _v1_hierarchy(workers: list[dict], team: str) -> dict | None:
             "status": worker.get("status") if worker else "offline",
             "resident_bytes": ram["seat_bytes"].get(name),
         })
-    try:
-        flying = fly.status(team, team_workers.get("opencode", {}))
-    except (OSError, ValueError, ledger.LockTimeout):
-        flying = {"holder": None, "task": None, "unknown": True}
-    return {"structure": "v1", "free_gb": ram["free_gb"], "flying": flying,
+    return {"structure": "v1", "free_gb": ram["free_gb"],
             "spaces": [{"name": name, "seats": seats} for name, seats in spaces.items()]}
 
 
@@ -1636,22 +1630,7 @@ def collect(
 
     live_by_name = {str(worker.get("name") or ""): worker for worker in workers_out}
     hierarchy = _v1_hierarchy(workers_raw, team_prefix)
-    flying = (hierarchy or {}).get("flying") if isinstance(hierarchy, dict) else None
-    busy_flying = {"holder": None, "task": None, "unknown": True}
-    if isinstance(trusted_team, str) and trusted_team:
-        if trusted_team == team_prefix and isinstance(flying, dict):
-            busy_flying = flying
-        else:
-            trusted_opencode = [
-                worker for worker in workers_raw
-                if worker.get("team") == trusted_team and worker.get("role") == "opencode"
-            ]
-            try:
-                busy_flying = fly.status(
-                    trusted_team, trusted_opencode[0] if len(trusted_opencode) == 1 else {})
-            except (OSError, ValueError, ledger.LockTimeout):
-                busy_flying = {"holder": None, "task": None, "unknown": True}
-    busy_roster = busy_minutes.roster_from_workers(workers_raw, busy_flying, team=trusted_team)
+    busy_roster = busy_minutes.roster_from_workers(workers_raw, team=trusted_team)
     if busy_reader is False or (busy_reader is None and not trusted_team):
         busy_rows = []
         busy_coverage = [

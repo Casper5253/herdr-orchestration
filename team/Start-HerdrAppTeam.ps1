@@ -1,6 +1,6 @@
 # Builds the Herdr app team grid for one project from the lead's own hc terminal:
-# the lead (this terminal) top-left, codex to its right, devin below it, opencode in its own
-# tab (a small pane segfaults it). Members are found by their team/role labels, never a raw name.
+# the lead (this terminal) top-left, coordinator to its right, devin below it; v1 pod builders
+# tile in their pod spaces. Members are found by their team/role labels, never a raw name.
 #   & team\Start-HerdrAppTeam.ps1 -Project C:\path\to\repo -Structure v1 [-Pod1Project <dir>]
 # Usage:
 #   & team\Start-HerdrAppTeam.ps1 -Project C:\path\to\repo [-Team dev] [-DevinCwd <dir>] [-Lead <terminal>] [-DryRun]
@@ -78,30 +78,33 @@ if ($codexBin.StartsWith('~/') -or $codexBin.StartsWith('~\')) {
 $opencodeConfig = Join-Path $env:USERPROFILE '.herdr-team\opencode-trusted-dev.jsonc'
 $devinState = Join-Path $env:USERPROFILE ".herdr-team\state\$Team-devin"
 
+$coordinatorRole = if ($policy.coordinator -and $policy.coordinator.role) { [string]$policy.coordinator.role } else { 'sol-orch' }
 $v1Config = @{
     LeadsSpace = 'Leads'
     Pod1Space = 'Pod 1'
     Pod2Space = 'Pod 2'
-    OpenCodeSpace = 'OpenCode'
     Cloud1Slot = 'DEVIN-CLOUD-02'
     Cloud2Slot = 'DEVIN-CLOUD-01'
-    AstraModel = 'gpt-6.3-astra'
-    AstraEffort = 'medium'
+    CoordinatorModel = 'gpt-6.3-astra'
+    CoordinatorEffort = 'medium'
     DeepAstraModel = 'gpt-6.3-astra'
     DeepAstraEffort = 'high'
     SolModel = if ($policy.codex -and $policy.codex.strong_model) { [string]$policy.codex.strong_model } else { 'gpt-6.2-sol' }
 }
 if ($policy.team_v1) {
-    if ($policy.team_v1.astra -and $policy.team_v1.astra.model) { $v1Config.AstraModel = [string]$policy.team_v1.astra.model }
-    if ($policy.team_v1.astra -and $policy.team_v1.astra.effort) { $v1Config.AstraEffort = [string]$policy.team_v1.astra.effort }
+    $coordinatorSpec = $policy.team_v1.$coordinatorRole
+    if ($coordinatorSpec.model) { $v1Config.CoordinatorModel = [string]$coordinatorSpec.model }
+    if ($coordinatorSpec.effort) { $v1Config.CoordinatorEffort = [string]$coordinatorSpec.effort }
     if ($policy.team_v1.cloud1 -and $policy.team_v1.cloud1.slot) { $v1Config.Cloud1Slot = [string]$policy.team_v1.cloud1.slot }
     if ($policy.team_v1.cloud2 -and $policy.team_v1.cloud2.slot) { $v1Config.Cloud2Slot = [string]$policy.team_v1.cloud2.slot }
-    if ($policy.team_v1.astra -and $policy.team_v1.astra.space) { $v1Config.LeadsSpace = [string]$policy.team_v1.astra.space }
+    if ($coordinatorSpec.space) { $v1Config.LeadsSpace = [string]$coordinatorSpec.space }
     if ($policy.team_v1.'astra-deep' -and $policy.team_v1.'astra-deep'.model) { $v1Config.DeepAstraModel = [string]$policy.team_v1.'astra-deep'.model }
     if ($policy.team_v1.'astra-deep' -and $policy.team_v1.'astra-deep'.effort) { $v1Config.DeepAstraEffort = [string]$policy.team_v1.'astra-deep'.effort }
     if ($policy.team_v1.sol1 -and $policy.team_v1.sol1.space) { $v1Config.Pod1Space = [string]$policy.team_v1.sol1.space }
     if ($policy.team_v1.sol2 -and $policy.team_v1.sol2.space) { $v1Config.Pod2Space = [string]$policy.team_v1.sol2.space }
-    if ($policy.team_v1.opencode -and $policy.team_v1.opencode.space) { $v1Config.OpenCodeSpace = [string]$policy.team_v1.opencode.space }
+}
+if ($policy.team_v1 -and -not $policy.team_v1.$coordinatorRole) {
+    throw "policy team_v1 must define the canonical coordinator role '$coordinatorRole'."
 }
 if ($PSBoundParameters.ContainsKey('DeepAstraEffort')) { $v1Config.DeepAstraEffort = $DeepAstraEffort }
 if ($v1Config.DeepAstraEffort -notin @('medium','high','xhigh')) {
@@ -408,39 +411,32 @@ if ($lead -notin $panes) { throw "Lead $lead has no app pane." }
 
 if ($Structure -eq 'v1') {
     $leanFlags = '-c mcp_servers.codedb.enabled=false -c mcp_servers.davinci_resolve.enabled=false -c plugins.computer-use@openai-bundled.enabled=false -c plugins.unified-computer-use@openai-bundled.enabled=false'
-    $astraCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.AstraModel) -c model_reasoning_effort=$($v1Config.AstraEffort) $leanFlags"
+    $coordinatorCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.CoordinatorModel) -c model_reasoning_effort=$($v1Config.CoordinatorEffort) $leanFlags"
     $deepAstraCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.DeepAstraModel) -c model_reasoning_effort=$($v1Config.DeepAstraEffort) $leanFlags"
     $solCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.SolModel) $leanFlags"
-    $roles = [ordered]@{
-        astra = @{
-            Cwd = $Project
-            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $astraCommand)
-            Provider = 'codex'; Pod = $null; Slot = $null; Space = $v1Config.LeadsSpace; RootSpace = $false; Cloud = $false
-        }
-        sol1 = @{
-            Cwd = $Pod1Project
-            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $solCommand)
-            Provider = 'codex'; Pod = '1'; Slot = $null; Space = $v1Config.Pod1Space; RootSpace = $true; Cloud = $false
-        }
-        cloud1 = @{
-            Cwd = $Pod1Project; Argv = $null
-            Provider = 'devin'; Pod = '1'; Slot = $v1Config.Cloud1Slot; Space = $v1Config.Pod1Space; RootSpace = $false; Cloud = $true; Parent = 'sol1'
-        }
-        sol2 = @{
-            Cwd = $Project
-            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $solCommand)
-            Provider = 'codex'; Pod = '2'; Slot = $null; Space = $v1Config.Pod2Space; RootSpace = $true; Cloud = $false
-        }
-        cloud2 = @{
-            Cwd = $Project; Argv = $null
-            Provider = 'devin'; Pod = '2'; Slot = $v1Config.Cloud2Slot; Space = $v1Config.Pod2Space; RootSpace = $false; Cloud = $true; Parent = 'sol2'
-        }
-        opencode = @{
-            Cwd = $Project
-            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command',
-                "`$env:OPENCODE_CONFIG='$opencodeConfig'; opencode -m $opencodeModel")
-            Provider = 'opencode'; Pod = $null; Slot = $null; Space = $v1Config.OpenCodeSpace; RootSpace = $true; Cloud = $false
-        }
+    $roles = [ordered]@{}
+    $roles[$coordinatorRole] = @{
+        Cwd = $Project
+        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $coordinatorCommand)
+        Provider = 'codex'; Pod = $null; Slot = $null; Space = $v1Config.LeadsSpace; RootSpace = $false; Cloud = $false
+    }
+    $roles['sol1'] = @{
+        Cwd = $Pod1Project
+        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $solCommand)
+        Provider = 'codex'; Pod = '1'; Slot = $null; Space = $v1Config.Pod1Space; RootSpace = $true; Cloud = $false
+    }
+    $roles['cloud1'] = @{
+        Cwd = $Pod1Project; Argv = $null
+        Provider = 'devin'; Pod = '1'; Slot = $v1Config.Cloud1Slot; Space = $v1Config.Pod1Space; RootSpace = $false; Cloud = $true; Parent = 'sol1'
+    }
+    $roles['sol2'] = @{
+        Cwd = $Project
+        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $solCommand)
+        Provider = 'codex'; Pod = '2'; Slot = $null; Space = $v1Config.Pod2Space; RootSpace = $true; Cloud = $false
+    }
+    $roles['cloud2'] = @{
+        Cwd = $Project; Argv = $null
+        Provider = 'devin'; Pod = '2'; Slot = $v1Config.Cloud2Slot; Space = $v1Config.Pod2Space; RootSpace = $false; Cloud = $true; Parent = 'sol2'
     }
     if ($DeepAstra) {
         $roles['astra-deep'] = @{
@@ -561,6 +557,22 @@ if ($leadDetail.labels.team -and $leadDetail.labels.team -ne $Team) {
 if ($leadDetail.labels.team -eq $Team -and $leadDetail.labels.role -and $leadDetail.labels.role -ne $leadRole) {
     throw "$lead already holds role=$($leadDetail.labels.role) on team $Team; hand the seat over with Set-HerdrLead.ps1 first."
 }
+if ($Structure -eq 'v1') {
+    $legacyProblems = @()
+    $legacyCoordinators = @($details.Values | Where-Object {
+        $_.labels.team -eq $Team -and $_.labels.role -eq 'astra' })
+    if ($legacyCoordinators.Count -gt 0) {
+        $legacy = $legacyCoordinators[0]
+        $legacyProblems += "Legacy coordinator role astra is still live at $($legacy.address); this launcher does not auto-relabel or start a duplicate $coordinatorRole. Lead command: hc label $($legacy.address) team=$Team role=$coordinatorRole; then hx alias activate --team $Team."
+    }
+    $legacyFlying = @($details.Values | Where-Object {
+        $_.labels.team -eq $Team -and $_.labels.role -eq 'opencode' })
+    if ($legacyFlying.Count -gt 0) {
+        $legacy = $legacyFlying[0]
+        $legacyProblems += "Retired flying seat role opencode is still live at $($legacy.address); this launcher does not auto-close or relabel it. Lead command: herdr-app do terminal.kill --terminal $($legacy.address)."
+    }
+    if ($legacyProblems.Count -gt 0) { throw ($legacyProblems -join ' ') }
+}
 
 $live = @{}
 foreach ($role in $roles.Keys) {
@@ -662,7 +674,7 @@ if ($Structure -eq 'v1') {
     $script:PlannedSessionSecrets = @($v1CloudSessions.Values)
     $v1LeadSpace = Get-SpaceOfTerminal $appState $lead
     if (-not $v1LeadSpace) { throw "Lead $lead is not shown in a herdr-app space." }
-    $targetNames = @($v1Config.LeadsSpace, $v1Config.Pod1Space, $v1Config.Pod2Space, $v1Config.OpenCodeSpace)
+    $targetNames = @($v1Config.LeadsSpace, $v1Config.Pod1Space, $v1Config.Pod2Space)
     foreach ($targetName in $targetNames) {
         $found = @(Get-SpaceList $appState $targetName)
         if ($found.Count -gt 1) { throw "Conflicting herdr-app spaces named '$targetName'; correct them before retrying." }
@@ -672,7 +684,7 @@ if ($Structure -eq 'v1') {
         if ($leadsFound[0].id -ne $v1LeadSpace.id) {
             throw "Lead $lead is in space '$([string]$v1LeadSpace.name)' but '$($v1Config.LeadsSpace)' already exists."
         }
-    } elseif ([string]$v1LeadSpace.name -in @($v1Config.Pod1Space, $v1Config.Pod2Space, $v1Config.OpenCodeSpace)) {
+    } elseif ([string]$v1LeadSpace.name -in @($v1Config.Pod1Space, $v1Config.Pod2Space)) {
         throw "Lead $lead sits in reserved space '$([string]$v1LeadSpace.name)'; cannot make it '$($v1Config.LeadsSpace)'."
     }
 }
@@ -718,7 +730,8 @@ for ($n = 2; $takenNames.ContainsKey($museLaunchName); $n++) { $museLaunchName =
 # before any mutation; explicit -Structure flat/v1 and cold launches are untouched.
 $watcherOnly = $false
 if (-not $PSBoundParameters.ContainsKey('Structure') -and $Muse) {
-    $v1RoleProvider = @{ astra = 'codex'; 'astra-deep' = 'codex'; sol1 = 'codex'; sol2 = 'codex'; cloud1 = 'devin'; cloud2 = 'devin' }
+    $v1RoleProvider = @{ 'astra-deep' = 'codex'; sol1 = 'codex'; sol2 = 'codex'; cloud1 = 'devin'; cloud2 = 'devin' }
+    $v1RoleProvider[$coordinatorRole] = 'codex'
     foreach ($builderRole in $v1Builders.Keys) { $v1RoleProvider[$builderRole] = $v1Builders[$builderRole].Kind }
     # Positive canonical ownership requires team + role labels with provider confirmation.
     # Anything v1-shaped short of that — a teamless role label, a mismatched provider, or
@@ -821,7 +834,7 @@ if ($watcherOnly) { return }
 
 if ($Structure -eq 'v1') {
     $v1SpaceIds = @{}
-    foreach ($targetName in @($v1Config.LeadsSpace, $v1Config.Pod1Space, $v1Config.Pod2Space, $v1Config.OpenCodeSpace)) {
+    foreach ($targetName in @($v1Config.LeadsSpace, $v1Config.Pod1Space, $v1Config.Pod2Space)) {
         $found = @(Get-SpaceList $appState $targetName)
         if ($found.Count -eq 1) { $v1SpaceIds[$targetName] = [string]$found[0].id }
     }
@@ -907,7 +920,6 @@ if ($Structure -eq 'v1') {
         $runArgv += @('--name', $name, '--cwd', $spec.Cwd,
             '--label', "team=$Team", '--label', "role=$role")
         if ($spec.Pod) { $runArgv += @('--label', "pod=$($spec.Pod)") }
-        if ($role -eq 'opencode') { $runArgv += @('--label', 'flying=1') }
         $runArgv += @('--json', '--') + $spec.Argv
         $out = Invoke-Planned $runArgv
         $live[$role] = if ($DryRun) { "t-new-$role" } else { ($out | Out-String | ConvertFrom-Json).address }
@@ -915,15 +927,15 @@ if ($Structure -eq 'v1') {
         if (-not $DryRun) { Write-Output "started $($live[$role])" }
     }
 
-    $astraTerminal = $live['astra']
-    if ($astraTerminal -in $panes) {
-        Write-Output "astra $astraTerminal already has a pane"
+    $coordinatorTerminal = $live[$coordinatorRole]
+    if ($coordinatorTerminal -in $panes) {
+        Write-Output "$coordinatorRole $coordinatorTerminal already has a pane"
     } else {
         Wait-AppPane $lead
         Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $lead) | Out-Null
-        Place-AppTerminal $astraTerminal 'right'
-        Wait-AppPane $astraTerminal
-        Write-Output "astra $astraTerminal placed in right"
+        Place-AppTerminal $coordinatorTerminal 'right'
+        Wait-AppPane $coordinatorTerminal
+        Write-Output "$coordinatorRole $coordinatorTerminal placed in right"
     }
 
     if ($roles.Contains('astra-deep')) {
@@ -931,8 +943,8 @@ if ($Structure -eq 'v1') {
         if ($deepTerminal -in $panes) {
             Write-Output "astra-deep $deepTerminal already has a pane"
         } else {
-            Wait-AppPane $astraTerminal
-            Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $astraTerminal) | Out-Null
+            Wait-AppPane $coordinatorTerminal
+            Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $coordinatorTerminal) | Out-Null
             Place-AppTerminal $deepTerminal 'right'
             Wait-AppPane $deepTerminal
             Write-Output "astra-deep $deepTerminal placed in right"
@@ -1011,34 +1023,6 @@ if ($Structure -eq 'v1') {
         }
     }
 
-    $ocTerminal = $live['opencode']
-    $ocShell = if ($v1SpaceShells.ContainsKey($v1Config.OpenCodeSpace)) { $v1SpaceShells[$v1Config.OpenCodeSpace] } else { $null }
-    if ($ocShell) {
-        if ($ocTerminal -in $panes) {
-            Write-Output "opencode $ocTerminal already has a pane"
-        } else {
-            Wait-AppPane $ocShell
-            Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $ocShell) | Out-Null
-            Place-AppTerminal $ocTerminal 'tab'
-            Wait-AppPane $ocTerminal
-            Write-Output "opencode $ocTerminal placed in tab"
-        }
-        Invoke-Planned @('herdr-app', 'do', 'terminal.kill', '--terminal', $ocShell) | Out-Null
-        Write-Output "closed setup terminal $ocShell"
-    } elseif ($ocTerminal -in $panes) {
-        Write-Output "opencode $ocTerminal already has a pane"
-    } else {
-        $found = @(Get-SpaceList $appState $v1Config.OpenCodeSpace)
-        $anchors = @()
-        if ($found.Count -eq 1) { $anchors = @(Get-TerminalsInSpace $found[0]) }
-        if ($anchors.Count -lt 1) { throw "Space '$($v1Config.OpenCodeSpace)' has no pane to restore opencode." }
-        $anchor = $anchors[0]
-        Wait-AppPane $anchor
-        Invoke-Planned @('herdr-app', 'do', 'pane.focus', '--terminal', $anchor) | Out-Null
-        Place-AppTerminal $ocTerminal 'tab'
-        Wait-AppPane $ocTerminal
-        Write-Output "opencode $ocTerminal placed in tab"
-    }
     $attachErrors = @()
     foreach ($pod in $podSpaces) {
         $pending = $v1PendingCloud[$pod.Cloud]

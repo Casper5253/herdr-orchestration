@@ -56,9 +56,7 @@ def test_contradictory_owner_name_blocks_before_roster_flying_or_evidence(monkey
     foreign = member("other", "sol2", "foreign")
     adapter = FakeAdapter(contradictory, [valid_own, foreign])
     install_adapter(monkeypatch, adapter)
-    flying_calls = []
     evidence_calls = []
-    monkeypatch.setattr("hx.fly.status", lambda *args, **kwargs: flying_calls.append((args, kwargs)) or {"unknown": False})
     monkeypatch.setattr(busy_minutes, "load_evidence", lambda **kwargs: evidence_calls.append(kwargs) or ([], []))
 
     team = busy_minutes.verified_own_team()
@@ -73,7 +71,6 @@ def test_contradictory_owner_name_blocks_before_roster_flying_or_evidence(monkey
     assert team is None
     assert roster["sol2"].get("session_id") is None
     assert adapter.member_calls == 0
-    assert flying_calls == []
     assert evidence_calls == []
 
 
@@ -84,7 +81,6 @@ def test_positive_exact_owner_survives_either_member_order(monkeypatch, team, ro
     for members in ([own, foreign], [foreign, own]):
         adapter = FakeAdapter(own, members)
         install_adapter(monkeypatch, adapter)
-        monkeypatch.setattr("hx.fly.status", lambda *args, **kwargs: {"holder": None, "unknown": False})
         assert busy_minutes.verified_own_team() == team
         assert busy_minutes.load_roster()[role].get("session_id") == "own"
 
@@ -220,7 +216,6 @@ def test_raw_hc_adapter_never_binds_foreign_members(monkeypatch):
 
     adapter = RawAdapter(own, [])
     install_adapter(monkeypatch, adapter)
-    monkeypatch.setattr("hx.fly.status", lambda *args, **kwargs: {"holder": None, "unknown": False})
     monkeypatch.setattr(host, "_process_parents", lambda: {10: 0})
     calls = []
     monkeypatch.setattr(host, "_hc_binding", lambda raw, *args: calls.append(raw.get("address")) or ("own", "spy"))

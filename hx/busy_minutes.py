@@ -25,24 +25,22 @@ TIER_ORDER = ("leads", "pod_leads", "workers")
 TIER_TARGETS = {"leads": 20, "pod_leads": 20, "workers": 60}
 ROLE_TIERS = {
     "lead": "leads",
-    "astra": "leads",
+    "sol-orch": "leads",
     "astra-deep": "leads",
     "sol1": "pod_leads",
     "sol2": "pod_leads",
     "cloud1": "workers",
     "cloud2": "workers",
-    "opencode": "workers",
     "ocrun": "workers",
 }
 ROLE_KINDS = {
     "lead": "claude",
-    "astra": "codex",
+    "sol-orch": "codex",
     "astra-deep": "codex",
     "sol1": "codex",
     "sol2": "codex",
     "cloud1": "devin-cloud",
     "cloud2": "devin-cloud",
-    "opencode": "opencode",
     "ocrun": "ocrun",
 }
 def _configured_builder_kinds(policy: dict[str, Any] | None = None) -> dict[str, str]:
@@ -759,7 +757,6 @@ def valid_member_identity(value: Any) -> bool:
 
 def roster_from_workers(
     workers: Iterable[dict[str, Any]],
-    flying: dict[str, Any] | None = None,
     *,
     team: str | None = None,
 ) -> dict[str, dict[str, Any]]:
@@ -767,15 +764,12 @@ def roster_from_workers(
     # prove that the seat did no work earlier in the reporting day.
     tiers = _role_tiers()
     kinds = _role_kinds()
-    static_roles = ("lead", "astra", "astra-deep", "sol1", "sol2", "cloud1", "cloud2")
+    static_roles = ("lead", "sol-orch", "astra-deep", "sol1", "sol2", "cloud1", "cloud2")
     policy_roles = tuple(role for role in kinds if role not in ROLE_KINDS)
     roster: dict[str, dict[str, Any]] = {
         role: {"tier": tiers[role], "kind": kinds[role], "session_id": None}
         for role in (*static_roles, *policy_roles)
     }
-    opencode_known_unclaimed = flying is not None and not flying.get("holder") and not flying.get("unknown")
-    if not opencode_known_unclaimed:
-        roster["opencode"] = {"tier": "workers", "kind": "opencode", "session_id": None}
     trusted_team = str(team or "")
     if not valid_team_label(trusted_team):
         return roster
@@ -789,9 +783,9 @@ def roster_from_workers(
         name = str(worker.get("name") or "")
         if not role and name.endswith("-astra-deep"):
             role = "astra-deep"
+        if not role and name.endswith("-sol-orch"):
+            role = "sol-orch"
         if role not in tiers or role == "ocrun":
-            continue
-        if role == "opencode" and opencode_known_unclaimed:
             continue
         if name != f"{trusted_team}-{role}":
             continue
@@ -1178,7 +1172,7 @@ def _untrusted_roster() -> TrustedRoster:
 def load_roster() -> dict[str, dict[str, Any]]:
     """Read the current roster only after positively verifying our own team."""
     try:
-        from hx import fly, host
+        from hx import host
         adapter = host.detect()
         if adapter is None:
             return _untrusted_roster()
@@ -1191,16 +1185,7 @@ def load_roster() -> dict[str, dict[str, Any]]:
             members = adapter.all_members() or []
     except (OSError, RuntimeError, ValueError, AttributeError):
         return _untrusted_roster()
-    local_opencode = [
-        member for member in members
-        if isinstance(member, dict) and member.get("team") == team and member.get("role") == "opencode"
-    ]
-    opencode = local_opencode[0] if len(local_opencode) == 1 else {}
-    try:
-        flying = fly.status(team, opencode)
-    except (OSError, ValueError, ledger.LockTimeout):
-        flying = {"unknown": True}
-    return TrustedRoster(roster_from_workers(members, flying, team=team), evidence_trusted=True)
+    return TrustedRoster(roster_from_workers(members, team=team), evidence_trusted=True)
 
 
 def load_evidence(

@@ -34,7 +34,7 @@ def staged(text=TEXT, who="t1 dev-lead", before="", after="", footer=FOOTER):
 
 
 def seat(**changes):
-    return {"address": "t9", "created_ms": 5, "pid": 7, "kind": "codex", "team": "dev", "role": "astra",
+    return {"address": "t9", "created_ms": 5, "pid": 7, "kind": "codex", "team": "dev", "role": "sol-orch",
             "session_id": "s1", "status": "working", "turn": 3, **changes}
 
 
@@ -170,7 +170,7 @@ def test_a_seat_replaced_during_the_send_gets_no_enter(scenario):  # noqa: F811
     hc = scenario("replaced")
 
     def replace():
-        hc.astra.update(session_id="replacement", pid=999, created_ms=999)
+        hc.sol_orch.update(session_id="replacement", pid=999, created_ms=999)
         hc.draft = '<hc from="t24 dev-lead">[team from dev-lead] Continue with unit two.</hc>'
 
     hc.on_transport = replace
@@ -188,7 +188,7 @@ def test_a_seat_replaced_while_taking_back_our_queued_message_gets_no_enter(scen
     def swap(*args, **kwargs):
         done = run(*args, **kwargs)
         if args[0] == "keys" and "shift+left" in args:
-            hc.astra.update(session_id="replacement", pid=999, created_ms=999)
+            hc.sol_orch.update(session_id="replacement", pid=999, created_ms=999)
         return done
 
     hc._run = swap
@@ -226,14 +226,14 @@ def test_a_long_message_is_typed_as_a_pointer_to_its_record(scenario):  # noqa: 
 @pytest.mark.parametrize("kind", ["codex", "claude"])
 def test_a_replacements_turn_is_no_receipt_for_an_idle_seat(scenario, kind):  # noqa: F811
     hc = scenario(f"idle-replaced-{kind}")
-    hc.astra.update(status="idle")
+    hc.sol_orch.update(status="idle")
 
     def run(*args, **_):
         if args[0] == "keys":
             hc.keys.extend(args[2:])
         else:
             hc.calls.append(args[2])
-            hc.astra.update(session_id="replacement", pid=999, created_ms=999, turn=8, status="working", kind=kind)
+            hc.sol_orch.update(session_id="replacement", pid=999, created_ms=999, turn=8, status="working", kind=kind)
         return subprocess.CompletedProcess(args, 0, '{"started":true,"status":"idle","turn":7}')
 
     hc._run = run
@@ -244,7 +244,7 @@ def test_a_replacements_turn_is_no_receipt_for_an_idle_seat(scenario, kind):  # 
 
 def flat_send(hc, on_send, status="working"):
     """Drive the ordinary, non-steering path and the idle path with a chosen host reply."""
-    hc.astra.update(name="dev-codex", role="codex")
+    hc.sol_orch.update(name="dev-codex", role="codex")
     run = hc._run
 
     def reply(*args, **kwargs):
@@ -265,7 +265,7 @@ def test_an_approval_question_gets_no_enter_from_the_older_fallback(scenario):  
     question = EMPTY.rstrip("\n") + "\n  Would you like to run this command?\n  1. Yes\n  2. No\n"
 
     def ask(_):
-        hc.astra["status"] = "idle"
+        hc.sol_orch["status"] = "idle"
         hc.read = lambda *a: host.ReadText(question, complete=True, how="screen")
 
     code, row = flat_send(hc, ask)
@@ -274,7 +274,7 @@ def test_an_approval_question_gets_no_enter_from_the_older_fallback(scenario):  
 
 def test_a_replacements_turn_is_no_receipt_on_the_ordinary_path(scenario):  # noqa: F811
     hc = scenario("flat-replaced")
-    code, row = flat_send(hc, lambda _: hc.astra.update(
+    code, row = flat_send(hc, lambda _: hc.sol_orch.update(
         session_id="replacement", pid=999, created_ms=999, turn=8))
     assert (hc.keys, code, row["delivered"]) == ([], 1, False)
 
@@ -282,11 +282,11 @@ def test_a_replacements_turn_is_no_receipt_on_the_ordinary_path(scenario):  # no
 @pytest.mark.parametrize("status", ["idle", "working"])
 def test_somebody_elses_turn_is_no_receipt_for_ours(scenario, status):  # noqa: F811
     hc = scenario(f"unrelated-{status}")
-    hc.astra["status"] = status
+    hc.sol_orch["status"] = status
 
     def other(_):
         hc.history = f"› {FOREIGN}\n\n"
-        hc.astra.update(turn=8, status="working")
+        hc.sol_orch.update(turn=8, status="working")
 
     code, row = flat_send(hc, other, status)
     assert (hc.keys, code, row["delivered"]) == ([], 1, False)
@@ -296,11 +296,11 @@ def test_somebody_elses_turn_is_no_receipt_for_ours(scenario, status):  # noqa: 
 def test_our_message_on_screen_is_the_receipt_without_a_new_turn(scenario, status):  # noqa: F811
     """Q-2454: Codex took it, but its turn number had not moved yet."""
     hc = scenario(f"own-{status}")
-    hc.astra["status"] = status
+    hc.sol_orch["status"] = status
 
     def took(text):
         hc.history = f'› <hc from="t24 dev-lead">{text}</hc>\n\n'
-        hc.astra["status"] = "working"
+        hc.sol_orch["status"] = "working"
 
     code, row = flat_send(hc, took, status)
     assert (hc.keys, code, row["receipt"]) == ([], 0, "submitted")
@@ -335,14 +335,14 @@ def test_only_our_own_exact_queued_message_is_taken_back(scenario, queue):  # no
 @pytest.mark.parametrize("change", [{"pid": 999}, {"created_ms": 999}, {"session_id": "other"}])
 def test_a_changed_process_with_our_draft_gets_no_enter_on_the_idle_path(scenario, change):  # noqa: F811
     hc = scenario("idle-process")
-    hc.astra["status"] = "idle"
+    hc.sol_orch["status"] = "idle"
 
     def run(*args, **_):
         if args[0] == "keys":
             hc.keys.extend(args[2:])
             return subprocess.CompletedProcess(args, 0, "")
         hc.calls.append(args[2])
-        hc.astra.update(change)
+        hc.sol_orch.update(change)
         hc.draft = f'<hc from="t24 dev-lead">{args[2]}</hc>'
         return subprocess.CompletedProcess(args, 0, '{"started":false,"status":"idle","turn":7}')
 
@@ -359,17 +359,17 @@ def test_nothing_is_cleared_when_the_seat_changes_while_taking_a_message_back(sc
     text = TEXT_OF_FAKE
     hc.queue = (f'• Queued follow-up inputs\n  ↳ <hc from="t24 dev-lead">{text}</hc>\n'
                 "    shift+← edit last queued message\n\n")
-    before, run = hc.astra.copy(), hc._run
+    before, run = hc.sol_orch.copy(), hc._run
 
     def swap(*args, **kwargs):
         done = run(*args, **kwargs)
-        hc.astra["pid"] = 999
+        hc.sol_orch["pid"] = 999
         return done
 
-    screen, staged = say_receipts._read_composer(hc, "dev-astra", "codex")
+    screen, staged = say_receipts._read_composer(hc, "dev-sol-orch", "codex")
     assert say_receipts._codex_last_queued_is_ours(screen, text, hc.lead)
     hc._run = swap
-    assert not say_receipts._codex_pop_followup(hc, before, "dev-astra", screen, staged, text, hc.lead)
+    assert not say_receipts._codex_pop_followup(hc, before, "dev-sol-orch", screen, staged, text, hc.lead)
     assert hc.keys == ["shift+left"]
 
 
@@ -442,7 +442,7 @@ def test_a_changing_spinner_still_matches_the_same_title():
 
 
 def test_the_title_is_read_from_the_one_seat_detail_lookup():
-    detail = {"address": "t2461", "labels": {"team": "dev", "role": "astra"},
+    detail = {"address": "t2461", "labels": {"team": "dev", "role": "sol-orch"},
               "status": {"app": "codex", "state": "working"},
               "created_ms": 5, "pid": 7, "session_id": "s1", "turn": 3,
               "title": LIVE_TITLE}

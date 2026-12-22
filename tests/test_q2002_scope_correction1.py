@@ -66,7 +66,6 @@ def install_adapter(monkeypatch, adapter: FakeAdapter) -> None:
 def test_cli_roster_uses_positive_own_team_not_member_order(monkeypatch):
     own = member("dev", "sol2", "own")
     foreign = member("other", "sol2", "foreign")
-    monkeypatch.setattr("hx.fly.status", lambda *args, **kwargs: {"holder": None, "unknown": False})
     for members in ([own, foreign], [foreign, own]):
         install_adapter(monkeypatch, FakeAdapter(own, members))
         roster = busy_minutes.load_roster()
@@ -76,7 +75,6 @@ def test_cli_roster_uses_positive_own_team_not_member_order(monkeypatch):
 def test_cli_roster_without_provable_owner_or_with_conflicts_binds_no_session(monkeypatch):
     foreign = member("other", "sol2", "foreign")
     install_adapter(monkeypatch, FakeAdapter(None, [foreign]))
-    monkeypatch.setattr("hx.fly.status", lambda *args, **kwargs: {"holder": None, "unknown": False})
     assert busy_minutes.load_roster()["sol2"].get("session_id") is None
 
     own = member("dev", "sol2", "own")
@@ -90,7 +88,6 @@ def test_cli_roster_rejects_duplicate_sessions_provider_mismatch_and_prefix_conf
     own = member("dev-team", "astra-deep", "own-deep")
     foreign_prefix = member("dev", "astra-deep", "foreign-prefix")
     install_adapter(monkeypatch, FakeAdapter(own, [foreign_prefix, own]))
-    monkeypatch.setattr("hx.fly.status", lambda *args, **kwargs: {"holder": None, "unknown": False})
     roster = busy_minutes.load_roster()
     assert roster["astra-deep"]["session_id"] == "own-deep"
 
@@ -113,23 +110,6 @@ def test_cli_roster_rejects_duplicate_sessions_provider_mismatch_and_prefix_conf
     missing = member("dev-team", "sol2", None)
     install_adapter(monkeypatch, FakeAdapter(own, [own, missing]))
     assert busy_minutes.load_roster()["sol2"].get("session_id") is None
-
-
-def test_flying_claim_is_bound_to_the_verified_team_not_a_foreign_seat(monkeypatch):
-    own = member("dev", "sol2", "own")
-    local_open = member("dev", "opencode", "own-open", kind="opencode")
-    foreign_open = member("other", "opencode", "foreign-open", kind="opencode")
-    install_adapter(monkeypatch, FakeAdapter(own, [foreign_open, own, local_open]))
-    calls = []
-
-    def status(team, opencode_member):
-        calls.append((team, dict(opencode_member)))
-        return {"holder": "sol2", "unknown": False}
-
-    monkeypatch.setattr("hx.fly.status", status)
-    roster = busy_minutes.load_roster()
-    assert calls == [("dev", local_open)]
-    assert roster["opencode"]["session_id"] == "own-open"
 
 
 def write_rollout(path: Path, session: str, start: int, end: int) -> None:
@@ -288,8 +268,6 @@ def test_board_collect_filters_busy_roster_to_trusted_team(monkeypatch):
     def evidence(**kwargs):
         seen.update(kwargs)
         return [], [{"seat": "sol2", "state": "unknown", "reason": "synthetic"}]
-
-    monkeypatch.setattr(collect_mod.fly, "status", lambda *args, **kwargs: {"holder": None, "unknown": False})
     collect_mod.collect(
         now=at(30), roots=[], hc_workers=workers, adapter=JotariumAdapter.off(),
         busy_reader=evidence, trusted_team="dev")
@@ -395,7 +373,6 @@ def test_normal_board_adapter_end_to_end_uses_only_trusted_team_evidence(tmp_pat
 
     monkeypatch.setattr(collect_mod, "_run_hc", fake_run)
     monkeypatch.setattr(host, "_process_parents", lambda: {123: 0})
-    monkeypatch.setattr(collect_mod.fly, "status", lambda *args, **kwargs: {"holder": None, "task": None, "unknown": False})
     codex_root = tmp_path / "codex"
     write_rollout(codex_root / "rollout-2026-12-19T00-00-00-own.jsonl", "own", 0, 1)
     write_rollout(codex_root / "rollout-2026-12-19T00-00-00-foreign.jsonl", "foreign", 0, 9)
@@ -418,7 +395,6 @@ def test_normal_cli_function_reports_only_verified_team_minutes_in_either_order(
     write_rollout(root / "rollout-2026-12-19T00-00-00-own.jsonl", "own", 0, 1)
     write_rollout(root / "rollout-2026-12-19T00-00-00-foreign.jsonl", "foreign", 0, 9)
     monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(root))
-    monkeypatch.setattr("hx.fly.status", lambda *args, **kwargs: {"holder": None, "unknown": False})
     own = member("dev", "sol2", "own")
     foreign = member("other", "sol2", "foreign")
     from hx import __main__ as cli

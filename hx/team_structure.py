@@ -39,7 +39,8 @@ def builder_seats(policy: dict[str, Any]) -> dict[str, dict]:
 
 def v1_seats(policy: dict[str, Any], roles: Iterable[str]) -> dict[str, dict]:
     seats = policy.get("team_v1") or {}
-    if {"astra", "sol1", "sol2", "cloud1", "cloud2"}.intersection(roles):
+    coordinator = (policy.get("coordinator") or {}).get("role", "sol-orch")
+    if {coordinator, "sol1", "sol2", "cloud1", "cloud2"}.intersection(roles):
         return seats
     return {}
 

@@ -48,14 +48,14 @@ def interval(seat: str, start: int, end: int | None, **extra):
 
 def roster(*roles: str) -> dict:
     tiers = {
-        "lead": "leads", "astra": "leads", "astra-deep": "leads",
+        "lead": "leads", "sol-orch": "leads", "astra-deep": "leads",
         "sol1": "pod_leads", "sol2": "pod_leads",
-        "cloud1": "workers", "cloud2": "workers", "opencode": "workers", "ocrun": "workers",
+        "cloud1": "workers", "cloud2": "workers", "opencode1": "workers", "ocrun": "workers",
     }
     kinds = {
-        "lead": "claude", "astra": "codex", "astra-deep": "codex",
+        "lead": "claude", "sol-orch": "codex", "astra-deep": "codex",
         "sol1": "codex", "sol2": "codex", "cloud1": "devin-cloud", "cloud2": "devin-cloud",
-        "opencode": "opencode", "ocrun": "ocrun",
+        "opencode1": "opencode", "ocrun": "ocrun",
     }
     return {role: {"tier": tiers[role], "kind": kinds[role]} for role in roles}
 
@@ -66,21 +66,21 @@ def complete_coverage(*roles: str) -> list[dict]:
 
 def canonical_rows():
     return [
-        interval("astra", 0, 10),
+        interval("sol-orch", 0, 10),
         interval("sol2", 0, 10),
         interval("cloud2", 0, 20, identity="cloud-turn"),
-        interval("opencode", 10, 20, identity="claimed-turn"),
+        interval("opencode1", 10, 20, identity="claimed-turn"),
     ]
 
 
 def canonical_roster():
-    return roster("astra", "sol2", "cloud2", "opencode")
+    return roster("sol-orch", "sol2", "cloud2", "opencode1")
 
 
 def test_canonical_concurrent_seat_minutes_split():
     result = busy_minutes.aggregate(
         canonical_rows(), canonical_roster(), as_of=at(30), timezone_name="UTC",
-        coverage=complete_coverage("astra", "sol2", "cloud2", "opencode"))
+        coverage=complete_coverage("sol-orch", "sol2", "cloud2", "opencode1"))
     assert result["observed_minutes"] == 50
     assert result["tiers"]["leads"]["minutes"] == 10
     assert result["tiers"]["pod_leads"]["minutes"] == 10
@@ -98,7 +98,7 @@ def test_duplicate_cloud_interval_and_queued_send_do_not_change_the_split():
     ]
     first = busy_minutes.aggregate(
         rows, canonical_roster(), as_of=at(30), timezone_name="UTC",
-        coverage=complete_coverage("astra", "sol2", "cloud2", "opencode"))
+        coverage=complete_coverage("sol-orch", "sol2", "cloud2", "opencode1"))
     assert first["observed_minutes"] == 50
     assert first["seats"]["cloud2"]["minutes"] == 20
 
@@ -108,7 +108,7 @@ def test_missing_end_and_disconnect_make_evidence_incomplete_not_zero():
     rows[2] = interval("cloud2", 0, None, incomplete="disconnect")
     result = busy_minutes.aggregate(
         rows, canonical_roster(), as_of=at(30), timezone_name="UTC",
-        coverage=complete_coverage("astra", "sol2", "cloud2", "opencode"))
+        coverage=complete_coverage("sol-orch", "sol2", "cloud2", "opencode1"))
     assert result["seats"]["cloud2"]["minutes"] == 0
     assert result["coverage"]["status"] == "incomplete"
     assert any(item["seat"] == "cloud2" and "disconnect" in item["reason"]
@@ -129,7 +129,7 @@ def test_overlapping_intervals_for_one_seat_are_unionized():
 def test_distinct_concurrent_seats_are_additive():
     result = busy_minutes.aggregate(
         canonical_rows(), canonical_roster(), as_of=at(30), timezone_name="UTC",
-        coverage=complete_coverage("astra", "sol2", "cloud2", "opencode"))
+        coverage=complete_coverage("sol-orch", "sol2", "cloud2", "opencode1"))
     assert result["observed_minutes"] == 50
 
 
@@ -147,7 +147,7 @@ def test_reused_role_with_replacement_session_does_not_join_old_endpoints():
 def test_deep_seat_is_separate_but_counts_in_leads():
     rows = canonical_rows() + [interval("astra-deep", 20, 30)]
     seat_roster = canonical_roster() | roster("astra-deep")
-    coverage = complete_coverage("astra", "sol2", "cloud2", "opencode", "astra-deep")
+    coverage = complete_coverage("sol-orch", "sol2", "cloud2", "opencode1", "astra-deep")
     result = busy_minutes.aggregate(rows, seat_roster, as_of=at(40), timezone_name="UTC", coverage=coverage)
     assert result["seats"]["astra-deep"]["minutes"] == 10
     assert result["tiers"]["leads"]["minutes"] == 20
@@ -176,7 +176,7 @@ def test_unreadable_source_is_incomplete_and_not_an_observed_zero():
 def test_unclassified_identity_is_reported_outside_the_split():
     result = busy_minutes.aggregate(
         canonical_rows() + [interval("unknown-seat", 0, 10)], canonical_roster(), as_of=at(30), timezone_name="UTC",
-        coverage=complete_coverage("astra", "sol2", "cloud2", "opencode"))
+        coverage=complete_coverage("sol-orch", "sol2", "cloud2", "opencode1"))
     assert result["observed_minutes"] == 50
     assert result["unclassified_minutes"] == 10
     assert result["coverage"]["status"] == "incomplete"
@@ -225,7 +225,7 @@ def test_dst_aware_local_midnight_and_elapsed_time():
 
 def test_normal_cli_json_and_text_use_the_same_injected_aggregation(monkeypatch):
     def evidence(**kwargs):
-        return canonical_rows(), complete_coverage("astra", "sol2", "cloud2", "opencode")
+        return canonical_rows(), complete_coverage("sol-orch", "sol2", "cloud2", "opencode1")
 
     monkeypatch.setattr(busy_minutes, "load_evidence", evidence)
     monkeypatch.setattr(busy_minutes, "load_roster", canonical_roster)
@@ -251,11 +251,11 @@ def test_normal_cli_json_and_text_use_the_same_injected_aggregation(monkeypatch)
 def test_board_payload_and_cli_share_the_same_aggregation_result(monkeypatch):
     rows = []
     workers = []
-    all_roles = ("lead", "astra", "astra-deep", "sol1", "sol2", "cloud1", "cloud2", "opencode",
+    all_roles = ("lead", "sol-orch", "astra-deep", "sol1", "sol2", "cloud1", "cloud2",
                      "devin1", "opencode1", "devin2", "opencode2")
     for role in all_roles:
         session = "synthetic-" + role
-        provider = {"lead": "claude", "cloud1": "devin", "cloud2": "devin", "opencode": "opencode",
+        provider = {"lead": "claude", "cloud1": "devin", "cloud2": "devin",
                         "devin1": "devin", "opencode1": "opencode", "devin2": "devin", "opencode2": "opencode"}.get(role, "codex")
         workers.append({
             "name": "dev-" + role, "agent": provider, "terminal": "t-" + role,
@@ -270,7 +270,6 @@ def test_board_payload_and_cli_share_the_same_aggregation_result(monkeypatch):
     def evidence(**kwargs):
         return rows, complete_coverage(*all_roles)
 
-    monkeypatch.setattr(collect_mod.fly, "status", lambda *args, **kwargs: {"holder": "sol2", "task": "Q-1", "unknown": False})
     board = collect_mod.collect(
         now=at(30), roots=[], hc_workers=workers, adapter=JotariumAdapter.off(), busy_reader=evidence, trusted_team="dev")
     payload = board["busy_split"]
@@ -375,11 +374,11 @@ def test_load_evidence_missing_bound_opencode_session_is_unknown_not_zero(tmp_pa
     db = tmp_path / "opencode.db"
     write_opencode_db(db, completed=True)
     monkeypatch.setenv("HX_OPENCODE_DB", str(db))
-    seat_roster = {"opencode": {"tier": "workers", "kind": "opencode", "session_id": "missing-session"}}
+    seat_roster = {"opencode1": {"tier": "workers", "kind": "opencode", "session_id": "missing-session"}}
     rows, coverage = busy_minutes.load_evidence(
         roster=seat_roster, as_of=at(30), roots=[], timezone_name="UTC")
     assert rows == []
-    row = next(item for item in coverage if item["seat"] == "opencode")
+    row = next(item for item in coverage if item["seat"] == "opencode1")
     assert row["state"] != "complete"
     assert "missing" in row["reason"] or "no durable" in row["reason"]
 
@@ -550,9 +549,9 @@ def test_normal_cli_uses_verified_team_roots_without_sweeping_projects(tmp_path,
 
 
 def test_v1_roster_marks_static_offline_seats_as_unknown_coverage_not_zero():
-    seat_roster = busy_minutes.roster_from_workers([], {"holder": None, "task": None, "unknown": False})
+    seat_roster = busy_minutes.roster_from_workers([])
     assert "lead" in seat_roster
-    assert "astra" in seat_roster
+    assert "sol-orch" in seat_roster
     assert "astra-deep" in seat_roster
     assert "sol1" in seat_roster
     assert "sol2" in seat_roster
@@ -568,7 +567,7 @@ def test_v1_roster_marks_static_offline_seats_as_unknown_coverage_not_zero():
 
 
 def test_v1_roster_includes_policy_builder_seats_and_validates_live_identity():
-    seat_roster = busy_minutes.roster_from_workers([], {"holder": None, "task": None, "unknown": False})
+    seat_roster = busy_minutes.roster_from_workers([])
     for role, kind in (("devin1", "devin"), ("opencode1", "opencode"),
                        ("devin2", "devin"), ("opencode2", "opencode")):
         assert seat_roster[role]["tier"] == "workers"
@@ -578,7 +577,7 @@ def test_v1_roster_includes_policy_builder_seats_and_validates_live_identity():
         "team": "dev", "role": "devin1", "name": "dev-devin1", "kind": "devin",
         "address": "t-builder", "session_id": "builder-session", "cwd": "C:\repo",
     }
-    live_roster = busy_minutes.roster_from_workers([worker], {"holder": None, "task": None, "unknown": False}, team="dev")
+    live_roster = busy_minutes.roster_from_workers([worker], team="dev")
     assert live_roster["devin1"]["name"] == "dev-devin1"
     assert live_roster["devin1"]["session_id"] == "builder-session"
     assert busy_minutes.valid_logical_identity(worker)

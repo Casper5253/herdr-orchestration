@@ -551,8 +551,6 @@ class Member(TypedDict):
     launch_model: NotRequired[str | None]
     process_mode: NotRequired[str]
     devin_resume_fingerprint: NotRequired[str | None]
-    flying_holder: NotRequired[str | None]
-    flying_task: NotRequired[str | None]
     title: NotRequired[str | None]
 
 
@@ -1285,8 +1283,6 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
         launch_model=model,
         process_mode=process_mode,
         devin_resume_fingerprint=devin_resume_fingerprint,
-        flying_holder=_label(labels.get("held_by")) or None,
-        flying_task=labels.get("task") if _label(str(labels.get("task") or "").lower()) else None,
         name=name,
         team=team,
         role=role,

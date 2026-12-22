@@ -232,7 +232,7 @@ class _Boundary(context.Controller):
         value = ((decision or {}).get("telemetry") or {}).get("utilisation")
         if value is not None:
             event["utilisation"] = value
-        # A regular watcher polls one flying seat. Retain one observation only.
+        # A regular watcher polls one local OpenCode pane. Retain one observation only.
         key = (self.ledger.repo_root, self.target, self.sid, event)
         if key != _last_opencode_hold:
             log(dict(event))

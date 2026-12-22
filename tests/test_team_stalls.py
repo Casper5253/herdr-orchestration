@@ -17,6 +17,7 @@ def member(name: str, status: str = "working", session: str = "s1",
         name=name, team=team, role=role, kind="opencode", status=status,
         cwd="", address=name, session_id=session,
         session_reason="fixture", focused=None, turn=turn, created_ms=created,
+        pid=1000 + created,
     )
 
 
@@ -50,19 +51,22 @@ class FakeHost:
                 "ended": False, "reason": None}
 
 
-POLICY = {"lead_role": "lead", "team_prefix": "dev-", "stall_minutes": 30}
+POLICY = {"lead_role": "lead", "team_prefix": "dev-", "stall_minutes": 30,
+          "context": {"lead_peer": "astra"}}
 LEAD = member("dev-lead", status="working", session="lead")
+ASTRA = member("dev-astra", status="idle", session="astra")
 DEVIN = member("dev-devin")
 CODEX = member("dev-codex", status="idle")
 
 
 def fixture(tmp_path, screens=None):
     screens = screens or {
+        "dev-astra": "idle\n",
         "dev-devin": "⠋ Typing 131m 38s\n> work",
         "dev-codex": "⠙ Typing 131m 38s\n> work",
         "dev-lead": "⠹ Typing 131m 38s\n> work",
     }
-    fake = FakeHost([LEAD, DEVIN], screens)
+    fake = FakeHost([LEAD, ASTRA, DEVIN], screens)
     state = tmp_path / "state" / "team-stalls.json"
     log = tmp_path / "state" / "stalls.log"
     return fake, state, log
@@ -71,7 +75,13 @@ def fixture(tmp_path, screens=None):
 def run(fake, state, log, now, *, policy=None, dry_run=False):
     return team_stalls.check(
         fake, team="dev", policy=policy or POLICY, now=now,
-        state_path=state, log_path=log, dry_run=dry_run)
+        state_path=state, log_path=log,
+        incident_state_path=state.parent / "team-incidents.json",
+        dry_run=dry_run)
+
+
+def worker_row(rows, name="dev-devin"):
+    return next(row for row in rows if row.get("name") == name)
 
 
 def test_spinner_timers_and_counters_do_not_count_as_change():
@@ -85,15 +95,15 @@ def test_spinner_timers_and_counters_do_not_count_as_change():
 def test_a_working_screen_stalls_at_the_policy_threshold(tmp_path):
     fake, state, log = fixture(tmp_path)
     first = run(fake, state, log, 0)
-    assert {row["name"] for row in first} == {"dev-devin"}
+    assert {row["name"] for row in first} == {"dev-astra", "dev-devin"}
     assert not fake.sent
 
-    assert not run(fake, state, log, 29 * 60)[0]["stalled"]
+    assert not worker_row(run(fake, state, log, 29 * 60))["stalled"]
     stalled = run(fake, state, log, 30 * 60)
-    assert stalled[0]["stalled"] is True
-    assert stalled[0]["alert"] == "sent"
+    assert worker_row(stalled)["stalled"] is True
+    assert worker_row(stalled)["alert"] == "sent"
     assert len(fake.sent) == 1
-    assert fake.sent[0][0] == "dev-lead"
+    assert fake.sent[0][0] == "dev-astra"
     assert "dev-devin" in fake.sent[0][1]
     assert "30m" in fake.sent[0][1]
     assert "> work" in fake.sent[0][1]
@@ -108,15 +118,15 @@ def test_one_alert_per_stall_then_reset_on_screen_change(tmp_path):
     assert len(fake.sent) == 1
 
     again = run(fake, state, log, 31 * 60)
-    assert again[0]["alert"] == "already"
+    assert worker_row(again)["alert"] == "already"
     assert len(fake.sent) == 1
 
     fake.screens["dev-devin"] += "\nnew output"
     reset = run(fake, state, log, 32 * 60)
-    assert reset[0]["stalled"] is False
-    assert reset[0]["alerted"] is False
-    assert not run(fake, state, log, 61 * 60)[0]["stalled"]
-    assert run(fake, state, log, 62 * 60)[0]["alert"] == "sent"
+    assert worker_row(reset)["stalled"] is False
+    assert worker_row(reset)["alerted"] is False
+    assert not worker_row(run(fake, state, log, 61 * 60))["stalled"]
+    assert worker_row(run(fake, state, log, 62 * 60))["alert"] == "sent"
     assert len(fake.sent) == 2
 
 
@@ -137,10 +147,10 @@ def test_a_restart_resets_the_clock(tmp_path):
     run(fake, state, log, 0)
     fake.members["dev-devin"] = member("dev-devin", session="s2")
     restarted = run(fake, state, log, 40 * 60)
-    assert restarted[0]["stalled"] is False
+    assert worker_row(restarted)["stalled"] is False
     assert not fake.sent
-    assert not run(fake, state, log, 69 * 60)[0]["stalled"]
-    assert run(fake, state, log, 70 * 60)[0]["alert"] == "sent"
+    assert not worker_row(run(fake, state, log, 69 * 60))["stalled"]
+    assert worker_row(run(fake, state, log, 70 * 60))["alert"] == "sent"
 
 
 def test_unreadable_screen_is_unknown_not_stalled(tmp_path):
@@ -181,7 +191,8 @@ def test_a_timed_out_roster_call_is_a_logged_run_error(monkeypatch, tmp_path):
     monkeypatch.setattr(host, "HcHost", lambda: HungHost())
     monkeypatch.setattr(team_stalls.usage, "load_policy", lambda: POLICY)
 
-    code = team_stalls.run(team="dev", dry_run=True, state_path=state, log_path=log)
+    code = team_stalls.run(team="dev", dry_run=True, state_path=state, log_path=log,
+                    incident_state_path=state.parent / "team-incidents.json")
 
     assert code == 1
     entry = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
@@ -195,7 +206,7 @@ def test_dry_run_sends_logs_and_saves_nothing(tmp_path):
     run(fake, state, log, 0)
     before = state.read_text(encoding="utf-8")
     rows = run(fake, state, log, 31 * 60, dry_run=True)
-    assert rows[0]["alert"] == "would-alert"
+    assert worker_row(rows)["alert"] == "would-alert"
     assert not fake.sent
     assert not log.exists()
     assert state.read_text(encoding="utf-8") == before
@@ -203,11 +214,10 @@ def test_dry_run_sends_logs_and_saves_nothing(tmp_path):
 
 def test_policy_threshold_override(tmp_path):
     fake, state, log = fixture(tmp_path)
-    run(fake, state, log, 0, policy={"lead_role": "lead", "stall_minutes": 5})
-    assert not run(fake, state, log, 4 * 60, policy={
-        "lead_role": "lead", "stall_minutes": 5})[0]["stalled"]
-    assert run(fake, state, log, 5 * 60, policy={
-        "lead_role": "lead", "stall_minutes": 5})[0]["alert"] == "sent"
+    override = {**POLICY, "stall_minutes": 5}
+    run(fake, state, log, 0, policy=override)
+    assert not worker_row(run(fake, state, log, 4 * 60, policy=override))["stalled"]
+    assert worker_row(run(fake, state, log, 5 * 60, policy=override))["alert"] == "sent"
 
 
 def test_the_lead_is_never_checked(tmp_path):
@@ -241,18 +251,19 @@ def test_run_uses_hc_without_terminal_identity(monkeypatch, tmp_path):
     monkeypatch.setattr(host, "detect", forbidden_detect)
     monkeypatch.setattr(team_stalls.usage, "load_policy", lambda: POLICY)
 
-    code = team_stalls.run(team="dev", dry_run=True, state_path=state, log_path=log)
+    code = team_stalls.run(team="dev", dry_run=True, state_path=state, log_path=log,
+                    incident_state_path=state.parent / "team-incidents.json")
 
     assert code == 0
     entry = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
     assert entry["event"] == "run"
     assert entry["status"] == "ok"
     assert entry["dry_run"] is True
-    assert entry["workers"] == 1
+    assert entry["workers"] == 2
     assert not state.exists()
 
 
-def test_run_alerts_the_lead_without_terminal_identity(monkeypatch, tmp_path):
+def test_run_alerts_the_director_without_terminal_identity(monkeypatch, tmp_path):
     fake, state, log = fixture(tmp_path)
     screen = fake.screens["dev-devin"]
     state.parent.mkdir(parents=True, exist_ok=True)
@@ -269,10 +280,11 @@ def test_run_alerts_the_lead_without_terminal_identity(monkeypatch, tmp_path):
     monkeypatch.setattr(host, "detect", forbidden_detect)
     monkeypatch.setattr(team_stalls.usage, "load_policy", lambda: POLICY)
 
-    code = team_stalls.run(team="dev", state_path=state, log_path=log)
+    code = team_stalls.run(team="dev", state_path=state, log_path=log,
+                    incident_state_path=state.parent / "team-incidents.json")
 
     assert code == 0
-    assert fake.sent and fake.sent[0][0] == "dev-lead"
+    assert fake.sent and fake.sent[0][0] == "dev-astra"
     lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     assert any(entry["event"] == "alert" for entry in lines)
     assert lines[-1]["event"] == "run"
@@ -290,7 +302,8 @@ def test_run_logs_its_own_error(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(host, "HcHost", lambda: BrokenHost())
     monkeypatch.setattr(team_stalls.usage, "load_policy", lambda: POLICY)
 
-    code = team_stalls.run(team="dev", dry_run=True, state_path=state, log_path=log)
+    code = team_stalls.run(team="dev", dry_run=True, state_path=state, log_path=log,
+                    incident_state_path=state.parent / "team-incidents.json")
 
     assert code == 1
     assert "hc down" in capsys.readouterr().out
@@ -311,8 +324,8 @@ def test_a_failed_alert_is_logged(tmp_path):
     run(fake, state, log, 0)
     rows = run(fake, state, log, 30 * 60)
 
-    assert rows[0]["alert"] == "pending"
-    assert rows[0]["send_reason"] == "error"
+    assert worker_row(rows)["alert"] == "pending"
+    assert worker_row(rows)["send_reason"] == "error"
     entry = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
     assert entry["event"] == "send_failed"
     assert entry["worker"] == "dev-devin"

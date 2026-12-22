@@ -46,9 +46,9 @@ class AdvisoryHc(host.HcHost):
         self.members = {
             "dev-sol2": member("dev-sol2", "t80"),
             "dev-sol1": member("dev-sol1", "t7z"),
-            "dev-astra": member("dev-astra", "t7y"),
+            "dev-sol-orch": member("dev-sol-orch", "t7y"),
         }
-        self.views = {"dev-astra": EMPTY}
+        self.views = {"dev-sol-orch": EMPTY}
         self.transport: list[tuple[str, str]] = []
         self.checked: list[dict] = []
         self.keys: list[tuple[str, ...]] = []
@@ -122,7 +122,7 @@ def run_observer(hc: AdvisoryHc, tmp_path: Path) -> None:
     path.write_text(json.dumps({"id": "report", "state": "accepted"}), encoding="utf-8")
     check = {
         "recipient": "dev-sol1", "sender": "dev-sol2", "source": "local report",
-        "sent_at": 100.0, "flag_to": "astra", "address": "t7z", "created_ms": 17, "turn": 4,
+        "sent_at": 100.0, "flag_to": "sol-orch", "address": "t7z", "created_ms": 17, "turn": 4,
     }
     now = 100.0
 
@@ -140,43 +140,43 @@ def observe_once(hc: AdvisoryHc, tmp_path: Path) -> dict:
 
 
 def test_a_preexisting_working_empty_codex_gets_no_advisory_transport(hc, tmp_path):
-    hc.members["dev-astra"]["status"] = "working"
+    hc.members["dev-sol-orch"]["status"] = "working"
     receipt = observe_once(hc, tmp_path)
     assert receipt["notification"] == "pending"
     assert "working" in receipt["notification_reason"]
     assert hc.transport == []
     assert hc.keys == []
-    assert hc.views["dev-astra"] == EMPTY
+    assert hc.views["dev-sol-orch"] == EMPTY
 
 
 def test_a_preexisting_working_user_draft_is_preserved_byte_for_byte(hc, tmp_path):
-    hc.members["dev-astra"]["status"] = "working"
-    hc.views["dev-astra"] = USER_DRAFT
+    hc.members["dev-sol-orch"]["status"] = "working"
+    hc.views["dev-sol-orch"] = USER_DRAFT
     receipt = observe_once(hc, tmp_path)
     assert receipt["notification"] == "pending"
     assert hc.transport == []
     assert hc.keys == []
-    assert hc.views["dev-astra"] == USER_DRAFT
+    assert hc.views["dev-sol-orch"] == USER_DRAFT
 
 
 def test_the_saved_working_astra_envelope_and_tab_prompt_are_preserved(hc, tmp_path):
-    hc.members["dev-astra"]["status"] = "working"
-    hc.views["dev-astra"] = STAGED_BUSY
+    hc.members["dev-sol-orch"]["status"] = "working"
+    hc.views["dev-sol-orch"] = STAGED_BUSY
     receipt = observe_once(hc, tmp_path)
     assert receipt["notification"] == "pending"
     assert hc.transport == []
     assert hc.keys == []
-    assert hc.views["dev-astra"] == STAGED_BUSY
+    assert hc.views["dev-sol-orch"] == STAGED_BUSY
 
 
 def test_an_idle_user_draft_is_never_overwritten_or_submitted(hc, tmp_path):
-    hc.views["dev-astra"] = USER_DRAFT
+    hc.views["dev-sol-orch"] = USER_DRAFT
     receipt = observe_once(hc, tmp_path)
     assert receipt["notification"] == "pending"
     assert "composer" in receipt["notification_reason"]
     assert hc.transport == []
     assert hc.keys == []
-    assert hc.views["dev-astra"] == USER_DRAFT
+    assert hc.views["dev-sol-orch"] == USER_DRAFT
 
 
 def test_idle_to_working_before_transport_is_a_proven_conditional_no_send(hc, tmp_path):
@@ -191,11 +191,11 @@ def test_idle_to_working_before_transport_is_a_proven_conditional_no_send(hc, tm
 def test_ambiguous_possibly_staged_transport_gets_no_enter_or_replay(hc, tmp_path):
     hc.mode = "ambiguous-staged"
     receipt = observe_once(hc, tmp_path)
-    before = hc.views["dev-astra"]
+    before = hc.views["dev-sol-orch"]
     assert receipt["notification"] == "uncertain"
     assert len(hc.transport) == 1
     assert hc.keys == []
-    assert hc.views["dev-astra"] == before
+    assert hc.views["dev-sol-orch"] == before
 
     again = observe_once(hc, tmp_path)
     assert again["notification"] == "uncertain"
@@ -213,16 +213,16 @@ def test_positive_automatic_transport_is_delivered_without_enter(hc, tmp_path):
 
 
 def test_a_foreign_sender_draft_is_never_overwritten_or_submitted(hc, tmp_path):
-    hc.views["dev-astra"] = FOREIGN_DRAFT
+    hc.views["dev-sol-orch"] = FOREIGN_DRAFT
     receipt = observe_once(hc, tmp_path)
     assert receipt["notification"] == "pending"
     assert hc.transport == []
     assert hc.keys == []
-    assert hc.views["dev-astra"] == FOREIGN_DRAFT
+    assert hc.views["dev-sol-orch"] == FOREIGN_DRAFT
 
 
 def test_an_incomplete_composer_read_defers_without_transport(hc, tmp_path):
-    hc.views["dev-astra"] = Incomplete(EMPTY)
+    hc.views["dev-sol-orch"] = Incomplete(EMPTY)
     receipt = observe_once(hc, tmp_path)
     assert receipt["notification"] == "pending"
     assert hc.transport == []
@@ -238,7 +238,7 @@ def test_started_without_receiver_turn_evidence_is_uncertain_not_delivered(hc, t
 
 
 def test_popup_below_the_footer_defers_without_transport(hc, tmp_path):
-    hc.views["dev-astra"] = POPUP
+    hc.views["dev-sol-orch"] = POPUP
     receipt = observe_once(hc, tmp_path)
     assert receipt["notification"] == "pending"
     assert hc.transport == []
@@ -246,7 +246,7 @@ def test_popup_below_the_footer_defers_without_transport(hc, tmp_path):
 
 
 def test_unknown_receiver_session_defers_without_transport(hc, tmp_path):
-    hc.members["dev-astra"]["session_id"] = None
+    hc.members["dev-sol-orch"]["session_id"] = None
     receipt = observe_once(hc, tmp_path)
     assert receipt["notification"] == "pending"
     assert hc.transport == []
@@ -265,16 +265,16 @@ def test_receiver_identity_change_after_the_composer_read_defers_without_transpo
 
 
 def test_busy_deferral_parks_deterministically_and_normal_later_say_is_unblocked(hc, tmp_path, monkeypatch):
-    astra = hc.members["dev-astra"]
+    astra = hc.members["dev-sol-orch"]
     astra["status"] = "working"
     first = observe_once(hc, tmp_path)
     assert first["notification"] == "pending"
     assert hc.transport == []
 
     astra["status"] = "idle"
-    hc.views["dev-astra"] = EMPTY
+    hc.views["dev-sol-orch"] = EMPTY
     monkeypatch.setattr(host, "detect", lambda: hc)
-    assert say.say("astra", "[team report from dev-sol2] ordinary later report") == 0
+    assert say.say("sol-orch", "[team report from dev-sol2] ordinary later report") == 0
     assert [text for _name, text in hc.transport] == ["[team report from dev-sol2] ordinary later report"]
     assert len(hc.transport) == 1
     assert hc.keys == []
@@ -320,7 +320,7 @@ def test_bound_recipient_turn_changed_before_preflight_is_held(hc, tmp_path, mon
 
     def raced_admission(*args, **kwargs):
         result = original_admission(*args, **kwargs)
-        hc.members["dev-astra"]["turn"] += 1
+        hc.members["dev-sol-orch"]["turn"] += 1
         return result
 
     monkeypatch.setattr(say, "_admit_delivery", raced_admission)
@@ -333,15 +333,15 @@ def test_bound_recipient_turn_changed_before_preflight_is_held(hc, tmp_path, mon
     host.ReadText(EMPTY, complete=False, why="truncated", how="screen"),
 ])
 def test_advisory_holds_incomplete_draft(hc, tmp_path, view):
-    hc.views["dev-astra"] = view
+    hc.views["dev-sol-orch"] = view
     receipt = observe_once(hc, tmp_path)
     assert receipt["notification"] == "pending"
     assert hc.transport == [] and hc.keys == []
-    assert hc.views["dev-astra"] == view
+    assert hc.views["dev-sol-orch"] == view
 
 
 def test_legacy_pid_binding_without_terminal_generation_cannot_send(hc, tmp_path):
-    receiver = hc.members["dev-astra"]
+    receiver = hc.members["dev-sol-orch"]
     receiver.update(created_ms=None, session_reason="v1 binding accepted by pid")
     original_read = hc.read
 
@@ -358,7 +358,7 @@ def test_legacy_pid_binding_without_terminal_generation_cannot_send(hc, tmp_path
 
 @pytest.mark.parametrize("field, value", [("created_ms", None), ("pid", None)])
 def test_advisory_requires_complete_terminal_generation_and_pid(hc, tmp_path, field, value):
-    hc.members["dev-astra"][field] = value
+    hc.members["dev-sol-orch"][field] = value
     receipt = observe_once(hc, tmp_path)
     assert receipt["notification"] == "pending"
     assert hc.transport == [] and hc.keys == []

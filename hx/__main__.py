@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, board, boundary, busy_minutes, check, checkpoint, cloud, cloud_env, cloud_worker, context, devin, doctor, fly, jotarium, ledger, muse, next as next_mod, ocrun, opencode_db, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, busy_minutes, check, checkpoint, cloud, cloud_env, cloud_worker, context, coordinator, devin, doctor, jotarium, ledger, muse, next as next_mod, ocrun, opencode_db, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -234,6 +234,21 @@ def _add_step_parser(subparsers: argparse._SubParsersAction) -> None:
     add.set_defaults(func=_step_add)
 
 
+def _add_alias_parser(subparsers: argparse._SubParsersAction) -> None:
+    alias = subparsers.add_parser(
+        "alias",
+        help="Show or activate the one-week coordinator compatibility alias (astra -> sol-orch).",
+    )
+    alias_sub = alias.add_subparsers(dest="alias_command", required=True)
+    status = alias_sub.add_parser("status", help="Show coordinator alias activation and expiry.")
+    status.add_argument("--team", default=None, help="Team label; default is this pane's verified team.")
+    status.set_defaults(func=_alias)
+    activate = alias_sub.add_parser(
+        "activate", help="Lead-only: start the durable one-week astra compatibility window.")
+    activate.add_argument("--team", default=None, help="Team label; default is this pane's verified team.")
+    activate.set_defaults(func=_alias)
+
+
 def _add_activate_parser(subparsers: argparse._SubParsersAction) -> None:
     activate = subparsers.add_parser(
         "activate",
@@ -272,34 +287,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_split_parser(subparsers)
     _add_task_parser(subparsers)
     _add_say_parser(subparsers)
-    fly_parser = subparsers.add_parser("fly", help="Manage the v1 OpenCode flying seat.")
-    fly_sub = fly_parser.add_subparsers(dest="action", required=True)
-    fly_claim = fly_sub.add_parser("claim")
-    fly_claim.add_argument("task")
-    fly_claim.add_argument("--for", dest="for_seat", metavar="SEAT",
-                           help="Claim for a live teammate as the team lead.")
-    fly_allocate = fly_sub.add_parser("allocate")
-    fly_allocate.add_argument("pod", choices=("pod1", "pod2"))
-    fly_allocate.add_argument("--notice-proof", default=None)
-    fly_allocate.add_argument("--file-only-release", action="store_true", default=None,
-                              help="Require this allocation to be released through the lead file inbox.")
-    fly_release = fly_sub.add_parser("release")
-    fly_release.add_argument("outcome_words", nargs="*")
-    fly_release.add_argument("--outcome", default=None)
-    fly_release.add_argument("--notice-proof", default=None)
-    fly_release.add_argument("--inbox", metavar="CLAIM_ID", help="Save the release for the allocating lead without typing in a terminal.")
-    fly_release.add_argument("--recover-inbox", metavar="CLAIM_ID", action="append",
-                             help="As team lead, recover an idle Sol's exact file-only claim without terminal notice.")
-    fly_sub.add_parser("inbox", help="Read release notices for your lead role.")
-    fly_sub.add_parser("status")
-    fly_parser.set_defaults(func=lambda args: fly.command(
-        args.action, getattr(args, "task", getattr(args, "pod", None)),
-        for_seat=getattr(args, "for_seat", None),
-        outcome=(getattr(args, "outcome", None)
-                 or " ".join(getattr(args, "outcome_words", []) or []) or None),
-        proof=getattr(args, "notice_proof", None), inbox=getattr(args, "inbox", None),
-        recover_inbox=getattr(args, "recover_inbox", None),
-        file_only_release=True if getattr(args, "file_only_release", False) else None))
+    _add_alias_parser(subparsers)
     _add_jotarium_parser(subparsers)
     _add_checkpoint_parser(subparsers)
     _add_step_parser(subparsers)
@@ -482,6 +470,28 @@ def _activate(args: argparse.Namespace) -> None:
             allow_state_change=args.allow_state_change,
         )
     print(json.dumps(result, indent=2))
+
+
+def _alias(args: argparse.Namespace) -> int:
+    detected = host.detect()
+    member = detected.own() if detected is not None else None
+    if not member or not member.get("team"):
+        raise ValueError("hx alias needs a verified team terminal")
+    team = str(args.team or member["team"])
+    if team != member["team"]:
+        raise ValueError("hx alias only manages the verified caller team")
+    policy = usage.load_policy()
+    if args.alias_command == "activate":
+        lead_role = str(policy.get("lead_role", "lead"))
+        if member.get("role") != lead_role:
+            raise ValueError(
+                f"only the team lead terminal may activate the coordinator alias; "
+                f"caller role is {member.get('role') or 'unknown'}")
+        result = coordinator.activate_alias(team, policy=policy, activated_by=member.get("name"))
+    else:
+        result = coordinator.alias_status(team, policy=policy)
+    print(json.dumps(result, indent=2))
+    return 0
 
 
 def _boundary(args: argparse.Namespace) -> None:
