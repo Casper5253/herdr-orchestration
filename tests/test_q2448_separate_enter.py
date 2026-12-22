@@ -320,12 +320,20 @@ def test_a_changed_process_with_our_draft_gets_no_enter_on_the_idle_path(scenari
     hc = scenario("idle-process")
     hc.astra["status"] = "idle"
 
-    def swap(text):
+    def run(*args, **_):
+        if args[0] == "keys":
+            hc.keys.extend(args[2:])
+            return subprocess.CompletedProcess(args, 0, "")
+        hc.calls.append(args[2])
         hc.astra.update(change)
-        hc.draft = f'<hc from="t24 dev-lead">{text}</hc>'
+        hc.draft = f'<hc from="t24 dev-lead">{args[2]}</hc>'
+        return subprocess.CompletedProcess(args, 0, '{"started":false,"status":"idle","turn":7}')
 
-    code, row = flat_send(hc, swap, "idle")
-    assert (hc.keys, code, row["delivered"]) == ([], 1, False)
+    hc._run = run
+    hc.read = lambda *_: host.ReadText(f"› {hc.draft}\n\n{STATUS}", complete=True, how="screen")
+    code, path = hc.dispatch("Continue with unit two.")
+    assert len(hc.calls) == 1
+    assert (hc.keys, code, record(path)["delivered"]) == ([], 1, False)
 
 
 def test_nothing_is_cleared_when_the_seat_changes_while_taking_a_message_back(scenario):  # noqa: F811
