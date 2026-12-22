@@ -40,6 +40,11 @@ def test_detail_malformed_or_generic_missing_host_answer_is_not_absence(
     assert not isinstance(error.value, host.TerminalNotFound)
 
 
+def test_binding_claims_reject_malformed_terminal_address():
+    with pytest.raises(ValueError, match="malformed terminal address"):
+        host.hc_binding_session_claims(["../missing"])
+
+
 def _orphan_original(fake):
     fake.order.remove("t7")
     del fake.terminals["t7"]
@@ -241,3 +246,23 @@ def test_original_session_appearing_during_final_absence_recheck_refuses(strande
     assert main(["fly", "release", "--recover-inbox", claim["id"]]) == 1
     assert reads == 3
     assert path.read_bytes() == before
+
+
+def test_reappearance_during_last_lead_identity_check_refuses(stranded, fake, monkeypatch):  # noqa: F811
+    path, claim = _orphaned(stranded, fake, monkeypatch)
+    before = path.read_bytes()
+    own = host.HcHost.own
+    calls = 0
+
+    def reappearing_own(self):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            fake.add(_terminal("t7", team="dev", role="sol1", app="codex", state="idle", pid=99))
+        return own(self)
+
+    monkeypatch.setattr(host.HcHost, "own", reappearing_own)
+    assert main(["fly", "release", "--recover-inbox", claim["id"]]) == 1
+    assert calls == 2
+    assert path.read_bytes() == before
+    assert fake.sent == [] and fake.keys == []

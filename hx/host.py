@@ -1045,6 +1045,8 @@ def hc_binding_session_claims(addresses: list[str]) -> dict[str, str]:
     root = _hc_state_dir() / "hc-bindings"
     claims: dict[str, str] = {}
     for address in sorted(set(addresses)):
+        if not HC_ADDRESS.fullmatch(address):
+            raise ValueError("hc returned a malformed terminal address")
         path = root / f"{address}.json"
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
