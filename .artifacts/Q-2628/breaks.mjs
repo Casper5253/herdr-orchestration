@@ -444,7 +444,7 @@ function buildArrangement(id, seed, imp, theta, rImpact, cracks, T) {
   function find(x) { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x] } return x }
   function union(a2, b2) { const ra = find(a2), rb = find(b2); if (ra !== rb) parent[ra] = rb }
   const len2 = (e) => { const dx = e.pb[0] - e.pa[0], dy = e.pb[1] - e.pa[1]; return dx * dx + dy * dy }
-  for (const e of edges) if (len2(e) < 0.004 * 0.004) union(e.a, e.b)
+  for (const e of edges) if (len2(e) < 0.007 * 0.007) union(e.a, e.b)
   if (edges.some((e) => find(e.a) !== e.a || find(e.b) !== e.b || find(e.a) === find(e.b))) {
     const remap = new Map()
     const nn = []
