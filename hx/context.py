@@ -331,6 +331,8 @@ def empty_composer(screen: host.ReadText, kind: str) -> bool:
 # Leave a native slash command time to start even if the host misses its turn.
 # Age makes an unknown result eligible for inspection, never for expiry.
 IDLE_PROOF_DELAY = 60
+_DEVIN_COMPACTING = re.compile(r"\s*[\u2800-\u28ff]+\s+Compacting\b")
+_DEVIN_NOTICE = re.compile(r"Update v\S+ available!|Use Shift\+Tab to cycle .*")
 
 
 def _hold_owner(name: str, policy: dict) -> str:
@@ -392,6 +394,13 @@ def release_idle_hold(agent: host.Member, led: ledger.Ledger, *, detected=None,
         if agent["kind"] == "devin":
             # Never mistake a prompt in scrollback for an idle live footer.
             rows = screen.rstrip().splitlines()
+            # /compact shows an idle status and an empty prompt while it runs.
+            if any(_DEVIN_COMPACTING.match(row) for row in rows):
+                return False
+            # Devin adds at most a tip and an update notice under its footer.
+            for _ in range(2):
+                if rows and _DEVIN_NOTICE.fullmatch(rows[-1].strip()):
+                    rows.pop()
             if (len(rows) < 3 or not host._DEVIN_STATUS_LINE.fullmatch(rows[-1].strip())
                     or not host._DEVIN_FOOTER_RULE.fullmatch(rows[-2].strip())
                     or "Guide Devin while it works" in rows[-3]):
