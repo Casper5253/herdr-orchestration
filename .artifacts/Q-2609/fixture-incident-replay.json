@@ -1,0 +1,61 @@
+{
+  "fixture": "Q-2609 offline replay — 23 Dec new-Devin-outside-pod placement failure",
+  "source_commit": "9445803705605a516f0460981d3015f457830887",
+  "source_file": "team/Start-HerdrAppTeam.ps1",
+  "caveat": "Synthetic transcript. Every herdr-app/hc response is a mock consistent with the launcher's own parsing and with tests/test_hc_team_launcher.py shims. No claim about real Windows app internals; the silent-misplacement behaviour of terminal.keep is the hypothesis under test, not a verified fact (see report.md reproduction limits).",
+  "scenario_setup": {
+    "structure": "v1",
+    "context": "team already launched; a new local devin builder terminal (dev-devin2, address t42, role=devin2, pod=2) is live in hc but has no app pane. Launcher rerun to restore placement. Lead t1 has a pane in Leads. Sol2 (t30) has a pane in 'Pod 2' large enough that Get-BuilderPlace returns 'down' (lines 355-378: cols>=80 rows>=40).",
+    "hc_roster": [
+      {"address": "t1", "name": "lead-term", "state": "live", "labels": {"team": "dev", "role": "lead"}},
+      {"address": "t30", "name": "dev-sol2", "state": "live", "labels": {"team": "dev", "role": "sol2"}},
+      {"address": "t42", "name": "dev-devin2", "state": "live", "labels": {"team": "dev", "role": "devin2", "pod": "2"}}
+    ],
+    "app_ls_initial": {
+      "spaces": [
+        {"id": "sp-leads", "name": "Leads", "tabs": [{"terminals": [{"terminal": "t1", "pane": "p1"}]}]},
+        {"id": "sp-pod2", "name": "Pod 2", "tabs": [{"terminals": [{"terminal": "t30", "pane": "p30"}]}]}
+      ]
+    }
+  },
+  "incident_replay_as_written": [
+    {"step": 1, "source_lines": "1015-1017", "action": "launcher computes builderAnchor=t30 (sol2, since provider is devin not opencode), builderPlace='down'", "note": "Get-BuilderPlace reads hc get t30 size once; no verification the anchor pane is the focused or even the visible one."},
+    {"step": 2, "source_lines": "1018", "command": ["herdr-app", "ls"], "purpose": "Wait-AppPane t30 — passes immediately, t30 has pane p30"},
+    {"step": 3, "source_lines": "1019", "command": ["herdr-app", "do", "pane.focus", "--terminal", "t30"], "mock_result": "exit 0", "note": "CRITICAL GAP: no readback that focus actually landed on p30. Focus is a UI action; nothing in the launcher confirms the focused pane before the next command."},
+    {"step": 4, "source_lines": "1020 -> 380-389", "command": ["herdr-app", "do", "terminal.keep", "--terminal", "t42", "--place", "down"], "mock_result": "exit 0 (silent)", "note": "INCIDENT CORE: keep exits 0 but no pane materializes — consistent with the manual recovery requiring terminal.park first: t42 was already in a parked/auto-attached/mis-anchored state invisible to Get-PanesFromState (lines 301-309 count only terminals with truthy .pane). Focus race alternative: keep resolved against whichever pane was focused when the app processed it, not necessarily p30. The retry loop (lines 384-388) cannot help: it only retries the literal error 'no running terminal'; a silent success exits the loop immediately."},
+    {"step": 5, "source_lines": "1021 -> 391-398", "action": "Wait-AppPane t42", "note": "15 seconds of herdr-app ls polling at 250ms; t42 never appears with a truthy pane because keep was a silent no-op/misplacement. THE OBSERVED 15-SECOND WAIT."},
+    {"step": 6, "source_lines": "396", "result": "throw 'herdr-app shows no pane for t42; refusing to focus it.'", "note": "Launcher dies mid-run. No remediation attempted: terminal.park appears nowhere in the entire repo at this commit (verified by git grep). The launcher's own header says 'Safe to run twice' but a rerun hits the identical silent state."},
+    {"step": 7, "action": "MANUAL RECOVERY (as reported)", "commands": [
+      ["herdr-app", "do", "terminal.park", "--terminal", "t42"],
+      ["herdr-app", "do", "pane.focus", "--terminal", "t30"],
+      ["herdr-app", "do", "terminal.keep", "--terminal", "t42", "--place", "down"]
+    ], "note": "park resets whatever invisible placement state t42 was in; keep then materializes the pane. This manual sequence IS the missing remediation loop."}
+  ],
+  "expected_safe_ordering": {
+    "description": "What the placement protocol should do to be self-healing. This is a test specification for Devin2, NOT an implementation (brief scope).",
+    "per_builder_terminal": [
+      {"order": 1, "op": "Wait-AppPane(anchor)", "verify": "anchor has truthy pane in herdr-app ls"},
+      {"order": 2, "op": "pane.focus --terminal anchor", "verify": "READBACK: subsequent herdr-app ls (or focus query) confirms the anchor's pane is focused/active before proceeding; retry bounded, fail loud if focus never lands"},
+      {"order": 3, "op": "terminal.keep --terminal target --place P", "verify": "exit 0 AND within a bounded poll the target appears in ls with a truthy pane in the SAME space as the anchor"},
+      {"order": 4, "op": "if verify fails: terminal.park --terminal target, then repeat orders 2-3 once", "verify": "pane appears after the park-reset cycle; only then give up with a diagnostic naming the terminal, anchor, place and last ls snapshot"},
+      {"order": 5, "op": "space verification", "verify": "the new pane sits in the anchor's space (Get-SpaceOfTerminal, lines 320-329) — a pane in the wrong space is a misplacement even though Get-AppPanes sees it"}
+    ]
+  },
+  "cases": {
+    "duplicate_run": {
+      "description": "Launcher rerun when t42 already has a healthy pane. Expect: line 1011 check `builderTerminal -in $panes` short-circuits to 'already has a pane' and zero do-commands are issued. Failure mode to test: $panes is the snapshot from launcher startup (line ~407); if the pane was created during the SAME run by an earlier pod step, the snapshot is stale within the run — verify single-pass ordering never depends on it, and that a rerun takes a fresh snapshot.",
+      "expected_commands": []
+    },
+    "restart_after_crash_mid_placement": {
+      "description": "Launcher died after step 4 (keep succeeded silently). Rerun: t42 is live in hc, invisible in ls. As written the rerun repeats the exact failure loop forever. Expected safe behaviour: detect target-not-in-panes after first keep attempt, park-reset once, succeed.",
+      "fixture_state": "same as scenario_setup but t42 carries the invisible parked state from the crashed run"
+    },
+    "failure_cases": [
+      {"case": "keep hard-errors 'no running terminal' for >15s", "as_written": "Place-AppTerminal retry loop throws after deadline (lines 384-388) — correct failure but indistinguishable in output from the silent-misplacement wait; test asserts the two failure modes produce distinguishable diagnostics"},
+      {"case": "pane.focus fails (anchor pane closed between Wait-AppPane and focus)", "as_written": "exception propagates, partial placement left behind, no cleanup; test asserts failure message names the anchor"},
+      {"case": "focus succeeds but on wrong space (duplicate terminal entries / stale focus)", "as_written": "undetectable — no readback exists; safe ordering step 2 catches it"},
+      {"case": "anchor too small, Get-BuilderPlace returns 'tab'", "as_written": "builder placed as a tab; whether a background tab yields a truthy .pane is UNVERIFIED offline — if it does not, Wait-AppPane times out even though placement was correct-by-design. Test must pin real app behaviour for tab placements before relying on pane-truthiness (see reproduction limits)"},
+      {"case": "terminal already parked invisibly before launcher runs", "as_written": "permanent failure loop, exactly the incident; safe ordering step 4 resolves it"}
+    ]
+  }
+}
