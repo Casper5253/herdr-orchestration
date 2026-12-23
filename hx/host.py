@@ -570,6 +570,11 @@ def _same_bound_member(before: Member, after: Member | None) -> bool:
     )
 
 
+def _same_status(before: str | None, after: str | None) -> bool:
+    """`done` turns into `idle` once anyone looks at the seat, hx included."""
+    return before == after or {before, after} <= SETTLED
+
+
 class SendResult(TypedDict):
 
     started: bool | None
@@ -1680,7 +1685,7 @@ class HcHost:
                 raise SendNotAttempted(str(exc)) from exc
             if (not _same_bound_member(expected_member, current)
                     or current.get("turn") != expected_member.get("turn")
-                    or current.get("status") != expected_member.get("status")):
+                    or not _same_status(expected_member.get("status"), current.get("status"))):
                 raise SendNotAttempted("receiver changed before conditional send")
             terminal = str(current.get("address") or "")
             if not terminal:
