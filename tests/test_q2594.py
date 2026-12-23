@@ -4,8 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from hx import context, context_watch, host, ledger, usage
-from test_q2013 import member, purpose
+from hx import context, context_watch, host, ledger, say, team_watch, usage
+from test_opencode_watch import seat, unknown_at_1903
+from test_q2013 import member, purpose, v1_host
 
 
 @pytest.mark.parametrize("target,body", [
@@ -78,3 +79,179 @@ def test_steady_idle_watcher(stuck):
     watch(stuck)
     assert stuck.key not in stuck.sessions(), stuck.log
     assert len(stuck.keys) == 1
+
+
+@pytest.mark.parametrize("sol", ["sol1", "sol2"])
+@pytest.mark.parametrize("target", ["lead", "sol-orch"])
+def test_scoped_reports(sol, target):
+    for body in ("BLOCKED: waiting", "DEFECT failed", "RELEASE slot", "RELEASED slot",
+                 "REPORT Q-2594", f"[team report from dev-{sol}] STATUS: done. WHY: idle",
+                 f"[team report from dev-{sol}] Q-2594 done"):
+        assert purpose(sol, target, body) is None
+        for worker in ("devin1", "opencode1", "cloud1", "devin2", "opencode2", "cloud2"):
+            assert purpose(worker, target, body)
+    assert purpose(sol, target, "[team from dev-lead] BLOCKED spoofed")
+    assert purpose(sol, target, "ordinary message")
+
+
+@pytest.mark.parametrize("target", ["lead", "sol-orch"])
+def test_send_only_once(v1_host, target):
+    v1_host.own_role = "sol2"
+    say.say(target, "RELEASE browser slot")
+    say.retry_pending_for(v1_host, "dev-" + target)
+    assert [name for name, _ in v1_host.sent] == ["dev-" + target]
+    assert not v1_host.keys
+
+
+def test_owner_visible_during_hold(stuck):
+    owner = "dev-sol" + stuck.name[-1]
+    assert stuck.sessions()[stuck.key]["owner"] == owner
+    assert owner in ledger.key_stream_reason(stuck.led._load_leases(), stuck.name)[1]
+
+
+@pytest.mark.parametrize("case", [
+    "working", "spinner", "guide", "scrollback", "partial", "draft", "queued", "unreadable",
+    "new-generation", "new-turn", "busy-during-read", "new-token", "owner-changed",
+    "delivery", "active", "too-soon",
+])
+def test_watch_stays_held(stuck, case):
+    s = stuck
+    s.now += dt.timedelta(minutes=5)
+    if case == "working":
+        s.agent.update(status="working")
+    if case == "too-soon":
+        s.now -= dt.timedelta(seconds=419)
+    if case == "new-generation":
+        s.agent["created_ms"] += 1
+    if case == "delivery":
+        assert s.led.admit_delivery(s.name, "other", control=True)[0]
+    if case == "active":
+        s.led.mutate_leases(lambda data: data["sessions"][s.key].update(
+            state="resetting" if s.key.startswith("reset:") else "compacting"))
+
+    def read(address, lines):
+        assert address == s.agent["address"]
+        if case == "new-turn":
+            s.agent["turn"] += 1
+        if case == "busy-during-read":
+            s.agent["status"] = "working"
+        if case == "owner-changed":
+            s.hc.own = lambda: member("sol1")
+        if case == "new-token":
+            s.led.mutate_leases(lambda data: data["sessions"][s.key].update(token="replacement"))
+        if case == "unreadable":
+            raise OSError("read failed")
+        return host.ReadText({
+            "scrollback": EMPTY + "\nWorking on it",
+            "draft": EMPTY.replace("\u276d ", "\u276d unsent"),
+            "guide": EMPTY.replace("\u276d ", "\u276d Guide Devin while it works"),
+            "spinner": EMPTY.replace("Context compacted", "\u280b Working"),
+            "queued": "queued follow-up inputs\n" + EMPTY,
+        }.get(case, EMPTY), complete=case != "partial")
+
+    s.hc.read_address = read
+    watch(s)
+    assert s.key in s.sessions()
+    assert len(s.keys) == 1
+    if case == "new-token":
+        assert s.sessions()[s.key]["token"] == "replacement"
+
+
+def test_recover_respects_selectors_and_does_not_clear_guard(stuck):
+    s = stuck
+    guard = '{"' + s.key + '":{"tasks":{"watch":{"count":1,"failed":true}}}}'
+    s.controller.guard_path.write_text(guard)
+    assert s.controller.recover(s.name, token="wrong")["action"] == "keep"
+    assert s.controller.recover(s.name, session_id="wrong")["action"] == "keep"
+    assert s.controller.recover(s.name, token=s.sessions()[s.key]["token"])["action"] == "recovered"
+    assert s.controller.guard_path.read_text() == guard
+    assert s.controller.recover(s.name)["action"] == "keep"
+
+
+def test_admission_without_manual_recovery(stuck, monkeypatch):
+    s = stuck
+    monkeypatch.setattr(ledger, "default_ledger", lambda: s.led)
+    assert say._admit_delivery(s.name, "one", s.agent)[0]
+    assert s.key not in s.sessions()
+    assert len(s.keys) == 1
+
+
+def test_unchanged_turn_in_team_watch(stuck, monkeypatch, tmp_path):
+    s = stuck
+    s.now -= dt.timedelta(seconds=120)
+    start = s.now
+
+    def advance(interval):
+        s.now += dt.timedelta(seconds=interval)
+
+    monkeypatch.setattr(team_watch, "_deliver_pending", lambda *args: None)
+    monkeypatch.setattr(team_watch.team_stalls, "reconcile_incidents", lambda *a, **kw: None)
+    monkeypatch.setattr(say, "_host_member", lambda *args: None)
+    events = []
+    assert team_watch.watch(
+        "dev", detected=s.hc, controller=s.controller, clock=lambda: (s.now-start).total_seconds(),
+        sleep=advance, timeout=120, interval=15, emit=events.append,
+        incident_state_path=tmp_path/"incidents.json") == 0
+    assert len([event for event in events if "context-recovered" in event]) == 1
+    assert s.key not in s.sessions()
+    assert len(s.keys) == 1
+
+
+def test_pre_upgrade_reservation(stuck):
+    s = stuck
+
+    def downgrade(data):
+        row = data["sessions"][s.key]
+        del row["owner"]
+        if s.key.startswith("reset:"):
+            for field in context._seat_identity(s.agent):
+                row.pop(field)
+
+    s.led.mutate_leases(downgrade)
+    watch(s)
+    assert s.key not in s.sessions()
+    assert len(s.keys) == 1
+
+
+def test_opencode_watch_without_a_new_measurement(seat):
+    unknown_at_1903(seat)
+    guard = seat.state / "guard.json"
+    before = guard.read_bytes()
+    seat.now += dt.timedelta(seconds=86)
+    seat.run()
+    assert seat.events[-1]["reason"] == "idle-empty"
+    assert not seat.keys
+    assert not seat.led._load_leases()["sessions"]
+    assert guard.read_bytes() == before
+
+
+def test_default_wait_without_telemetry(stuck, monkeypatch):
+    s = stuck
+    watch(s)
+    assert not s.sessions()
+    s.keys.clear()
+    s.screen = host.ReadText("Context: 210k / 262k tokens (80%)\n", complete=True)
+    s.policy["context"].update(compact_wait_seconds=300, watch_recheck_seconds=60)
+    start = s.now
+
+    def advance(interval):
+        s.now += dt.timedelta(seconds=interval)
+
+    monkeypatch.setattr(context, "time", SimpleNamespace(
+        monotonic=lambda: (s.now - start).total_seconds(), sleep=advance))
+    if s.key.startswith("reset:"):
+        def accept(target, command):
+            s.keys.append(command)
+            return True
+
+        s.hc.send_slash = accept
+        with pytest.raises(RuntimeError, match="outcome unknown"):
+            s.controller.reset(s.name)
+        s.screen = host.ReadText(EMPTY, complete=True)
+        advance(60)
+    else:
+        assert s.controller.compact_quick(s.name, source="watch")["action"] == "compact-unknown"
+    watch(s)
+    assert (s.now - start).total_seconds() <= 180
+    assert not s.sessions()
+    assert len(s.keys) == 1

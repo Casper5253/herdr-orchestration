@@ -3,29 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import time
 from collections.abc import Callable
 
 from hx import context, host, ledger, usage
-
-
-def _empty(screen: host.ReadText, kind: str) -> bool:
-    if screen.complete is not True or host._composer_working(screen, kind):
-        return False
-    if re.search(r"queued follow-up inputs|esc to interrupt|esc to cancel", screen, re.I):
-        return False
-    if kind == "claude":
-        # The idle prompt is a single empty row between the final two rules.
-        rows = [line.strip() for line in screen.rstrip().splitlines()]
-        rules = [i for i, row in enumerate(rows) if re.fullmatch("─{3,}", row)]
-        return (len(rules) >= 2 and rows[rules[-2]+1:rules[-1]] == ["❯"]
-                and len(rows) - rules[-1] <= 3
-                and not any("❯" in row for row in rows[rules[-1]+1:]))
-    if kind == "codex" and host._below_codex_status(screen):
-        return False
-    staged = host._composer_text(screen, kind, allow_full_devin=True)
-    return staged is not None and host._composer_empty(staged, kind)
 
 
 def _identity(member: host.Member) -> tuple:
@@ -110,7 +91,7 @@ class _Boundary(context.Controller):
 
     def _check(self, member):
         screen = self.hc.read_address(member["address"], lines=24)
-        if not _empty(screen, member["kind"]):
+        if not context.empty_composer(screen, member["kind"]):
             raise ValueError("cannot prove an empty composer")
         # Both reads can take time. Resolve the target last, in case the peer
         # check overlapped a new turn on the target.
@@ -168,15 +149,25 @@ class _Boundary(context.Controller):
         task = operation.get("task_id")
         requested = context._timestamp(operation.get("requested_at"))
         before = operation.get("before_utilisation")
+        # A signed watch can also establish stream availability after the
+        # grace period. Keep its process, owner, guard and freshness fences.
+        idle_proof = (requested and (context._now() - requested).total_seconds()
+                      >= context.IDLE_PROOF_DELAY)
+
+        def admissible():
+            if idle_proof and sample.get("sampled_at") is None:
+                return True
+            return (context._fresh(sample, self.sid, context._now(), after=None if idle_proof else requested)
+                    and not isinstance(sample["utilisation"], bool)
+                    and (idle_proof or sample["utilisation"] < before))
+
         if (not receipt or receipt != self._watch_receipt(operation)
                 or operation.get("agent") != name or not isinstance(token, str) or not token.strip()
                 or operation.get("state") != "compact-unknown" or operation.get("phase") != "unknown"
                 or operation.get("source") != ("guarded" if task else "watch")
                 or operation.get("session_id", self.sid) != self.sid
                 or not context._lease_identity_matches(operation, member)
-                or not requested or not context._fresh(sample, self.sid, context._now(), after=requested)
-                or type(before) not in (int, float) or isinstance(sample["utilisation"], bool)
-                or sample["utilisation"] >= before):
+                or not requested or type(before) not in (int, float) or not admissible()):
             return False
         try:
             current = self._check(member)
@@ -202,7 +193,7 @@ class _Boundary(context.Controller):
             count = task_guard.get("count")
             if (task_guard.get("failed") is not True or type(count) is not int or count < 1
                     or guard.get("last_at") != operation.get("reserved_at")
-                    or not context._fresh(sample, self.sid, context._now(), after=requested)
+                    or not admissible()
                     or context.reset_pending(name, self.sid, self.policy, path=self.resets_path)):
                 return False
             del sessions[self.sid]
@@ -211,7 +202,8 @@ class _Boundary(context.Controller):
         if not self.ledger.mutate_leases(release):
             return False
         log(dict(type="context-recovered", seat=name, turn=self.turn, before=before,
-                 after=sample["utilisation"], reason="late-lower-telemetry", disposition="released"))
+                 after=sample.get("utilisation"), reason="idle-empty" if idle_proof else "late-lower-telemetry",
+                 disposition="released"))
         return True
 
     def _pending_recovery(self):
@@ -246,10 +238,17 @@ class _Boundary(context.Controller):
             return
         if peer:
             self.handoff = self._fingerprint()
+        if context.release_idle_hold(
+                member, self.ledger, detected=self.hc,
+                verify_owner=lambda: _identity(self.get_owner() or {}) == _identity(self.owner)):
+            log(dict(type="context-recovered", seat=name, turn=self.turn,
+                     reason="idle-empty", disposition="released"))
+            return
         decision = self.decide(name)
         if decision["action"] not in ("compact", "compact-needed"):
             if (not peer and member["kind"] == "opencode"
-                    and decision.get("reason", "").startswith("session is leased")
+                    and decision.get("reason", "").startswith(
+                        ("session is leased", "session telemetry unknown or stale"))
                     and self._release_late(member, decision["telemetry"], log)):
                 return
             self._held(member, log, "decision", decision.get("reason", ""), decision)

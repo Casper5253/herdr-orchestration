@@ -734,6 +734,7 @@ def _admit_delivery(
     try:
         led = ledger.default_ledger()
         if not control:
+            context.release_idle_hold(destination, led)
             context.clear_verified_reset_hold(destination, led, _policy())
             context.release_verified_compact_replacement(destination, led)
         return led.admit_delivery(

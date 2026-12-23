@@ -156,11 +156,13 @@ def key_stream_reason(
         operations = compaction_operations(sessions, agent, session_id)
         if operations:
             _key, operation = operations[0]
-            return "blocked", f"compaction {operation.get('phase') or operation.get('state')}"
+            owner = f" (owner {operation['owner']})" if operation.get("owner") else ""
+            return "blocked", f"compaction {operation.get('phase') or operation.get('state')}{owner}"
         for entry in sessions.values():
             if (isinstance(entry, dict) and entry.get("agent") == agent
                     and entry.get("state") in RESET_STATES):
-                return "busy", f"reset {entry.get('state')}"
+                owner = f" (owner {entry['owner']})" if entry.get("owner") else ""
+                return "busy", f"reset {entry.get('state')}{owner}"
     if delivery_hold(leases, agent, now) is not None:
         return "busy", "delivery in flight"
     return None
