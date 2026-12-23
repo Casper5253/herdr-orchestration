@@ -1912,6 +1912,71 @@ def test_v1_batches_pending_messages_in_order_once(v1_steering, monkeypatch, con
         })
     assert say.say("sol2", bodies[2], topic="stall:cloud2") == (0 if confirmed else 1)
     assert hc.sent == [("dev-sol2", expected)]
+
+
+@pytest.fixture
+def queued_team(steering_host, monkeypatch, tmp_path):
+    hc = steering_host
+    for i, member in enumerate(hc.members.values(), 1):
+        member.update(created_ms=i, pid=i + 100, session_id=f"sid-{i}")
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda ref: "active")
+    worker = hc.members["dev-opencode"]
+    worker["status"] = "working"
+    hc.views[worker["name"]] = (Path(__file__).parent / "fixtures" / "q1858-opencode-busy.txt").read_text(
+        encoding="utf-8")
+    assert say.say("opencode", "brief ends here", task="Q-2643") == 0
+    assert _record_for(tmp_path)["state"] == "queued-busy"
+    assert not hc.sent
+    hc.own = lambda: hc.members["dev-lead"]
+    worker["status"] = "idle"
+    hc.views[worker["name"]] = _OPENCODE_EMPTY
+    return hc
+
+
+def _watch_round():
+    from hx.__main__ import main
+
+    assert main(["say", "--drain-queued"]) == 0
+
+
+def test_watch_round_starts_idle_opencode_once(queued_team, tmp_path):
+    hc = queued_team
+    text = _record_for(tmp_path)["text"]
+    _watch_round()
+    assert hc.sent == [("dev-opencode", text)]
+    assert text == "[team from dev-codex] brief ends here"
+    assert _record_for(tmp_path)["carried_by"] == "dev-lead"
+    assert _record_for(tmp_path)["state"] == "delivered"
+    _watch_round()
+    assert len(hc.sent) == 1
+
+
+def test_watch_races_pending_under_same_claim(queued_team, tmp_path):
+    hc = queued_team
+    attempts = []
+
+    def competing_sender(name):
+        hc.on_send = None
+        lead = hc.own
+        hc.own = lambda: hc.members["dev-codex"]
+        attempts.append(say.retry_pending())
+        hc.own = lead
+
+    hc.on_send = competing_sender
+    _watch_round()
+    assert attempts
+    assert len(hc.sent) == 1
+    assert _record_for(tmp_path)["state"] == "delivered"
+
+
+@pytest.mark.parametrize("status", ["done", "cancelled"])
+def test_watch_finished_task_never_sent(queued_team, tmp_path, monkeypatch, status):
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda ref: status)
+    _watch_round()
+    assert queued_team.sent == queued_team.keys == []
+    record = _record_for(tmp_path)
+    assert record["state"] == "expired"
+    assert f"Q-2643 is {status}" in record["note"]
     records = say._all_records(key)
     assert len(records) == 3
     assert all(say._record_state(record) == ("delivered" if confirmed else "uncertain") for record in records)
