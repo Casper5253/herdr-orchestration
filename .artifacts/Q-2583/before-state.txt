@@ -1,0 +1,4 @@
+FAILED tests/test_q2583_reset_replay.py::test_replay_opencode_idle_reset_verifies
+FAILED tests/test_q2583_reset_replay.py::test_replay_devin_without_reported_session_can_never_verify
+========================= 4 failed, 4 passed in 5.88s ==========================
+pytest exit status: 1

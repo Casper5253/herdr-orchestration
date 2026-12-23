@@ -1,0 +1,335 @@
+FFFF....                                                                 [100%]
+=================================== FAILURES ===================================
+___________________ test_replay_codex_reset_types_slash_new ____________________
+
+tmp_path = PosixPath('/home/ubuntu/repos/herdr-orchestration/.hx/pytest-temp/run-51149/test_replay_codex_reset_types_0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x721d2b255690>
+
+    def test_replay_codex_reset_types_slash_new(tmp_path, monkeypatch):
+        """REPLAY case 1 — incident: Codex 'not configured', manual /new enter enter worked.
+    
+        Desired correct behavior: hx reset dev-codex types /new and verifies. Actual on
+        b019ed1c: RESET_COMMANDS (context.py:46) has no codex entry — reset raises before
+        the lease and before a single key. This test FAILS, demonstrating the defect.
+        """
+        controller, sent, _ = make_controller(tmp_path, monkeypatch, {
+            'dev-codex': seat('dev-codex', 'codex')}, script_accept)
+>       result = controller.reset('dev-codex')  # raises ValueError here — replay stops
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_q2583_reset_replay.py:132: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <hx.context.Controller object at 0x721d2b256310>, name = 'dev-codex'
+session_id = None
+
+    def reset(self, name: str, session_id: str | None = None) -> dict[str, Any]:
+        name = _reset_target_name(self.policy, name)
+        agent = self._agent(name)
+        cloud_refusal = _devin_cloud_reset_problem(agent, self.policy, name)
+        if cloud_refusal is not None:
+            raise cloud_refusal
+        if self._is_lead(name):
+            raise ValueError("hx reset targets a worker; the Claude lead self-compacts")
+        if agent.get("status") not in READY:
+            raise ValueError("agent is not idle; wait for its turn to finish before resetting")
+        command = _reset_command(self.policy, agent.get("kind"))
+        if not command:
+>           raise ValueError(
+                f"no reset command is configured for {agent.get('kind')}; "
+                f"send the reset yourself and record it with hx boundary {name} --reset-sent")
+E           ValueError: no reset command is configured for codex; send the reset yourself and record it with hx boundary dev-codex --reset-sent
+
+hx/context.py:1219: ValueError
+_____________ test_replay_devin_failure_kinds_are_distinguishable ______________
+
+tmp_path = PosixPath('/home/ubuntu/repos/herdr-orchestration/.hx/pytest-temp/run-51149/test_replay_devin_failure_kind0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x721d2c938710>
+
+    def test_replay_devin_failure_kinds_are_distinguishable(tmp_path, monkeypatch):
+        """REPLAY case 2 — incident: Devin 'keys not accepted'.
+    
+        Two physically different failures — transport refusal vs missing composer
+        evidence — must produce distinguishable errors so operators know whether to
+        retry keys or inspect the pane. Actual on b019ed1c: both collapse into the
+        identical string 'host did not accept the reset keys'. FAILS by equality.
+        """
+        errors = []
+        for i, script in enumerate((script_transport_fail, script_no_evidence)):
+            sub = tmp_path / ('case%d' % i)
+            sub.mkdir()
+            controller, sent, _ = make_controller(sub, monkeypatch, {
+                'dev-devin': seat('dev-devin', 'devin', pane='pane-d')}, script)
+            with pytest.raises(RuntimeError) as excinfo:
+                controller.reset('dev-devin')
+            errors.append(str(excinfo.value))
+>       assert errors[0] != errors[1], (
+            'transport failure and verification failure are indistinguishable: ' + errors[0])
+E       AssertionError: transport failure and verification failure are indistinguishable: host did not accept the reset keys (owner dev-lead)
+E       assert 'host did not accept the reset keys (owner dev-lead)' != 'host did not accept the reset keys (owner dev-lead)'
+
+tests/test_q2583_reset_replay.py:154: AssertionError
+___________________ test_replay_opencode_idle_reset_verifies ___________________
+
+tmp_path = PosixPath('/home/ubuntu/repos/herdr-orchestration/.hx/pytest-temp/run-51149/test_replay_opencode_idle_rese0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x721d2b28e6d0>
+
+    def test_replay_opencode_idle_reset_verifies(tmp_path, monkeypatch):
+        """REPLAY case 3 — incident: OpenCode 'outcome unknown' though the reset worked.
+    
+        SYNTHETIC provider behavior labeled: per context.py's own docstring, OpenCode
+        keeps the pre-reset session id until its first message; an idle worker sends
+        none, so the scripted pane keeps session 'old' even though keys were accepted.
+        Desired correct behavior: an accepted, verifiably-submitted reset is not
+        reported 'outcome unknown'. FAILS: verification demands a new session id that
+        cannot arrive for an idle worker.
+        """
+        controller, sent, _ = make_controller(tmp_path, monkeypatch, {
+            'dev-opencode': seat('dev-opencode', 'opencode', pane='pane-o')}, script_accept)
+>       result = controller.reset('dev-opencode')  # raises 'outcome unknown' here
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_q2583_reset_replay.py:170: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <hx.context.Controller object at 0x721d2b28eb10>, name = 'dev-opencode'
+session_id = None
+
+    def reset(self, name: str, session_id: str | None = None) -> dict[str, Any]:
+        name = _reset_target_name(self.policy, name)
+        agent = self._agent(name)
+        cloud_refusal = _devin_cloud_reset_problem(agent, self.policy, name)
+        if cloud_refusal is not None:
+            raise cloud_refusal
+        if self._is_lead(name):
+            raise ValueError("hx reset targets a worker; the Claude lead self-compacts")
+        if agent.get("status") not in READY:
+            raise ValueError("agent is not idle; wait for its turn to finish before resetting")
+        command = _reset_command(self.policy, agent.get("kind"))
+        if not command:
+            raise ValueError(
+                f"no reset command is configured for {agent.get('kind')}; "
+                f"send the reset yourself and record it with hx boundary {name} --reset-sent")
+        sid = session_id or _session(agent)
+        owner = _hold_owner(name, self.policy)
+        hold = f"reset:{name}"
+        token = str(uuid.uuid4())
+    
+        def reserve(leases: dict[str, Any]) -> dict[str, Any]:
+            sessions = leases.setdefault("sessions", {})
+            entry = sessions.get(hold)
+            if isinstance(entry, dict):
+                observed = _session(agent)
+                if (entry.get("state") == "reset-unknown" and observed and not _different_window(entry, agent)
+                        and observed != entry.get("session_id")):
+                    del sessions[hold]
+                    return {"action": "verified", "session_id": observed,
+                            "from_sid": entry.get("session_id")}
+                return {"action": "blocked",
+                        "reason": f"a reset for {name} is still unverified; "
+                                  f"its reservation blocks another send (owner {entry.get('owner') or owner})"}
+            verdict = ledger.key_stream_reason(leases, name, sid)
+            if verdict is not None:
+                return {"action": "blocked", "reason": verdict[1]}
+            sessions[hold] = {
+                "agent": name, "state": "resetting", "reset_of": name,
+                "owner": owner, **_seat_identity(agent),
+                "session_id": sid, "requested_at": _now().isoformat(),
+                "token": token}
+            return {"action": "reserved"}
+    
+        verdict = self.ledger.mutate_leases(reserve)
+        if verdict["action"] == "verified":
+            return {"action": "reset-verified", "command": command,
+                    "new_session_id": verdict["session_id"],
+                    **write_reset(self.resets_path, name, verdict.get("from_sid") or sid)}
+        if verdict["action"] == "blocked":
+            raise RuntimeError(verdict["reason"])
+        refused = None
+        try:
+            accepted = _send_slash(agent, command)
+        except host.SendNotAttempted as exc:
+            refused = str(exc)
+            accepted = False
+        except Exception:
+            accepted = False
+        if accepted:
+            # The lease still proves whether the reset is safe to use; this record
+            # only prevents the pre-reset session's stale pressure measurement
+            # from hiding an otherwise proven empty replacement composer.
+            try:
+                write_reset(self.resets_path, name, sid)
+            except (OSError, ledger.LockTimeout):
+                pass
+        if not accepted:
+            def fail(leases: dict[str, Any]) -> None:
+                entry = leases.get("sessions", {}).get(hold)
+                if isinstance(entry, dict) and entry.get("token") == token:
+                    entry["state"] = "reset-unknown"
+            self.ledger.mutate_leases(fail)
+            reason = refused or "host did not accept the reset keys"
+            raise RuntimeError(f"{reason} (owner {owner})")
+        # Proof of reset is a new provider session id through the binding, not the
+        deadline = time.monotonic() + float(
+            self.policy.get("context", {}).get("verification_timeout_seconds", 10))
+        new_sid = ""
+        while time.monotonic() < deadline:
+            current = self._agent(name)
+            observed = _session(current)
+            if observed and observed != sid:
+                new_sid = observed
+                break
+            time.sleep(POLL_INTERVAL_SECONDS)
+    
+        def finish(leases: dict[str, Any]) -> None:
+            sessions = leases.setdefault("sessions", {})
+            entry = sessions.get(hold)
+            owned = isinstance(entry, dict) and entry.get("token") == token
+            if new_sid:
+                if owned:
+                    sessions.pop(hold, None)
+            elif owned:
+                entry["state"] = "reset-unknown"
+                entry["command_accepted"] = True
+                entry["accepted_at"] = _now().isoformat()
+    
+        self.ledger.mutate_leases(finish)
+        if not new_sid:
+>           raise RuntimeError(f"reset keys went out but no new provider session was observed; outcome unknown (owner {owner})")
+E           RuntimeError: reset keys went out but no new provider session was observed; outcome unknown (owner dev-lead)
+
+hx/context.py:1307: RuntimeError
+_________ test_replay_devin_without_reported_session_can_never_verify __________
+
+tmp_path = PosixPath('/home/ubuntu/repos/herdr-orchestration/.hx/pytest-temp/run-51149/test_replay_devin_without_repo0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x721d2b28e790>
+
+    def test_replay_devin_without_reported_session_can_never_verify(tmp_path, monkeypatch):
+        """REPLAY case 4 — structural: pane-stable Devin session identity.
+    
+        HYPOTHESIS labeled synthetic: when the Devin seat reports no agent_session,
+        _session falls back to 'devin-pane:<address>' (context.py) — constant across a
+        reset — so the new-session-id proof can never arrive even when keys are
+        accepted and the composer verifiably clears. FAILS demonstrating the defect.
+        """
+        controller, sent, _ = make_controller(tmp_path, monkeypatch, {
+            'dev-devin': seat('dev-devin', 'devin', session=None, pane='pane-d2')}, script_accept_devin)
+>       result = controller.reset('dev-devin')  # raises 'outcome unknown'
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_q2583_reset_replay.py:184: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <hx.context.Controller object at 0x721d2b28d850>, name = 'dev-devin'
+session_id = None
+
+    def reset(self, name: str, session_id: str | None = None) -> dict[str, Any]:
+        name = _reset_target_name(self.policy, name)
+        agent = self._agent(name)
+        cloud_refusal = _devin_cloud_reset_problem(agent, self.policy, name)
+        if cloud_refusal is not None:
+            raise cloud_refusal
+        if self._is_lead(name):
+            raise ValueError("hx reset targets a worker; the Claude lead self-compacts")
+        if agent.get("status") not in READY:
+            raise ValueError("agent is not idle; wait for its turn to finish before resetting")
+        command = _reset_command(self.policy, agent.get("kind"))
+        if not command:
+            raise ValueError(
+                f"no reset command is configured for {agent.get('kind')}; "
+                f"send the reset yourself and record it with hx boundary {name} --reset-sent")
+        sid = session_id or _session(agent)
+        owner = _hold_owner(name, self.policy)
+        hold = f"reset:{name}"
+        token = str(uuid.uuid4())
+    
+        def reserve(leases: dict[str, Any]) -> dict[str, Any]:
+            sessions = leases.setdefault("sessions", {})
+            entry = sessions.get(hold)
+            if isinstance(entry, dict):
+                observed = _session(agent)
+                if (entry.get("state") == "reset-unknown" and observed and not _different_window(entry, agent)
+                        and observed != entry.get("session_id")):
+                    del sessions[hold]
+                    return {"action": "verified", "session_id": observed,
+                            "from_sid": entry.get("session_id")}
+                return {"action": "blocked",
+                        "reason": f"a reset for {name} is still unverified; "
+                                  f"its reservation blocks another send (owner {entry.get('owner') or owner})"}
+            verdict = ledger.key_stream_reason(leases, name, sid)
+            if verdict is not None:
+                return {"action": "blocked", "reason": verdict[1]}
+            sessions[hold] = {
+                "agent": name, "state": "resetting", "reset_of": name,
+                "owner": owner, **_seat_identity(agent),
+                "session_id": sid, "requested_at": _now().isoformat(),
+                "token": token}
+            return {"action": "reserved"}
+    
+        verdict = self.ledger.mutate_leases(reserve)
+        if verdict["action"] == "verified":
+            return {"action": "reset-verified", "command": command,
+                    "new_session_id": verdict["session_id"],
+                    **write_reset(self.resets_path, name, verdict.get("from_sid") or sid)}
+        if verdict["action"] == "blocked":
+            raise RuntimeError(verdict["reason"])
+        refused = None
+        try:
+            accepted = _send_slash(agent, command)
+        except host.SendNotAttempted as exc:
+            refused = str(exc)
+            accepted = False
+        except Exception:
+            accepted = False
+        if accepted:
+            # The lease still proves whether the reset is safe to use; this record
+            # only prevents the pre-reset session's stale pressure measurement
+            # from hiding an otherwise proven empty replacement composer.
+            try:
+                write_reset(self.resets_path, name, sid)
+            except (OSError, ledger.LockTimeout):
+                pass
+        if not accepted:
+            def fail(leases: dict[str, Any]) -> None:
+                entry = leases.get("sessions", {}).get(hold)
+                if isinstance(entry, dict) and entry.get("token") == token:
+                    entry["state"] = "reset-unknown"
+            self.ledger.mutate_leases(fail)
+            reason = refused or "host did not accept the reset keys"
+            raise RuntimeError(f"{reason} (owner {owner})")
+        # Proof of reset is a new provider session id through the binding, not the
+        deadline = time.monotonic() + float(
+            self.policy.get("context", {}).get("verification_timeout_seconds", 10))
+        new_sid = ""
+        while time.monotonic() < deadline:
+            current = self._agent(name)
+            observed = _session(current)
+            if observed and observed != sid:
+                new_sid = observed
+                break
+            time.sleep(POLL_INTERVAL_SECONDS)
+    
+        def finish(leases: dict[str, Any]) -> None:
+            sessions = leases.setdefault("sessions", {})
+            entry = sessions.get(hold)
+            owned = isinstance(entry, dict) and entry.get("token") == token
+            if new_sid:
+                if owned:
+                    sessions.pop(hold, None)
+            elif owned:
+                entry["state"] = "reset-unknown"
+                entry["command_accepted"] = True
+                entry["accepted_at"] = _now().isoformat()
+    
+        self.ledger.mutate_leases(finish)
+        if not new_sid:
+>           raise RuntimeError(f"reset keys went out but no new provider session was observed; outcome unknown (owner {owner})")
+E           RuntimeError: reset keys went out but no new provider session was observed; outcome unknown (owner dev-lead)
+
+hx/context.py:1307: RuntimeError
+=========================== short test summary info ============================
+FAILED tests/test_q2583_reset_replay.py::test_replay_codex_reset_types_slash_new
+FAILED tests/test_q2583_reset_replay.py::test_replay_devin_failure_kinds_are_distinguishable
+FAILED tests/test_q2583_reset_replay.py::test_replay_opencode_idle_reset_verifies
+FAILED tests/test_q2583_reset_replay.py::test_replay_devin_without_reported_session_can_never_verify
+4 failed, 4 passed in 5.70s
