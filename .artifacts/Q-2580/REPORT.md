@@ -422,3 +422,70 @@ Wall time for rendering **all twelve ids** at seed 0, planar mode, per size
 - Cache key unchanged: (id, mode, width, height, seed, palette). Browsers: the
   same pooling pattern maps directly onto Web Workers; transfer the buffer
   instead of copying where possible.
+
+
+---
+
+## Q-2605 amendment — browser off-main-thread adapter
+
+Task: browser-compatible Web Worker raster adapter, no `node:worker_threads`,
+no cross-origin isolation dependency, byte parity with exact sequential output.
+
+### Files
+
+- `glaze-raster-core.mjs` — shared core: the single source of pixel-centre
+  coordinate math and the row-band render loop (`renderBandInto`), plus
+  dimension validation and the canonical cache key. Imports the unchanged
+  sampler. No environment-specific APIs; no duplication of coordinate math
+  across worker/fallback paths.
+- `glaze-web-worker.js` — browser module-worker entry: plain ES module, no
+  Node APIs, no SharedArrayBuffer. Receives row-band jobs, renders via the
+  shared core, transfers the band ArrayBuffer back zero-copy
+  (`postMessage(msg, [buffer])`). Per-job errors post back as messages.
+- `glaze-web-pool.mjs` — `GlazeWebPool`: bounded pool (worker count
+  min(hardwareConcurrency, 8) by default, `threads` override; `maxQueue`
+  backpressure bound, default 64). Assembles final images from transferred
+  band buffers with one `TypedArray.set` row-copy per band. Explicit `close()`
+  (idempotent; rejects pending/queued, terminates workers; cache entries stay
+  usable), worker-error handling (in-flight reject, pool retires to fallback),
+  in-page sequential fallback when workers are missing or fail — same shared
+  core, same bytes. `getOrRender` cache keyed by
+  `(id, mode, width, height, seed, palette)` — canonical string form
+  `id|mode|WxH|sSEED|pPALETTE` (`glazeCacheKey`, exported).
+- `node-worker-shim.mjs` + `node-shim-backend.mjs` — test-only Worker-compatible
+  shim emulating the browser Worker API on node:worker_threads, executing the
+  *unmodified* browser worker file including transfer-list semantics.
+- `test-web-pool.mjs` — offline proof suite.
+
+### Test results (all passed, offline, pure Node)
+
+1. Byte parity vs the exact sequential adapter: 12 ids x planar+cyl x seeds
+   {0,3} x palettes {default,a,b} x sizes 67x41 (uneven bands), 1x1, 3x7, 16x1
+   — every byte identical.
+2. Concurrency: 10 interleaved renders on 2 workers all bit-identical.
+3. Cache: canonical keys, hit returns same object, seed/mode/palette miss.
+4. Sequential fallback (no Worker at all): bit-identical for all ids.
+5. Close: pending jobs rejected, idempotent, post-close renders reject.
+6. Failure: worker error rejects in-flight jobs, pool retires to fallback,
+   subsequent renders still byte-exact; per-job render errors (unknown id)
+   propagate without killing the pool.
+7. Input validation rejects zero/negative/fractional dims; maxQueue
+   backpressure rejects floods with 'queue full'.
+
+### Integration notes for Sol
+
+- Browser usage: `new GlazeWebPool()` with no options — the worker URL defaults
+  to `new URL('./glaze-web-worker.js', import.meta.url)`, which both plain
+  static serving and bundlers (vite/webpack worker detection) handle. The three
+  files plus `patterns.mjs` must be served together.
+- No cross-origin isolation / COOP-COEP headers needed: no SharedArrayBuffer
+  anywhere in this path; bands transfer zero-copy instead. Cost: one row-copy
+  per band on assembly (memset-speed, negligible against render time).
+- The pool is main-thread non-blocking: rendering never touches the UI thread
+  except assembly. On a workerless or locked-down environment everything still
+  works, just on the main thread (fallback), byte-identical.
+- **Browser evidence still pending**: all verification here is offline in Node
+  against the API-compatible shim executing the real worker file. Actual
+  browser behavior (module-worker loading, transfer semantics, timing on the
+  game shelf) is unverified until Sol integrates — no browser, server or game
+  code was touched per the brief.
