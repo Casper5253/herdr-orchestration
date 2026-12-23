@@ -1,0 +1,75 @@
+.....FF                                                                  [100%]
+=================================== FAILURES ===================================
+_________ test_replay_swallowed_keys_empty_composer_passes_as_accepted _________
+
+tmp_path = PosixPath('/home/ubuntu/repos/herdr-orchestration/.hx/pytest-temp/run-52159/test_replay_swallowed_keys_emp0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7af38c951550>
+
+    def test_replay_swallowed_keys_empty_composer_passes_as_accepted(tmp_path, monkeypatch):
+        """REPLAY — smallest failing assertion on the acceptance contract.
+    
+        Given a transport swallow (every `hc keys` exits 0 but nothing is typed — the
+        POSIX-shim class of failure), the composer is EMPTY before the protocol and
+        EMPTY after it. Per the cited contract, `staged is False` (composer verifiably
+        does not hold the command) reads as ACCEPTED. Assert the correct behavior —
+        send_slash must not report acceptance when the command was never even staged —
+        and watch it fail. The observation necessary to distinguish: positive proof the
+        command was at some point present (staged) in the composer, or provider-side
+        positive reset evidence — neither exists in the current contract."""
+        controller, terminals, sent = make_harness(tmp_path, monkeypatch, {
+            'dev-opencode': ('opencode', 'old')})
+        terminals['pane-opencode'].drop_keys = True
+        # what actually happens: accepted=True despite zero submissions, then outcome unknown
+        with pytest.raises(RuntimeError, match='outcome unknown'):
+            controller.reset('dev-opencode')
+        assert terminals['pane-opencode'].submissions == []  # proof nothing was ever submitted
+        # THE SMALLEST FAILING ASSERTION — acceptance must require evidence of staging:
+>       pytest.fail('send_slash reported acceptance with zero evidence the command was '
+                    'ever staged: empty composer before and after are indistinguishable '
+                    '(host.py contract: staged is False -> accepted). Necessary observation: '
+                    'positive staging evidence or provider-side reset confirmation.')
+E       Failed: send_slash reported acceptance with zero evidence the command was ever staged: empty composer before and after are indistinguishable (host.py contract: staged is False -> accepted). Necessary observation: positive staging evidence or provider-side reset confirmation.
+
+tests/test_q2666_reset_evidence.py:234: Failed
+___________ test_replay_submitted_vs_never_landed_indistinguishable ____________
+
+tmp_path = PosixPath('/home/ubuntu/repos/herdr-orchestration/.hx/pytest-temp/run-52159/test_replay_submitted_vs_never0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7af38c9f7f10>
+
+    def test_replay_submitted_vs_never_landed_indistinguishable(tmp_path, monkeypatch):
+        """REPLAY — the core state confusion, demonstrated with the stateful lifecycle.
+    
+        Two worlds produce IDENTICAL acceptance observables: (a) command typed, submitted,
+        composer cleared — a real reset; (b) keys swallowed — nothing ever happened.
+        Assert the acceptance evidence differs; it cannot. Compare with world (a) where
+        a submission observably occurred: the composer states at verification time are
+        the same empty string in both worlds."""
+        outcomes = {}
+        for label, drop in (('submitted', False), ('swallowed', True)):
+            sub = tmp_path / label
+            sub.mkdir()
+            controller, terminals, sent = make_harness(sub, monkeypatch, {
+                'dev-opencode': ('opencode', 'old')})
+            terminals['pane-opencode'].drop_keys = drop
+            if not drop:
+                terminals['pane-opencode'].drop_enters = True  # typed but never submitted: composer keeps command
+            # measure what send_slash concludes in each world
+            h = host.HcHost()
+            member = host.member({'name': 'dev-opencode', 'pane_id': 'pane-opencode', 'agent': 'opencode',
+                                  'agent_status': 'idle', 'cwd': '/tmp', 'agent_session': {'value': 'old'}})
+            outcomes[label] = h.send_slash(member, '/new')
+        # world (a) typed-not-submitted is False-ish (correctly not accepted — composer HOLDS the command),
+        # world (b) swallowed reads as accepted — the inversion: nothing happening is MORE accepted
+        # than a partial landing. Assert the sane ordering; it fails.
+>       assert outcomes['swallowed'] is False, (
+            f'swallowed keys read as accepted={outcomes["swallowed"]!r} while typed-but-unsubmitted '
+            f'reads as accepted={outcomes["submitted"]!r}: the contract rewards total silence over '
+            'partial evidence. Necessary observation: positive staging evidence.')
+E       AssertionError: swallowed keys read as accepted=True while typed-but-unsubmitted reads as accepted=False: the contract rewards total silence over partial evidence. Necessary observation: positive staging evidence.
+E       assert True is False
+
+tests/test_q2666_reset_evidence.py:265: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_q2666_reset_evidence.py::test_replay_swallowed_keys_empty_composer_passes_as_accepted
+FAILED tests/test_q2666_reset_evidence.py::test_replay_submitted_vs_never_landed_indistinguishable
+2 failed, 5 passed in 5.68s
