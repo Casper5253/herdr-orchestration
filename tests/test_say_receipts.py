@@ -1924,7 +1924,7 @@ def test_v1_batches_pending_messages_in_order_once(v1_steering, monkeypatch, con
 def queued_team(steering_host, monkeypatch, tmp_path):
     hc = steering_host
     for i, member in enumerate(hc.members.values(), 1):
-        member.update(created_ms=i, pid=i + 100, session_id=f"sid-{i}")
+        member.update(created_ms=i, pid=i + 100, session_id=f"sid-{i}", cwd=str(tmp_path))
     monkeypatch.setattr(say_intent, "_jotarium_status", lambda ref: "active")
     worker = hc.members["dev-opencode"]
     worker["status"] = "working"
@@ -1994,12 +1994,85 @@ def test_watch_finished_task_never_sent(queued_team, tmp_path, monkeypatch, stat
     assert f"Q-2643 is {status}" in record["note"]
 
 
-def test_watch_names_missing_sender_and_holds(queued_team, tmp_path, capsys):
+def test_watch_names_missing_sender_and_expires(queued_team, tmp_path, capsys):
     del queued_team.members["dev-codex"]
     _watch_round()
     assert "missing sender dev-codex" in capsys.readouterr().out
-    assert _record_for(tmp_path)["state"] == "queued-busy"
+    assert _record_for(tmp_path)["state"] == "expired"
     assert queued_team.sent == queued_team.keys == []
+
+
+def test_watch_other_project_first_and_restores_root(queued_team, tmp_path, monkeypatch):
+    hc = queued_team
+    other = tmp_path / "second"
+    worker = hc.members["dev-opencode"]
+    worker.update(cwd=str(other), status="working")
+    hc.views[worker["name"]] = (Path(__file__).parent / "fixtures" / "q1858-opencode-busy.txt").read_text(
+        encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setenv("HX_PROJECT_ROOT", str(other))
+        assert say.say("opencode", "second project", task="Q-2653") == 0
+    path = next(other.rglob(_record_for(other, "second project")["id"] + ".json"))
+    earlier = datetime.datetime.fromisoformat(_record_for(tmp_path)["created_at"]) - datetime.timedelta(seconds=1)
+    say._write_state(path, "queued-busy", created_at=earlier.isoformat())
+    worker["status"] = "idle"
+    hc.views[worker["name"]] = _OPENCODE_EMPTY
+    roots = []
+    hc.on_send = lambda name: roots.append(say.paths.project_root())
+    _watch_round()
+    assert hc.sent == [(worker["name"], "[team from dev-lead] second project")]
+    assert roots == [other]
+    assert say.paths.project_root() == tmp_path
+    _watch_round()
+    assert hc.sent[-1] == (worker["name"], "[team from dev-codex] brief ends here")
+
+
+@pytest.mark.parametrize("old_session", ["previous", None])
+def test_watch_stale_record_cannot_block_new_brief(queued_team, tmp_path, old_session):
+    record = _record_for(tmp_path)
+    old = dict(record, id="a" * 32, session_id=old_session, created_at="2026-01-01T00:00:00Z")
+    old.pop("queued_receiver")
+    old.pop("queued_sender")
+    path = next(tmp_path.rglob(record["id"] + ".json")).with_name(old["id"] + ".json")
+    path.write_text(json.dumps(old), encoding="utf-8")
+    _watch_round()
+    expired = json.loads(path.read_text(encoding="utf-8"))
+    assert expired["state"] == "expired" and "session" in expired["note"]
+    assert queued_team.sent == [("dev-opencode", record["text"])]
+
+
+def test_watch_unchanged_hold_silent_and_no_redelivery(queued_team, monkeypatch, capsys):
+    hc = queued_team
+    calls = []
+    deliver = say._deliver
+
+    def observe(*args, **kwargs):
+        calls.append(args[4])
+        return deliver(*args, **kwargs)
+
+    monkeypatch.setattr(say, "_deliver", observe)
+    monkeypatch.setattr(say, "_under_pressure", lambda name: True)
+    capsys.readouterr()
+    _watch_round()
+    assert "pressure" in capsys.readouterr().out
+    _watch_round()
+    assert len(calls) == 1
+    assert capsys.readouterr().out == ""
+    hc.members["dev-opencode"]["turn"] += 1
+    _watch_round()
+    assert len(calls) == 2
+    assert not hc.sent
+
+
+def test_watch_unreadable_session_recovers(queued_team, tmp_path, monkeypatch):
+    worker = queued_team.members["dev-opencode"]
+    with monkeypatch.context() as patch:
+        patch.setitem(worker, "session_id", None)
+        patch.setattr(say, "_deliver", lambda *a, **k: pytest.fail("unreadable seat"))
+        _watch_round()
+        assert _record_for(tmp_path)["state"] == "queued-busy"
+    _watch_round()
+    assert len(queued_team.sent) == 1
 
 
 def test_watch_rechecks_identity_under_claim(queued_team, monkeypatch):
