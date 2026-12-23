@@ -1,0 +1,47 @@
+{
+  "fixture": "Q-2583 offline replay — 23 Dec hx reset failed 7/7",
+  "source_commit": "9445803705605a516f0460981d3015f457830887",
+  "source_files": ["hx/context.py", "hx/host.py", "hx/ledger.py", "hx/__main__.py"],
+  "caveat": "Synthetic transcript. No PowerShell/hc/herdr/Windows here — nothing executed. Screen contents are mocks consistent with the parsing code paths cited. Where real provider behavior is unknown, the mock encodes the hypothesis to test, labeled HYPOTHESIS.",
+  "incident": "23 Dec: hx reset run per seat, failed 7/7. Reported per-provider outcomes: Codex 'not configured', Devin 'keys not accepted', OpenCode 'outcome unknown'. Manual recovery: Codex /new enter enter; Devin /clear enter; OpenCode Escape /new enter.",
+  "replays": [
+    {
+      "seat": "dev-sol2 (codex)",
+      "as_written_trace": [
+        {"step": 1, "source": "context.py:1151-1156 Controller.reset", "action": "resolve target, cloud check, idle check pass"},
+        {"step": 2, "source": "context.py:1161 -> 523-527 _reset_command", "action": "commands = policy.context.reset_commands or RESET_COMMANDS; kind='codex'", "result": "RESET_COMMANDS (line 46) = {opencode:/new, devin:/clear, claude:/clear} — NO codex key"},
+        {"step": 3, "result": "raise ValueError('no reset command is configured for codex; send the reset yourself and record it with hx boundary dev-sol2 --reset-sent')", "note": "FAILS BEFORE ANY KEY IS SENT. Matches incident 'Codex not configured' exactly. Manual proof that /new + enter + enter works shows the default table is simply missing the entry — the codex two-enter staging is already implemented in host.send_slash lines 1536-1553."}
+      ],
+      "manual_recovery": ["type /new", "enter (lands in slash-command menu, stages)", "enter (submits)"],
+      "expected_safe_behavior": "RESET_COMMANDS or shipped policy includes codex:/new; send_slash codex path already handles menu staging with its verified second enter."
+    },
+    {
+      "seat": "dev-devin2 (local devin builder)",
+      "as_written_trace": [
+        {"step": 1, "source": "context.py:1154 -> 580-604 _devin_cloud_reset_problem", "note": "local builder: process_mode not cloud, no resume fingerprint, canonical none — passes. A cloud seat would be refused here BY DESIGN (count separately in any 7/7 tally)."},
+        {"step": 2, "source": "context.py:1161", "action": "command = /clear"},
+        {"step": 3, "source": "context.py:1184 ledger.key_stream_reason", "note": "HYPOTHESIS A: a prior failed reset left sessions['reset:dev-devin2'] in state reset-unknown; line 1188-1191 blocks every later send: 'a reset for dev-devin2 is still unverified; its reservation blocks another send'. Once one reset fails unverified, the seat is wedged until clear_verified_reset_hold succeeds."},
+        {"step": 4, "source": "context.py:1203 -> host.py:1510 send_slash", "action": "hc keys <addr> / c l e a r", "note": "HYPOTHESIS B1: any hc keys call returns nonzero -> accepted=False -> 'host did not accept the reset keys' (context.py:1224-1226) = incident 'keys not accepted'."},
+        {"step": 5, "source": "host.py:1545-1553", "action": "enter, settle, _staged_command(addr, '/clear', 'devin')", "note": "HYPOTHESIS B2: _staged_command (host.py:1597-1625) returns None unless pane state is in SETTLED AND _composer_text(text,'devin') identifies a composer. Devin's composer is a web-like input, not a fixed-position prompt — if _composer_text cannot identify it, staged=None -> 'no evidence at all' -> send_slash returns False -> same 'keys not accepted' error EVEN THOUGH THE KEYS MAY HAVE WORKED. Manual /clear enter succeeding supports this: the guarded verification, not the key delivery, is what fails."}
+      ],
+      "manual_recovery": ["type /clear", "enter"],
+      "expected_safe_behavior": "distinguish transport failure (keys never sent) from verification failure (keys sent, proof unreadable); a verified-accepted-but-unproven reset must not wedge the seat identically to a never-sent one."
+    },
+    {
+      "seat": "dev-opencode2 (opencode)",
+      "as_written_trace": [
+        {"step": 1, "source": "context.py:1161", "action": "command = /new"},
+        {"step": 2, "source": "host.py:1510 send_slash", "note": "HYPOTHESIS C1: opencode composer held partial input/state; the typed /new does not reach command handling. Manual recovery required ESCAPE FIRST — the reset path never sends Escape anywhere in the tree (verified by grep)."},
+        {"step": 3, "source": "context.py:1207-1216", "action": "keys accepted -> write_reset; verification loop: poll up to verification_timeout_seconds (default 10) for a NEW provider session id"},
+        {"step": 4, "source": "context.py:1238-1252 finish/raise", "result": "raise RuntimeError('reset keys went out but no new provider session was observed; outcome unknown')", "note": "STRUCTURAL: context.py:174-176 documents that OpenCode KEEPS the pre-reset session id until its first message — an idle worker sends no message, so the demanded proof CANNOT arrive in time. The reset may have fully worked; verification is unsatisfiable-by-design for opencode. Incident 'outcome unknown' matches exactly."}
+      ],
+      "manual_recovery": ["Escape (cancel pending composer state)", "type /new", "enter"],
+      "expected_safe_behavior": "opencode verification accepts the documented proof shape: accepted keys + idle pane + reset record (the same proof clear_verified_reset_hold lines 170-181 already accepts), not only a session-id flip; and composer cancellation (Escape) precedes typing when the screen shows pending input."
+    }
+  ],
+  "cross_cutting": {
+    "wedge_multiplier": "Every unverified failure leaves sessions['reset:<name>'] state=reset-unknown (context.py:1221-1224, 1244-1251). The next reset for that seat is blocked at reserve time (context.py:1187-1192) — explaining how one bad evening becomes 7/7 across repeated attempts.",
+    "no_reset_all": "There is NO 'reset --all' in hx/__main__.py at this commit — the subcommand takes exactly one agent positional (lines 306-310). The 7/7 tally came from per-seat invocation. A batch driver does not exist; the test plan below specifies expected batch behavior as a requirement, not a description.",
+    "stale_screen_enter_refusal": "host.py:1556-1595 _enter_refusal: on a codex pane, Enter is refused when the read is partial/incomplete, the pane is not in SETTLED, the composer is unidentifiable, or content sits below the status line — stale screens therefore produce SendNotAttempted even when a human can see the pane is fine. This is the 'stale screens' test dimension."
+  }
+}
