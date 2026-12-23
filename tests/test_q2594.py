@@ -273,7 +273,9 @@ CLOUD = "Cloud · Free (powered by SWE-2.1)"
 
 
 @pytest.mark.parametrize("stuck", ["devin2"], indirect=True)
-@pytest.mark.parametrize("status,notices", [(LOCAL, (NOTICE,)), (CLOUD, (TIP, NOTICE)), (LOCAL, ())])
+@pytest.mark.parametrize("status,notices", [(LOCAL, (NOTICE,)), (CLOUD, (TIP, NOTICE)), (LOCAL, ()),
+    # Astra, 23 Dec: a 64 column pane wraps the tip.
+    (CLOUD, (TIP[:62], TIP[62:], NOTICE)), (CLOUD, (TIP[:62], TIP[62:])), (LOCAL, ("Update v3000.18.2", "available!"))])
 def test_real_devin_footer_with_notices_releases(stuck, status, notices):
     stuck.screen = devin_screen(IDLE, status, *notices)
     watch(stuck)
@@ -286,6 +288,7 @@ def test_real_devin_footer_with_notices_releases(stuck, status, notices):
                  before="⠒⠂ Running tools · 4m 16s (esc twice to interrupt) · (2160c)"),
     devin_screen("a half typed message", LOCAL, NOTICE),
     devin_screen(IDLE, LOCAL, "some other row", NOTICE),
+    devin_screen(IDLE, LOCAL, NOTICE, "some other row"),
     devin_screen(IDLE, LOCAL, NOTICE, before="❭ /compact\n\n⣄⠀ Compacting…\n\n ● ~\\Documents\\Projects\\todo-rpg"),
 ])
 def test_busy_draft_or_unknown_row_stays_held_with_notice(stuck, screen):
