@@ -255,3 +255,40 @@ def test_default_wait_without_telemetry(stuck, monkeypatch):
     assert (s.now - start).total_seconds() <= 180
     assert not s.sessions()
     assert len(s.keys) == 1
+
+
+RULE = "─" * 90
+NOTICE = "Update v3000.18.2 available!"
+TIP = "Use Shift+Tab to cycle permission modes, and /plan and /ask to switch profiles"
+
+
+def devin_screen(prompt, status, *notices, before=" ● Session compacted"):
+    # The bottom of the live Devin seats t121, t11r and t11w, 23 Dec 11:50.
+    return host.ReadText("\n".join([before, RULE, f"❭ {prompt}", RULE, status, *notices]) + "\n", complete=True)
+
+
+IDLE = "Ask Devin to build features, fix bugs, or work on your code"
+LOCAL = "SWE-2.1 XHigh · bypass                                  ctrl+o details · alt+t thinking"
+CLOUD = "Cloud · Free (powered by SWE-2.1)"
+
+
+@pytest.mark.parametrize("stuck", ["devin2"], indirect=True)
+@pytest.mark.parametrize("status,notices", [(LOCAL, (NOTICE,)), (CLOUD, (TIP, NOTICE)), (LOCAL, ())])
+def test_real_devin_footer_with_notices_releases(stuck, status, notices):
+    stuck.screen = devin_screen(IDLE, status, *notices)
+    watch(stuck)
+    assert stuck.key not in stuck.sessions()
+
+
+@pytest.mark.parametrize("stuck", ["devin2"], indirect=True)
+@pytest.mark.parametrize("screen", [
+    devin_screen("Guide Devin while it works", LOCAL, NOTICE,
+                 before="⠒⠂ Running tools · 4m 16s (esc twice to interrupt) · (2160c)"),
+    devin_screen("a half typed message", LOCAL, NOTICE),
+    devin_screen(IDLE, LOCAL, "some other row", NOTICE),
+    devin_screen(IDLE, LOCAL, NOTICE, before="❭ /compact\n\n⣄⠀ Compacting…\n\n ● ~\\Documents\\Projects\\todo-rpg"),
+])
+def test_busy_draft_or_unknown_row_stays_held_with_notice(stuck, screen):
+    stuck.screen = screen
+    watch(stuck)
+    assert stuck.key in stuck.sessions()
