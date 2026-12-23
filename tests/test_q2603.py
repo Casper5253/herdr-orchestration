@@ -1,0 +1,207 @@
+"""Synthetic session proofs. No hc process, provider account or real outbox."""
+import json
+import os
+
+import pytest
+
+from hx import __main__, say, say_outbox, say_proof, say_replay
+from test_q2018_busy_codex import BODY, ENVELOPE, SID, TEXT, record, scenario  # noqa: F401
+from test_q2448_separate_enter import flat_send
+from test_q2462_receipt_read import _observe_info, _one_enter_delivery, _queued_delivery
+
+
+@pytest.mark.parametrize("stage,drop,missing,change", [
+    (_one_enter_delivery, None, None, None),
+    (_one_enter_delivery, 2, None, None),
+    (_queued_delivery, 4, None, None),
+    (_queued_delivery, None, 4, None),
+    (_one_enter_delivery, 2, None, 3),
+    (_one_enter_delivery, None, 2, None),
+    (_one_enter_delivery, None, None, 2),
+])
+def test_bound_q2462_observations_never_edit_or_reenter(scenario, stage, drop, missing, change):
+    hc = scenario("observation")
+    watch = _observe_info(hc)
+    watch.update(drops={drop}, drop_from=missing, change_at={change})
+    stage(hc, arm=lambda: watch.update(armed=True))
+    code, path = hc.dispatch()
+    row = record(path)
+    assert (code, row["delivered"], hc.keys, hc.submits) == (1, False, [], 0)
+    assert hc.now <= 10.5 and hc.calls == [TEXT]
+    assert watch["seen"] == (change or 9)
+    if change:
+        assert row["note"] == "receiver changed during steer"
+    elif missing:
+        assert row["note"] == "receiver observation missing during steer"
+    elif stage is _queued_delivery:
+        assert row["receipt"] == "queued" and ENVELOPE in hc.queue
+    else:
+        assert row["receipt"] == "uncertain" and hc.draft == ENVELOPE
+
+
+@pytest.mark.parametrize("status", ["working", "idle"])
+def test_bound_flat_q2448_echo_needs_provider_input(scenario, status):
+    hc = scenario("echo")
+    hc.sol_orch["status"] = status
+
+    def took(text):
+        hc.history = f'\u203a <hc from="t24 dev-lead">{text}</hc>\n\n'
+        hc.sol_orch["status"] = "working"
+
+    code, row = flat_send(hc, took, status)
+    assert (hc.keys, code, row["receipt"], row["delivered"]) == ([], 1, "uncertain", False)
+    hc.accept(f'<hc from="t24 dev-lead">{hc.calls[0]}</hc>')
+    say.retry_pending(record_id=row["id"])
+    assert record(next(hc.outbox.glob("*.json")))["delivered"] and len(hc.calls) == 1 and not hc.keys
+
+
+def test_bound_q2448_echo_does_not_invoke_separate_enter(scenario, monkeypatch):
+    hc = scenario("screen")
+    monkeypatch.setattr(hc, "submit_staged", lambda *args: pytest.fail("separate Enter"))
+    hc.on_transport = hc.echo
+    code, path = hc.dispatch()
+    assert hc.calls == [TEXT] and (hc.keys, code, record(path)["receipt"]) == ([], 1, "uncertain")
+
+
+def test_late_queue_and_duplicate_intent(scenario):
+    hc = scenario("queue")
+    _queued_delivery(hc)
+    code, original = hc.dispatch()
+    assert code == 1 and record(original)["receipt"] == "queued"
+    code, second = hc.dispatch()
+    assert code == 1 and not record(second)["delivered"]
+    hc.accept()
+    say.retry_pending(record_id=original.stem)
+    assert record(original)["delivered"] and not record(second)["delivered"]
+    assert hc.calls == [TEXT] and hc.keys == []
+
+
+def old(hc, key, body, target="dev-sol-orch"):
+    path = say_outbox._write_outbox("dev__lead", "dev-lead", target, body, TEXT.replace(BODY, body),
+                                    session_id=SID, message_id=key * 32)
+    say_outbox._write_state(path, "uncertain", receipt="uncertain")
+    return path
+
+
+def test_lead_plan_and_apply(scenario, capsys):
+    hc = scenario("backlog")
+    proven = old(hc, "a", "Proven")
+    gone = old(hc, "b", "Gone", "dev-retired")
+    lost = old(hc, "c", "Lost")
+    hc.accept(ENVELOPE.replace(BODY, "Proven"), aliases=True)
+    hc.accept(ENVELOPE.replace(BODY, "Lost").replace("t24 dev-lead", "t99 dev-sol1"))
+    before = {p: p.read_bytes() for p in hc.root.rglob("*") if p.is_file()}
+    assert __main__.main(["say", "--reconcile", "--dry-run"]) == 0
+    output = capsys.readouterr().out
+    assert {p: p.read_bytes() for p in hc.root.rglob("*") if p.is_file()} == before
+    assert "submitted 1 expire 1 queued 0 keep 1" in output and f"keep {lost.stem}" in output
+    print(output)
+    assert __main__.main(["say", "--reconcile"]) == 0
+    assert record(proven)["delivered"]
+    assert record(gone)["state"] == "expired" and "seat no longer exists" in record(gone)["note"]
+    assert lost.read_bytes() == before[lost]
+    after = {p: p.read_bytes() for p in before}
+    assert __main__.main(["say", "--reconcile"]) == 0
+    assert {p: p.read_bytes() for p in before} == after and not hc.calls and not hc.keys
+
+
+def test_incomplete_roster_and_wrong_caller_cannot_expire(scenario):
+    hc = scenario("bad-roster")
+    gone = old(hc, "d", "Gone", "dev-retired")
+    hc.team = lambda _: {}
+    with pytest.raises(ValueError):
+        say_replay.reconcile(dry_run=False)
+    hc.own = lambda: hc.sol_orch.copy()
+    with pytest.raises(ValueError):
+        say_replay.reconcile(dry_run=False)
+    assert record(gone)["state"] == "uncertain"
+
+
+def test_legacy_repeat_and_stale_input_need_a_person(scenario):
+    hc = scenario("old")
+    hc.accept()
+    lines = hc.log.read_text(encoding="utf-8").splitlines()
+    lines[-1] = json.dumps(dict(json.loads(lines[-1]), timestamp="2000-01-01T00:00:00+00:00"))
+    hc.log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    stale = old(hc, "e", BODY)
+    hc.user_message()  # A delayed alias of the old event.
+    first, second = old(hc, "1", "same"), old(hc, "2", "same")
+    hc.accept(ENVELOPE.replace(BODY, "same"))
+    say_replay.reconcile(dry_run=False)
+    assert all(record(p)["state"] == "uncertain" for p in (stale, first, second))
+
+
+def test_live_owner_retains_aged_claim_even_with_proof(scenario):
+    hc = scenario("owner")
+    _, path = hc.dispatch()
+    hc.accept()
+    assert say_outbox._claim(path) == "claimed"
+    claim = say_outbox._claim_path(path)
+    os.utime(claim, (1, 1))
+    before = path.read_bytes()
+    say.retry_pending(record_id=path.stem)
+    assert claim.exists() and path.read_bytes() == before
+    say_outbox._release_claim(path)
+    say.retry_pending(record_id=path.stem)
+    assert record(path)["delivered"] and hc.calls == [TEXT] and not hc.keys
+
+
+def test_claude_queue_then_exact_input_on_same_id(scenario, monkeypatch):
+    hc = scenario("claude")
+    projects = hc.root / "projects"
+    monkeypatch.setenv("HX_CLAUDE_PROJECTS_DIR", str(projects))
+    log = projects / "repo" / f"{SID}.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_bytes(b"")
+    hc.sol_orch["kind"] = "claude"
+    path = old(hc, "3", BODY)
+    proof = say_proof.capture(path, hc.sol_orch, hc.lead, TEXT)
+    say_outbox._write_state(path, "uncertain", proof=proof)
+
+    def append(**row):
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row) + "\n")
+
+    append(type="queue-operation", operation="enqueue", content=ENVELOPE, sessionId=SID)
+    append(type="user", message={"role": "user", "content": ENVELOPE}, sessionId="other")
+    assert say_proof.observe(record(path), hc.sol_orch) == "queued"
+    append(type="user", message={"role": "user", "content": ENVELOPE}, sessionId=SID)
+    assert say_proof.late(hc, path, record(path))
+    assert record(path)["receipt"] == "submitted" and not hc.calls and not hc.keys
+
+
+def test_muse_poll_confirms_same_entry_without_a_second_send(scenario):
+    from hx import muse
+
+    hc = scenario("muse")
+    hc.lead.update(role="sol-orch", name="dev-sol-orch")
+    hc.sol_orch.update(role="lead", name="dev-lead")
+    entry = "4" * 32
+    body = "[muse] Synthetic handoff"
+
+    def send(name, text, **kwargs):
+        assert name == "dev-lead" and kwargs["expected_member"] == hc.sol_orch
+        hc.calls.append(text)
+        return dict(started=True, status="working", turn=7, reason=None)
+
+    hc.send_checked = send
+    assert muse._say_lead(body, entry) == 1
+    assert muse._say_lead(body, entry) == 1
+    hc.accept(f'<hc from="t24">{hc.calls[0]}</hc>')
+    assert muse._say_lead(body, entry) == muse._say_lead(body, entry) == 0
+    assert len(hc.calls) == 1 and not hc.keys
+    path, = hc.outbox.parent.glob("*/*.json")
+    assert path.stem == entry and record(path)["delivered"]
+
+
+def test_late_batch_accounts_for_each_original_message(scenario):
+    hc = scenario("batch")
+    paths = [old(hc, digit, body) for digit, body in (("5", "Continue this work."), ("6", "Second update."))]
+    for path in paths:
+        say_outbox._write_state(path, "pending")
+    say.retry_pending()
+    assert len(hc.calls) == 1 and all(record(p)["body"] in hc.calls[0] for p in paths)
+    hc.accept(f'<hc from="t24">{hc.calls[0]}</hc>')
+    say.retry_pending()
+    assert all(record(p)["delivered"] for p in paths)
+    assert len(hc.calls) == 1 and not hc.keys

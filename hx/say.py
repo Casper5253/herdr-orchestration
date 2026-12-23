@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from hx import briefs, cloud_brief, context, coordinator, devin, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, say_intent, say_outbox, say_receipts, say_replay, say_routing, seat_memory, team_structure, usage
+from hx import briefs, cloud_brief, context, coordinator, devin, handoff_check, host, jotarium, ledger, pace, paths, report_coverage, say_intent, say_outbox, say_proof, say_receipts, say_replay, say_routing, seat_memory, team_structure, usage
 from hx.say_intent import (
     BRIEF_POINTER_MAX_AGE_S,
     DEFAULT_PENDING_MAX_AGE_S,
@@ -1011,6 +1011,7 @@ def _deliver(
         return "uncertain", "stale delivery claim", (where, "uncertain")
     release = True
     transport_started = False
+    intent = None
     lead_report_intent = False
     delivery_agent: str | None = None
     delivery_holder: str | None = None
@@ -1240,9 +1241,12 @@ def _deliver(
             (current.get("control") if control is None else control) or not work))
         holder = str(current.get("id") or path.stem)
         admitted, reason = _admit_delivery(name, holder, destination, control=message_control)
-        # A control message must still arrive when the ledger itself is unreadable.
+        bound = (isinstance(detected, host.HcHost) and not marker
+                 and destination["kind"] in {"codex", "claude"}
+                 and destination.get("session_reason") == "v2 binding")
+        # A screen-only control can bypass compaction, never a bound delivery.
         unavailable = (reason or "").startswith("admission unavailable")
-        if not admitted and not (message_control and unavailable):
+        if not admitted and not (message_control and unavailable and not bound):
             return _record_outcome(path, where, "pending", reason or "compaction active")
         if admitted:
             delivery_agent, delivery_holder = name, holder
@@ -1271,7 +1275,7 @@ def _deliver(
         # send before the transport, so an interruption after this point is
         # sweepable; a transport that provably never started rewinds it below.
         lead_report_intent = not work and body.startswith("[team report")
-        if lead_report_intent:
+        if lead_report_intent and not bound:
             _write_state(path, "accepted", note=KEPT_FOR_LEAD)
         if composer_kind in ("opencode", "devin"):
             before_screen, before_staged = _read_composer(detected, name, composer_kind)
@@ -1281,6 +1285,8 @@ def _deliver(
         if steering and status_before not in {"working", "idle", "done"}:
             return _record_outcome(path, where, "pending", "Codex state unreadable before steer")
         steer_busy = steering and status_before == "working"
+        if steer_busy and destination.get("session_reason") and not bound:
+            return _record_outcome(path, where, "pending", "busy steer requires a v2 binding")
         if lead_seat and brief and not explicit_now and status_before == "working":
             hold = "worker working; queued until idle"
             _write_state(path, "queued-busy", note=hold, queued_at=_now())
@@ -1346,11 +1352,35 @@ def _deliver(
                     for other_path in batch_paths:
                         _write_state(other_path, "uncertain", batch_id=path.stem,
                                      note="batch transport intent; do not retry")
+        if bound:
+            if not host._same_bound_member(destination, destination):
+                return _record_outcome(path, where, "pending", "missing terminal generation")
+            prior = say_proof.conflict(path, destination, text)
+            if prior:
+                return _record_outcome(path, where, "failed", f"identical open send {prior}; do not retry")
+            proof = say_proof.capture(path, destination, sender_member, text)
+            if not host._same_terminal(sender_member, detected.own()):
+                return _record_outcome(path, where, "pending", "sender changed before transport")
+            # A crash at any subsequent instruction cannot authorize another send.
+            _write_state(path, "accepted" if lead_report_intent else "uncertain",
+                         text=text, session_id=destination["session_id"], proof=proof,
+                         note="transport intent; do not retry")
+            # Each original ID owns a receipt for the same combined wire input.
+            # A later sweep may visit the records separately or in either order.
+            for other_path in batch_paths:
+                _write_state(other_path, "uncertain", text=text, session_id=destination["session_id"],
+                             proof=dict(proof, id=other_path.stem), batch_id=path.stem,
+                             note="batch transport intent; do not retry")
+            intent = _read_record(path)
+            if not intent or intent.get("proof") != proof:
+                return "uncertain", "intent lost; do not retry", (where, "uncertain")
         sent_ms = int(time.time() * 1000)
         transport_started = True
         try:
-            result = (detected.send_checked(name, text, if_status="working") if steer_busy
-                      else detected.send_checked(name, text))
+            options = {"if_status": "working"} if steer_busy else {}
+            if bound:
+                options["expected_member"] = destination
+            result = detected.send_checked(name, text, **options)
         except host.SendNotAttempted as exc:
             transport_started = False
             # Provably never sent (vanished target, missing hc): pending again.
@@ -1362,6 +1392,8 @@ def _deliver(
                 pass
             return "pending", str(exc), (where, "pending")
         except Exception:
+            if intent:
+                raise
             # The send may have happened. Keep the claim so a later retry sees
             release = False
             if not lead_report_intent:
@@ -1371,14 +1403,17 @@ def _deliver(
                     pass
             raise
         state, reason = _delivery_state(result)
-        if (state != "pending" and destination["kind"] == "codex" and not marker
+        if (not bound and state != "pending" and destination["kind"] == "codex" and not marker
                 and isinstance(detected, host.HcHost)):
             detected.submit_staged(destination, sender_member, text, before_screen)
         outcome = _OUTCOME_WORDS.get(state, "uncertain")
         receipt_evidence: dict[str, object] = {
             "sent_turn": result.get("turn"), "session_id": destination.get("session_id"), "samples": []}
         check = None
-        if idle_codex and state != "pending":
+        if bound and state != "pending":
+            outcome, reason = say_proof.wait(detected, intent, sender_member, before_screen, steer_busy)
+            state = "delivered" if outcome in {"steered", "submitted"} else "uncertain"
+        elif idle_codex and state != "pending":
             if initial_recipient and initial_recipient["address"] != destination["address"]:
                 initial_recipient = None
             def claim_enter() -> None:
@@ -1395,7 +1430,7 @@ def _deliver(
                     observe_only=True, sender=sender_member, receiver=destination,
                 )
             state = "delivered" if outcome == "submitted" else "uncertain"
-        if (idle_report and initial_recipient and initial_recipient["status"] in {"idle", "done"}
+        if (idle_report and outcome != "queued" and initial_recipient and initial_recipient["status"] in {"idle", "done"}
                 and state == "uncertain"):
             source_role = sender_member.get("role")
             check = {
@@ -1411,7 +1446,7 @@ def _deliver(
                             else str(policy.get("lead_role", "lead"))),
             }
             state, outcome, reason = "accepted", "kept", reason or "checking for a new turn, do not retry"
-        elif state == "delivered" and not idle_codex:
+        elif state == "delivered" and not idle_codex and not bound:
             # The standalone CLI reports the provider response inline.
             if not isinstance(detected, host.HerdrHost):
                 outcome, receipt_reason = _submission_evidence(
@@ -1428,7 +1463,7 @@ def _deliver(
         # Codex is left alone here: submit_staged owned its Enter, and an empty
         # composer or a new turn says nothing about our message.
         hc_codex = isinstance(detected, host.HcHost) and destination["kind"] == "codex"
-        if (state == "uncertain" and not steering and not idle_codex and not hc_codex
+        if (state == "uncertain" and not bound and not steering and not idle_codex and not hc_codex
                 and not isinstance(detected, host.HerdrHost)):
             resumed = _resume_uncertain(
                 detected, where, name, result["turn"],
@@ -1443,18 +1478,18 @@ def _deliver(
         # text is accepted once; only the lead print sweep may surface it. It
         # is never sent again. A plain lead message keeps the prior uncertain
         # behaviour because the sweep does not read plain messages.
-        if state == "uncertain" and not work and body.startswith("[team report"):
+        if state == "uncertain" and outcome != "queued" and lead_report_intent:
             state = "accepted"
             note = KEPT_FOR_LEAD
             reason = KEPT_FOR_LEAD
             outcome = "kept"
         if published_cloud and state == "delivered" and initial_cloud_binding:
-            bound = cloud_brief.pane_binding(_host_member(detected, name))
+            cloud_binding = cloud_brief.pane_binding(_host_member(detected, name))
             sent_turn = result.get("turn")
-            if (bound and type(sent_turn) is int and bound["turn"] in {sent_turn, sent_turn + 1}
-                    and all(bound.get(field) == value for field, value in initial_cloud_binding.items()
+            if (cloud_binding and type(sent_turn) is int and cloud_binding["turn"] in {sent_turn, sent_turn + 1}
+                    and all(cloud_binding.get(field) == value for field, value in initial_cloud_binding.items()
                             if field != "turn")):
-                receipt_evidence["cloud_task_binding"] = bound
+                receipt_evidence["cloud_task_binding"] = cloud_binding
                 receipt_evidence["cloud_policy_digest"] = published_policy_digest
         batch_reset: dict = {}
         if batch_paths and state != "delivered":
@@ -1462,10 +1497,12 @@ def _deliver(
                 # The host refused the text, so every message is still unsent.
                 state, outcome = "pending", "pending"
                 batch_reset = {"batch_messages": None, "batch_id": None}
-            else:
+            elif outcome != "queued":
                 state, outcome = "uncertain", "uncertain"
             note = reason or "batch delivery unconfirmed; do not retry"
-        # Keep the claim until the outcome is durable: releasing it first lets a
+        if intent and _read_record(path) != intent:
+            return "uncertain", "record changed; do not retry", (where, "uncertain")
+        # Keep the claim until the outcome is durable.
         try:
             _write_state(path, state, note=note, receipt=outcome,
                          receipt_evidence=receipt_evidence,
@@ -1504,9 +1541,11 @@ def _deliver(
                 handoff_check.launch(path, check)
             except OSError as exc:
                 print(f"handoff check could not start for {path.stem}: {exc}", file=sys.stderr)
-        return state, reason, (where, outcome)
+        if bound and state == "uncertain" and "do not retry" not in (reason or ""):
+            reason = f"{reason or 'submission not proven'}; do not retry"
+        return state, reason, (where, "submitted" if bound and outcome == "steered" else outcome)
     except BaseException:
-        if transport_started and release:
+        if transport_started and release and not intent:
             if lead_report_intent:
                 release = True
             else:
@@ -1848,6 +1887,9 @@ def say(target: str | None, message: str, *, force: bool = False,
             if not saved or saved.get("body") != message or saved.get("id") != delivery_id:
                 raise ValueError("durable delivery does not match its outbox record")
             if _record_state(saved) == "delivered":
+                return 0
+            if (path.parent == directory and saved.get("sender") == sender and saved.get("target") == name
+                    and say_proof.late(detected, path, saved)):
                 return 0
             if _record_state(saved) != "pending" or path.parent != directory:
                 return 1

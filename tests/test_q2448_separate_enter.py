@@ -198,6 +198,7 @@ def test_a_seat_replaced_while_taking_back_our_queued_message_gets_no_enter(scen
 
 def test_our_own_message_in_the_transcript_is_the_receipt(scenario):  # noqa: F811
     hc = scenario("own-history")
+    hc.sol_orch["session_reason"] = None  # Screen-only adapter. Bound variant in test_q2603.
     own = '<hc from="t24 dev-lead">[team from dev-lead] Continue with unit two.</hc>'
     hc.on_transport = lambda: setattr(hc, "history", f"› {own}\n\n")
     code, path = hc.dispatch("Continue with unit two.")
@@ -206,6 +207,7 @@ def test_our_own_message_in_the_transcript_is_the_receipt(scenario):  # noqa: F8
 
 def test_hx_say_uses_the_separate_enter(scenario, monkeypatch):  # noqa: F811
     hc = scenario("submit")
+    hc.sol_orch["session_reason"] = None  # Screen-only adapter. Bound variant in test_q2603.
     calls = []
     monkeypatch.setattr(type(hc), "submit_staged", lambda self, *args: calls.append(args), raising=False)
     hc.dispatch("Continue with unit two.")
@@ -296,6 +298,7 @@ def test_somebody_elses_turn_is_no_receipt_for_ours(scenario, status):  # noqa: 
 def test_our_message_on_screen_is_the_receipt_without_a_new_turn(scenario, status):  # noqa: F811
     """Q-2454: Codex took it, but its turn number had not moved yet."""
     hc = scenario(f"own-{status}")
+    hc.sol_orch["session_reason"] = None  # Screen-only adapter. Bound variant in test_q2603.
     hc.sol_orch["status"] = status
 
     def took(text):
