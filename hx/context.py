@@ -167,6 +167,14 @@ def _reset_identity_state(agent: host.Member) -> tuple[Any, ...]:
     )
 
 
+def _different_window(entry: dict[str, Any], agent: host.Member) -> bool:
+    """A session change alone cannot retire a lock recorded on another window."""
+    return (entry.get("address", agent.get("address")) != agent.get("address")
+            or entry.get("terminal_created_ms", agent.get("created_ms")) != agent.get("created_ms")
+            or (str(entry.get("session_id")).startswith("devin-pane:")
+                and entry["session_id"] != f"devin-pane:{agent.get('address')}"))
+
+
 def clear_verified_reset_hold(agent: host.Member, led: ledger.Ledger,
                               policy: dict[str, Any]) -> bool:
     """Clear one reset-unknown hold only after positive replacement/readiness proof.
@@ -188,7 +196,7 @@ def clear_verified_reset_hold(agent: host.Member, led: ledger.Ledger,
     initial_state = _reset_identity_state(agent)
     if not isinstance(entry, dict) or entry.get("state") != "reset-unknown":
         return False
-    if entry.get("agent") != name:
+    if entry.get("agent") != name or _different_window(entry, agent):
         return False
     held_sid = str(entry.get("session_id") or "")
     live_sid = _session(agent)
@@ -272,42 +280,52 @@ def _replacement_member_fingerprint(agent: host.Member) -> tuple[Any, ...]:
     )
 
 
-def _roster_verified_replacement(agent: host.Member, held_sessions: set[str]) -> bool:
-    """One current roster row must exactly be the positively bound replacement."""
+def _roster_verified_replacement(agent: host.Member, held_sessions: set[str],
+                                 finished: dict[str, dict[str, Any]]) -> bool:
+    """Require a unique live seat and either a bound session or a proven finished window."""
     name = str(agent.get("name") or "")
-    if not _reset_member_matches(agent, name) or not _positive_provider_session(agent):
+    if not _reset_member_matches(agent, name) or not (finished or _positive_provider_session(agent)):
         return False
     identity = _seat_identity(agent)
     if not _valid_seat_identity(identity):
         return False
     try:
-        members = _detect().all_members()
+        hc = _detect()
+        members = hc.all_members()
+        if not isinstance(members, list) or not all(isinstance(row, dict) for row in members):
+            return False
+        if finished:
+            if not isinstance(hc, host.HcHost):
+                return False
+            for entry in finished.values():
+                if (any(row.get("address") == entry["address"] for row in members)
+                        or not hc.finished_window(entry["address"], entry["terminal_created_ms"],
+                                                  identity["address"])):
+                    return False
     except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
         return False
-    if not isinstance(members, list):
+    if any(_session(row) in held_sessions for row in members):
         return False
-    if any(isinstance(row, dict) and _session(row) in held_sessions for row in members):
-        return False
-    named = [row for row in members if isinstance(row, dict) and row.get("name") == name]
+    named = [row for row in members if row.get("name") == name]
     if len(named) != 1:
         return False
     if _replacement_member_fingerprint(named[0]) != _replacement_member_fingerprint(agent):
         return False
     address = identity["address"]
-    same_terminal = [row for row in members if isinstance(row, dict) and row.get("address") == address]
+    same_terminal = [row for row in members if row.get("address") == address]
     return len(same_terminal) == 1 and same_terminal[0].get("name") == name
+
+
+def _valid_recorded_identity(lease: dict[str, Any]) -> bool:
+    requested = _timestamp(lease.get("requested_at") or lease.get("reserved_at"))
+    return (requested is not None and _valid_seat_identity(lease)
+            and lease["terminal_created_ms"] <= requested.timestamp() * 1000)
 
 
 def _lease_identity_matches(lease: dict[str, Any], agent: host.Member) -> bool:
     identity = _seat_identity(agent)
-    requested = _timestamp(lease.get("requested_at") or lease.get("reserved_at"))
-    if requested is None:
-        return False
-    return bool(
-        _valid_seat_identity(identity)
-        and all(lease.get(key) == value for key, value in identity.items())
-        and lease.get("terminal_created_ms") <= requested.timestamp() * 1000
-    )
+    return (_valid_recorded_identity(lease) and _valid_seat_identity(identity)
+            and all(lease.get(key) == value for key, value in identity.items()))
 
 
 def empty_composer(screen: host.ReadText, kind: str) -> bool:
@@ -470,6 +488,36 @@ def _obsolete_compact_candidates(
     return found
 
 
+def _finished_window_candidates(agent: host.Member, sessions: dict[str, Any],
+                                session_id: str | None, token: str | None) -> dict[str, dict[str, Any]]:
+    name = agent.get("name")
+    found = {}
+    for key, entry in sessions.items():
+        if not isinstance(entry, dict) or entry.get("agent") != name:
+            continue
+        address = entry.get("address")
+        if not isinstance(address, str) or not address or address == agent.get("address"):
+            continue
+        if entry.get("state") == "reset-unknown":
+            if key != f"reset:{name}" or entry.get("reset_of") != name:
+                continue
+            held = entry.get("session_id")
+        elif (entry.get("state") == "compact-unknown" and entry.get("phase") == "unknown"
+              and entry.get("session_id", key) == key):
+            # Quick and guarded compactions store the session only as the map key.
+            held = key
+        else:
+            continue
+        if (not isinstance(held, str) or not held or (session_id and held != session_id)
+                or not _valid_operation_token(entry.get("token")) or (token and entry["token"] != token)
+                or (held.startswith("devin-pane:") and held != f"devin-pane:{address}")):
+            continue
+        if (_valid_recorded_identity(entry) and entry["terminal_created_ms"] > 0
+                and entry["team"] == agent.get("team") and entry["role"] == agent.get("role")):
+            found[key] = entry
+    return found
+
+
 def release_verified_compact_replacement(
     agent: host.Member,
     led: ledger.Ledger,
@@ -477,20 +525,14 @@ def release_verified_compact_replacement(
     session_id: str | None = None,
     token: str | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Release only exact dead compact-unknown leases for a proven same-seat replacement.
-
-    The proof is positive at both ends: a recorded seat identity ties the prior operation to the
-    same seat whose current roster row has a positively bound replacement
-    session. Age and names are never sufficient. Host proof is repeated immediately
-    before the atomic lease mutation; the mutation compares every complete
-    lease record, so a changed token or lease is left untouched.
-    """
+    """Recheck host proof outside the lock, then compare the entire operation under lock."""
     with led._leases_lock():
         peek = copy.deepcopy(led._load_leases().get("sessions", {}))
-    candidates = _obsolete_compact_candidates(
+    finished = _finished_window_candidates(agent, peek, session_id, token)
+    candidates = finished or _obsolete_compact_candidates(
         agent, peek, session_id=session_id, token=token)
-    held_sessions = set(candidates)
-    if not candidates or not _roster_verified_replacement(agent, held_sessions):
+    held_sessions = {entry.get("session_id", key) for key, entry in candidates.items()}
+    if not candidates or not _roster_verified_replacement(agent, held_sessions, finished):
         return []
     initial = _replacement_member_fingerprint(agent)
     name = str(agent.get("name") or "")
@@ -499,7 +541,7 @@ def release_verified_compact_replacement(
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return []
     if (_replacement_member_fingerprint(rechecked) != initial
-            or not _roster_verified_replacement(rechecked, held_sessions)):
+            or not _roster_verified_replacement(rechecked, held_sessions, finished)):
         return []
 
     def clear(leases: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
@@ -511,7 +553,7 @@ def release_verified_compact_replacement(
             return []
         removed = []
         replacement = {
-            "session_id": _positive_provider_session(agent),
+            "session_id": _session(agent),
             "team": agent.get("team"),
             "role": agent.get("role"),
             "kind": agent.get("kind"),
@@ -523,8 +565,8 @@ def release_verified_compact_replacement(
             audit.append({
                 "released_at": _now().isoformat(),
                 "release": "verified-session-replacement",
-                "proof": "recorded-seat",
-                "operation_session": expected.get("session_id"),
+                "proof": "finished-window" if finished else "recorded-seat",
+                "operation_session": expected.get("session_id", key),
                 "replacement": copy.deepcopy(replacement),
                 "operation": copy.deepcopy(expected),
             })
@@ -1187,7 +1229,7 @@ class Controller:
             entry = sessions.get(hold)
             if isinstance(entry, dict):
                 observed = _session(agent)
-                if (entry.get("state") == "reset-unknown" and observed
+                if (entry.get("state") == "reset-unknown" and observed and not _different_window(entry, agent)
                         and observed != entry.get("session_id")):
                     del sessions[hold]
                     return {"action": "verified", "session_id": observed,
@@ -1548,13 +1590,13 @@ class Controller:
                                            context_policy.get("boundary_threshold", 0.40))
             pressure = sample["utilisation"] >= context_policy.get("pressure_threshold", 0.75)
             owned_tasks = [t for t in self.ledger.list_tasks() if t.get("owner") == name]
+            release_verified_compact_replacement(agent, self.ledger)
             if not owned_tasks and not task_id:
                 guard = (ledger._load_json(self.guard_path) or {}).get(sid, {})
                 if not isinstance(guard, dict):
                     guard = {}
                 if self._stale_after_compaction(sample, guard):
                     raise _DeferredContext("post-compaction telemetry not fresh yet")
-                release_verified_compact_replacement(agent, self.ledger)
                 with self.ledger._leases_lock():
                     leases = self.ledger._load_leases()
                     if ledger.delivery_hold(leases, name):
@@ -1912,6 +1954,7 @@ class Controller:
             saved = checkpoint_path, text
 
         token = str(uuid.uuid4())
+        release_verified_compact_replacement(agent, self.ledger)
         reserved_at = _now()
         owner = _hold_owner(name, self.policy)
 
@@ -2159,6 +2202,13 @@ class Controller:
         except host.IdentityError:
             return {"action": "keep", "reason": "current seat identity is not positively verified"}
         live_sid = _session(agent)
+        replacement_releases = release_verified_compact_replacement(
+            agent, self.ledger, session_id=session_id, token=token)
+        if replacement_releases:
+            key, lease = replacement_releases[0]
+            return {"action": "recovered", "session_id": live_sid,
+                    "operation_session": str(lease.get("session_id") or key),
+                    "reason": "obsolete session operation released for a verified replacement"}
         if release_idle_hold(agent, self.ledger, session_id=session_id, token=token):
             return {"action": "recovered", "session_id": live_sid,
                     "reason": "idle empty seat verified; operation outcome remains unknown"}
@@ -2167,13 +2217,6 @@ class Controller:
         if clear_verified_reset_hold(agent, self.ledger, self.policy):
             return {"action": "recovered", "session_id": live_sid,
                     "reason": "reset reservation released"}
-        replacement_releases = release_verified_compact_replacement(
-            agent, self.ledger, session_id=session_id, token=token)
-        if replacement_releases:
-            key, lease = replacement_releases[0]
-            return {"action": "recovered", "session_id": live_sid,
-                    "operation_session": str(lease.get("session_id") or key),
-                    "reason": "obsolete session operation released for a verified replacement"}
         # Stale telemetry can belong to a live idle session. With no live
         held_samples: dict[str, dict[str, Any]] = {}
         if not live_sid:
@@ -2209,7 +2252,7 @@ class Controller:
                 key=lambda item: 0 if str(item[1].get("session_id") or item[0]) == live_sid else 1)
             for key, lease in candidates:
                 held_sid = str(lease.get("session_id") or key)
-                if live_sid and held_sid and held_sid != live_sid:
+                if _different_window(lease, agent) or (live_sid and held_sid and held_sid != live_sid):
                     return {"action": "keep",
                             "reason": "obsolete session replacement is not positively verified"}
                 if not live_sid:
@@ -2239,6 +2282,8 @@ class Controller:
                             "reason": "reservation released before keys"}
             reset_hold = sessions.get(f"reset:{name}")
             if isinstance(reset_hold, dict) and reset_hold.get("state") == "reset-unknown":
+                if _different_window(reset_hold, agent):
+                    return {"action": "keep", "reason": "previous window is not verified finished"}
                 held_sid = reset_hold.get("session_id")
                 if agent.get("kind") == "devin" and live_sid == held_sid:
                     return {"action": "keep", "reason": "recovery requires an idle empty Devin pane"}
