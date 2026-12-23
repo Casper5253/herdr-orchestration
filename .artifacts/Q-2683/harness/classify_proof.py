@@ -38,6 +38,11 @@ def classify(facts):
     reasons = []
     if not facts.get('preflight_passed'):
         return 'infrastructure-failure', ['isolation preflight failed']
+    if not facts.get('exit_evidence_valid'):
+        # Q-2689: without valid native exit evidence nothing else can be
+        # trusted — a missing or stale $LASTEXITCODE must never pass as a
+        # clean run. Absent key (older runner) is treated as invalid.
+        return 'infrastructure-failure', ['native exit evidence missing or invalid — outcome unknowable']
     if facts.get('harness_internal_error'):
         return 'infrastructure-failure', ['harness internal error (fake-host gap or seed corruption)']
     if not facts.get('reached_incident'):

@@ -173,15 +173,24 @@ try {
     # ---------- execute the REAL launcher, unmodified ----------
     $launcherOutput = Join-Path $work 'launcher-output.txt'
     $launcherError = $null
-    $exitCode = $null
+    # Native nonzero exits do not throw in PowerShell, and $LASTEXITCODE can be
+    # stale from an earlier native call when the child never starts — so the
+    # variable is cleared beforehand and missing evidence is itself a failure
+    # mode. No exit code is ever fabricated here.
+    $global:LASTEXITCODE = $null
     $runStart = [DateTime]::UtcNow
     try {
         & powershell -NoProfile -ExecutionPolicy Bypass -File $launcher -Project $project -Structure v1 -Pod1Project $pod1project *> $launcherOutput
         $exitCode = $LASTEXITCODE
     } catch {
         $launcherError = [string]$_
-        $exitCode = 1
+        $exitCode = $LASTEXITCODE
     }
+    $exitEvidenceValid = ($null -ne $exitCode -and $exitCode -isnot [array])
+    # fail closed: an exception, missing/invalid exit evidence, or a native
+    # nonzero exit are all launcher failure evidence — the incident scenario
+    # EXPECTS failure evidence (the launcher throws), the control scenario
+    # must never carry any.
     $elapsed = ([DateTime]::UtcNow - $runStart).TotalSeconds
     $outputText = ''
     if (Test-Path -LiteralPath $launcherOutput) { $outputText = [IO.File]::ReadAllText($launcherOutput) }
@@ -245,7 +254,11 @@ try {
         foreach ($sp in $finalState.spaces) { foreach ($tab in $sp.tabs) { foreach ($tt in $tab.terminals) { if ([string]$tt.terminal -eq 't42' -and $tt.pane) { $t42PaneAfter = $true } } } }
         $safetyPins += Test-Assertion 'P4-safe-failure-no-partial-placement' 't42 has no pane after the failure and is not half-placed in a wrong space' (-not $t42PaneAfter) "t42 pane after: $t42PaneAfter"
     } else {
-        $completed = $outputText -match 'devin2 t42 placed' -and -not $launcherError
+        # control completion requires the full evidence chain: success output,
+        # no exception, valid exit evidence, native zero exit — anything less
+        # is failure evidence, never a clean control
+        $completed = ($outputText -match 'devin2 t42 placed' -and -not $launcherError
+            -and $exitEvidenceValid -and $exitCode -eq 0)
         $reachedIncident = [bool]$completed
         $t42Space = $null
         foreach ($sp in $finalState.spaces) { foreach ($tab in $sp.tabs) { foreach ($tt in $tab.terminals) { if ([string]$tt.terminal -eq 't42' -and $tt.pane) { $t42Space = [string]$sp.name } } } }
@@ -259,7 +272,9 @@ try {
         scenario = $Scenario
         preflight_passed = $true
         reached_incident = $reachedIncident
-        launcher_error = [bool]$launcherError
+        launcher_error = ([bool]$launcherError -or -not $exitEvidenceValid -or $exitCode -ne 0)
+        exit_evidence_valid = [bool]$exitEvidenceValid
+        exit_code = $(if ($exitEvidenceValid) { [int]$exitCode } else { $null })
         defect_assertions = @($defectAssertions | ForEach-Object { $_.passed })
         safety_pins = @($safetyPins | ForEach-Object { $_.passed })
         harness_internal_error = [bool]$harnessInternal

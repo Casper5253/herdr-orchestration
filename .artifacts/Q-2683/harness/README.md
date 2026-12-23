@@ -23,7 +23,17 @@ Expected wall time: incident ≈ 20–40s (the dead 15s pane wait is real wall
 clock — the defect IS the wait); control ≈ 5–15s. `-Keep` retains the scratch
 dir for inspection; `-RepoRoot` overrides the repo location.
 
-## Verdict semantics (corrected in Q-2683)
+## Verdict semantics (corrected in Q-2683; native exit evidence fail-closed in Q-2689)
+
+Native exit evidence is part of every verdict: the runner clears
+`$LASTEXITCODE` before launch, captures whatever evidence exists, and never
+fabricates a code. An exception, a native nonzero exit, or missing/invalid
+evidence is launcher failure evidence — missing/invalid evidence alone forces
+`infrastructure-failure` because the outcome is unknowable, in BOTH scenarios,
+no matter how green the pins. The incident scenario expects nonzero death
+evidence (the 15s-wait throw); the control scenario must carry valid zero-exit
+evidence — a control that prints `devin2 t42 placed` but exits nonzero is NOT
+clean.
 
 Assertions state **correct behavior**. A FAILED defect assertion demonstrates
 the defect; a PASSED defect assertion means the correct behavior is present
@@ -74,6 +84,20 @@ terminal.park remediation attempted. Safety pins (must PASS): A4 incident
 death shape (15s dead wait for t42), P1 unrelated panes untouched, P2
 already-correct placement skipped, P3 identity/role/pod preserved, P4 no
 partial placement. Control pins: B1 completes, B2 pane in Pod 2, B3 no park.
+
+## Required evidence for accepting either verdict
+
+Before trusting a proof on the Windows builder, require ALL of:
+1. `proof-incident.json` classified `expected-incident-reproduction` AND
+   `proof-control.json` classified `clean-control` — the control is the only
+   harness-fidelity gate, never accept the incident alone;
+2. complete `command_log` in both proofs showing the expected herdr-app verb
+   sequence (focus→keep for t42, nothing foreign);
+3. `launcher_sha256_pre == launcher_sha256_post` (computed, never hardcoded);
+4. valid exit evidence: nonzero for incident, zero for control;
+5. a pinned fact sheet for real `terminal.keep`/`terminal.park`/focus semantics
+   recorded on the same machine (Q-2609 step 1) — the fake's focus-anchored
+   model is a hypothesis until then.
 
 ## Proof format
 

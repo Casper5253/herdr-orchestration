@@ -25,7 +25,8 @@ def facts(**over):
     base = dict(
         scenario='incident', preflight_passed=True, reached_incident=True,
         launcher_error=True, defect_assertions=[False, False, False],
-        safety_pins=[True, True, True, True, True], harness_internal_error=False)
+        safety_pins=[True, True, True, True, True], harness_internal_error=False,
+        exit_evidence_valid=True)  # Q-2689: the runner always emits this; invalid/absent is infrastructure-failure
     base.update(over)
     return base
 
