@@ -730,6 +730,7 @@ def _pointer_message(sender: str, path: Path, *, marker: str | None = None,
 
 def _admit_delivery(
     name: str, holder: str, destination: host.Member, *, control: bool = False,
+    poll: bool = False,
 ) -> tuple[bool, str]:
     try:
         led = ledger.default_ledger()
@@ -741,7 +742,7 @@ def _admit_delivery(
             name,
             holder,
             session_id=context._session(destination),
-            wait_seconds=DELIVERY_WAIT_SECONDS,
+            wait_seconds=0 if poll else DELIVERY_WAIT_SECONDS,
             control=control,
         )
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, ledger.LockTimeout) as exc:
@@ -1006,6 +1007,7 @@ def _deliver(
     ram: dict | None = None,
     allow_batch: bool = True,
     pinned: host.Member | None = None,
+    poll: bool = False,
     carrier: host.Member | None = None,
     queued: dict | None = None,
 ) -> tuple[str, str | None, tuple[str, str]]:
@@ -1062,7 +1064,8 @@ def _deliver(
         resolution_error = None
         try:
             if retry and (carrier or policy.get("team_v1")) and isinstance(detected, host.HcHost):
-                roster = detected.team(sender_member["team"] + "-")
+                if carrier or roster is None:
+                    roster = detected.team(sender_member["team"] + "-")
                 if team_structure.v1_seats(policy, (member.get("role") for member in roster.values())):
                     ram = seat_memory.record("say", sender_member["team"], list(roster.values()))
             name, destination = resolve(sender_member, target, roster)
@@ -1288,7 +1291,7 @@ def _deliver(
         message_control = steering or force or (not retry and bool(
             (current.get("control") if control is None else control) or not work))
         holder = str(current.get("id") or path.stem)
-        admitted, reason = _admit_delivery(name, holder, destination, control=message_control)
+        admitted, reason = _admit_delivery(name, holder, destination, control=message_control, poll=poll)
         bound = (isinstance(detected, host.HcHost) and not marker
                  and destination["kind"] in {"codex", "claude"}
                  and destination.get("session_reason") == "v2 binding")
@@ -1984,16 +1987,9 @@ def say(target: str | None, message: str, *, force: bool = False,
                 _cancel_superseded(key, sender, name, old_path.stem, path.stem, automatic=replacement)
     if not now and not lead_seat and not _is_lead(destination, policy):
         _flush_queued_busy_for(detected, sender_member, name)
-    outcome, reason, (where, word) = _deliver(
-        detected, sender_member, target, message, path, force=force, control=control, roster=roster, ram=ram)
-    for _ in range(2):
-        if outcome != "pending" or reason != host.RECEIVER_MOVED_ON:
-            break
-        # Refused before any key; a fresh look runs every check again.
-        outcome, reason, (where, word) = _deliver(
-            detected, sender_member, target, message, path, retry=True, force=force, control=control,
-            allow_batch=False, pinned=destination)
-    suffix = f" ({reason})" if reason and outcome != "delivered" else ""
-    print(f"{path.stem} -> {where}: {word}{suffix}")
+    outcome, reason, (where, word) = say_replay.deliver_with_wait(
+        _deliver, detected, sender_member, target, message, path, destination=destination,
+        force=force, control=control, roster=roster, ram=ram)
+    say_replay.print_result(path.stem, where, word, outcome, reason)
     kept_for_lead = outcome == "accepted" and reason == KEPT_FOR_LEAD
     return 0 if outcome in ("delivered", "queued-busy") or kept_for_lead else 1
