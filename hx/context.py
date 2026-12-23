@@ -149,7 +149,7 @@ def _current_reset_record(name: str, session_id: str, policy: dict[str, Any],
         return False
 
 
-def _valid_reset_token(value: Any) -> bool:
+def _valid_operation_token(value: Any) -> bool:
     if not isinstance(value, str) or not value:
         return False
     try:
@@ -204,7 +204,7 @@ def clear_verified_reset_hold(agent: host.Member, led: ledger.Ledger,
         grace = (policy.get("context") or {}).get("reset_grace_min", 10)
         requested = _timestamp(entry.get("requested_at"))
         accepted_recent = bool(
-            entry.get("command_accepted") is True and _valid_reset_token(entry.get("token"))
+            entry.get("command_accepted") is True and _valid_operation_token(entry.get("token"))
             and accepted_at is not None
             and isinstance(grace, (int, float)) and math.isfinite(grace) and grace >= 0
             and 0 <= (_now() - accepted_at).total_seconds() <= grace * 60
@@ -308,6 +308,117 @@ def _lease_identity_matches(lease: dict[str, Any], agent: host.Member) -> bool:
         and all(lease.get(key) == value for key, value in identity.items())
         and lease.get("terminal_created_ms") <= requested.timestamp() * 1000
     )
+
+
+def empty_composer(screen: host.ReadText, kind: str) -> bool:
+    if getattr(screen, "complete", None) is not True or host._composer_working(screen, kind):
+        return False
+    if re.search(r"queued follow-up inputs|esc to interrupt|esc to cancel", screen, re.I):
+        return False
+    if kind == "claude":
+        # The idle prompt is a single empty row between the final two rules.
+        rows = [line.strip() for line in screen.rstrip().splitlines()]
+        rules = [i for i, row in enumerate(rows) if re.fullmatch("─{3,}", row)]
+        return (len(rules) >= 2 and rows[rules[-2]+1:rules[-1]] == ["❯"]
+                and len(rows) - rules[-1] <= 3
+                and not any("❯" in row for row in rows[rules[-1]+1:]))
+    if kind == "codex" and host._below_codex_status(screen):
+        return False
+    staged = host._composer_text(screen, kind, allow_full_devin=True)
+    return staged is not None and host._composer_empty(staged, kind)
+
+
+# Leave a native slash command time to start even if the host misses its turn.
+# Age makes an unknown result eligible for inspection, never for expiry.
+IDLE_PROOF_DELAY = 60
+
+
+def _hold_owner(name: str, policy: dict) -> str:
+    prefix = usage.team_prefix(policy)
+    spec = (policy.get("team_v1") or {}).get(name.removeprefix(prefix), {})
+    return prefix + (spec.get("parent") or policy.get("lead_role", "lead"))
+
+
+def release_idle_hold(agent: host.Member, led: ledger.Ledger, *, detected=None,
+                      session_id=None, token=None, verify_owner=None) -> bool:
+    """Retire an unknown operation, without attesting success or sending keys."""
+    name = agent.get("name")
+    if (agent.get("status") not in READY or type(agent.get("turn")) is not int
+            or not _reset_member_matches(agent, name)):
+        return False
+    sessions = led._load_leases()["sessions"]
+    if not any(isinstance(row, dict) and row.get("agent") == name
+               and row.get("state") in {"reset-unknown", "compact-unknown"}
+               for row in sessions.values()):
+        return False
+    sid = _session(agent)
+    if not sid or (session_id and session_id != sid):
+        return False
+    reset = f"reset:{name}"
+    key = reset if reset in sessions else sid
+    entry = sessions.get(key)
+    if (not isinstance(entry, dict) or entry.get("agent") != name
+            or entry.get("session_id", key) != sid or not _valid_operation_token(entry.get("token"))
+            or (token and entry["token"] != token)):
+        return False
+    if key == reset:
+        if entry.get("state") != "reset-unknown" or entry.get("reset_of") != name:
+            return False
+    elif (entry.get("state") != "compact-unknown" or entry.get("phase") != "unknown"
+          or "watch_receipt" in entry):
+        # The OpenCode watch binds a separate process, owner and guard receipt.
+        return False
+    requested = _timestamp(entry.get("requested_at"))
+    if not requested or (_now() - requested).total_seconds() < IDLE_PROOF_DELAY:
+        return False
+    identity = _seat_identity(agent)
+    pane_session = agent["kind"] == "devin" and sid == f"devin-pane:{agent['address']}"
+    if not pane_session and not _positive_provider_session(agent):
+        return False
+    if not _lease_identity_matches(entry, agent):
+        # Pre-upgrade resets carry only Devin's pane id. Never infer identity
+        # across a newer terminal generation or override a partial mismatch.
+        if not (key == reset and pane_session and not identity.keys() & entry.keys()
+                and _valid_seat_identity(identity)
+                and agent["created_ms"] <= requested.timestamp() * 1000):
+            return False
+
+    before = _reset_identity_state(agent)
+    try:
+        hc = detected or _detect()
+        screen = hc.read_address(agent["address"], lines=24)
+        if not empty_composer(screen, agent["kind"]):
+            return False
+        if agent["kind"] == "devin":
+            # Never mistake a prompt in scrollback for an idle live footer.
+            rows = screen.rstrip().splitlines()
+            if (len(rows) < 3 or not host._DEVIN_STATUS_LINE.fullmatch(rows[-1].strip())
+                    or not host._DEVIN_FOOTER_RULE.fullmatch(rows[-2].strip())
+                    or "Guide Devin while it works" in rows[-3]):
+                return False
+        if verify_owner and not verify_owner():
+            return False
+        current = hc.info(name)
+        if (not _reset_member_matches(current, name) or _seat_identity(current) != identity
+                or _reset_identity_state(current) != before):
+            return False
+    except (AttributeError, OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
+
+    def release(leases):
+        rows = leases["sessions"]
+        if rows.get(key) != entry or ledger.delivery_hold(leases, name):
+            return False
+        for other, row in rows.items():
+            if other != key and (not isinstance(row, dict) or row.get("agent") == name
+                                 or row.get("address") == identity["address"]
+                                 or row.get("session_id", other) == sid
+                                 or row.get("token") == entry["token"]):
+                return False
+        del rows[key]
+        return True
+
+    return led.mutate_leases(release)
 
 
 def _obsolete_compact_candidates(
@@ -1053,6 +1164,7 @@ class Controller:
                 f"no reset command is configured for {agent.get('kind')}; "
                 f"send the reset yourself and record it with hx boundary {name} --reset-sent")
         sid = session_id or _session(agent)
+        owner = _hold_owner(name, self.policy)
         hold = f"reset:{name}"
         token = str(uuid.uuid4())
 
@@ -1068,12 +1180,13 @@ class Controller:
                             "from_sid": entry.get("session_id")}
                 return {"action": "blocked",
                         "reason": f"a reset for {name} is still unverified; "
-                                  "its reservation blocks another send"}
+                                  f"its reservation blocks another send (owner {entry.get('owner') or owner})"}
             verdict = ledger.key_stream_reason(leases, name, sid)
             if verdict is not None:
                 return {"action": "blocked", "reason": verdict[1]}
             sessions[hold] = {
                 "agent": name, "state": "resetting", "reset_of": name,
+                "owner": owner, **_seat_identity(agent),
                 "session_id": sid, "requested_at": _now().isoformat(),
                 "token": token}
             return {"action": "reserved"}
@@ -1107,7 +1220,8 @@ class Controller:
                 if isinstance(entry, dict) and entry.get("token") == token:
                     entry["state"] = "reset-unknown"
             self.ledger.mutate_leases(fail)
-            raise RuntimeError(refused or "host did not accept the reset keys")
+            reason = refused or "host did not accept the reset keys"
+            raise RuntimeError(f"{reason} (owner {owner})")
         # Proof of reset is a new provider session id through the binding, not the
         deadline = time.monotonic() + float(
             self.policy.get("context", {}).get("verification_timeout_seconds", 10))
@@ -1134,7 +1248,7 @@ class Controller:
 
         self.ledger.mutate_leases(finish)
         if not new_sid:
-            raise RuntimeError("reset keys went out but no new provider session was observed; outcome unknown")
+            raise RuntimeError(f"reset keys went out but no new provider session was observed; outcome unknown (owner {owner})")
         return {"action": "reset-verified", "command": command,
                 "new_session_id": new_sid, **write_reset(self.resets_path, name, sid)}
 
@@ -1518,6 +1632,7 @@ class Controller:
         if decision["action"] != "compact":
             return decision
         sid, task_id = decision["session_id"], decision["task_id"]
+        owner = _hold_owner(name, self.policy)
         lease_identity = decision.get("_seat_identity")
         if not isinstance(lease_identity, dict):
             lease_identity = _seat_identity(self._agent(name))
@@ -1557,7 +1672,7 @@ class Controller:
                     or (last and (started - last).total_seconds() < self.policy.get("context", {}).get("min_interval_min", 20) * 60)):
                 return {"action": "keep", "reason": "compaction guard changed before reservation"}
             sessions[sid] = {"agent": name, "task_id": task_id, "token": token,
-                             "state": "compacting", "phase": "reserved",
+                             "owner": owner, "state": "compacting", "phase": "reserved",
                              "source": "guarded", "reserved_at": started.isoformat(),
                              "requested_at": started.isoformat(),
                              **lease_identity}
@@ -1624,6 +1739,7 @@ class Controller:
                     raise RuntimeError("host did not accept the compaction keys")
             settle_deadline = time.monotonic() + float(
                 self.policy.get("context", {}).get("compact_wait_seconds", 300))
+            idle_deadline = time.monotonic() + IDLE_PROOF_DELAY
             # The turn must actually start: status leaves READY or the turn
             if isinstance(sent_turn, int) and not isinstance(sent_turn, bool):
                 while True:
@@ -1634,7 +1750,7 @@ class Controller:
                             or (isinstance(current.get("turn"), int)
                                 and current["turn"] > sent_turn)):
                         break
-                    if time.monotonic() >= settle_deadline:
+                    if time.monotonic() >= min(settle_deadline, idle_deadline):
                         raise RuntimeError("compaction turn never started")
                     time.sleep(0.5)
             while current.get("status") not in READY:
@@ -1656,6 +1772,10 @@ class Controller:
                         and after["utilisation"] < before["utilisation"]):
                     break
                 if _session(current) != sid:
+                    raise ValueError("compaction completion not verified in same session with lower fresh telemetry")
+                if (current.get("status") in READY and idle_deadline < deadline
+                        and time.monotonic() >= idle_deadline):
+                    # End as unknown. Do not send an early acknowledgement.
                     raise ValueError("compaction completion not verified in same session with lower fresh telemetry")
                 if time.monotonic() >= deadline:
                     # A compacted Devin pane can drop its Context field until the
@@ -1699,7 +1819,8 @@ class Controller:
         except BaseException as exc:
             self._finish(sid, token, "compact-unknown" if submitted else None, True)
             if isinstance(exc, Exception):
-                return {**decision, "action": "compact-unknown" if submitted else "keep", "reason": str(exc)}
+                return {**decision, "action": "compact-unknown" if submitted else "keep",
+                        "reason": str(exc), "owner": owner}
             raise
 
     def _finish_quick(self, sid: str, token: str, state: str | None, *,
@@ -1778,6 +1899,7 @@ class Controller:
 
         token = str(uuid.uuid4())
         reserved_at = _now()
+        owner = _hold_owner(name, self.policy)
 
         def reserve(leases: dict[str, Any]) -> dict[str, Any]:
             sessions = leases.setdefault("sessions", {})
@@ -1786,7 +1908,7 @@ class Controller:
                 return {"action": "keep", "reason": verdict[1]}
             sessions[sid] = {
                 "agent": name, "task_id": None, "token": token,
-                "state": "compacting", "phase": "reserved", "source": source,
+                "owner": owner, "state": "compacting", "phase": "reserved", "source": source,
                 "reserved_at": reserved_at.isoformat(),
                 "requested_at": reserved_at.isoformat(),
                 "before_utilisation": sample["utilisation"],
@@ -1854,6 +1976,7 @@ class Controller:
             settings = self.policy.get("context", {})
             wait = float(settings.get("compact_wait_seconds", 300))
             deadline = time.monotonic() + wait
+            idle_deadline = time.monotonic() + IDLE_PROOF_DELAY
             # A native slash command can leave the host turn unchanged. Once
             # the immediate receipt or ordinary wait fails, only re-read under
             # this reservation. Never type again or reopen an old unknown lease.
@@ -1887,7 +2010,10 @@ class Controller:
                             result["proof"] = "delayed"
                         break
                     observed_while_working = observed and current.get("status") == "working"
-                if started and not delayed and not observed_while_working and time.monotonic() < deadline:
+                # A ready host without a fresh measurement must not consume
+                # five minutes plus the watch rechecks before becoming unknown.
+                if (started and not delayed and not observed_while_working and time.monotonic() < deadline
+                        and (current.get("status") not in READY or time.monotonic() < idle_deadline)):
                     time.sleep(POLL_INTERVAL_SECONDS)
                     continue
                 delay = next(delays, None)
@@ -1915,7 +2041,8 @@ class Controller:
                 if isinstance(exc, Exception):
                     raise
             if isinstance(exc, Exception):
-                return {**result, "action": "compact-unknown" if submitted else "keep", "reason": str(exc)}
+                return {**result, "action": "compact-unknown" if submitted else "keep",
+                        "reason": str(exc), "owner": owner}
             raise
 
     def _write_watch_checkpoint(self, name: str, sid: str,
@@ -2018,6 +2145,9 @@ class Controller:
         except host.IdentityError:
             return {"action": "keep", "reason": "current seat identity is not positively verified"}
         live_sid = _session(agent)
+        if release_idle_hold(agent, self.ledger, session_id=session_id, token=token):
+            return {"action": "recovered", "session_id": live_sid,
+                    "reason": "idle empty seat verified; operation outcome remains unknown"}
         sample = telemetry(agent, self.policy)
         now = _now()
         if clear_verified_reset_hold(agent, self.ledger, self.policy):
@@ -2071,6 +2201,8 @@ class Controller:
                 if not live_sid:
                     return {"action": "keep",
                             "reason": "live session unknown and the held session may still be active"}
+                if agent.get("kind") == "devin" and lease.get("state") == "compact-unknown":
+                    return {"action": "keep", "reason": "recovery requires an idle empty Devin pane"}
                 if lease.get("state") == "compact-unknown" or lease.get("phase") in (None, "requested"):
                     requested = _timestamp(lease.get("requested_at") or lease.get("reserved_at"))
                     if (not requested or agent.get("status") not in READY
@@ -2094,6 +2226,8 @@ class Controller:
             reset_hold = sessions.get(f"reset:{name}")
             if isinstance(reset_hold, dict) and reset_hold.get("state") == "reset-unknown":
                 held_sid = reset_hold.get("session_id")
+                if agent.get("kind") == "devin" and live_sid == held_sid:
+                    return {"action": "keep", "reason": "recovery requires an idle empty Devin pane"}
                 held_sample = held_samples.get(str(held_sid or ""))
                 requested = _timestamp(reset_hold.get("requested_at"))
                 idle_proof = agent.get("status") in READY and (

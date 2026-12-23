@@ -248,8 +248,19 @@ def watch(
         if row.get("type") == "notice-held":
             transport_failed = True
         emit(json.dumps(row))
+
+    def same_lead():
+        current = detected.own() or {}
+        return current.get("name") == lead and _member_generation(current) == _member_generation(own)
+
+    next_inspection = 0.0
     while True:
         members = detected.team(prefix) or {}
+        # A native slash command can leave the host turn and status unchanged.
+        # Inspect holds independently of completion events and delivery retries.
+        inspect = clock() >= next_inspection and hasattr(controller, "ledger")
+        if inspect:
+            next_inspection = clock() + 15
         events: list[dict[str, Any]] = []
         pending: list[tuple[str, dict[str, Any]]] = []
         deferred_deliveries: list[tuple[dict[str, Any], str]] = []
@@ -261,6 +272,16 @@ def watch(
                 status = "unknown"
             if status == "unknown":
                 continue
+            if inspect and status in usage.READY and own and own_name == lead:
+                try:
+                    if context.release_idle_hold(
+                            member, controller.ledger, detected=detected,
+                            verify_owner=same_lead):
+                        emit(json.dumps({"type": "context-recovered", "name": name,
+                                         "reason": "idle-empty", "disposition": "released"}))
+                except Exception as exc:
+                    emit(json.dumps({"type": "context-error", "name": name,
+                                     "error": type(exc).__name__}))
             delivery = None
             generation = _member_generation(member)
             previous = seen.get(name)

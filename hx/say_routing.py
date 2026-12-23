@@ -210,6 +210,7 @@ def _validate_brief_for_receiver(
 _TEAM_HEADER = re.compile(r"^\[team( report)? from ([A-Za-z0-9_-]+)\]\s*(.*)$", re.DOTALL)
 _ROUTE_PURPOSES = {
     "MERGE": "merge", "PUSH": "merge", "GOLIVE": "merge", "ACTIVATE": "merge",
+    "BLOCKED": "blocked", "REPORT": "report", "RELEASE": "release",
     "RELEASED": "release", "RAM": "ram", "DEFECT": "defect",
 }
 
@@ -288,6 +289,18 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
             return None
         return _route_error(sender, destination, "the owning Sol instead of a worker")
 
+    if source in {"sol1", "sol2"} and target in {coordinator_role, lead_role}:
+        if purpose in {"blocked", "defect", "release"}:
+            return None
+        if purpose == "report":
+            # The coordinator owns general reports. A direct lead handoff must
+            # identify a task or status, or explicitly use the REPORT verb.
+            header = _TEAM_HEADER.match(message.strip())
+            body = header.group(3) if header else message
+            if target == coordinator_role or re.match(
+                    r"(?:(?:REPORT|BLOCKED|DEFECT|RELEASED?)\b|STATUS:|Q-\d+\b)", body.strip(), re.I):
+                return None
+
     if source == "sol1":
         if target == "cloud1" or (target == "sol2" and purpose == "defect"):
             return None
@@ -299,7 +312,7 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
                    "`hx say lead` for reserved merge")
     else:
         return None
-    if target == coordinator_role and purpose in {"report", "merge", "ram"}:
+    if target == coordinator_role and purpose in {"merge", "ram"}:
         return None
     return _route_error(sender, destination, correct)
 
