@@ -6,7 +6,7 @@ import re
 import sys
 from pathlib import Path
 
-from hx import context, host, paths, say_intent, say_outbox, say_routing
+from hx import context, host, paths, say_intent, say_outbox, say_proof, say_routing
 
 
 def _expire_record_under_claim(
@@ -163,6 +163,10 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
         action, detail = say_intent._classify_sweep(
             path, record, state, lead_target=lead_target, policy=policy,
             status_lookup=status_lookup, scan_cache=scan_cache, scan_root=scan_root)
+        if (not list_only and action != "expire"
+                and say_proof.late(detected, path, record, dry_run=dry_run)):
+            print(f"{'Would confirm' if dry_run else 'Confirmed'} {message_id} -> {target}: submitted")
+            continue
         if action == "expire" and dry_run:
             print(f"Would expire {message_id} -> {target}: {detail}")
             counts["expire"] += 1
@@ -175,6 +179,10 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
             print(f"Held {message_id} -> {target}: {detail}")
             continue
         if state in ("uncertain", "accepted"):
+            if record.get("receipt") == "queued" and action != "expire":
+                print(f"Queued {message_id} -> {target}: awaiting submission, do not retry")
+                counts["keep"] += 1
+                continue
             if dry_run:
                 reason = ("uncertain delivery, reconcile before resend" if state == "uncertain"
                           else "accepted; the lead sweep reads it")
@@ -326,7 +334,9 @@ def _drain_reports_for_lead(detected: host.Host, lead_member: host.Member) -> in
     again. A stale sweep claim leaves an accepted fresh record printable.
     """
     delivered = 0
-    for path, _ in _lead_inbound_reports(lead_member):
+    for path, report in _lead_inbound_reports(lead_member):
+        if say_proof.late(detected, path, report):
+            continue
         claimed = "busy"
         for _ in range(2):
             claimed = say_outbox._claim(path)
@@ -448,6 +458,9 @@ def retry_pending_for(detected: host.Host, worker: str, *, _deliver) -> dict[str
         if not isinstance(body, str) or not body or not target:
             counts["unresolved"] += 1
             continue
+        if say_proof.late(detected, path, record):
+            counts["delivered"] += 1
+            continue
         if state == "uncertain":
             counts["unresolved"] += 1
             continue
@@ -476,3 +489,88 @@ def _flush_queued_busy_for(detected: host.Host, sender_member: host.Member,
             _deliver(detected, sender_member, worker, body, path, retry=True)
     except Exception:
         return
+
+
+def _missing_reason(record, roster):
+    target = record["target"]
+    live = roster.get(target)
+    if live is None:
+        return "seat no longer exists"
+    if (record.get("session_id") and live.get("session_reason") == "v2 binding"
+            and live.get("session_id") and live["session_id"] != record["session_id"]):
+        return "original seat session no longer exists"
+    return None
+
+
+def _reconcile_one(detected, lead, roster, path, record, dry_run):
+    if (not record or record.get("id") != path.stem or not re.fullmatch("[0-9a-f]{32}", path.stem)
+            or not isinstance(record.get("target"), str) or not record["target"].startswith(lead["team"] + "-")
+            or not host.HC_LABEL.fullmatch(record["target"][len(lead["team"]) + 1:])
+            or not record.get("text") or record.get("unverified_sender")
+            or (record.get("batch_id") and not record.get("proof"))):
+        return "keep", "incomplete or ambiguous identity"
+    if say_outbox._claim_path(path).exists():
+        return "keep", "claim outstanding"
+    if say_proof.late(detected, path, record, dry_run=dry_run, legacy=True):
+        return "submitted", "exact user input in original session"
+    reason = _missing_reason(record, roster)
+    if not reason:
+        if record.get("receipt") == "queued":
+            return "queued", "held by receiver, submission still open"
+        return "keep", "submission not proven, check this ID"
+    if dry_run:
+        return "expire", reason
+    if say_outbox._claim(path) != "claimed":
+        return "keep", "claim outstanding"
+    try:
+        # Never expire on a failed lookup, or a stale snapshot of the roster.
+        fresh = detected.team(lead["team"] + "-")
+        if (not host._same_terminal(lead, fresh.get(lead["name"]))
+                or _missing_reason(record, fresh) != reason or say_outbox._read_record(path) != record):
+            return "keep", "roster or record changed"
+        say_outbox._write_state(path, "expired", note=reason)
+        return "expire", reason
+    finally:
+        say_outbox._release_claim(path)
+
+
+def reconcile(*, dry_run: bool) -> int:
+    """Lead-only inventory. No retry, lead sweep, key press or delivery."""
+    detected = host.detect()
+    if os.environ.get("HX_OCRUN_SENDER") or not isinstance(detected, host.HcHost):
+        raise ValueError("receipt reconciliation requires the hc team lead")
+    lead = detected.own()
+    if not lead or not say_routing._is_lead(lead, say_routing._policy()):
+        raise ValueError("receipt reconciliation requires the team lead")
+    say_outbox._sender_key(lead)
+    team = lead["team"]
+    roster = detected.team(team + "-")
+    if not host._same_terminal(lead, roster.get(lead["name"])):
+        raise ValueError("lead identity missing from roster")
+    root = (paths.hx_dir() / "outbox").resolve()
+    counts = dict(submitted=0, expire=0, queued=0, keep=0)
+    labels = (dict(submitted="Would confirm", expire="Would expire", queued="Queued", keep="Would keep")
+              if dry_run else dict(submitted="Confirmed", expire="Expired", queued="Queued", keep="Kept"))
+    for directory in sorted([*root.glob(f"{team}__*"), *root.glob(f"{team}-*")]):
+        prefix = team + ("__" if directory.name.startswith(team + "__") else "-")
+        role = directory.name.removeprefix(prefix)
+        if not host.HC_LABEL.fullmatch(role) or directory.resolve() != directory:
+            continue
+        for path in sorted(directory.glob("*.json")):
+            if path.resolve() != path:
+                continue
+            record = say_outbox._read_record(path)
+            if record and say_outbox._record_state(record) != "uncertain":
+                continue
+            key = (record or {}).get("sender_key")
+            if (not record or record.get("sender") != f"{team}-{role}"
+                    or (key is None and "-" in role)
+                    or (key is not None and key != f"{team}__{role}")):
+                action, reason = "keep", "corrupt or mismatched sender"
+            else:
+                action, reason = _reconcile_one(detected, lead, roster, path, record, dry_run)
+            counts[action] += 1
+            print(f"{labels[action]} {path.stem} -> {(record or {}).get('target')}: {reason}")
+    print(("Dry run" if dry_run else "Reconciled") + " " +
+          " ".join(f"{key} {count}" for key, count in counts.items()))
+    return 0

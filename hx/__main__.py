@@ -55,6 +55,8 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument("--force", action="store_true", help="Send despite fresh worker context pressure and compaction admission (for recovery/control messages).")
     parser.add_argument("--control", action="store_true", help="Control message: never held by compaction admission.")
     parser.add_argument("--now", action="store_true", help="As team lead, steer a running Codex turn, including new briefs.")
+    parser.add_argument("--reconcile", action="store_true",
+                        help="Lead only. Resolve old uncertain receipts without sending. Preview with --dry-run.")
     parser.add_argument("--pending", nargs="?", const=True, metavar="ID",
                         help="Retry eligible pending messages, optionally only the specified outbox ID.")
     parser.add_argument("--cancel", metavar="ID",
@@ -71,6 +73,13 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument("--supersedes", help="Id of the outbox record this message replaces.")
 
     def run(args: argparse.Namespace) -> int:
+        if args.reconcile:
+            if (args.target or args.message or args.force or args.control or args.now or args.pending is not None
+                    or args.cancel is not None or args.list_only or args.outbox_root is not None
+                    or args.task or args.topic or args.supersedes or args.ttl is not None):
+                parser.error("--reconcile accepts only --dry-run")
+            from hx import say_replay
+            return say_replay.reconcile(dry_run=args.dry_run)
         if args.now and (args.cancel is not None or args.pending is not None or args.list_only or args.dry_run):
             parser.error("--now requires a new message")
         if args.cancel is not None:

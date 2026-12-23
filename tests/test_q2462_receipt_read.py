@@ -88,6 +88,7 @@ class FlatCodex:
 
 def test_exact_echo_after_the_single_enter_is_the_steer_receipt(scenario):  # noqa: F811
     hc = scenario("one-enter")
+    hc.sol_orch["session_reason"] = None  # Screen-only adapter. Bound variant in test_q2603.
     _one_enter_delivery(hc)
 
     code, path = hc.dispatch()
@@ -99,6 +100,7 @@ def test_exact_echo_after_the_single_enter_is_the_steer_receipt(scenario):  # no
 
 def test_missing_observation_then_same_seat_still_receipts_after_one_enter(scenario):  # noqa: F811
     hc = scenario("missing-then-same")
+    hc.sol_orch["session_reason"] = None  # Screen-only adapter. Bound variant in test_q2603.
     watch = _observe_info(hc)
     watch["drops"] = {2}
     _one_enter_delivery(hc, arm=lambda: watch.__setitem__("armed", True))
@@ -113,6 +115,7 @@ def test_missing_observation_then_same_seat_still_receipts_after_one_enter(scena
 
 def test_missing_observation_after_queue_recovery_still_uses_only_one_enter(scenario):  # noqa: F811
     hc = scenario("queue-missing-then-same")
+    hc.sol_orch["session_reason"] = None  # Screen-only adapter. Bound variant in test_q2603.
     watch = _observe_info(hc)
     watch["drops"] = {4}
     _queued_delivery(hc, arm=lambda: watch.__setitem__("armed", True))
@@ -128,6 +131,7 @@ def test_missing_observation_after_queue_recovery_still_uses_only_one_enter(scen
 
 def test_persistent_missing_after_queue_recovery_never_presses_enter(scenario):  # noqa: F811
     hc = scenario("queue-persistent-missing")
+    hc.sol_orch["session_reason"] = None  # Screen-only adapter. Bound variant in test_q2603.
     watch = _observe_info(hc)
     watch["drop_from"] = 4
     _queued_delivery(hc, arm=lambda: watch.__setitem__("armed", True))
@@ -144,6 +148,7 @@ def test_persistent_missing_after_queue_recovery_never_presses_enter(scenario): 
 
 def test_missing_observation_then_real_change_stops_at_the_positive_change(scenario):  # noqa: F811
     hc = scenario("missing-then-changed")
+    hc.sol_orch["session_reason"] = None  # Screen-only adapter. Bound variant in test_q2603.
     watch = _observe_info(hc)
     watch["drops"] = {2}
     watch["change_on_drop"] = True
@@ -297,6 +302,7 @@ def test_changed_draft_during_missing_retry_gets_no_enter(scenario):  # noqa: F8
 
 def test_persistent_missing_observation_uses_the_existing_deadline(scenario):  # noqa: F811
     hc = scenario("persistent-missing")
+    hc.sol_orch["session_reason"] = None  # Screen-only adapter. Bound variant in test_q2603.
     watch = _observe_info(hc)
     watch["drop_from"] = 2
     _one_enter_delivery(hc, arm=lambda: watch.__setitem__("armed", True))
@@ -313,6 +319,7 @@ def test_persistent_missing_observation_uses_the_existing_deadline(scenario):  #
 
 def test_positive_real_change_stops_without_a_retry(scenario):  # noqa: F811
     hc = scenario("positive-change")
+    hc.sol_orch["session_reason"] = None  # Screen-only adapter. Bound variant in test_q2603.
     watch = _observe_info(hc)
     watch["change_at"] = {2}
     _one_enter_delivery(hc, arm=lambda: watch.__setitem__("armed", True))

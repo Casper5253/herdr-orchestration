@@ -173,8 +173,6 @@ def scenario(monkeypatch, tmp_path):
     return new
 
 
-@pytest.mark.xfail(strict=True, raises=DeliveryGap,
-                   reason="Q-2018: a stripped draft can trigger a second Enter after transport")
 def test_busy_sol_orch_enter_becomes_newline_no_second_key(scenario, capsys):
     hc = scenario("newline")
 
@@ -191,8 +189,6 @@ def test_busy_sol_orch_enter_becomes_newline_no_second_key(scenario, capsys):
     expect((code, record(path)["state"], no_resend_warning(output)), (1, "uncertain", True))
 
 
-@pytest.mark.xfail(strict=True, raises=DeliveryGap,
-                   reason="Q-2018: hx submits during the input owner's paste burst")
 def test_busy_paste_burst_delays_the_only_submit(scenario):
     outcomes = {}
     for case in ("unchanged", "edited", "already-accepted"):
@@ -225,8 +221,6 @@ def test_busy_paste_burst_delays_the_only_submit(scenario):
     })
 
 
-@pytest.mark.xfail(strict=True, raises=DeliveryGap,
-                   reason="Q-2018: delayed provider acceptance is missed behind a stale frame or lost reply")
 def test_delayed_auto_submit_wins_while_draft_still_visible(scenario):
     outcomes = []
     for lost in (False, True):
@@ -240,8 +234,6 @@ def test_delayed_auto_submit_wins_while_draft_still_visible(scenario):
     expect(outcomes, [(0, True, "steered", [])] * 2)
 
 
-@pytest.mark.xfail(strict=True, raises=DeliveryGap,
-                   reason="Q-2018: an echo earns a receipt and native queue recovery edits the composer")
 def test_screen_echo_turn_and_started_cannot_receipt_a_steer(scenario):
     outcomes = {}
     for case in ("echo", "turn", "empty", "queue"):
@@ -265,8 +257,6 @@ def test_screen_echo_turn_and_started_cannot_receipt_a_steer(scenario):
     expect(outcomes, {case: (1, False, [], True) for case in outcomes})
 
 
-@pytest.mark.xfail(strict=True, raises=DeliveryGap,
-                   reason="Q-2018: busy steering omits the member fence and bypasses unavailable admission")
 def test_busy_steer_fences_target_and_ledger_before_send(scenario, monkeypatch):
     outcomes = {}
 
@@ -319,8 +309,6 @@ def test_busy_steer_fences_target_and_ledger_before_send(scenario, monkeypatch):
     expect(outcomes, {case: (int(case == "after"), 1, False) for case in outcomes})
 
 
-@pytest.mark.xfail(strict=True, raises=DeliveryGap,
-                   reason="Q-2018: no bound cursor or one-use claim for exact provider inputs")
 def test_one_fresh_bound_input_proves_one_intent(scenario):
     outcomes = {}
     for case in ("sender", "space", "newline", "quote", "partial", "rotation"):
@@ -385,8 +373,6 @@ def age_claim(path):
     return claim
 
 
-@pytest.mark.xfail(strict=True, raises=DeliveryGap,
-                   reason="Q-2018: intent remains pending at transport and TTL can displace a live owner")
 def test_restart_or_competing_sender_never_reenters(scenario, monkeypatch):
     class Interrupted(BaseException):
         pass
@@ -465,8 +451,6 @@ def test_restart_or_competing_sender_never_reenters(scenario, monkeypatch):
                       "hung": True, "revoked": (1, "cancelled")})
 
 
-@pytest.mark.xfail(strict=True, raises=DeliveryGap,
-                   reason="Q-2018: retry keeps an uncertain steer even after exact late proof")
 def test_late_proof_closes_original_uncertain_once(scenario, capsys):
     outcomes = {}
     for case in ("match", "reroute", "expired", "gap"):

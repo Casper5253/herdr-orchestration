@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from hx import briefs, cloud_brief, host, paths
+from hx import briefs, cloud_brief, host, ledger, paths
 
 CLAIM_STALE_SECONDS = 120
 RETRYABLE_STATES = frozenset({"pending", "queued-busy"})
@@ -236,7 +236,8 @@ def _write_state(path: Path, state: str, *, history_extra: str | None = None,
     record["updated_at"] = _now()
     if state == "delivered":
         record["delivered_at"] = record["updated_at"]
-    mapped = _HISTORY_WORDS.get(state)
+    mapped = ("queued" if state == "uncertain" and fields.get("receipt") == "queued"
+              else _HISTORY_WORDS.get(state))
     if mapped is not None and (not history or history[-1].get("state") != mapped):
         entry = {"state": mapped, "at": record["updated_at"]}
         if fields.get("note") is not None:
@@ -370,10 +371,17 @@ def _claim(path: Path) -> str:
             age = CLAIM_STALE_SECONDS + 1
         if age <= CLAIM_STALE_SECONDS:
             return "busy"
-        # An accepted lead report already saw its one transport attempt; a dead
-        # sweep claim must leave it acceptable to the next print sweep.
         record = _read_record(path)
-        if record is not None and _record_state(record) == "accepted":
+        # A bound observation may run past the lease. Never steal the writer's
+        # claim while its process is still alive, or rewind a completed intent.
+        if record and record.get("proof"):
+            try:
+                owner = json.loads(claim.read_text(encoding="utf-8")).get("pid")
+                if type(owner) is int and ledger._pid_alive(owner):
+                    return "busy"
+            except (OSError, ValueError, AttributeError):
+                pass
+        if record is not None and _record_state(record) not in RETRYABLE_STATES:
             _release_claim(path)
             return "stale"
         # The claimant may have delivered before dying; never replay it.
