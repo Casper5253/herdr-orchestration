@@ -86,6 +86,31 @@ def old(hc, key, body, target="dev-sol-orch"):
     return path
 
 
+def test_watch_proof_binds_logical_sender_and_actual_carrier(scenario):
+    hc = scenario("carry")
+    hc.sol_orch["status"] = "idle"
+    sender = dict(hc.lead, name="dev-sol1", role="sol1", address="t99", pid=43, session_id="original")
+    hc.all_members = lambda: [hc.own(), hc.sol_orch.copy(), sender.copy()]
+    text = "[team report from dev-sol1] Please check this."
+    path = say_outbox._write_outbox(
+        "dev__sol1", "dev-sol1", "dev-sol-orch", text, text, session_id=SID)
+    say_outbox._write_state(path, "queued-busy")
+
+    def send(name, wire, **kwargs):
+        assert kwargs["expected_member"]["session_id"] == SID
+        hc.calls.append(wire)
+        hc.accept(f'<hc from="t24 dev-lead">{wire}</hc>')
+        return host.SendResult(started=True, status="working", turn=8, ended=False, reason=None)
+
+    hc.send_checked = send
+    assert __main__.main(["say", "--drain-queued"]) == 0
+    assert hc.calls == [text] and not hc.keys
+    row = record(path)
+    assert row["delivered"] and row["receipt"] == "submitted"
+    assert row["sender"] == row["proof"]["sender"] == "dev-sol1"
+    assert row["carried_by"] == row["proof"]["carried_by"] == "dev-lead"
+
+
 def test_lead_plan_and_apply(scenario, capsys):
     hc = scenario("backlog")
     proven = old(hc, "a", "Proven")

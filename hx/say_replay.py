@@ -136,6 +136,7 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
     status_lookup = say_intent._cached_status_lookup()
     unresolved = 0
     kept_uncertain: list[tuple[str, str, dict]] = []
+    tried_queued = set()
     for path, record, state in records:
         if record is None or state == "corrupt":
             print(f"Unresolved {path.name}: corrupt record, kept for reconciliation")
@@ -215,9 +216,15 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
         if list_only:
             print(pending_line)
             continue
+        if state == "queued-busy" and target in tried_queued:
+            print(f"Held {message_id} -> {target}: older queued delivery")
+            unresolved += 1
+            continue
         outcome, reason, (where, word) = _deliver(
             detected, sender_member, target, body, path, retry=True, force=force,
             allow_batch=record_id is None)
+        if state == "queued-busy" and outcome not in ("expired", "cancelled"):
+            tried_queued.add(target)
         if outcome == "expired":
             if reason is not None:
                 print(f"Expired {message_id} -> {where}: {reason}")
@@ -541,23 +548,24 @@ def _reconcile_one(detected, lead, roster, path, record, dry_run):
         say_outbox._release_claim(path)
 
 
-def reconcile(*, dry_run: bool) -> int:
-    """Lead-only inventory. No retry, lead sweep, key press or delivery."""
+def _lead_roster(operation):
     detected = host.detect()
     if os.environ.get("HX_OCRUN_SENDER") or not isinstance(detected, host.HcHost):
-        raise ValueError("receipt reconciliation requires the hc team lead")
+        raise ValueError(f"{operation} requires the hc team lead")
     lead = detected.own()
     if not lead or not say_routing._is_lead(lead, say_routing._policy()):
-        raise ValueError("receipt reconciliation requires the team lead")
+        raise ValueError(f"{operation} requires the team lead")
     say_outbox._sender_key(lead)
     team = lead["team"]
     roster = detected.team(team + "-")
     if not host._same_terminal(lead, roster.get(lead["name"])):
         raise ValueError("lead identity missing from roster")
+    return detected, lead, roster
+
+
+def _team_records(team, state):
+    """Include disappeared senders, but never trust a joined display name alone."""
     root = (paths.hx_dir() / "outbox").resolve()
-    counts = dict(submitted=0, expire=0, queued=0, keep=0)
-    labels = (dict(submitted="Would confirm", expire="Would expire", queued="Queued", keep="Would keep")
-              if dry_run else dict(submitted="Confirmed", expire="Expired", queued="Queued", keep="Kept"))
     for directory in sorted([*root.glob(f"{team}__*"), *root.glob(f"{team}-*")]):
         prefix = team + ("__" if directory.name.startswith(team + "__") else "-")
         role = directory.name.removeprefix(prefix)
@@ -567,17 +575,72 @@ def reconcile(*, dry_run: bool) -> int:
             if path.resolve() != path:
                 continue
             record = say_outbox._read_record(path)
-            if record and say_outbox._record_state(record) != "uncertain":
+            if record and say_outbox._record_state(record) != state:
                 continue
             key = (record or {}).get("sender_key")
-            if (not record or record.get("sender") != f"{team}-{role}"
-                    or (key is None and "-" in role)
-                    or (key is not None and key != f"{team}__{role}")):
-                action, reason = "keep", "corrupt or mismatched sender"
-            else:
-                action, reason = _reconcile_one(detected, lead, roster, path, record, dry_run)
-            counts[action] += 1
-            print(f"{labels[action]} {path.stem} -> {(record or {}).get('target')}: {reason}")
+            valid = (record and record.get("sender") == f"{team}-{role}"
+                     and (key == f"{team}__{role}" or (key is None and "-" not in role)))
+            yield path, record, bool(valid)
+
+
+def drain_queued(*, _deliver) -> int:
+    """One watch tick. Only a terminal disposition can let a younger brief pass."""
+    detected, lead, roster = _lead_roster("queue delivery")
+    team = lead["team"]
+    queue = []
+    for path, record, valid in _team_records(team, "queued-busy"):
+        if not record:
+            continue
+        target = record.get("target")
+        created = context._timestamp(record.get("created_at"))
+        if (not valid or record.get("id") != path.stem or not re.fullmatch("[0-9a-f]{32}", path.stem)
+                or not isinstance(target, str) or not target.startswith(team + "-")
+                or not isinstance(record.get("body"), str) or not record["body"]
+                or not created or record.get("control") or record.get("now")
+                or record.get("unverified_sender") or record.get("batch_id") or record.get("batch_messages")):
+            print(f"Held {path.stem}: invalid queued record")
+            continue
+        queue.append((created, path, record))
+    seen = set()
+    for _, path, record in sorted(queue):
+        target, sender = record["target"], record["sender"]
+        if target in seen:
+            continue
+        seen.add(target)
+        member = roster.get(sender)
+        if not member or member["team"] != team or member["role"] != sender[len(team)+1:]:
+            print(f"Held {path.stem} -> {target}: missing sender {sender}")
+            continue
+        receiver = roster.get(target)
+        if not receiver or receiver["team"] != team or receiver["status"] not in host.SETTLED:
+            continue
+        pinned = receiver.copy()
+        sender_member = member.copy()
+        for _ in range(3):
+            state, reason, (_, word) = _deliver(
+                detected, sender_member, target, record["body"], path, retry=True,
+                roster=roster, allow_batch=False, carrier=lead, queued=record, pinned=pinned)
+            if state != "pending" or reason != host.RECEIVER_MOVED_ON:
+                break
+        print(f"{path.stem} from {sender} -> {target}: {word}" + (f" ({reason})" if reason else ""))
+        if state in {"expired", "cancelled"}:
+            seen.remove(target)
+    return 0
+
+
+def reconcile(*, dry_run: bool) -> int:
+    """Lead-only inventory. No retry, lead sweep, key press or delivery."""
+    detected, lead, roster = _lead_roster("receipt reconciliation")
+    counts = dict(submitted=0, expire=0, queued=0, keep=0)
+    labels = (dict(submitted="Would confirm", expire="Would expire", queued="Queued", keep="Would keep")
+              if dry_run else dict(submitted="Confirmed", expire="Expired", queued="Queued", keep="Kept"))
+    for path, record, valid in _team_records(lead["team"], "uncertain"):
+        if not valid:
+            action, reason = "keep", "corrupt or mismatched sender"
+        else:
+            action, reason = _reconcile_one(detected, lead, roster, path, record, dry_run)
+        counts[action] += 1
+        print(f"{labels[action]} {path.stem} -> {(record or {}).get('target')}: {reason}")
     print(("Dry run" if dry_run else "Reconciled") + " " +
           " ".join(f"{key} {count}" for key, count in counts.items()))
     return 0

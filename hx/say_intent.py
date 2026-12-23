@@ -84,9 +84,10 @@ def _retry_expiry_reason(
     if lead_target and body.lstrip().lower().startswith("[team report"):
         if created is not None and (current - created).total_seconds() > LEAD_REPORT_MAX_AGE_S:
             return "lead report older than 2h"
-    if _is_brief_pointer_message(body):
-        if created is not None and (current - created).total_seconds() > BRIEF_POINTER_MAX_AGE_S:
-            return "brief pointer older than 24h"
+    pointer = _is_brief_pointer_message(body)
+    if pointer and created is not None and (current - created).total_seconds() > BRIEF_POINTER_MAX_AGE_S:
+        return "brief pointer older than 24h"
+    if pointer or (_record_state(record) == "queued-busy" and record.get("task_id")):
         ref = _jotarium_ref(record, body, _record_project_root(path))
         if ref:
             status = (status_lookup or _jotarium_status)(ref)
@@ -189,6 +190,10 @@ def _classify_sweep(
             reason = f"task {record.get('task_id')} is closed"
     if reason is not None:
         return "expire", reason
+    if state == "queued-busy" and status_lookup:
+        ref = _jotarium_ref(record, record.get("body") or "", _record_project_root(path))
+        if ref and not status_lookup(ref):
+            return "keep", f"Jotarium {ref} status unavailable"
     if not lead_target and state in {"pending", "queued-busy", "uncertain"}:
         directory = _briefs_directory_for_record_path(path)
         replacement = _newer_delivered_equivalent(

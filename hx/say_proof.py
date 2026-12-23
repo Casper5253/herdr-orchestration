@@ -160,12 +160,14 @@ def observe(record, live, log=None, *, before_key=False):
     proof = record.get("proof")
     try:
         if (not proof or not proof["cursor"] or proof["id"] != record["id"]
-                or proof["sender"] != record["sender"] or proof["recipient"]["name"] != record["target"]
+                or proof["sender"] != record["sender"] or proof.get("carried_by") != record.get("carried_by")
+                or proof["recipient"]["name"] != record["target"]
                 or proof["recipient"]["session_id"] != record["session_id"]
                 or not same_seat(proof["recipient"], live)
                 or hashlib.sha256(record["text"].encode()).hexdigest() != proof["wire"]):
             return None
-        envelopes = host._codex_envelopes(record["text"], dict(address=proof["address"], name=proof["sender"]))
+        envelopes = host._codex_envelopes(
+            record["text"], dict(address=proof["address"], name=proof.get("carried_by") or proof["sender"]))
         cursor = proof["cursor"]
         log = log or _log(live["kind"], live["session_id"])
         after = log and _scan(log, live, envelopes.__contains__, cursor, before_key=before_key)

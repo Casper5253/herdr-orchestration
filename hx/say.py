@@ -984,6 +984,11 @@ def _claim_batch(path, current, sender, destination, policy, roster, ram, detect
     return sorted(messages, key=lambda item: (item[1]["created_at"], item[0].name))
 
 
+def _queued_identity(member: host.Member) -> dict:
+    # A turn and status change is expected. A terminal or session change is not.
+    return {key: member.get(key) for key in (*host._TERMINAL_FIELDS, "session_id", "devin_resume_fingerprint")}
+
+
 def _deliver(
     detected: host.Host,
     sender_member: host.Member,
@@ -998,9 +1003,12 @@ def _deliver(
     ram: dict | None = None,
     allow_batch: bool = True,
     pinned: host.Member | None = None,
+    carrier: host.Member | None = None,
+    queued: dict | None = None,
 ) -> tuple[str, str | None, tuple[str, str]]:
     """`pinned` is the seat a first look chose; a replacement never gets its message."""
     sender = sender_member["name"]
+    transport_sender = carrier or sender_member
     try:
         name, destination = resolve(sender_member, target, roster)
         where = str(destination["address"]) or name
@@ -1028,8 +1036,20 @@ def _deliver(
             return "expired", None, (where, "expired")
         if current_state not in RETRYABLE_STATES:
             return current_state, current.get("note"), (where, _OUTCOME_WORDS.get(current_state, "uncertain"))
+        held = "queued-busy" if current_state == "queued-busy" else "pending"
+        if carrier and (current_state != "queued-busy" or queued is None or any(
+                current.get(key) != queued.get(key) for key in (
+                    "id", "sender_key", "target", "task_id", "created_at", "session_id",
+                    "queued_receiver", "queued_sender", "control", "now", "unverified_sender",
+                    "batch_id", "batch_messages"))):
+            return held, "queue changed under claim", (where, held)
+        if current_state == "queued-busy" and (
+                current.get("sender") != sender or current.get("body") != body
+                or ("queued_sender" in current and current["queued_sender"] != _queued_identity(sender_member))):
+            return held, f"queued sender {sender} changed", (where, held)
         try:
             text = with_header(sender, body)
+            original_text = text
         except ValueError as exc:
             _write_state(path, "failed", note=f"undeliverable: {exc}")
             return "failed", f"undeliverable: {exc}", (target, "failed")
@@ -1038,13 +1058,24 @@ def _deliver(
         explicit_now = current.get("now") is True
         resolution_error = None
         try:
-            if retry and policy.get("team_v1") and isinstance(detected, host.HcHost):
+            if retry and (carrier or policy.get("team_v1")) and isinstance(detected, host.HcHost):
                 roster = detected.team(sender_member["team"] + "-")
                 if team_structure.v1_seats(policy, (member.get("role") for member in roster.values())):
                     ram = seat_memory.record("say", sender_member["team"], list(roster.values()))
             name, destination = resolve(sender_member, target, roster)
+            if carrier:
+                destination = destination.copy()
+                if (name != current["target"] or destination["team"] != sender_member["team"]
+                        or destination["status"] not in host.SETTLED):
+                    return held, "receiver no longer ready", (where, held)
+                if (not host._same_bound_member(destination, destination)
+                        or current.get("session_id") != destination["session_id"]):
+                    return held, "missing or changed receiver session", (where, held)
+            if (current_state == "queued-busy" and current.get("queued_receiver") is not None
+                    and current["queued_receiver"] != _queued_identity(destination)):
+                return held, "queued receiver changed", (where, held)
             if pinned and not host._same_bound_member(pinned, destination):
-                return _record_outcome(path, where, "pending", "receiver changed before conditional send")
+                return _record_outcome(path, where, held, "receiver changed before conditional send")
             work = not _is_lead(destination, policy)
         except ValueError as exc:
             resolution_error = exc
@@ -1069,6 +1100,8 @@ def _deliver(
                 return _record_outcome(path, where, "uncertain", note)
         if resolution_error is not None:
             note = f"undeliverable: {resolution_error}"
+            if carrier:
+                return held, note, (where, held)
             return _record_outcome(path, target, "failed", note)
         where = str(destination["address"]) or name
         sender_key = _sender_key(sender_member)
@@ -1087,6 +1120,8 @@ def _deliver(
         if route_refusal:
             note = f"refused: {route_refusal}"
             return _record_outcome(path, where, "failed", note)
+        if retry and current_state == "queued-busy" and action == "keep":
+            return held, expiry_reason, (where, held)
         lead_seat = _v1_codex_lead(detected, destination, policy, roster)
         brief = _is_brief_pointer_message(body)
         steering = explicit_now or (lead_seat and not brief and not marker)
@@ -1100,7 +1135,7 @@ def _deliver(
                                   (ram or {}).get("free_gb"), control=bool(force or control or current.get("control")))
         if admission:
             state, note = admission
-            return _record_outcome(path, where, state, note)
+            return _record_outcome(path, where, held if state == "pending" else state, note)
         if work and not force and not current.get("control"):
             try:
                 _validate_brief_for_receiver(body, destination, policy, detected, emit_notes=retry, roster=roster)
@@ -1201,6 +1236,8 @@ def _deliver(
                 hold = "worker working; queued until idle"
                 _write_state(path, "queued-busy", note=hold, body=body, target=name,
                              text=text, session_id=destination.get("session_id"),
+                             queued_receiver=_queued_identity(destination),
+                             queued_sender=_queued_identity(sender_member),
                              queued_at=_now())
                 return "queued-busy", hold, (where, "queued-busy")
             if worker_status == "unknown":
@@ -1229,7 +1266,9 @@ def _deliver(
             text = short
         if not work and (advisory := _report_advisory(sender_member, destination, body)):
             text += f"\n{advisory}"
-        _write_state(path, "pending", body=body, target=name, text=text,
+        if carrier and current.get("text") not in (original_text, text):
+            return held, "queued text or sender header changed", (where, held)
+        _write_state(path, held, body=body, target=name, text=text,
                      pointer=pointer, session_id=destination.get("session_id"),
                      **({"task_id": compact_task} if compact_task else {}))
         if destination["status"] == "blocked":
@@ -1251,7 +1290,7 @@ def _deliver(
         # A screen-only control can bypass compaction, never a bound delivery.
         unavailable = (reason or "").startswith("admission unavailable")
         if not admitted and not (message_control and unavailable and not bound):
-            return _record_outcome(path, where, "pending", reason or "compaction active")
+            return _record_outcome(path, where, held, reason or "compaction active")
         if admitted:
             delivery_agent, delivery_holder = name, holder
         status_before = "unknown"
@@ -1281,7 +1320,7 @@ def _deliver(
         lead_report_intent = not work and body.startswith("[team report")
         if lead_report_intent and not bound:
             _write_state(path, "accepted", note=KEPT_FOR_LEAD)
-        if composer_kind in ("opencode", "devin"):
+        if not carrier and composer_kind in ("opencode", "devin"):
             before_screen, before_staged = _read_composer(detected, name, composer_kind)
             refused = _composer_refusal(path, where, composer_kind, before_screen, before_staged, current_state)
             if refused is not None:
@@ -1293,7 +1332,9 @@ def _deliver(
             return _record_outcome(path, where, "pending", "busy steer requires a v2 binding")
         if lead_seat and brief and not explicit_now and status_before == "working":
             hold = "worker working; queued until idle"
-            _write_state(path, "queued-busy", note=hold, queued_at=_now())
+            _write_state(path, "queued-busy", note=hold, queued_at=_now(),
+                         queued_receiver=_queued_identity(destination),
+                         queued_sender=_queued_identity(sender_member))
             return "queued-busy", hold, (where, "queued-busy")
         if steering and current.get("supersedes"):
             reason = _drop_codex_followup(detected, sender_member, destination, name, current)
@@ -1358,16 +1399,33 @@ def _deliver(
                                      note="batch transport intent; do not retry")
         if bound:
             if not host._same_bound_member(destination, destination):
-                return _record_outcome(path, where, "pending", "missing terminal generation")
+                return _record_outcome(path, where, held, "missing terminal generation")
             prior = say_proof.conflict(path, destination, text)
             if prior:
                 return _record_outcome(path, where, "failed", f"identical open send {prior}; do not retry")
-            proof = say_proof.capture(path, destination, sender_member, text)
-            if not host._same_terminal(sender_member, detected.own()):
-                return _record_outcome(path, where, "pending", "sender changed before transport")
+            proof = say_proof.capture(path, destination, transport_sender, text)
+            if carrier:
+                proof.update(sender=sender, carried_by=carrier["name"])
+        if carrier or bound:
+            if not host._same_terminal(transport_sender, detected.own()):
+                return _record_outcome(path, where, held, "sender changed before transport")
+        if carrier:
+            if not host._same_terminal(sender_member, _host_member(detected, sender)):
+                return held, f"sender {sender} changed before transport", (where, held)
+            if composer_kind:
+                before_screen, staged = _read_composer(detected, name, composer_kind)
+                refused = _composer_refusal(path, where, composer_kind, before_screen, staged, current_state)
+                if refused is not None:
+                    return refused
+                if host.pane_state(before_screen, composer_kind) == "busy":
+                    return held, "worker busy on second look", (where, held)
+            if not bound:
+                _write_state(path, "uncertain", carried_by=carrier["name"], note="transport intent; do not retry")
+        if bound:
             # A crash at any subsequent instruction cannot authorize another send.
             _write_state(path, "accepted" if lead_report_intent else "uncertain",
                          text=text, session_id=destination["session_id"], proof=proof,
+                         **({"carried_by": carrier["name"]} if carrier else {}),
                          note="transport intent; do not retry")
             # Each original ID owns a receipt for the same combined wire input.
             # A later sweep may visit the records separately or in either order.
@@ -1382,14 +1440,16 @@ def _deliver(
         transport_started = True
         try:
             options = {"if_status": "working"} if steer_busy else {}
-            if bound or pinned:
+            if bound or pinned or (current.get("queued_receiver") and isinstance(detected, host.HcHost)
+                                   and host._same_bound_member(destination, destination)):
                 options["expected_member"] = destination
             result = detected.send_checked(name, text, **options)
         except host.SendNotAttempted as exc:
             transport_started = False
             # Provably never sent (vanished target, missing hc): pending again.
             try:
-                _write_state(path, "pending", note=str(exc), batch_messages=None)
+                _write_state(path, held, note=str(exc), batch_messages=None,
+                             **({"carried_by": None, "proof": None} if carrier else {}))
                 for other_path in batch_paths:
                     _write_state(other_path, "pending", note=str(exc), batch_id=None)
             except OSError:
@@ -1409,13 +1469,13 @@ def _deliver(
         state, reason = _delivery_state(result)
         if (not bound and state != "pending" and destination["kind"] == "codex" and not marker
                 and isinstance(detected, host.HcHost)):
-            detected.submit_staged(destination, sender_member, text, before_screen)
+            detected.submit_staged(destination, transport_sender, text, before_screen)
         outcome = _OUTCOME_WORDS.get(state, "uncertain")
         receipt_evidence: dict[str, object] = {
             "sent_turn": result.get("turn"), "session_id": destination.get("session_id"), "samples": []}
         check = None
         if bound and state != "pending":
-            outcome, reason = say_proof.wait(detected, path, intent, sender_member, before_screen, steer_busy)
+            outcome, reason = say_proof.wait(detected, path, intent, transport_sender, before_screen, steer_busy)
             state = "delivered" if outcome in {"steered", "submitted"} else "uncertain"
         elif idle_codex and state != "pending":
             if initial_recipient and initial_recipient["address"] != destination["address"]:
@@ -1425,13 +1485,13 @@ def _deliver(
                              note="idle draft Enter attempted; do not retry", idle_enter_attempted=True)
 
             outcome, reason = _idle_codex_receipt(
-                detected, name, initial_recipient, sender_member, text, before_screen,
+                detected, name, initial_recipient, transport_sender, text, before_screen,
                 result, claim_enter if admitted and not marker else None,
             )
             if not idle_report and reason == "no exact idle draft submission evidence" and state == "delivered":
                 outcome, reason = _submission_evidence(
                     detected, name, result, text, sent_ms, status_before, receipt_evidence, before_screen,
-                    observe_only=True, sender=sender_member, receiver=destination,
+                    observe_only=True, sender=transport_sender, receiver=destination,
                 )
             state = "delivered" if outcome == "submitted" else "uncertain"
         if (idle_report and outcome not in {"queued", "staged"} and initial_recipient and initial_recipient["status"] in {"idle", "done"}
@@ -1456,7 +1516,7 @@ def _deliver(
                 outcome, receipt_reason = _submission_evidence(
                     detected, name, result, text, sent_ms, status_before,
                     receipt_evidence, before_screen, steer=steer_busy,
-                    sender=sender_member, receiver=destination)
+                    sender=transport_sender, receiver=destination)
                 if outcome == "pending":
                     state = "pending"
                     reason = receipt_reason or "paste still staged"
@@ -1504,6 +1564,10 @@ def _deliver(
             elif outcome not in {"queued", "staged"}:
                 state, outcome = "uncertain", "uncertain"
             note = reason or "batch delivery unconfirmed; do not retry"
+        if carrier and state == "pending":
+            state = outcome = held if _delivery_state(result)[0] == "pending" else "uncertain"
+            if state == held:
+                batch_reset.update(carried_by=None, proof=None)
         if intent and _read_record(path) != intent:
             return "uncertain", "record changed; do not retry", (where, "uncertain")
         # Keep the claim until the outcome is durable.
