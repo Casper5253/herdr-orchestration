@@ -342,9 +342,10 @@ def _sibling_records(
     key: str,
     scan_cache: dict | None,
     scan_root: Path | None,
+    newer_than,
 ) -> list[dict]:
     if scan_cache is None:
-        return _all_records(key)
+        return _all_records(key, newer_than=newer_than)
     entries = _cached_sender_entries(key, scan_cache, scan_root)
     return [record for _path, record in entries if record is not None]
 
@@ -355,7 +356,7 @@ def _intent_candidates(record: dict, sender_key: str | None,
     if not isinstance(key, str) or not key:
         return []
     try:
-        return _sibling_records(key, scan_cache, scan_root)
+        return _sibling_records(key, scan_cache, scan_root, record.get("created_at"))
     except (OSError, ValueError):
         return []
 
@@ -431,7 +432,7 @@ def _obsolete_state(
     record_id = str(record.get("id") or path.stem)
     target = str(record.get("target") or "")
     briefs_directory = _briefs_directory_for_record_path(path)
-    for sibling in _all_records(sender_key):
+    for sibling in _all_records(sender_key, newer_than=record.get("created_at")):
         if _record_state(sibling) in ("cancelled", "expired", "failed"):
             continue
         explicit = sibling.get("supersedes") == record_id and sibling.get("target") == target

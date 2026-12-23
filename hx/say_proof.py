@@ -253,10 +253,9 @@ def wait(detected, path, record, sender, before, steering):
 
 def conflict(path, member, text, *, legacy=False):
     """Do not assign one input to two outstanding identical sends."""
-    for other in path.parent.glob("*.json"):
+    for other, row in say_outbox.directory_entries(path.parent, since=None if legacy else float("inf")):
         if other == path:
             continue
-        row = say_outbox._read_record(other)
         if (row and row.get("target") == member["name"] and row.get("session_id") == member["session_id"]
                 and row.get("text") == text
                 and (legacy or row.get("state") in {"uncertain", "accepted"})):

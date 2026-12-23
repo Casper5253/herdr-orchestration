@@ -58,6 +58,11 @@ def cancel(message_id: str) -> int:
                       say_outbox._outbox_dir(key, legacy=True) / f"{message_id}.json"]
     path = next((candidate for candidate in paths_to_check if candidate.exists()), None)
     if path is None:
+        if archived := say_outbox.archived_record(key, message_id):
+            record = archived[1]
+            state = say_outbox._record_state(record)
+            print(f"{message_id} -> {record.get('target')}: {state} records cannot be cancelled", file=sys.stderr)
+            return 1
         print(f"No outbox record {message_id} for {sender_member['name']}", file=sys.stderr)
         return 1
     record = say_outbox._read_record(path)
@@ -106,6 +111,7 @@ def cancel(message_id: str) -> int:
     return 0
 
 
+@say_outbox.command_reads()
 def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_run: bool = False,
                   force: bool = False, _deliver) -> int:
     if force and (not record_id or list_only or dry_run):
@@ -127,6 +133,10 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
     if record_id is not None:
         records = [(path, record, state) for path, record, state in records
                    if str((record or {}).get("id") or path.stem) == record_id]
+        if not records and (archived := say_outbox.archived_record(key, record_id)):
+            path, record = archived
+            print(f"{record_id} -> {record.get('target')}: {say_outbox._record_state(record)} (archived at {path})")
+            return 0 if list_only or dry_run else 1
         if len(records) != 1:
             print(f"Expected one pending record {record_id} for {sender}, found {len(records)}.")
             return 1
@@ -256,6 +266,7 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
     return 0 if unresolved == 0 else 1
 
 
+@say_outbox.command_reads()
 def dry_run_outbox(
     outbox_root: Path | str | None = None,
     *,
@@ -276,7 +287,7 @@ def dry_run_outbox(
     except OSError:
         paths_list = []
     for path in paths_list:
-        record = say_outbox._read_record(path)
+        record = say_outbox.scanned_record(path)
         if record is None:
             counts["keep"] += 1
             continue
@@ -396,8 +407,7 @@ def _lead_inbound_reports(lead_member: host.Member) -> list[tuple[Path, dict]]:
         name = directory.name
         if not (name.startswith(f"{lead_team}__") or name.startswith(f"{lead_team}-")):
             continue
-        for path in sorted(directory.glob("*.json")):
-            record = say_outbox._read_record(path)
+        for path, record in sorted(say_outbox.directory_entries(directory)):
             if record is None or say_outbox._record_state(record) != "accepted":
                 continue
             sender = str(record.get("sender") or "")
@@ -441,6 +451,7 @@ def _worker_targets(sender_member: host.Member, record_target: str, worker: str)
     return resolved == worker or record_target == worker
 
 
+@say_outbox.command_reads()
 def retry_pending_for(detected: host.Host, worker: str, *, _deliver) -> dict[str, int]:
     sender_member = detected.own()
     if not sender_member:
@@ -574,7 +585,7 @@ def _team_records(team, state, *, index=None):
         if index:
             entries = index.queued(directory)
         else:
-            entries = ((p, say_outbox._read_record(p)) for p in sorted(directory.glob("*.json"))
+            entries = ((p, say_outbox.scanned_record(p)) for p in sorted(directory.glob("*.json"))
                        if p.resolve() == p)
         for path, record in entries:
             if record and say_outbox._record_state(record) != state:
@@ -585,6 +596,7 @@ def _team_records(team, state, *, index=None):
             yield path, record, bool(valid)
 
 
+@say_outbox.command_reads()
 def drain_queued(*, _deliver) -> int:
     """One watch tick. Only a terminal disposition can let a younger brief pass."""
     from hx import say_queue
@@ -619,8 +631,8 @@ def drain_queued(*, _deliver) -> int:
                 or not receiver or receiver["team"] != team or receiver["status"] not in host.SETTLED
                 or not host._same_bound_member(receiver, receiver) or say_queue.gone(record, roster)):
             continue
-        with paths.in_project(index.root.parent.parent), say_outbox.watch_reads():
-            if index.unchanged(path, record, detected, receiver):
+        with paths.in_project(index.root.parent.parent):
+            if index.unchanged(path, record, detected, member, receiver):
                 continue
             pinned = receiver.copy()
             sender_member = member.copy()
@@ -637,10 +649,12 @@ def drain_queued(*, _deliver) -> int:
         if state in {"expired", "cancelled"}:
             seen.remove(target)
     for index in indexes:
+        index.archive()
         index.save()
     return 0
 
 
+@say_outbox.command_reads()
 def reconcile(*, dry_run: bool) -> int:
     """Lead-only inventory. No retry, lead sweep, key press or delivery."""
     detected, lead, roster = _lead_roster("receipt reconciliation")
