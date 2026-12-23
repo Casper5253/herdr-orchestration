@@ -1411,7 +1411,7 @@ def _deliver(
             "sent_turn": result.get("turn"), "session_id": destination.get("session_id"), "samples": []}
         check = None
         if bound and state != "pending":
-            outcome, reason = say_proof.wait(detected, intent, sender_member, before_screen, steer_busy)
+            outcome, reason = say_proof.wait(detected, path, intent, sender_member, before_screen, steer_busy)
             state = "delivered" if outcome in {"steered", "submitted"} else "uncertain"
         elif idle_codex and state != "pending":
             if initial_recipient and initial_recipient["address"] != destination["address"]:
@@ -1430,7 +1430,7 @@ def _deliver(
                     observe_only=True, sender=sender_member, receiver=destination,
                 )
             state = "delivered" if outcome == "submitted" else "uncertain"
-        if (idle_report and outcome != "queued" and initial_recipient and initial_recipient["status"] in {"idle", "done"}
+        if (idle_report and outcome not in {"queued", "staged"} and initial_recipient and initial_recipient["status"] in {"idle", "done"}
                 and state == "uncertain"):
             source_role = sender_member.get("role")
             check = {
@@ -1460,8 +1460,8 @@ def _deliver(
                     state = "uncertain"
                     reason = receipt_reason or "sent; no submission evidence"
         note = reason
-        # Codex is left alone here: submit_staged owned its Enter, and an empty
-        # composer or a new turn says nothing about our message.
+        # The Codex path already handled its one Enter. An empty composer
+        # or a new turn says nothing about our message.
         hc_codex = isinstance(detected, host.HcHost) and destination["kind"] == "codex"
         if (state == "uncertain" and not bound and not steering and not idle_codex and not hc_codex
                 and not isinstance(detected, host.HerdrHost)):
@@ -1478,7 +1478,7 @@ def _deliver(
         # text is accepted once; only the lead print sweep may surface it. It
         # is never sent again. A plain lead message keeps the prior uncertain
         # behaviour because the sweep does not read plain messages.
-        if state == "uncertain" and outcome != "queued" and lead_report_intent:
+        if state == "uncertain" and outcome not in {"queued", "staged"} and lead_report_intent:
             state = "accepted"
             note = KEPT_FOR_LEAD
             reason = KEPT_FOR_LEAD
@@ -1497,7 +1497,7 @@ def _deliver(
                 # The host refused the text, so every message is still unsent.
                 state, outcome = "pending", "pending"
                 batch_reset = {"batch_messages": None, "batch_id": None}
-            elif outcome != "queued":
+            elif outcome not in {"queued", "staged"}:
                 state, outcome = "uncertain", "uncertain"
             note = reason or "batch delivery unconfirmed; do not retry"
         if intent and _read_record(path) != intent:

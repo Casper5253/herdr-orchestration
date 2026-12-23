@@ -236,7 +236,7 @@ def _write_state(path: Path, state: str, *, history_extra: str | None = None,
     record["updated_at"] = _now()
     if state == "delivered":
         record["delivered_at"] = record["updated_at"]
-    mapped = ("queued" if state == "uncertain" and fields.get("receipt") == "queued"
+    mapped = (fields["receipt"] if state == "uncertain" and fields.get("receipt") in ("queued", "staged")
               else _HISTORY_WORDS.get(state))
     if mapped is not None and (not history or history[-1].get("state") != mapped):
         entry = {"state": mapped, "at": record["updated_at"]}
