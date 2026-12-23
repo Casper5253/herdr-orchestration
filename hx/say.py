@@ -1910,6 +1910,13 @@ def say(target: str | None, message: str, *, force: bool = False,
         _flush_queued_busy_for(detected, sender_member, name)
     outcome, reason, (where, word) = _deliver(
         detected, sender_member, target, message, path, force=force, control=control, roster=roster, ram=ram)
+    for _ in range(2):
+        if outcome != "pending" or reason != host.RECEIVER_MOVED_ON:
+            break
+        # Refused before any key; a fresh look runs every check again.
+        outcome, reason, (where, word) = _deliver(
+            detected, sender_member, target, message, path, retry=True, force=force, control=control,
+            allow_batch=False)
     suffix = f" ({reason})" if reason and outcome != "delivered" else ""
     print(f"{path.stem} -> {where}: {word}{suffix}")
     kept_for_lead = outcome == "accepted" and reason == KEPT_FOR_LEAD
