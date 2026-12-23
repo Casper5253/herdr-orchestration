@@ -997,7 +997,9 @@ def _deliver(
     roster: dict[str, host.Member] | None = None,
     ram: dict | None = None,
     allow_batch: bool = True,
+    pinned: host.Member | None = None,
 ) -> tuple[str, str | None, tuple[str, str]]:
+    """`pinned` is the seat a first look chose; a replacement never gets its message."""
     sender = sender_member["name"]
     try:
         name, destination = resolve(sender_member, target, roster)
@@ -1041,6 +1043,8 @@ def _deliver(
                 if team_structure.v1_seats(policy, (member.get("role") for member in roster.values())):
                     ram = seat_memory.record("say", sender_member["team"], list(roster.values()))
             name, destination = resolve(sender_member, target, roster)
+            if pinned and not host._same_bound_member(pinned, destination):
+                return _record_outcome(path, where, "pending", "receiver changed before conditional send")
             work = not _is_lead(destination, policy)
         except ValueError as exc:
             resolution_error = exc
@@ -1378,7 +1382,7 @@ def _deliver(
         transport_started = True
         try:
             options = {"if_status": "working"} if steer_busy else {}
-            if bound:
+            if bound or pinned:
                 options["expected_member"] = destination
             result = detected.send_checked(name, text, **options)
         except host.SendNotAttempted as exc:
@@ -1916,7 +1920,7 @@ def say(target: str | None, message: str, *, force: bool = False,
         # Refused before any key; a fresh look runs every check again.
         outcome, reason, (where, word) = _deliver(
             detected, sender_member, target, message, path, retry=True, force=force, control=control,
-            allow_batch=False)
+            allow_batch=False, pinned=destination)
     suffix = f" ({reason})" if reason and outcome != "delivered" else ""
     print(f"{path.stem} -> {where}: {word}{suffix}")
     kept_for_lead = outcome == "accepted" and reason == KEPT_FOR_LEAD

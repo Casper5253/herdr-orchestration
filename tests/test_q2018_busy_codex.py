@@ -272,8 +272,9 @@ def test_busy_steer_fences_target_and_ledger_before_send(scenario, monkeypatch):
         outcomes[case] = (len(hc.calls), code, record(path)["delivered"])
 
     # Change the live member after route selection, inside the conditional host call.
+    # A new turn of the same process gets a second look instead: test_q2603.py.
     for field, value in (("created_ms", 123457), ("pid", 43), ("session_id", "replacement"),
-                         ("role", "sol"), ("team", "other"), ("kind", "claude"), ("turn", 8)):
+                         ("role", "sol"), ("team", "other"), ("kind", "claude")):
         hc = scenario(field)
         hc.before_transport = lambda key=field, new=value: hc.sol_orch.update({key: new})
         check(hc, field)
