@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -2051,16 +2052,82 @@ def test_watch_unchanged_hold_silent_and_no_redelivery(queued_team, monkeypatch,
         return deliver(*args, **kwargs)
 
     monkeypatch.setattr(say, "_deliver", observe)
-    monkeypatch.setattr(say, "_under_pressure", lambda name: True)
+
+    def pressure(name):
+        print("pressure warning", file=sys.stderr)
+        return True
+
+    monkeypatch.setattr(say, "_under_pressure", pressure)
     capsys.readouterr()
     _watch_round()
     assert "pressure" in capsys.readouterr().out
     _watch_round()
     assert len(calls) == 1
-    assert capsys.readouterr().out == ""
+    assert capsys.readouterr() == ("", "")
     hc.members["dev-opencode"]["turn"] += 1
     _watch_round()
     assert len(calls) == 2
+    assert not hc.sent
+
+
+@pytest.mark.parametrize("change", ["roster", "record"])
+def test_watch_expiry_rechecks_under_claim(queued_team, tmp_path, monkeypatch, change):
+    hc = queued_team
+    team = hc.team
+    record = _record_for(tmp_path)
+    path = next(tmp_path.rglob(record["id"] + ".json"))
+    sender = hc.members.pop("dev-codex")
+
+    def refresh(prefix):
+        if say._claim_path(path).exists():
+            if change == "roster":
+                hc.members["dev-codex"] = sender
+            else:
+                say._write_state(path, "delivered")
+        return team(prefix)
+
+    monkeypatch.setattr(hc, "team", refresh)
+    _watch_round()
+    assert say._read_record(path)["state"] == ("queued-busy" if change == "roster" else "delivered")
+    assert not say._claim_path(path).exists()
+    assert not hc.sent
+
+
+def test_watch_detects_supersession_during_admission(queued_team, tmp_path, monkeypatch):
+    record = _record_for(tmp_path)
+    admit = say._admit_delivery
+
+    def supersede(*args, **kwargs):
+        say._write_outbox("dev__codex", "dev-codex", "dev-opencode", "Next",
+                          "[team from dev-codex] Next", supersedes=record["id"])
+        return admit(*args, **kwargs)
+
+    monkeypatch.setattr(say, "_admit_delivery", supersede)
+    _watch_round()
+    assert not queued_team.sent
+    assert _record_for(tmp_path)["state"] == "cancelled"
+
+
+def test_watch_rescans_changed_file_but_skips_untouched_history(queued_team, tmp_path, monkeypatch):
+    hc = queued_team
+    worker = hc.members["dev-opencode"]
+    worker["status"] = "working"
+    old = say._write_outbox("dev__codex", "dev-codex", worker["name"], "old", "[team from dev-codex] old")
+    say._write_state(old, "delivered")
+    other = say._write_outbox("dev__codex", "dev-codex", worker["name"], "next", "[team from dev-codex] next",
+                              session_id=worker["session_id"])
+    _watch_round()
+    say._write_state(other, "queued-busy")
+    read = say.say_outbox._read_record
+    reads = []
+
+    def observe(path):
+        reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(say.say_outbox, "_read_record", observe)
+    _watch_round()
+    assert other in reads and old not in reads
     assert not hc.sent
 
 

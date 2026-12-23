@@ -3,9 +3,23 @@ from __future__ import annotations
 
 import os
 import subprocess
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from hx import spawn
+
+_project = ContextVar("hx_project", default=None)
+
+
+@contextmanager
+def in_project(root: Path):
+    """Run a watch delivery with the originating project's briefs and ledger."""
+    token = _project.set(root)
+    try:
+        yield
+    finally:
+        _project.reset(token)
 
 
 def package_root() -> Path:
@@ -13,6 +27,8 @@ def package_root() -> Path:
 
 
 def project_root() -> Path:
+    if (root := _project.get()) is not None:
+        return root
     env = os.environ.get("HX_PROJECT_ROOT")
     if env:
         return Path(env).resolve()
