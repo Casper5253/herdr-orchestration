@@ -1,0 +1,132 @@
+# Q-2591 — Twelve procedural Kintsugi glaze patterns (Q-2580)
+
+Standalone prototype, procedural code only, disposable orchestration copy.
+Blast radius respected: only `.artifacts/Q-2580/` touched. No game geometry,
+interaction, textures or source modified; all four existing pieces unchanged;
+no gold/scoring/cut changes; no browser, installs, downloads or paid services.
+
+## Deliverables
+
+- `patterns.mjs` — standalone ES module, zero dependencies, no Three.js/document.
+  Exports `samplePattern(id, x, z, options) -> [r,g,b]` (0..255 sRGB bytes),
+  `samplePatternCyl(id, azimuth, height, options)`, `PATTERN_IDS`.
+- `test-patterns.mjs` — deterministic offline Node assertions (exit nonzero on failure).
+- `render-sheet.mjs` — offline PPM contact-sheet renderer, no dependencies.
+- `hue-audit.mjs` — palette/hue audit helper (imported by the test).
+- `contact-sheet.ppm/png` (96px tiles), `contact-sheet-64.ppm/png` (64px tiles),
+  `pattern-*.ppm/png` (256px per-pattern renders).
+
+## Sampler contract
+
+- Planar coords `x, z` in `[-1.02, 1.02]`, matching the existing game mapping
+  `u = .9 + x*2.35`, `v = .35 + z*2.32` over the 1024 canvas with scaled extents
+  `x/z = max radius * ovalX/Z * 1.02`.
+- Upper-left texture orientation as in honeyGlaze: increasing z runs downward
+  in texture space (row 0 of a texture is the lowest z).
+- `id` accepts number or zero-padded string (`2`, `'02'`, ...).
+- `options.seed` (default 0) integer-shifts the deterministic noise domains;
+  same inputs always produce bit-identical outputs.
+- Patterns are pure math throughout: lattice-hashed value noise / fbm for grain
+  and hand-painted wobble, analytic SDFs for motifs, smoothstep soft pigment
+  edges, subtle ceramic grain on every output (same spirit as the honey sampler).
+
+## Cylindrical sampler (optional, documented)
+
+`samplePatternCyl(id, azimuth, height, options)` for tall vessels: azimuth
+normalized 0..1 around the vessel (wraps cleanly), height 0..1 bottom-to-top.
+It is a thin planar unwrap onto the same motif functions — **no curvature
+correction, no fake surface detail**: motifs compress horizontally where a
+vessel narrows. Deliberately simple; integrate only if the flat look is
+acceptable on tall pieces.
+
+## The twelve motifs
+
+| id | motif | construction |
+|----|-------|--------------|
+| 02 | Blue stripe | cobalt `#254888` bold hand-wobbled vertical stripes on chalk `#fff9e7`, brushed tone variation inside stripes |
+| 06 | Pebble dish | charcoal `#393a39` jittered-grid rounded stones with organic edge noise on duck egg `#add5ce` |
+| 08 | Rice bowl | indigo `#2b3c70` elongated grain dashes, random orientation per jittered cell, on porcelain `#f9f7f0` |
+| 12 | Poppy pot | scarlet `#bd302a` broad 5-petal poppy shapes with dark seed centers on terracotta `#b16a4d` |
+| 14 | River plate | white `#fff9e2` sinuous flow-crest lines + noise foam speckle on deep blue `#244581` |
+| 17 | Star bowl | ochre `#dfa936` sharp 5-point stars in a dense jittered star field on black tea brown `#52302b` |
+| 20 | Shell dish | coral `#cc7162` scallop ribs radiating from a low focus + faint growth arcs on pearl `#f2e7d8` |
+| 24 | Leaf bowl | copper `#bf7540` midrib + branching lateral veins on moss `#667145` |
+| 25 | Tall vase | vermilion `#bc4b32` slender swaying reeds with arching blades on celadon `#99baaa` over cream `#eddfbf` two-tone ground |
+| 26 | Lantern jar | golden `#eeb23d` fish silhouettes (vesica body + tail fan), three sizes/orientations, on midnight blue `#182c46` |
+| 31 | Heron stand | white `#f8f6df` heron in profile (S-neck capsule chain, spear beak, long legs) on slate — **adjusted, see below** |
+| 34 | Incense jar | jade `#39857c` hand-wobbled diagonal crosshatch lattice on cream `#f4eccf` |
+
+## Palette/hue audit (in test, deterministic)
+
+Method: every pixel on a 96x96 planar grid is classified to its nearest
+palette color; dominance = coverage share x HSV saturation (colorfulness);
+the pattern's dominant hue is the winner's hue. Neighbours = adjacent ids in
+the brief's list order `[2,6,8,12,14,17,20,24,25,26,31,34]` (documented
+assumption — actual in-game adjacency was not available offline).
+
+Measured separations (all >= 30 deg): 2-6: 49.3, 6-8: 55.7, 8-12: 152.2,
+12-14: 158.7, 14-17: 177.9, 17-20: 32.3, 20-24: 66.5, 24-25: 75.9,
+25-26: 63.0, 26-31: 40.1, 31-34: 126.8.
+
+Documented adjustments made to reach separation:
+1. **31 slate `#516372` -> `#4d6a67` (teal-slate)**: original slate hue 207
+   sat only 6.6 deg from midnight blue 214 (26). The shift is small and keeps
+   the grey-blue stone read while separating the neighbours.
+2. **17 star density increased** (no hex change): black tea brown hue 8 sat
+   only 0.8 deg from coral hue 8 (20). Rather than moving either specified
+   color, the star field was densified until the ochre (hue 41) became the
+   salience-dominant hue (40% coverage vs 60% brown; salience margin is thin,
+   .300 vs .288 — flagged). If a sparser star field is preferred aesthetically,
+   shift the brown toward plum or the coral toward true red instead.
+
+## Gold visibility audit
+
+Kintsugi gold seams must stay visible, so motif pigment must not read as
+seam-wide gold lines. Measured gold-like fraction (hue 33-55, sat>.45,
+light .32-.78): all patterns 0.000 except 17 (0.408) and 26 (0.072) — both are
+**deliberate compact motif gold** (discrete stars/fish blobs), not thin
+connected seam-like lines, so they cannot be mistaken for repair seams at
+piece scale. Real gold ratio and silhouette verification await local render
+by design — not measurable offline.
+
+## Test results
+
+`node test-patterns.mjs` — all assertions passed:
+- every id samples over the full planar domain incl. edges: finite channels in [0,255]
+- bit-identical repeatability on every sampled point
+- nontrivial pigment variation per pattern (summed channel variance 270..10894)
+- palette/hue neighbour audit above, gold audit above
+- cylindrical sampler repeatable, valid, wrap-safe
+- seed option deterministic
+
+## Checks / evidence
+
+- 64px recognizability: `contact-sheet-64.png` — all twelve motifs read
+  distinctly at 64px (stripes, pebbles, rice grains, poppies, river foam,
+  stars, shell fan, leaf veins, reeds, fish, heron, lattice).
+- 256px per-pattern renders `pattern-*.png` for detail inspection.
+
+## Time per pattern (implementation + iteration, approximate)
+
+02: 8 min (incl. stripe-duty iteration) · 06: 10 min (stone-shape rework) ·
+08: 4 min · 12: 8 min (petal broadening) · 14: 4 min · 17: 12 min (star
+geometry rework + density tuning) · 20: 5 min · 24: 5 min · 25: 10 min
+(reed/blade rework) · 26: 5 min · 31: 12 min (proportion iterations) ·
+34: 4 min. Test/audit harness and sheets: ~25 min.
+
+## Limitations
+
+- Offline planar renders only: real silhouette distortion on curved pieces,
+  seam interaction and gold ratio are unverifiable here and await the local
+  game render (Sol integrates; lead reviews real game pieces).
+- Motifs are painterly-restrained prototype quality: poppy petals are stylized
+  rather than botanical; the heron reads as a wading bird at 64px but rewards
+  no closer scrutiny; reeds are minimalist strokes.
+- 17's hue-dominance margin is thin (see above) — a future density reduction
+  reopens the 17/20 collision unless a hue moves.
+- 31's teal-slate is within a few degrees of 34's jade pigment hue, though the
+  dominant-hue separation is large because 34 is cream-dominated; visually the
+  pieces differ completely (heron silhouette vs lattice) — flagged, not a defect.
+- Grain/noise amplitudes were tuned for the flat renders; glazing under lighting
+  may want slightly less grain contrast.
+- Cylindrical sampler is a flat unwrap with no curvature correction.
