@@ -2,6 +2,7 @@
 // Pure Node, no dependencies. Exit nonzero on any failure.
 import { samplePattern, samplePatternCyl, PATTERN_IDS } from './patterns.mjs'
 import { audit, auditSeeded } from './hue-audit.mjs'
+import { goldMetrics, variantDominant, GOLD } from './gold-audit.mjs'
 
 let failures = 0
 function check(cond, msg) {
@@ -192,6 +193,70 @@ for (const id of PATTERN_IDS) {
     const hb = [1, 3, 5].map(i => parseInt(bas.slice(i, i + 2), 16))
     const cr = (lum(hp) + 0.05) / (lum(hb) + 0.05)
     console.log(`gold contrast id ${id}: pigment-on-base luminance ratio ${cr.toFixed(2)}:1`)
+  }
+}
+
+// 15: gold-camouflage variant audits (Q-2596). Representative gold #c9a227 is an
+// offline proxy only. Constraints: neighbour separation >=30 vs existing
+// neighbours, pigment hue distance or saturation delta from gold must be large,
+// star field must read as discrete stars (many small components).
+{
+  function circD(a, b) { let d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d }
+  const nb = { 14: 218.7, 20: 8.5, 25: 150.9, 31: 173.8 }
+  const variants = [
+    ['17-a', 17, 'a', '#3f2436', '#e6d9c0', [nb[14], nb[20]]],
+    ['17-b', 17, 'b', '#3e2c25', '#3da58c', [nb[14], nb[20]]],
+    ['26-a', 26, 'a', '#182c46', '#c3ccd6', [nb[25], nb[31]]],
+    ['26-b', 26, 'b', '#182c46', '#a9c4bb', [nb[25], nb[31]]],
+  ]
+  for (const [name, id, pal, baseH, pigH, neighbours] of variants) {
+    const vd = variantDominant(id, pal, baseH, pigH)
+    for (const nval of neighbours) {
+      const d = circD(vd.dom, nval)
+      check(d >= 30, `${name} neighbour separation only ${d.toFixed(1)} deg`)
+    }
+    const gm = goldMetrics(pigH, baseH)
+    // distinctness: either strong hue distance or strong saturation contrast
+    check(gm.pigHueDist >= 60 || gm.pigSatDelta >= 0.4,
+      `${name} pigment too gold-like: hueDist ${gm.pigHueDist} satDelta ${gm.pigSatDelta}`)
+    console.log(`${name}: dom=${vd.dom.toFixed(1)} pigCov=${(vd.pigCov * 100).toFixed(1)}% goldHueDist=${gm.pigHueDist} satDelta=${gm.pigSatDelta} lumRatio gold/pig=${gm.lumGoldOnPig} gold/base=${gm.lumGoldOnBase}`)
+  }
+  // star discreteness: connected-component count of pigment-classified pixels
+  for (const [name, pal, pigH] of [['17-default', null, '#dfa936'], ['17-a', 'a', '#e6d9c0'], ['17-b', 'b', '#3da58c']]) {
+    const N = 96
+    const pig = [parseInt(pigH.slice(1, 3), 16), parseInt(pigH.slice(3, 5), 16), parseInt(pigH.slice(5, 7), 16)]
+    const grid = new Uint8Array(N * N)
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const x = (i / (N - 1)) * 2.04 - 1.02, z = (j / (N - 1)) * 2.04 - 1.02
+      const c = samplePattern(17, x, z, pal ? { palette: pal } : {})
+      const d = (c[0] - pig[0]) ** 2 + (c[1] - pig[1]) ** 2 + (c[2] - pig[2]) ** 2
+      grid[j * N + i] = d < 900 ? 1 : 0
+    }
+    // flood fill components
+    const seen = new Uint8Array(N * N)
+    let comps = 0, sizes = []
+    for (let s = 0; s < N * N; s++) {
+      if (!grid[s] || seen[s]) continue
+      comps++
+      let size = 0
+      const stack = [s]
+      seen[s] = 1
+      while (stack.length) {
+        const cur = stack.pop(); size++
+        const cx = cur % N, cy = (cur / N) | 0
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx2 = cx + dx, nz2 = cy + dz
+          if (nx2 < 0 || nx2 >= N || nz2 < 0 || nz2 >= N) continue
+          const ni = nz2 * N + nx2
+          if (grid[ni] && !seen[ni]) { seen[ni] = 1; stack.push(ni) }
+        }
+      }
+      sizes.push(size)
+    }
+    const big = sizes.filter(s => s > 30).length
+    console.log(`${name}: ${comps} pigment components (${big} star-sized)`)
+    check(big >= 15, `${name} star field not discrete: only ${big} star-sized components`)
+    check(comps < 200, `${name} field fragmented, silhouettes may not read`)
   }
 }
 

@@ -207,10 +207,18 @@ function starMask(lx, lz, R, points, rot) {
   const spik = 0.40 + 0.60 * tri
   return r - R * spik
 }
-function p17(x, z, seed, C) {
+// 17 palette variants (opt-in, gold-camouflage alternatives; default unchanged):
+//   a: plum-night ivory — aubergine-brown ground, matte ivory stars
+//   b: verdigris — greyed dark tea ground, verdigris teal stars
+const P17 = {
+  a: { base: '#3f2436', pig: '#e6d9c0' },
+  b: { base: '#3e2c25', pig: '#3da58c' },
+}
+function p17(x, z, seed, C, palette) {
   const cell = C && C.cell ? C.cell : 0.29
   const ncx = C && C.ncx ? C.ncx : 0
-  const base = hexrgb('#52302b'), pig = hexrgb('#dfa936')
+  const pal = palette && P17[palette] ? P17[palette] : null
+  const base = hexrgb(pal ? pal.base : '#52302b'), pig = hexrgb(pal ? pal.pig : '#dfa936')
   const gx = x / cell, gz = z / cell
   const ix = Math.floor(gx), iz = Math.floor(gz)
   let best = 1e9
@@ -340,8 +348,16 @@ function fishMask(x, z, cx, cz, len, rot) {
   }
   return Math.min(body, tail)
 }
-function p26(x, z, seed, C) {
-  const base = hexrgb('#182c46'), pig = hexrgb('#eeb23d')
+// 26 palette variants (opt-in):
+//   a: silver — silver-grey fish on midnight
+//   b: celadon — pale celadon-jade fish on midnight
+const P26 = {
+  a: { pig: '#c3ccd6' },
+  b: { pig: '#a9c4bb' },
+}
+function p26(x, z, seed, C, palette) {
+  const pal = palette && P26[palette] ? P26[palette] : null
+  const base = hexrgb('#182c46'), pig = hexrgb(pal ? pal.pig : '#eeb23d')
   let rgb = base
   const d1 = fishMask(x, z, -0.30, -0.34, 0.56, 0.25)
   const d2 = fishMask(x, z, 0.28, 0.30, 0.48, Math.PI - 0.35)
@@ -418,7 +434,9 @@ export function samplePattern(id, x, z, options = {}) {
   const fn = TABLE[n]
   if (!fn) throw new Error('unknown pattern id ' + id)
   const seed = (options.seed | 0) + n * 1000
-  return applyGrain(fn(x, z, seed), x, z, seed)
+  // options.palette: opt-in variant for gold-camouflage alternatives (17/26 only);
+  // omitting it reproduces the approved default samples bit-exactly.
+  return applyGrain(fn(x, z, seed, undefined, options.palette), x, z, seed)
 }
 
 // Cylindrical sampler for tall vessels: azimuth 0..1 around (wraps cleanly),
@@ -451,7 +469,7 @@ export function samplePatternCyl(id, azimuth, height, options = {}) {
   // the wrap join is continuous with no mirror artifacts; structural parts of
   // every motif are integer-fitted or placed away from the seam.
   const t = smoothstep(1.02, 0.72, Math.abs(x))
-  const rgb = fn(x, z, seed, cylContext(n, t))
+  const rgb = fn(x, z, seed, cylContext(n, t), options.palette)
   return applyGrain(rgb, x, z, seed, t)
 }
 

@@ -210,3 +210,72 @@ coverage is structurally stable). All pairs >= 30 deg on every seed.
   true periodic lattice noise (integer-wrapped value noise at every octave)
   instead of tapering — more implementation surface for no visual gain at
   this scale.
+
+---
+
+# Q-2596 amendment — gold-camouflage palette alternatives (17, 26)
+
+Opt-in variants via `options.palette` ('a' | 'b') on `samplePattern` /
+`samplePatternCyl` for ids 17 and 26 only. **Defaults are untouched**: the
+planar regression pins all twelve seed-zero planar outputs bit-identical, and
+omitting `palette` reproduces approved samples exactly.
+
+## Method and proxy disclosure
+
+`gold-compare-256.png` / `gold-compare-64.png`: flat swatches of original and
+both variants per motif with the same thin wavy illustrative gold line
+(#c9a227) traversing background and pigment. **This is an offline contrast
+proxy — no simulation of real seam metal, lighting or geometry.** Real game
+R/B >= 1.6 under lighting still awaits integration.
+
+## Representative gold swatch
+
+`#c9a227` (hue 46) chosen as documented proxy for kintsugi repair gold.
+
+## Metrics (coverage / hue distance / luminance vs gold / neighbour separation)
+
+| variant | dominant hue | pig coverage | gold hue dist (pig) | sat delta | lum gold/pig | lum gold/base | neighbour seps |
+|---|---|---|---|---|---|---|---|
+| 17 default | 40.8 (stars) | 40.3% | **4.7°** | 0.05 | 1.14 | 4.78 | 177.9 / 32.3 |
+| **17-a ivory on plum** `#e6d9c0`/`#3f2436` | 320.0 (base) | 40.3% | 6.1° but **sat delta 0.64** | 0.64 | 1.73 | 5.72 | 101.3 / 48.5 OK |
+| **17-b verdigris** `#3da58c`/`#3e2c25` | 165.6 (stars) | 40.3% | **120.0°** | 0.18 | 1.25 | 5.45 | 53.1 / 157.1 OK |
+| 26 default | 213.9 (base) | 7.6% | **5.9°** | 0.06 | 1.28 | 5.84 | 63.0 / 40.1 |
+| **26-a silver** `#c3ccd6` | 213.9 | 7.6% | **166.0°** | 0.72 | 1.49 | 5.84 | unchanged OK |
+| **26-b celadon** `#a9c4bb` | 213.9 | 7.6% | **114.4°** | 0.67 | 1.30 | 5.84 | unchanged OK |
+
+All variants: neighbour main-hue separation >= 30 deg retained; star field
+discreteness verified by connected-component audit (52-54 star-sized discrete
+components in each 17 variant, comparable to 54 in the default); fish
+silhouettes unchanged (color-only swap).
+
+## Strongest alternatives and why
+
+- **17-b verdigris is the strongest technically**: maximal hue distance from
+  gold (120°), comfortable neighbour margins (53.1/157.1 vs the tight 32.3 of
+  the default), stars remain salience-dominant so the bowl still reads as a
+  star field first. Cost: green-teal stars are a bigger aesthetic departure
+  from the warm starry-night identity, and gold-on-pigment luminance ratio
+  (1.25) is the lowest of the variants — distinction relies on hue.
+- **17-a ivory/plum is the safest aesthetically**: keeps a classic light-stars-
+  on-dark-ground read and improves every seam metric, but its hue distance
+  from gold is nominally small (6.1°) — distinctness rests on the matte/low-
+  saturation vs metallic-gold contrast (sat delta 0.64, luminance 1.73). If
+  real gold renders flat under game lighting this variant weakens.
+- **26-a silver** (hue dist 166°, sat delta 0.72) is strongest for the lantern
+  jar; 26-b celadon is a valid softer alternative but slightly closer in hue
+  and luminance to gold.
+
+Recommendation: 17-b + 26-a if distinctness is paramount, 17-a + 26-a if the
+warm night identity matters — decision left to the lead's real-shelf review.
+
+## Limitations
+
+- Flat offline proxy: real gold is metallic/emissive-ish under game lighting
+  and R/B >= 1.6 verification awaits integration — luminance ratios here are
+  albedo-only.
+- Variant palettes are coded but not design-approved; coverage identical to
+  defaults (color-swaps only), so motif density criticism of 17 applies equally.
+- Plum base of 17-a is a departure from 'black tea brown'; documented as a
+  palette alternative, not a silent change.
+- Gold hue distance for matte low-saturation pigments is a weak metric —
+  reported alongside saturation delta deliberately.
