@@ -8,6 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
+from hx import seat_free
 from hx import balance, bg, board, boundary, busy_minutes, check, checkpoint, cloud, cloud_env, cloud_worker, context, coordinator, devin, doctor, host, jotarium, ledger, muse, next as next_mod, ocrun, opencode_db, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
 
 
@@ -291,6 +292,16 @@ def _add_test_quality_parser(subparsers: argparse._SubParsersAction) -> None:
     parser.set_defaults(func=lambda _args: test_quality.main([]))
 
 
+def _add_seat_free_parser(subparsers: argparse._SubParsersAction) -> None:
+    parser = subparsers.add_parser(
+        "seat-free",
+        help="Read-only check whether a worker seat may be closed safely.",
+    )
+    parser.add_argument("role", help="worker role or full seat name")
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.set_defaults(func=lambda args: seat_free.command(args.role, as_json=args.as_json))
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hx",
@@ -304,6 +315,7 @@ def _build_parser() -> argparse.ArgumentParser:
     _add_split_parser(subparsers)
     _add_task_parser(subparsers)
     _add_say_parser(subparsers)
+    _add_seat_free_parser(subparsers)
     _add_alias_parser(subparsers)
     _add_jotarium_parser(subparsers)
     _add_checkpoint_parser(subparsers)

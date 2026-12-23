@@ -1,4 +1,4 @@
-# Builds the Herdr app team grid for one project from the lead's own hc terminal:
+﻿# Builds the Herdr app team grid for one project from the lead's own hc terminal:
 # the lead (this terminal) top-left, coordinator to its right, devin below it; v1 pod builders
 # tile in their pod spaces. Members are found by their team/role labels, never a raw name.
 #   & team\Start-HerdrAppTeam.ps1 -Project C:\path\to\repo -Structure v1 [-Pod1Project <dir>]
@@ -15,6 +15,7 @@ param(
     [string]$Pod1Project,
     [string]$DevinCwd,
     [string]$Lead,
+    [string[]]$Reset,
     [switch]$Muse,
     [switch]$DeepAstra,
     [ValidateSet('medium','high','xhigh')][string]$DeepAstraEffort = 'high',
@@ -22,6 +23,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$resetMode = $PSBoundParameters.ContainsKey('Reset')
 if ($DeepAstra -and $Structure -ne 'v1') { throw '-DeepAstra is only supported with -Structure v1.' }
 if (-not $env:HC_TERMINAL_ID) { throw 'Run this from the lead terminal inside the Herdr app (HC_TERMINAL_ID is unset).' }
 $lead = if ($Lead) { $Lead } else { $env:HC_TERMINAL_ID }
@@ -641,6 +643,251 @@ foreach ($t in @($details.Values)) {
     }
 }
 
+if ($resetMode) {
+    $script:resetWaitMs = if ($env:HERDR_TEAM_RESET_TIMEOUT_MS) {
+        [int]$env:HERDR_TEAM_RESET_TIMEOUT_MS
+    } else {
+        15000
+    }
+    $script:resetOrder = @()
+    $script:resetInfo = @{}
+    $script:resetOpening = @{}
+    function Get-SeatFree([string]$Role) {
+        $previous = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $raw = & $hostTools.hx 'seat-free' $Role '--json' 2>$null | Out-String
+            $code = $LASTEXITCODE
+        } catch {
+            return [pscustomobject]@{
+                Free = $false
+                Reason = 'cannot read seat'
+                Address = ''
+                Pid = ''
+                Session = ''
+                Status = ''
+            }
+        } finally {
+            $ErrorActionPreference = $previous
+        }
+        try {
+            $data = $raw | ConvertFrom-Json
+        } catch {
+            $data = $null
+        }
+        if ($data -isnot [pscustomobject]) {
+            return [pscustomobject]@{
+                Free = $false
+                Reason = 'cannot read seat'
+                Address = ''
+                Pid = ''
+                Session = ''
+                Status = ''
+            }
+        }
+        $session = if ($null -ne $data.session) { [string]$data.session } else { '' }
+        $reason = if ($data.reason) { [string]$data.reason } else { if ($code -eq 0) { '' } else { 'seat not free' } }
+        $address = if ($data.address) { [string]$data.address } else { '' }
+        $seatPid = if ($null -ne $data.pid) { [string]$data.pid } else { '' }
+        $status = if ($data.status) { [string]$data.status } else { '' }
+        return [pscustomobject]@{
+            Free = ($code -eq 0 -and $data.free -eq $true)
+            Reason = $reason
+            Address = $address
+            Pid = $seatPid
+            Session = $session
+            Status = $status
+        }
+    }
+    function Wait-ResetClosed([string]$Address) {
+        $deadline = [DateTime]::UtcNow.AddMilliseconds($script:resetWaitMs)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            try {
+                $out = & $hostTools.hc ls --json 2>&1 | Out-String
+                if ($LASTEXITCODE -eq 0) {
+                    $listing = $out | ConvertFrom-Json
+                    $found = @($listing.terminals | Where-Object { $_.address -eq $Address })
+                    if ($found.Count -eq 0 -or [string]$found[0].state -eq 'finished') {
+                        return $true
+                    }
+                }
+            } catch {}
+            Start-Sleep -Milliseconds 100
+        }
+        return $false
+    }
+    function Wait-ResetProof([string]$Role, [string]$Address, $Info) {
+        $deadline = [DateTime]::UtcNow.AddMilliseconds($script:resetWaitMs)
+        $last = 'new window not ready'
+        while ([DateTime]::UtcNow -lt $deadline) {
+            $check = Get-SeatFree $Role
+            if ($check.Free -and $check.Address -ceq $Address -and
+                    $check.Pid -and ($Info.OldPid -eq '' -or $check.Pid -cne $Info.OldPid)) {
+                return @{
+                    Ok = $true
+                    Pid = $check.Pid
+                    Session = $check.Session
+                    Status = $check.Status
+                }
+            }
+            if (-not $check.Free) {
+                $last = if ($check.Reason) { $check.Reason } else { 'seat not free' }
+            } elseif ($check.Address -cne $Address) {
+                $last = 'new address differs'
+            } elseif (-not $check.Pid) {
+                $last = 'new process not observed'
+            } else {
+                $last = 'new process matches old'
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        return @{
+            Ok = $false
+            Reason = $last
+        }
+    }
+    function New-ResetInfo([string]$Status, [string]$Reason, [string]$Name) {
+        return [pscustomobject]@{
+            Status = $Status
+            Reason = $Reason
+            Name = $Name
+            OldAddress = $null
+            OldPid = $null
+            OldSession = $null
+            NewAddress = $null
+            NewPid = $null
+            NewSession = $null
+            NewStatus = $null
+        }
+    }
+    function Complete-ResetOutcomes {
+        foreach ($role in $script:resetOrder) {
+            $info = $script:resetInfo[$role]
+            if ($info.Status -ne 'opening') { continue }
+            $addr = $live[$role]
+            if (-not $addr) {
+                $info.Status = 'missing'
+                $info.Reason = 'seat missing after launch'
+                continue
+            }
+            $proof = Wait-ResetProof $role $addr $info
+            if (-not $proof.Ok) {
+                $info.Status = 'missing'
+                $info.Reason = $proof.Reason
+                continue
+            }
+            $info.Status = 'reset'
+            $info.NewAddress = $addr
+            $info.NewPid = $proof.Pid
+            $info.NewSession = $proof.Session
+            $info.NewStatus = $proof.Status
+        }
+        foreach ($role in $script:resetOrder) {
+            $info = $script:resetInfo[$role]
+            switch ($info.Status) {
+                'refused' { Write-Output "refused $role ($($info.Reason))" }
+                'unclear' {
+                    $repair = "hc kill $($info.OldAddress), then rerun this launcher with -Reset $role"
+                    Write-Output "unclear $role ($($info.Reason); repair: $repair)"
+                }
+                'missing' { Write-Output "missing $role ($($info.Reason))" }
+                'dry-run' { Write-Output "reset $role old=$($info.OldAddress) (dry-run)" }
+                'reset' {
+                    $old = if ($info.OldAddress) { $info.OldAddress } else { 'none' }
+                    $session = if ($info.NewSession) { $info.NewSession } else { 'pending' }
+                    $line = "reset $role new=$($info.NewAddress) pid=$($info.NewPid) session=$session"
+                    $line += " composer=empty status=$($info.NewStatus) lease=none old=$old"
+                    Write-Output $line
+                }
+                default { Write-Output "missing $role (not attempted)" }
+            }
+        }
+    }
+    $tokens = @($Reset | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($tokens.Count -eq 0) { throw '-Reset needs one or more worker roles, or all.' }
+    $wanted = if ($tokens -contains 'all') { @($roles.Keys) } else { $tokens }
+    foreach ($token in $wanted) {
+        $role = $token
+        if ($role.StartsWith("$Team-")) { $role = $role.Substring($Team.Length + 1) }
+        if ($role -eq 'muse') {
+            if (-not $script:resetInfo.ContainsKey('muse')) {
+                $script:resetOrder += 'muse'
+                $script:resetInfo['muse'] = New-ResetInfo 'refused' 'muse is never reset' "$Team-muse"
+            }
+            continue
+        }
+        if ($role -eq 'lead' -or $role -eq $leadRole) {
+            if (-not $script:resetInfo.ContainsKey($role)) {
+                $script:resetOrder += $role
+                $script:resetInfo[$role] = New-ResetInfo 'refused' 'lead is never reset' "$Team-$role"
+            }
+            continue
+        }
+        if (-not $roles.Contains($role)) { throw "Unknown worker role '$token' for -Reset." }
+        if ($script:resetInfo.ContainsKey($role)) { continue }
+        $script:resetOrder += $role
+        $script:resetInfo[$role] = New-ResetInfo 'pending' $null "$Team-$role"
+    }
+    foreach ($role in $script:resetOrder) {
+        $info = $script:resetInfo[$role]
+        if ($info.Status -eq 'refused') { continue }
+        if (-not $live.ContainsKey($role)) {
+            $info.Status = 'opening'
+            $script:resetOpening[$role] = $true
+            continue
+        }
+        $check = Get-SeatFree $role
+        if (-not $check.Free) {
+            $info.Status = 'refused'
+            $info.Reason = $check.Reason
+            continue
+        }
+        $info.OldAddress = $check.Address
+        $info.OldPid = $check.Pid
+        $info.OldSession = $check.Session
+        if ($DryRun) {
+            Invoke-Planned @('hc', 'kill', $check.Address) | Out-Null
+            $info.Status = 'dry-run'
+            $live.Remove($role)
+            $details.Remove($check.Address)
+        }
+    }
+    if (-not $DryRun) {
+        foreach ($role in $script:resetOrder) {
+            $info = $script:resetInfo[$role]
+            if ($info.Status -ne 'pending') { continue }
+            $second = Get-SeatFree $role
+            if (-not $second.Free) {
+                $info.Status = 'refused'
+                $info.Reason = $second.Reason
+                continue
+            }
+            if ($second.Address -cne $info.OldAddress -or
+                    $second.Pid -cne $info.OldPid -or
+                    $second.Session -cne $info.OldSession) {
+                $info.Status = 'refused'
+                $info.Reason = 'seat changed'
+                continue
+            }
+            try {
+                Invoke-Planned @('hc', 'kill', $info.OldAddress) | Out-Null
+            } catch {
+                $info.Status = 'unclear'
+                $info.Reason = 'kill failed'
+                continue
+            }
+            if (-not (Wait-ResetClosed $info.OldAddress)) {
+                $info.Status = 'unclear'
+                $info.Reason = 'window did not close'
+                continue
+            }
+            $info.Status = 'opening'
+            $script:resetOpening[$role] = $true
+            $live.Remove($role)
+            $details.Remove($info.OldAddress)
+        }
+    }
+}
 $v1CloudSessions = @{}
 $v1LeadSpace = $null
 if ($Structure -eq 'v1') {
@@ -921,12 +1168,28 @@ if ($Structure -eq 'v1') {
             '--label', "team=$Team", '--label', "role=$role")
         if ($spec.Pod) { $runArgv += @('--label', "pod=$($spec.Pod)") }
         $runArgv += @('--json', '--') + $spec.Argv
-        $out = Invoke-Planned $runArgv
+        $resetSeat = $resetMode -and $resetOpening.ContainsKey($role)
+        if ($resetSeat) {
+            try {
+                $out = Invoke-Planned $runArgv
+            } catch {
+                $info = $script:resetInfo[$role]
+                $info.Status = 'missing'
+                $info.Reason = 'opening failed'
+                continue
+            }
+        } else {
+            $out = Invoke-Planned $runArgv
+        }
         $live[$role] = if ($DryRun) { "t-new-$role" } else { ($out | Out-String | ConvertFrom-Json).address }
         if (-not $live[$role]) { throw "hc run returned no address for $name." }
         if (-not $DryRun) { Write-Output "started $($live[$role])" }
     }
 
+    if ($resetMode) {
+        $appState = Get-AppState
+        $panes = @(Get-PanesFromState $appState)
+    }
     $coordinatorTerminal = $live[$coordinatorRole]
     if ($coordinatorTerminal -in $panes) {
         Write-Output "$coordinatorRole $coordinatorTerminal already has a pane"
@@ -1040,6 +1303,7 @@ if ($Structure -eq 'v1') {
         }
     }
     if ($attachErrors.Count) { throw ($attachErrors -join [Environment]::NewLine) }
+    if ($resetMode) { Complete-ResetOutcomes }
 
     return
 }
@@ -1056,13 +1320,29 @@ foreach ($role in $roles.Keys) {
     $spec = $roles[$role]
     $runArgv = @('hc', 'run', '--bg', '--outlive-parent', '--name', $name, '--cwd', $spec.Cwd,
         '--label', "team=$Team", '--label', "role=$role", '--json', '--') + $spec.Argv
-    $out = Invoke-Planned $runArgv
+    $resetSeat = $resetMode -and $resetOpening.ContainsKey($role)
+    if ($resetSeat) {
+        try {
+            $out = Invoke-Planned $runArgv
+        } catch {
+            $info = $script:resetInfo[$role]
+            $info.Status = 'missing'
+            $info.Reason = 'opening failed'
+            continue
+        }
+    } else {
+        $out = Invoke-Planned $runArgv
+    }
     $live[$role] = if ($DryRun) { "t-new-$role" } else { ($out | Out-String | ConvertFrom-Json).address }
     if (-not $live[$role]) { throw "hc run returned no address for $name." }
     if (-not $DryRun) { Write-Output "started $($live[$role])" }
 }
 
 foreach ($role in $roles.Keys) {
+    if ($resetMode -and $script:resetInfo.ContainsKey($role) -and
+            $script:resetInfo[$role].Status -eq 'missing') {
+        continue
+    }
     $terminal = $live[$role]
     if (-not $DryRun) { $panes = @(Get-AppPanes) }
     if ($terminal -in $panes) {
@@ -1091,3 +1371,4 @@ foreach ($role in $roles.Keys) {
     Wait-AppPane $terminal
     Write-Output "$role $terminal placed in $place"
 }
+if ($resetMode) { Complete-ResetOutcomes }
