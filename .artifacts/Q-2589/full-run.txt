@@ -1,0 +1,76 @@
+FFF..F..                                                                 [100%]
+=================================== FAILURES ===================================
+__________________ test_replay_focus_is_read_back_before_keep __________________
+
+    def test_replay_focus_is_read_back_before_keep():
+        """REPLAY structural — desired correct behavior: after `pane.focus` the launcher
+        verifies focus actually landed before issuing terminal.keep (keep anchors to
+        whatever is focused). Actual on b019ed1c: focus is fire-and-forget — no readback
+        anywhere in the builder placement block. FAILS: no verification exists."""
+        focus_ln = line_no('pane.focus', 1000)
+        keep_ln = line_no('terminal.keep', focus_ln)
+        between = '\n'.join(LINES[focus_ln:keep_ln])
+>       assert re.search(r'pane\.(ls|show|get|focus).*==|Get-AppFocus|focused', between), (
+            f'no focus readback between pane.focus (line {focus_ln}) and terminal.keep (line {keep_ln})')
+E       AssertionError: no focus readback between pane.focus (line 1002) and terminal.keep (line 1085)
+E       assert None
+E        +  where None = <function search at 0x7c4dbec758a0>('pane\\.(ls|show|get|focus).*==|Get-AppFocus|focused', "                Place-AppTerminal $cloudTerminal 'right'\n                Wait-AppPane $cloudTerminal\n              ...{ Invoke-Planned @('herdr-app', 'do', 'terminal.keep', '--terminal', $terminal, '--place', $place) | Out-Null; break }")
+E        +    where <function search at 0x7c4dbec758a0> = re.search
+
+tests/test_q2589_placement_replay.py:41: AssertionError
+_____________________ test_replay_keep_success_is_verified _____________________
+
+    def test_replay_keep_success_is_verified():
+        """REPLAY structural — desired: terminal.keep success is verified by observing the
+        placed pane, not inferred from exit code 0. Actual: Place-AppTerminal breaks on
+        the first zero exit (line ~383-384); only the literal error 'no running terminal'
+        retries. FAILS: no placement verification in the retry loop."""
+        place_ln = line_no('function Place-AppTerminal')
+        body = '\n'.join(LINES[place_ln - 1:place_ln + 12])
+>       assert 'pane' in body and re.search(r'verify|confirm|Get-AppPanes', body), (
+            'terminal.keep exit-0 is treated as success without any placement verification')
+E       AssertionError: terminal.keep exit-0 is treated as success without any placement verification
+E       assert ('pane' in 'function Place-AppTerminal([string]$Terminal, [string]$Place) {\n    $deadline = [DateTime]::UtcNow.AddSeconds(15)\n ...leep -Milliseconds 500\n        }\n    }\n}\n\nfunction Wait-AppPane([string]$Terminal) {\n    if ($DryRun) { return }')
+
+tests/test_q2589_placement_replay.py:52: AssertionError
+____________________ test_replay_wait_loop_has_remediation _____________________
+
+    def test_replay_wait_loop_has_remediation():
+        """REPLAY structural — desired: when Wait-AppPane's poll expires the launcher
+        remediates (the manual recovery was terminal.park, refocus, re-keep). Actual:
+        15s poll then throw, zero remediation; `terminal.park` appears nowhere in the
+        entire launcher. FAILS on both facts."""
+>       assert 'terminal.park' in PS1, 'terminal.park appears nowhere in the launcher — no remediation path exists'
+E       AssertionError: terminal.park appears nowhere in the launcher — no remediation path exists
+E       assert 'terminal.park' in '# Builds the Herdr app team grid for one project from the lead\'s own hc terminal:\n# the lead (this terminal) top-le...lliseconds 500\n        }\n    }\n    Wait-AppPane $terminal\n    Write-Output "$role $terminal placed in $place"\n}\n'
+
+tests/test_q2589_placement_replay.py:61: AssertionError
+____________ test_replay_incident_keep_succeeds_pane_never_appears _____________
+
+    def test_replay_incident_keep_succeeds_pane_never_appears():
+        """REPLAY behavioral — incident transcription: keep exits 0 (silent success on a
+        mis-anchored/parked terminal), pane never materializes. Desired correct behavior:
+        the launcher detects this and remediates (park/refocus/re-keep) instead of dying.
+        FAILS: protocol dies after the dead wait; the command log proves zero remediation.
+        """
+        app = FakeApp(panes={'t-sol', 't-cloud'}, keep_exit_zero=True, pane_appears=False)
+        with pytest.raises(RuntimeError, match='refusing to focus'):
+            placement_protocol(app, 't-devin', 't-sol', 'down')
+        commands = [a[1] for a in app.log]
+        # the defect evidence: focus never read back, park never attempted, keep once
+        assert 'terminal.park' not in commands, 'no remediation was ever attempted'
+        focus_reads = [a for a in app.log if a[1] in ('pane.ls', 'pane.show', 'pane.get')]
+        assert not focus_reads, 'focus state was never read back'
+        keeps = [a for a in app.log if a[1] == 'terminal.keep']
+        assert len(keeps) == 1, 'keep succeeded silently on the first try and was never retried'
+>       pytest.fail('incident reproduced: launcher died after the dead wait with zero '
+                    'remediation — correct behavior requires verification and a park/retry path')
+E       Failed: incident reproduced: launcher died after the dead wait with zero remediation — correct behavior requires verification and a park/retry path
+
+tests/test_q2589_placement_replay.py:156: Failed
+=========================== short test summary info ============================
+FAILED tests/test_q2589_placement_replay.py::test_replay_focus_is_read_back_before_keep
+FAILED tests/test_q2589_placement_replay.py::test_replay_keep_success_is_verified
+FAILED tests/test_q2589_placement_replay.py::test_replay_wait_loop_has_remediation
+FAILED tests/test_q2589_placement_replay.py::test_replay_incident_keep_succeeds_pane_never_appears
+4 failed, 4 passed in 0.56s
