@@ -344,3 +344,44 @@ def test_another_session_is_never_called_the_same_seat(monkeypatch, change, reas
     monkeypatch.setattr(hc, "_member_named", lambda name: dict(seat, **change), raising=False)
     with pytest.raises(host.SendNotAttempted, match=reason):
         hc.send_checked("dev-sol2", "text", expected_member=seat)
+
+
+@pytest.mark.parametrize("options", [{}, {"force": True}, {"control": True}, {"now": True}])
+@pytest.mark.parametrize("moment", ["before the second look", "during the second send"])
+@pytest.mark.parametrize("swap", [{"pid": 43}, {"session_id": "replacement"}, {"created_ms": 123457}])
+@pytest.mark.parametrize("to_lead", [False, True])
+def test_a_second_look_never_reaches_a_replacement(scenario, options, moment, swap, to_lead):
+    # Astra, 23 Dec: the retry looked the name up again and took whoever had it.
+    if to_lead and "now" in options:
+        pytest.skip("only the lead may use --now")
+    hc = scenario("swap")
+    if to_lead:
+        hc.lead.update(role="sol-orch", name="dev-sol-orch")
+        hc.sol_orch.update(role="lead", name="dev-lead")
+    real, looks = hc.send_checked, []
+
+    def send(name, text, **kwargs):
+        looks.append(name)
+        if len(looks) == 1:
+            hc.sol_orch["turn"] += 1
+            try:
+                return real(name, text, **kwargs)
+            finally:
+                if moment == "before the second look":
+                    hc.sol_orch.update(swap)
+        hc.sol_orch.update(swap)
+        return real(name, text, **kwargs)
+
+    hc.send_checked = send
+    before = set(hc.outbox.parent.glob("*/*.json"))
+    code = say.say("lead" if to_lead else "sol-orch", BODY, **options)
+    path, = set(hc.outbox.parent.glob("*/*.json")) - before
+    assert len(looks) == (1 if moment == "before the second look" else 2)
+    assert code == 1 and not hc.calls and not hc.keys and record(path)["state"] == "pending"
+
+
+def test_the_same_seat_on_a_new_turn_gets_exactly_one_copy(scenario):
+    hc = scenario("turn")
+    hc.before_transport = lambda: hc.sol_orch.update(turn=8)
+    _, path = hc.dispatch()
+    assert hc.calls == [TEXT] and record(path)["state"] != "pending"
