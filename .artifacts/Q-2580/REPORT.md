@@ -345,3 +345,80 @@ w\*h\*4 bytes per texture.
 - Timing measured on this cloud VM; browser/main-thread costs will differ
   modestly but the scaling is linear in pixel count.
 - Sampler itself untouched; no defects found requiring a separate proposal.
+
+
+---
+
+## Q-2602 amendment — raster generation latency
+
+Task: reduce pure Node glaze raster generation latency with strict byte parity;
+explore a small fast path or cache; demonstrate before/after on identical inputs.
+
+### What changed (all byte-exact; no visual identity, default or palette change)
+
+1. **Palette constant hoisting** in `patterns.mjs`: per-pixel `hexrgb` parsing and
+   per-pixel base/pigment array allocation moved to module-level precomputed
+   constants. Pure refactor — values are the identical integers; dense-grid
+   regression hashes confirm planar seed-zero output bit-identical.
+2. **Exact early reject** in p06/p17 lattice loops: a cell whose closest possible
+   approach cannot beat the running best distance skips its trig/noise work.
+   Sound because IEEE addition/multiplication by positive constants is monotonic:
+   the reject comparison uses a strict lower bound of the very same computed
+   quantities, so the skipped result could never differ. Bit-exact by construction
+   and confirmed by the unchanged regression hashes.
+3. **Parallel fast path** `glaze-raster-parallel.mjs` (+ `glaze-raster-worker.mjs`):
+   persistent `worker_threads` pool (`GlazePool`) splitting each image into row
+   bands. Every pixel is computed by the *same* imported sampler functions with
+   the *same* pixel-centre coordinate expressions as the sequential adapter —
+   no math changed, reordered, approximated or cached across pixels, so output
+   is bit-identical by construction. The pool amortizes worker startup and JIT
+   warmup across renders; intended use is warming a multi-texture cache in one
+   batch. Concurrent renders on one pool supported.
+
+### Before/after on identical inputs (this machine, 8 vCPU Xeon, Node v24)
+
+Wall time for rendering **all twelve ids** at seed 0, planar mode, per size
+(ms; before = exact Q-2599 committed code benchmarked in the same process):
+
+| size | before sequential | after sequential | after parallel batch | speedup |
+|---|---|---|---|---|
+| 256px | 550 | 267 | 165 | 3.3x |
+| 512px | 1986 | 1223 | 230 | 8.6x |
+| 1024px | 7840 | 4056 | 629 | 12.5x |
+
+- Cylindrical 12x512px batch: before 2153 ms, after parallel 301 ms (7.2x).
+- Single warm parallel render, worst-case id 6 at 512px: 29 ms (was ~294 ms
+  sequential before — 10x); at 1024px: 96 ms.
+- Exactness invariance means memory use is unchanged: width*height*4 bytes per
+  texture plus one SharedArrayBuffer of the same size per in-flight render.
+- Parallel scaling on this VM saturates near 4-6x per single render (8 vCPUs,
+  likely 4 physical cores) and improves with batch concurrency because bands
+  from different renders interleave across the pool. Sol's hardware will differ;
+  `options.threads`/`new GlazePool(n)` controls worker count.
+
+### Verification
+
+- `test-parallel.mjs` — strict full-image byte parity parallel vs sequential:
+  every id x both modes x seeds {0,3} x palettes {default,a,b} at odd 67x41 dims
+  (uneven row bands), plus 256px parity under concurrent dispatch, interleaved
+  concurrent renders, input validation. All passed.
+- `test-raster.mjs` — original adapter pixel-level verification still passes.
+- `test-patterns.mjs` — full suite passes, including the dense-grid planar
+  regression hashes pinned at Q-2591: optimized sampler output is bit-identical
+  to the approved originals. No sampler semantics changed; the invariant
+  "exact RGBA/defaults and palettes unchanged" holds byte for byte.
+- `bench-ab.mjs` reproduces the table above (`bench-orig/` holds the exact
+  Q-2599 committed files used as the before-reference).
+
+### Recommendations (updated)
+
+- Use `GlazePool` for cache warming: a full twelve-piece 512px planar cache now
+  warms in ~230 ms on this machine (was ~2 s sequential) — no longer a reason to
+  drop to 256px except for memory. 1024px hero sets warm in ~0.6-1.9 s depending
+  on hardware; still a load-time or workered-background operation, not per-frame.
+- Keep the sequential adapter for single one-off thumbnails or non-worker
+  environments; both paths are byte-identical, so cache keys never need to
+  record which path produced a texture.
+- Cache key unchanged: (id, mode, width, height, seed, palette). Browsers: the
+  same pooling pattern maps directly onto Web Workers; transfer the buffer
+  instead of copying where possible.

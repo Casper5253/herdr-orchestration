@@ -29,6 +29,14 @@ function mixc(a, b, t) {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
+// Precomputed palette constants — hoisted out of per-pixel calls.
+// Values are identical to the hexrgb calls they replace (pure refactor).
+const COL = {}
+for (const h of ['fff9e7','254888','add5ce','393a39','f9f7f0','2b3c70','b16a4d','bd302a',
+  '244581','fff9e2','52302b','dfa936','f2e7d8','cc7162','667145','bf7540','99baaa','eddfbf',
+  'bc4b32','182c46','eeb23d','4d6a67','f8f6df','f4eccf','39857c','3f2436','e6d9c0','3e2c25',
+  '3da58c','c3ccd6','a9c4bb']) COL[h] = hexrgb('#' + h)
+
 // Deterministic integer-lattice hash -> [0,1)
 function ih(ix, iz, seed) {
   let n = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263) + Math.imul(seed | 0, 974634211)) >>> 0
@@ -75,7 +83,7 @@ function glaze(base, pigment, d, edge) {
 function p02(x, z, seed, C) {
   const nx = C ? C.nx : x
   const fr = C && C.fr ? C.fr : 2.3
-  const base = hexrgb('#fff9e7'), pig = hexrgb('#254888')
+  const base = COL.fff9e7, pig = COL['254888']
   // Bold hand-painted vertical stripes with slight wobble and width variation.
   const tap = C ? C.t : 1
   const wob = (fbm(z * 1.6, x * 0.4, seed + 11, 2) - 0.5) * 0.22 * tap
@@ -94,7 +102,7 @@ function p02(x, z, seed, C) {
 function p06(x, z, seed, C) {
   const cell = C && C.cell ? C.cell : 0.52
   const ncx = C && C.ncx ? C.ncx : 0
-  const base = hexrgb('#add5ce'), pig = hexrgb('#393a39')
+  const base = COL.add5ce, pig = COL['393a39']
   // Jittered grid of rounded organic stones.
   const gx = x / cell, gz = z / cell
   const ix = Math.floor(gx), iz = Math.floor(gz)
@@ -109,6 +117,9 @@ function p06(x, z, seed, C) {
     // organic wobble of the stone outline
     const dxp = x - px, dzp = z - pz
     const dist = Math.hypot(dxp, dzp)
+    // exact early reject: wob never drops below -0.0175, so this stone cannot
+    // improve best; skipping is bit-exact (FP addition is monotonic)
+    if (dist - r - 0.0175 > best) continue
     const ang = Math.atan2(dzp, dxp)
     const wob = (vnoise(Math.cos(ang) * 1.2 + cwx * 7, Math.sin(ang) * 1.2 + cz * 7, seed + 24) - 0.5) * 0.035
     const d = dist - r + wob
@@ -121,7 +132,7 @@ function p06(x, z, seed, C) {
 function p08(x, z, seed, C) {
   const cell = C && C.cell ? C.cell : 0.30
   const ncx = C && C.ncx ? C.ncx : 0
-  const base = hexrgb('#f9f7f0'), pig = hexrgb('#2b3c70')
+  const base = COL.f9f7f0, pig = COL['2b3c70']
   // Scattered elongated rice-grain dashes at varied angles.
   const gx = x / cell, gz = z / cell
   const ix = Math.floor(gx), iz = Math.floor(gz)
@@ -155,7 +166,7 @@ function flowerMask(x, z, cx, cz, R, petals, rot, seed) {
   return r - R * lob * (1 + wob)
 }
 function p12(x, z, seed, C) {
-  const base = hexrgb('#b16a4d'), pig = hexrgb('#bd302a')
+  const base = COL.b16a4d, pig = COL.bd302a
   const dark = mixc(pig, [40, 10, 8], 0.45)
   let rgb = base
   // one large poppy upper-left of center, one smaller lower-right
@@ -177,7 +188,7 @@ function p12(x, z, seed, C) {
 function p14(x, z, seed, C) {
   const nx = C ? C.nx : x
   const kw = C && C.kw ? C.kw : 3.1
-  const base = hexrgb('#244581'), pig = hexrgb('#fff9e2')
+  const base = COL['244581'], pig = COL.fff9e2
   // Sinuous horizontal flow bands with foam speckle along crests.
   let rgb = base
   const tap = C ? C.t : 1
@@ -218,7 +229,7 @@ function p17(x, z, seed, C, palette) {
   const cell = C && C.cell ? C.cell : 0.29
   const ncx = C && C.ncx ? C.ncx : 0
   const pal = palette && P17[palette] ? P17[palette] : null
-  const base = hexrgb(pal ? pal.base : '#52302b'), pig = hexrgb(pal ? pal.pig : '#dfa936')
+  const base = pal ? COL[pal.base.slice(1)] : COL['52302b'], pig = pal ? COL[pal.pig.slice(1)] : COL.dfa936
   const gx = x / cell, gz = z / cell
   const ix = Math.floor(gx), iz = Math.floor(gz)
   let best = 1e9
@@ -230,7 +241,11 @@ function p17(x, z, seed, C, palette) {
     const px = (cx + 0.5 + jx) * cell, pz = (cz + 0.5 + jz) * cell
     const R = 0.115 + ih(cwx, cz, seed + 63) * 0.06
     const rot = ih(cwx, cz, seed + 64) * TAU
-    const d = starMask(x - px, z - pz, R, 5, rot)
+    const lx = x - px, lz = z - pz
+    // exact early reject: spik <= 1 means d >= dist - R (FP-monotonic), so a
+    // star this far out can never improve best — skip its trig bit-exactly
+    if (Math.hypot(lx, lz) - R > best) continue
+    const d = starMask(lx, lz, R, 5, rot)
     if (d < best) best = d
   }
   return glaze(base, pig, best, 0.014)
@@ -239,7 +254,7 @@ function p17(x, z, seed, C, palette) {
 /* ---------------- 20 Shell dish: coral ribs on pearl ---------------- */
 function p20(x, z, seed, C) {
   const nx = C ? C.nx : x
-  const base = hexrgb('#f2e7d8'), pig = hexrgb('#cc7162')
+  const base = COL.f2e7d8, pig = COL.cc7162
   // Scallop fan: ribs radiating from a low focus, plus faint growth arcs.
   const fx = 0, fz = 1.05
   const dx = x - fx, dz = z - fz
@@ -291,7 +306,7 @@ function leafVeins(x, z, cx, cz, len, rot, seed) {
   return d
 }
 function p24(x, z, seed, C) {
-  const base = hexrgb('#667145'), pig = hexrgb('#bf7540')
+  const base = COL['667145'], pig = COL.bf7540
   let rgb = base
   const d1 = leafVeins(x, z, -0.28, -0.15, 0.62, -0.5, seed + 81)
   const d2 = leafVeins(x, z, 0.42, 0.45, 0.45, 2.3, seed + 82)
@@ -303,7 +318,7 @@ function p24(x, z, seed, C) {
 /* ---------------- 25 Tall vase: vermilion reeds on celadon/cream ---------------- */
 function p25(x, z, seed, C) {
   const nx = C ? C.nx : x
-  const celadon = hexrgb('#99baaa'), cream = hexrgb('#eddfbf'), pig = hexrgb('#bc4b32')
+  const celadon = COL['99baaa'], cream = COL.eddfbf, pig = COL.bc4b32
   // two-tone ground: celadon upper, cream lower, soft horizontal transition
   const tap = C ? C.t : 1
   const tt = smoothstep(0.28, 0.52, z + (fbm(x * 3, z * 3, seed + 91, 2) - 0.5) * 0.1 * tap)
@@ -357,7 +372,7 @@ const P26 = {
 }
 function p26(x, z, seed, C, palette) {
   const pal = palette && P26[palette] ? P26[palette] : null
-  const base = hexrgb('#182c46'), pig = hexrgb(pal ? pal.pig : '#eeb23d')
+  const base = COL['182c46'], pig = pal ? COL[pal.pig.slice(1)] : COL.eeb23d
   let rgb = base
   const d1 = fishMask(x, z, -0.30, -0.34, 0.56, 0.25)
   const d2 = fishMask(x, z, 0.28, 0.30, 0.48, Math.PI - 0.35)
@@ -377,7 +392,7 @@ function capsule(x, z, ax, az, bx, bz, r) {
   return Math.hypot(x - (ax + dx * t), z - (az + dz * t)) - r
 }
 function p31(x, z, seed, C) {
-  const base = hexrgb('#4d6a67'), pig = hexrgb('#f8f6df')
+  const base = COL['4d6a67'], pig = COL.f8f6df
   // one large standing heron in profile, facing right.
   // slate hue adjusted cooler-green for neighbour separation (see REPORT).
   let d = 1e9
@@ -403,7 +418,7 @@ function p31(x, z, seed, C) {
 /* ---------------- 34 Incense jar: jade lattice on cream ---------------- */
 function p34(x, z, seed, C) {
   const nx = C ? C.nx : x
-  const base = hexrgb('#f4eccf'), pig = hexrgb('#39857c')
+  const base = COL.f4eccf, pig = COL['39857c']
   // diagonal crosshatch lattice with soft hand-drawn wobble
   const sp = C && C.sp ? C.sp : 0.30
   const tap = C ? C.t : 1
