@@ -4,9 +4,53 @@ import datetime
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 from hx import context, host, paths, say_intent, say_outbox, say_proof, say_routing
+
+
+_IN_FLIGHT = ("delivery in flight", "older message delivery in flight")
+_WAIT_SECONDS = 45
+_POLL_SECONDS = 3
+
+
+def deliver_with_wait(_deliver, detected, sender, target, body, path, *, force=False,
+                      control=None, destination=None, roster=None, ram=None, retry=False):
+    """Wait outside both claims. Each attempt rechecks the record under its original claim."""
+    deadline = time.monotonic() + _WAIT_SECONDS
+    if retry and isinstance(detected, host.HcHost):
+        roster = detected.team(sender["team"] + "-")
+        try:
+            _, destination = say_routing.resolve(sender, target, roster)
+        except ValueError:
+            destination = None
+    pinned = destination.copy() if destination and isinstance(detected, host.HcHost) else None
+    result = _deliver(detected, sender, target, body, path, retry=retry, force=force,
+                      control=control, roster=roster, ram=ram, allow_batch=not retry)
+    moved = 0
+    while result[0] == "pending":
+        if result[1] in _IN_FLIGHT:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(_POLL_SECONDS, remaining))
+            if time.monotonic() >= deadline:
+                break
+        elif result[1] == host.RECEIVER_MOVED_ON and moved < 2 and time.monotonic() < deadline:
+            moved += 1
+        else:
+            break
+        result = _deliver(detected, sender, target, body, path, retry=True, force=force,
+                          control=control, allow_batch=not retry and not moved, pinned=pinned, poll=True)
+    return result
+
+
+def print_result(message_id, where, word, outcome, reason, *, show_retry=True):
+    suffix = f" ({reason})" if reason and outcome != "delivered" else ""
+    print(f"{message_id} -> {where}: {word}{suffix}")
+    if show_retry and outcome == "pending" and reason in _IN_FLIGHT:
+        print(f"hx say --pending {message_id}")
 
 
 def _expire_record_under_claim(
@@ -230,9 +274,12 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
             print(f"Held {message_id} -> {target}: older queued delivery")
             unresolved += 1
             continue
-        outcome, reason, (where, word) = _deliver(
-            detected, sender_member, target, body, path, retry=True, force=force,
-            allow_batch=record_id is None)
+        if record_id is not None:
+            outcome, reason, (where, word) = deliver_with_wait(
+                _deliver, detected, sender_member, target, body, path, retry=True, force=force)
+        else:
+            outcome, reason, (where, word) = _deliver(
+                detected, sender_member, target, body, path, retry=True, force=force)
         if state == "queued-busy" and outcome not in ("expired", "cancelled"):
             tried_queued.add(target)
         if outcome == "expired":
@@ -241,8 +288,7 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
             continue
         if state != "queued-busy":
             print(pending_line)
-        suffix = f" ({reason})" if reason and outcome != "delivered" else ""
-        print(f"{message_id} -> {where}: {word}{suffix}")
+        print_result(message_id, where, word, outcome, reason, show_retry=record_id is not None)
         if outcome not in ("delivered", "cancelled"):
             unresolved += 1
     if kept_uncertain:
