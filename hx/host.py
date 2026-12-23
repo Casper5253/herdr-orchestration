@@ -19,6 +19,8 @@ TEAM_AGENT = re.compile(r"([a-z0-9][a-z0-9-]*-)[a-z0-9]+")
 KINDS = frozenset({"claude", "codex", "opencode", "devin", "service"})
 STATUSES = frozenset({"idle", "working", "done", "blocked", "error"})
 SETTLED = frozenset({"idle", "done"})
+# Same seat, new turn or status since the look: nothing was typed, look again.
+RECEIVER_MOVED_ON = "receiver moved on to another turn before the send"
 ERROR_TYPES = frozenset({"timeout", "agent_prompt_stalled", "agent_blocked", "error"})
 WAIT_DEFAULT_MS = 300000
 SLASH_ENTER_SETTLE_SECONDS = 0.75
@@ -1683,10 +1685,11 @@ class HcHost:
                 current = self._member_named(name)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 raise SendNotAttempted(str(exc)) from exc
-            if (not _same_bound_member(expected_member, current)
-                    or current.get("turn") != expected_member.get("turn")
-                    or not _same_status(expected_member.get("status"), current.get("status"))):
+            if not _same_bound_member(expected_member, current):
                 raise SendNotAttempted("receiver changed before conditional send")
+            if (current.get("turn") != expected_member.get("turn")
+                    or not _same_status(expected_member.get("status"), current.get("status"))):
+                raise SendNotAttempted(RECEIVER_MOVED_ON)
             terminal = str(current.get("address") or "")
             if not terminal:
                 raise SendNotAttempted("receiver terminal is unknown")

@@ -311,3 +311,36 @@ def test_a_look_at_a_finished_seat_does_not_refuse_the_send(monkeypatch, before,
         with pytest.raises(host.SendNotAttempted):
             hc.send_checked("dev-sol2", "text", expected_member=seat)
     assert bool(calls) is sent
+
+
+@pytest.mark.parametrize("reason,refusals,looks,typed", [
+    (host.RECEIVER_MOVED_ON, 1, 2, 1), (host.RECEIVER_MOVED_ON, 9, 3, 0),
+    ("receiver changed before conditional send", 9, 1, 0)])
+def test_a_seat_that_moves_on_gets_a_second_look_and_one_copy(scenario, reason, refusals, looks, typed):
+    # 23 Dec 11:59 and 12:39, live: t10v finished its turn between look and send.
+    hc = scenario("moved")
+    real, seen = hc.send_checked, []
+
+    def send(name, text, **kwargs):
+        seen.append(name)
+        if len(seen) <= refusals:
+            raise host.SendNotAttempted(reason)
+        return real(name, text, **kwargs)
+
+    hc.send_checked = send
+    _, path = hc.dispatch()
+    assert len(seen) == looks and len(hc.calls) == typed and len(list(path.parent.glob("*.json"))) == 1
+    assert (record(path)["state"] == "pending") is (typed == 0)
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"turn": 4}, host.RECEIVER_MOVED_ON), ({"status": "working"}, host.RECEIVER_MOVED_ON),
+    ({"session_id": "s2"}, "receiver changed before conditional send"),
+    ({"pid": 8, "turn": 4}, "receiver changed before conditional send")])
+def test_another_session_is_never_called_the_same_seat(monkeypatch, change, reason):
+    seat = dict(name="dev-sol2", team="dev", role="sol2", kind="codex", address="t9", created_ms=5,
+                session_id="s1", pid=7, turn=3, status="idle")
+    hc = host.HcHost.__new__(host.HcHost)
+    monkeypatch.setattr(hc, "_member_named", lambda name: dict(seat, **change), raising=False)
+    with pytest.raises(host.SendNotAttempted, match=reason):
+        hc.send_checked("dev-sol2", "text", expected_member=seat)
