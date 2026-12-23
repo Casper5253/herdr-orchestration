@@ -836,16 +836,19 @@ def _superseded_record(sender_key: str, sender: str, target: str, record_id: str
         return None
     paths = {_outbox_dir(sender_key) / f"{record_id}.json",
              _outbox_dir(sender_key, legacy=True) / f"{record_id}.json"}
-    matches = [(path, record) for path in paths if (record := _read_record(path))
+    matches = [(path, record) for path in paths if (record := say_outbox.scanned_record(path))
                and record.get("id") == record_id and record.get("sender") == sender
                and record.get("target") == target]
+    if not matches and (archived := say_outbox.archived_record(sender_key, record_id)):
+        if archived[1].get("sender") == sender and archived[1].get("target") == target:
+            return archived
     return matches[0] if len(matches) == 1 else None
 
 
 def _cancel_superseded(sender_key: str, sender: str, target: str, old_id: str, new_id: str,
                        *, automatic: dict | None = None) -> None:
     old = _superseded_record(sender_key, sender, target, old_id)
-    if not old or old_id == new_id:
+    if not old or old_id == new_id or _record_state(old[1]) not in RETRYABLE_STATES:
         return
     path, _ = old
     if _claim(path) != "claimed":
@@ -866,7 +869,7 @@ def _drop_codex_followup(detected: host.Host, sender: host.Member, destination: 
     if not old:
         return None
     path, record = old
-    if _record_state(record) not in {"delivered", "uncertain"}:
+    if path.parent.parent.name != "outbox" or _record_state(record) not in {"delivered", "uncertain"}:
         return None
     if record.get("session_id") and record["session_id"] != destination.get("session_id"):
         return None
@@ -1145,7 +1148,8 @@ def _deliver(
                 return "failed", f"refused: {exc}", (where, "failed")
         transition = _obsolete_state(path, sender_key, current, destination, policy) if work else None
         if lead_seat and not work and _ordinary_followup(body):
-            replacement = next((record for record in _all_records(sender_key)
+            siblings = say_outbox._all_records(sender_key, newer_than=current.get("created_at"))
+            replacement = next((record for record in siblings
                                 if _replaces_followup(current, record)
                                 and _record_state(record) not in {"cancelled", "expired", "failed"}), None)
             if replacement:
@@ -1644,8 +1648,7 @@ def has_report_since_brief(worker: str, lead: str) -> bool:
     for directory in base.iterdir():
         if not directory.is_dir():
             continue
-        for path in directory.glob("*.json"):
-            record = _read_record(path)
+        for path, record in say_outbox.directory_entries(directory):
             if record is None:
                 continue
             state = _record_state(record)
@@ -1861,6 +1864,7 @@ def _flush_queued_busy_for(detected: host.Host, sender_member: host.Member,
         detected, sender_member, worker, _deliver=_deliver)
 
 
+@say_outbox.command_reads()
 def say(target: str | None, message: str, *, force: bool = False,
         control: bool = False, task: str | None = None, ttl: float | None = None,
         supersedes: str | None = None, delivery_id: str | None = None, now: bool = False,
@@ -1948,11 +1952,14 @@ def say(target: str | None, message: str, *, force: bool = False,
         directory = _outbox_dir(key)
         team = key.partition("__")[0]
         matches = list(directory.parent.glob(f"{team}__*/{delivery_id}.json"))
+        archive = directory.parent.with_name("outbox-archive")
+        if archive.is_dir() and archive.resolve() == archive:
+            matches.extend(p for p in archive.glob(f"{team}__*/{delivery_id}.json") if p.resolve() == p)
         if len(matches) > 1:
             raise ValueError("ambiguous durable delivery id")
         if matches:
             path = matches[0]
-            saved = _read_record(path)
+            saved = say_outbox.scanned_record(path)
             if not saved or saved.get("body") != message or saved.get("id") != delivery_id:
                 raise ValueError("durable delivery does not match its outbox record")
             if _record_state(saved) == "delivered":

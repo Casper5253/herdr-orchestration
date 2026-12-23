@@ -15,6 +15,7 @@ from hx import briefs, cloud_brief, host, ledger, paths
 
 CLAIM_STALE_SECONDS = 120
 RETRYABLE_STATES = frozenset({"pending", "queued-busy"})
+FINISHED_STATES = frozenset({"delivered", "swept", "failed", "cancelled", "expired"})
 _BRIEF_POINTER = re.compile(r"\.hx[\\/]briefs[\\/]", re.IGNORECASE)
 
 _OUTCOME_WORDS = {
@@ -66,6 +67,27 @@ def _outbox_dir(sender_key: str, *, legacy: bool = False) -> Path:
     if directory.parent != base:
         raise ValueError("outbox path escapes its sender directory")
     return directory
+
+
+def archived_record(sender_key: str, message_id: str) -> tuple[Path, dict] | None:
+    """Look up a finished record by exact ID. Never enumerate history during a send."""
+    if not re.fullmatch(r"[0-9a-f]{32}", message_id):
+        return None
+    root = paths.hx_dir() / "outbox-archive"
+    if not root.is_dir() or root.resolve() != root:
+        return None
+    team, _, role = sender_key.partition("__")
+    matches = []
+    for directory in _sender_directories(sender_key, root):
+        path = directory / f"{message_id}.json"
+        if path.resolve() != path or not path.is_file():
+            continue
+        record = scanned_record(path)
+        if (record and record.get("id") == message_id and record.get("sender") == f"{team}-{role}"
+                and (record.get("sender_key") == sender_key or (record.get("sender_key") is None and "-" not in role))
+                and _record_state(record) in FINISHED_STATES):
+            matches.append((path, record))
+    return matches[0] if len(matches) == 1 else None
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -165,7 +187,8 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
 
 def _read_record(path: Path) -> dict | None:
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
+        with open(path, "rb") as handle:
+            record = json.loads(handle.read().decode("utf-8"))
     except (OSError, ValueError):
         return None
     return record if isinstance(record, dict) else None
@@ -265,53 +288,75 @@ def _sender_directories(sender_key: str, outbox_root: Path | None = None) -> tup
     return current, legacy
 
 
-_watch_reads = ContextVar("watch_reads", default=None)
+_reads = ContextVar("outbox_reads", default=None)
 
 
 @contextmanager
-def watch_reads():
-    """Share sibling reads during one delivery. Never cache claims or the record under claim."""
-    token = _watch_reads.set({})
+def command_reads():
+    """Share sibling reads within a command. Claims still use _read_record directly."""
+    token = _reads.set({})
     try:
-        yield
+        with paths.in_project(paths.project_root()):
+            yield
     finally:
-        _watch_reads.reset(token)
+        _reads.reset(token)
 
 
-def _watch_entries(directory, cache):
+def scan_entry(filename, info):
+    cache = _reads.get()
+    stamp = info.st_mtime_ns, info.st_size
+    cached = cache.get(filename) if cache is not None else None
+    if cached is None or cached[0] != stamp:
+        path = Path(filename)
+        cached = stamp, (path, _read_record(path))
+        if cache is not None:
+            cache[filename] = cached
+    return cached[1]
+
+
+def scanned_record(path: Path) -> dict | None:
+    try:
+        return scan_entry(str(path), path.stat())[1]
+    except OSError:
+        return None
+
+
+def directory_entries(directory, *, since=None):
     # Writers replace files atomically. Rescan names and stamps for every
     # supersession check so a sibling arriving mid-delivery is still seen.
     if not directory.is_dir():
         return
+    index = {}
+    team, sep, _ = directory.name.partition("__")
+    if since is not None and sep and host.HC_LABEL.fullmatch(team):
+        index = scanned_record(directory.parent.parent / f"drain-{team}.json") or {}
     with os.scandir(directory) as entries:
         for entry in entries:
-            if not entry.name.endswith(".json"):
+            if not entry.name.lower().endswith(".json"):
                 continue
             try:
                 info = entry.stat()
             except FileNotFoundError:
                 continue
-            stamp = info.st_mtime_ns, info.st_size
-            cached = cache.get(entry.path)
-            if cached is None or cached[0] != stamp:
-                path = Path(entry.path)
-                cached = stamp, path, _read_record(path)
-                if cached[2] is not None:
-                    cache[entry.path] = cached
-            yield cached[1], cached[2]
+            # Only order-dependent scans can discard older finished records.
+            # Direct lookups, claims and historical proof always see the file.
+            if index:
+                old = index.get(directory.name + "/" + entry.name)
+                if (isinstance(old, list) and len(old) == 4 and old[:2] == [info.st_mtime_ns, info.st_size]
+                        and isinstance(old[2], (int, float)) and isinstance(old[3], (int, float))
+                        and old[3] < since):
+                    continue
+            yield scan_entry(entry.path, info)
 
 
 def _scan_sender_entries(
     sender_key: str,
     outbox_root: Path | None = None,
+    *, since=None,
 ) -> list[tuple[Path, dict | None]]:
     entries = []
     for directory in set(_sender_directories(sender_key, outbox_root)):
-        if (cache := _watch_reads.get()) is not None:
-            entries.extend(_watch_entries(directory, cache))
-            continue
-        for path in directory.glob("*.json"):
-            entries.append((path, _read_record(path)))
+        entries.extend(directory_entries(directory, since=since))
     return entries
 
 
@@ -333,10 +378,9 @@ def records_for(
     _entries: list[tuple[Path, dict | None]] | None = None,
 ) -> list[tuple[str, Path, dict | None]]:
     entries = []
-    scanned = _entries if _entries is not None else _scan_sender_entries(sender)
+    scanned = _entries if _entries is not None else _scan_sender_entries(sender, since=float("inf"))
     for path, record in scanned:
-        if record is not None and _record_state(record) in (
-                "delivered", "swept", "failed", "cancelled", "expired"):
+        if record is not None and _record_state(record) in FINISHED_STATES:
             continue
         stamp = str(record.get("created_at") or "") if record else ""
         try:
@@ -349,8 +393,12 @@ def records_for(
             for _, _, path, record in entries]
 
 
-def _all_records(sender_key: str) -> list[dict]:
-    return [record for _path, record in _scan_sender_entries(sender_key) if record is not None]
+def _all_records(sender_key: str, *, newer_than=None) -> list[dict]:
+    from hx import context
+
+    created = context._timestamp(newer_than)
+    entries = _scan_sender_entries(sender_key, since=created.timestamp() if created else None)
+    return [record for _path, record in entries if record is not None]
 
 
 def _briefs_directory_for_outbox(outbox: Path) -> Path | None:

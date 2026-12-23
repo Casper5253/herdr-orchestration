@@ -1946,6 +1946,119 @@ def _watch_round():
     assert main(["say", "--drain-queued"]) == 0
 
 
+def _finished_record(age=80, state="delivered"):
+    path = say._write_outbox("dev__codex", "dev-codex", "dev-opencode", "past", "[team from dev-codex] past")
+    say._write_state(path, state)
+    stamp = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=age)).isoformat()
+    row = dict(say._read_record(path), updated_at=stamp, created_at=stamp, delivered_at=stamp)
+    path.write_text(json.dumps(row), encoding="utf-8")
+    return path
+
+
+def test_send_reads_unchanged_siblings_once(steering_host, monkeypatch):
+    history = _finished_record()
+    read = say.say_outbox._read_record
+    reads = []
+
+    def observe(path):
+        reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(say.say_outbox, "_read_record", observe)
+    steering_host.views["dev-opencode"] = _OPENCODE_EMPTY
+    assert say.say("opencode", "another brief") == 0
+    assert len(steering_host.sent) == 1
+    assert history.exists()
+    assert reads.count(history) == 1
+
+
+def test_send_reloads_changed_sibling(steering_host):
+    history = _finished_record()
+    with say.say_outbox.command_reads():
+        assert say._all_records("dev__codex")[0]["state"] == "delivered"
+        say._write_state(history, "cancelled")
+        assert say._all_records("dev__codex")[0]["state"] == "cancelled"
+
+
+def test_send_skips_indexed_history_but_checks_newer_and_explicit(steering_host, monkeypatch):
+    from hx import say_queue
+
+    older, newer, explicit, changed = [_finished_record(1) for _ in range(4)]
+    say._write_state(newer, "delivered", created_at=(datetime.datetime.now(datetime.timezone.utc)
+                                                   + datetime.timedelta(hours=1)).isoformat())
+    say._write_state(explicit, "delivered", supersedes="a" * 32)
+    index = say_queue.Index(older.parent.parent, "dev")
+    assert not list(index.queued(older.parent))
+    index.save()
+    say._write_state(changed, "uncertain")
+    read = say.say_outbox._read_record
+    reads = []
+
+    def observe(path):
+        reads.append(path)
+        return read(path)
+
+    monkeypatch.setattr(say.say_outbox, "_read_record", observe)
+    steering_host.views["dev-opencode"] = _OPENCODE_EMPTY
+    assert say.say("opencode", "another brief") == 0
+    assert len(steering_host.sent) == 1
+    assert older not in reads
+    assert all(reads.count(p) == 1 for p in (newer, explicit, changed))
+
+
+def test_watch_archives_finished_only_once_an_hour(queued_team, tmp_path):
+    queued_team.members["dev-opencode"]["status"] = "working"
+    keep = [_finished_record(71), _finished_record(state="uncertain"), _finished_record(state="accepted")]
+    old = [_finished_record(state=s) for s in ("delivered", "swept", "expired", "failed", "cancelled")]
+    expected = {path.name: path.read_bytes() for path in old}
+    archive = tmp_path / ".hx" / "outbox-archive" / "dev__codex"
+    _watch_round()
+    assert all(p.exists() for p in keep)
+    assert all(not p.exists() for p in old)
+    assert {p.name: p.read_bytes() for p in archive.glob("*.json")} == expected
+    arrived = _finished_record()
+    _watch_round()
+    assert arrived.exists()
+    past = time.time() - 3601
+    os.utime(tmp_path / ".hx" / "drain-dev.archive", (past, past))
+    _watch_round()
+    assert (archive / arrived.name).exists()
+
+
+def test_watch_archive_skips_claims_and_collisions(queued_team, tmp_path):
+    claimed, collision = _finished_record(), _finished_record()
+    archive = tmp_path / ".hx" / "outbox-archive" / "dev__codex" / collision.name
+    archive.parent.mkdir(parents=True)
+    archive.write_text("original", encoding="utf-8")
+    assert say._claim(claimed) == "claimed"
+    _watch_round()
+    assert claimed.exists() and collision.exists()
+    assert archive.read_text(encoding="utf-8") == "original"
+
+
+def test_archived_id_still_visible_without_resend(steering_host, tmp_path, capsys):
+    old = _finished_record()
+    archived = tmp_path / ".hx" / "outbox-archive" / "dev__codex" / old.name
+    archived.parent.mkdir(parents=True)
+    old.rename(archived)
+    saved = archived.read_bytes()
+    assert say.retry_pending(record_id=old.stem, list_only=True) == 0
+    assert "delivered" in capsys.readouterr().out
+    assert say.cancel(old.stem) == 1
+    assert "delivered records cannot be cancelled" in capsys.readouterr().err
+    assert not steering_host.sent and archived.read_bytes() == saved
+
+
+def test_archived_durable_id_never_resent(steering_host, tmp_path):
+    path = say._write_outbox("dev__codex", "dev-codex", "dev-lead", "finished", "[team from dev-codex] finished")
+    say._write_state(path, "delivered")
+    archived = tmp_path / ".hx" / "outbox-archive" / "dev__codex" / path.name
+    archived.parent.mkdir(parents=True)
+    path.rename(archived)
+    assert say.say("lead", "finished", delivery_id=path.stem) == 0
+    assert not steering_host.sent and not path.exists()
+
+
 def test_watch_round_starts_idle_opencode_once(queued_team, tmp_path):
     hc = queued_team
     text = _record_for(tmp_path)["text"]
@@ -2040,6 +2153,18 @@ def test_watch_stale_record_cannot_block_new_brief(queued_team, tmp_path, old_se
     expired = json.loads(path.read_text(encoding="utf-8"))
     assert expired["state"] == "expired" and "session" in expired["note"]
     assert queued_team.sent == [("dev-opencode", record["text"])]
+
+
+def test_watch_claim_that_goes_stale_is_reconciled_without_replay(queued_team, tmp_path):
+    path = next(tmp_path.rglob(_record_for(tmp_path)["id"] + ".json"))
+    assert say._claim(path) == "claimed"
+    _watch_round()
+    claim = say.say_outbox._claim_path(path)
+    past = time.time() - say.say_outbox.CLAIM_STALE_SECONDS - 1
+    os.utime(claim, (past, past))
+    _watch_round()
+    assert say._read_record(path)["state"] == "uncertain"
+    assert not queued_team.sent
 
 
 def test_watch_unchanged_hold_silent_and_no_redelivery(queued_team, monkeypatch, capsys):
