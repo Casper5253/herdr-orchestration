@@ -179,6 +179,11 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
             print(f"Held {message_id} -> {target}: {detail}")
             continue
         if state in ("uncertain", "accepted"):
+            if record.get("receipt") == "staged" and action != "expire":
+                print(f"Staged {message_id} -> {target}: last seen in composer, do not retry")
+                counts["keep"] += 1
+                unresolved += 1
+                continue
             if record.get("receipt") == "queued" and action != "expire":
                 print(f"Queued {message_id} -> {target}: awaiting submission, do not retry")
                 counts["keep"] += 1

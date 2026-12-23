@@ -53,6 +53,7 @@ class BusySolOrch(host.HcHost):
             self.append("session_meta", {"id": SID, "cwd": "synthetic"})
         self.calls = []
         self.keys = []
+        self.entered = []
         self.draft = self.history = self.queue = ""
         self.before_transport = self.on_transport = self.on_settle = None
         self.lost_reply = False
@@ -118,7 +119,8 @@ class BusySolOrch(host.HcHost):
             for key in args[2:]:
                 if key == "enter":
                     self.submits += 1
-                    self.draft += "\n"
+                    self.entered.append(self.draft)
+                    self.draft = ""
                 elif key == "shift+left":
                     self.queue, self.draft = "", ENVELOPE
             return subprocess.CompletedProcess(args, 0, "")
@@ -129,6 +131,9 @@ class BusySolOrch(host.HcHost):
         self.calls.append(args[2])
         if self.on_transport:
             self.on_transport()
+        else:
+            # hc send's first Enter is pasted as a newline (22 Dec, 10/10).
+            self.draft = f'<hc from="t24 dev-lead">{args[2]}</hc>\n'
         if self.lost_reply:
             raise subprocess.TimeoutExpired("synthetic", 1)
         return subprocess.CompletedProcess(args, 0, '{"started":true,"status":"working","turn":7}')
@@ -185,7 +190,8 @@ def test_busy_sol_orch_enter_becomes_newline_no_second_key(scenario, capsys):
     captured = capsys.readouterr()
     output = captured.out + captured.err
     assert hc.calls == [TEXT] and path.stem in output
-    expect((hc.keys, hc.submits, hc.draft), ([], 1, ENVELOPE + "\n"))
+    assert (hc.keys, hc.entered, hc.submits, hc.draft) in [
+        ([], [], 1, ENVELOPE + "\n"), (["enter"], [ENVELOPE + "\n"], 2, "")]
     expect((code, record(path)["state"], no_resend_warning(output)), (1, "uncertain", True))
 
 
@@ -350,7 +356,8 @@ def test_one_fresh_bound_input_proves_one_intent(scenario):
             # The second representation of the first input lands across the next cursor.
             hc.on_transport = hc.user_message
         second, other = hc.dispatch()
-        assert original != other and hc.calls == [TEXT, TEXT] and not hc.keys
+        assert original != other and hc.calls == [TEXT, TEXT]
+        assert (hc.keys, hc.entered) in [([], []), (["enter"], [ENVELOPE + "\n"])]
         outcomes[case] = (first, record(original)["delivered"], second, record(other)["delivered"])
     required["one-event"] = (0, True, 1, False)
     required["split-alias"] = (0, True, 1, False)
@@ -490,7 +497,8 @@ def test_late_proof_closes_original_uncertain_once(scenario, capsys):
         assert record(path) == final
         assert final["id"] == path.stem and final["expires_at"] == deadline
         assert [p for p in hc.outbox.parent.glob("*/*.json") if record(p).get("sender")] == [path]
-        assert hc.calls == [TEXT] and not hc.keys
+        assert hc.calls == [TEXT]
+        assert (hc.keys, hc.entered) in [([], []), (["enter"], [ENVELOPE + "\n"])]
         submitted = sum(row["state"] == "submitted" for row in final["history"])
         outcomes[case] = (final["delivered"], submitted)
     expect(outcomes, {"match": (True, 1), "reroute": (False, 0), "expired": (False, 0), "gap": (False, 0)})

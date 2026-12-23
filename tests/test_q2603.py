@@ -26,7 +26,10 @@ def test_bound_q2462_observations_never_edit_or_reenter(scenario, stage, drop, m
     stage(hc, arm=lambda: watch.update(armed=True))
     code, path = hc.dispatch()
     row = record(path)
-    assert (code, row["delivered"], hc.keys, hc.submits) == (1, False, [], 0)
+    entered = stage is _one_enter_delivery and not missing and not change
+    assert (code, row["delivered"]) == (1, False)
+    assert hc.keys == (["enter"] if entered else [])
+    assert hc.entered == ([ENVELOPE] if entered else []) and hc.submits == int(entered)
     assert hc.now <= 10.5 and hc.calls == [TEXT]
     assert watch["seen"] == (change or 9)
     if change:
@@ -36,7 +39,7 @@ def test_bound_q2462_observations_never_edit_or_reenter(scenario, stage, drop, m
     elif stage is _queued_delivery:
         assert row["receipt"] == "queued" and ENVELOPE in hc.queue
     else:
-        assert row["receipt"] == "uncertain" and hc.draft == ENVELOPE
+        assert row["receipt"] == "uncertain" and hc.draft == ""
 
 
 @pytest.mark.parametrize("status", ["working", "idle"])
@@ -143,7 +146,8 @@ def test_live_owner_retains_aged_claim_even_with_proof(scenario):
     assert claim.exists() and path.read_bytes() == before
     say_outbox._release_claim(path)
     say.retry_pending(record_id=path.stem)
-    assert record(path)["delivered"] and hc.calls == [TEXT] and not hc.keys
+    assert record(path)["delivered"] and hc.calls == [TEXT]
+    assert hc.keys == ["enter"] and hc.entered == [ENVELOPE + "\n"]
 
 
 def test_claude_queue_then_exact_input_on_same_id(scenario, monkeypatch):
@@ -204,4 +208,85 @@ def test_late_batch_accounts_for_each_original_message(scenario):
     hc.accept(f'<hc from="t24">{hc.calls[0]}</hc>')
     say.retry_pending()
     assert all(record(p)["delivered"] for p in paths)
-    assert len(hc.calls) == 1 and not hc.keys
+    assert len(hc.calls) == 1 and hc.keys == ["enter"]
+    assert hc.entered == [f'<hc from="t24 dev-lead">{hc.calls[0]}</hc>\n']
+
+
+def test_pasted_enter_needs_one_separate_key_and_exact_log_input(scenario):
+    hc = scenario("pasted")
+    press = hc.press
+
+    def submit(member, key):
+        assert key == "enter" and hc.draft == ENVELOPE + "\n"
+        assert record(next(hc.outbox.glob("*.json")))["enter_used"] is True
+        result = press(member, key)
+        hc.accept()
+        return result
+
+    hc.press = submit
+    code, path = hc.dispatch()
+    assert hc.entered == [ENVELOPE + "\n"] and hc.keys == ["enter"]
+    assert code == 0 and record(path)["delivered"] and hc.calls == [TEXT]
+
+
+def test_separate_enter_still_staged_is_named_and_never_retried(scenario, capsys):
+    hc = scenario("staged")
+
+    def stuck(member, key):
+        hc.keys.append(key)
+        hc.entered.append(hc.draft)
+        return True
+
+    hc.press = stuck
+    code, path = hc.dispatch()
+    output = capsys.readouterr().out
+    assert code == 1 and record(path)["receipt"] == "staged"
+    assert "staged" in output and "dev-sol-orch" in output and "uncertain" not in output
+    say.retry_pending(record_id=path.stem, force=True)
+    assert record(path)["history"][-1]["state"] == "staged"
+    assert f"Staged {path.stem} -> dev-sol-orch" in capsys.readouterr().out
+    assert not record(path)["delivered"] and hc.calls == [TEXT]
+    assert hc.keys == ["enter"] and hc.entered == [ENVELOPE + "\n"]
+
+
+@pytest.mark.parametrize("change", ["logged", "edited", "replaced", "partial"])
+def test_enter_rechecks_after_marking_intent(scenario, monkeypatch, change):
+    hc = scenario(change)
+    write = say_outbox._write_state
+
+    def race(*args, **kwargs):
+        write(*args, **kwargs)
+        if kwargs.get("enter_used"):
+            if change == "logged":
+                hc.accept()
+            elif change == "edited":
+                hc.draft += "someone else"
+            elif change == "replaced":
+                hc.sol_orch["created_ms"] += 1
+            else:
+                with hc.log.open("ab") as stream:
+                    stream.write(b"{")
+
+    monkeypatch.setattr(say_outbox, "_write_state", race)
+    code, path = hc.dispatch()
+    assert record(path)["enter_used"] and not hc.keys
+    assert (code == 0) == record(path)["delivered"] == (change == "logged")
+
+
+def test_crash_at_enter_cannot_replay_key_or_paste(scenario):
+    hc = scenario("crash")
+
+    def crash(member, key):
+        assert record(next(hc.outbox.glob("*.json")))["enter_used"]
+        hc.keys.append(key)
+        raise KeyboardInterrupt
+
+    hc.press = crash
+    with pytest.raises(KeyboardInterrupt):
+        hc.dispatch()
+    path, = hc.outbox.glob("*.json")
+    say.retry_pending(record_id=path.stem, force=True)
+    assert record(path)["enter_used"] and not record(path)["delivered"]
+    hc.accept()
+    say.retry_pending(record_id=path.stem)
+    assert record(path)["delivered"] and hc.keys == ["enter"] and hc.calls == [TEXT]

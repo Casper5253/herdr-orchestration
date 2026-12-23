@@ -1,4 +1,4 @@
-"""Read-only, session-bound observations for hc sends. Never type into a pane."""
+"""Session-bound receipts. Only the original send may submit a staged Codex paste."""
 from __future__ import annotations
 
 import datetime as dt
@@ -71,7 +71,7 @@ def _instant(value):
     return stamp
 
 
-def _scan(path, member, matches, cursor=None, window=None):
+def _scan(path, member, matches, cursor=None, window=None, *, before_key=False):
     """Bind the byte boundary and count both aliases of each Codex input once."""
     kind, sid = member["kind"], member["session_id"]
     counts = dict(event=0, user=0, queue=0)
@@ -83,7 +83,7 @@ def _scan(path, member, matches, cursor=None, window=None):
         if cursor:
             if identity != cursor["file"] or stat.st_size < cursor["offset"]:
                 return None
-            if stat.st_size == cursor["offset"]:
+            if not before_key and stat.st_size == cursor["offset"]:
                 return None
         # The digest catches copy-truncate and regrowth on the same inode.
         prefix = hashlib.sha256()
@@ -156,7 +156,7 @@ def _submitted(scan):
     return max(counts["event"], counts["user"])
 
 
-def observe(record, live, log=None):
+def observe(record, live, log=None, *, before_key=False):
     proof = record.get("proof")
     try:
         if (not proof or not proof["cursor"] or proof["id"] != record["id"]
@@ -168,48 +168,84 @@ def observe(record, live, log=None):
         envelopes = host._codex_envelopes(record["text"], dict(address=proof["address"], name=proof["sender"]))
         cursor = proof["cursor"]
         log = log or _log(live["kind"], live["session_id"])
-        after = log and _scan(log, live, envelopes.__contains__, cursor)
+        after = log and _scan(log, live, envelopes.__contains__, cursor, before_key=before_key)
         if after and _submitted(after) > _submitted(cursor):
             return "submitted"
         if after and after["counts"]["queue"] > cursor["counts"]["queue"]:
             return "queued"
+        # Missing or damaged evidence and a late alias must all veto Enter.
+        if before_key and after and after["counts"] == cursor["counts"]:
+            return "absent"
     except (*_READ_ERRORS, TypeError, KeyError, AttributeError):
         pass
     return None
 
 
-def wait(detected, record, sender, before, steering):
+def _enter_once(detected, path, record, sender, member, deadline):
+    """Consume the key under the transport claim, then recheck before pressing."""
+    if say_outbox._read_record(path) != record:
+        return
+    say_outbox._write_state(path, record["state"], enter_used=True)
+    saved = say_outbox._read_record(path)
+    if not saved or saved != dict(record, enter_used=True, updated_at=saved["updated_at"]):
+        return
+    record.update(saved)
+    screen = detected.read_address(member["address"], 200)
+    live = detected._member_at(member["address"])
+    text = record["text"]
+    if (same_seat(member, live) and live.get("status") in {"working", "idle", "done"}
+            and (screen.complete or screen.how == "screen")
+            and host._codex_holds_message(screen, text, sender, title=live.get("title"))
+            and not say_receipts._codex_last_queued_is_ours(screen, text, sender)
+            and observe(record, live, before_key=True) == "absent"
+            and time.monotonic() <= deadline):
+        detected.press(live, "enter")
+
+
+def wait(detected, path, record, sender, before, steering):
     member = record["proof"]["recipient"]
     text = record["text"]
+    start = time.monotonic()
     queued = False
     try:
         log = _log(member["kind"], member["session_id"])
     except _READ_ERRORS:
         log = None
+    codex = member["kind"] == "codex"
     for attempt in range(9):
         if attempt:
-            time.sleep(0.5)
+            # Give a streaming Codex time to display the paste. Reserve the last
+            # observation for a receipt even if the draft appeared late.
+            time.sleep(host.CODEX_ENTER_PAUSE if codex else 0.5)
+        staged = False
         live = say_receipts._host_member(detected, member["name"])
         if live is None:
             continue
         if not same_seat(member, live):
             return "uncertain", "receiver changed during steer"
-        result = observe(record, live, log) if log else None
+        can_enter = codex and 0 < attempt < 8 and not record.get("enter_used")
+        result = observe(record, live, log, before_key=can_enter) if log else None
         if result == "submitted":
             return ("steered" if steering else "submitted"), None
         queued = result == "queued"
-        if (not queued and member["kind"] == "codex" and before
+        if (not queued and codex and before
                 and not say_receipts._codex_last_queued_is_ours(before, text, sender)):
             try:
                 screen = detected.read_address(member["address"], 200)
                 if screen.complete or screen.how == "screen":
                     queued = say_receipts._codex_last_queued_is_ours(screen, text, sender)
+                    staged = not queued and host._codex_holds_message(
+                        screen, text, sender, title=live.get("title"))
+                    if staged and result == "absent":
+                        _enter_once(detected, path, record, sender, member, start + host.CODEX_ENTER_DEADLINE)
             except _READ_ERRORS:
                 pass
     if live is None:
         return "uncertain", "receiver observation missing during steer"
     if queued:
         return "queued", "held by receiver; do not retry"
+    if staged:
+        return "staged", f"message still in {member['name']} composer; do not retry"
     return "uncertain", "submission not proven; do not retry"
 
 
