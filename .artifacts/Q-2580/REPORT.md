@@ -279,3 +279,69 @@ warm night identity matters — decision left to the lead's real-shelf review.
   palette alternative, not a silent change.
 - Gold hue distance for matte low-saturation pigments is a weak metric —
   reported alongside saturation delta deliberately.
+
+---
+
+# Q-2599 amendment — RGBA raster adapter
+
+`glaze-raster.mjs` — pure Node adapter rendering the existing samplers into
+packed RGBA buffers for browser Canvas `ImageData` upload. No DOM, no
+Three.js, no resampling/filtering/color management of its own: output pixels
+are bit-exactly the direct sampler results at the documented pixel-centre
+coordinates (verified in `test-raster.mjs`).
+
+## Contract (full documentation in the module header)
+
+- `renderPatternRGBA(id, width, height, options)` — planar; pixel (i,j)
+  samples `x = ((i+0.5)/width)*2.04-1.02`, `z = ((j+0.5)/height)*2.04-1.02`;
+  row 0 = top of texture, z downward (honeyGlaze upper-left orientation).
+- `renderPatternCylRGBA(id, width, height, options)` — cylindrical;
+  `azimuth = (i+0.5)/width` around, `height' = 1-(j+0.5)/height`, row 0 =
+  vessel top.
+- `options` pass through unchanged: `seed` integer, `palette` ('a'|'b' for
+  17/26 variants). Output `Uint8Array` length width\*height\*4, row-major
+  RGBA, alpha always 255.
+- Caller example in module header; construct `new ImageData(new
+  Uint8ClampedArray(buf.buffer), w, h)` (or copy semantics per platform).
+
+## Verification (test-raster.mjs — all assertions passed)
+
+- Exact pixel agreement vs direct samples: every id, both modes, seeds 0/3,
+  odd dimensions 37x29 (catches centre-math errors), edge+center pixels.
+- Alpha opaque everywhere; input validation throws on bad dims; interleaved
+  palette/seed renders leave default output bit-identical; palette variants
+  render visually distinct.
+
+## Measured wall time and memory (this VM, Node v24)
+
+| render | 256px | 512px | 1024px | buffer |
+|---|---|---|---|---|
+| planar id 17 (heaviest lattice) | 68 ms | 322 ms | 1232 ms | 0.25/1/4 MiB |
+| planar id 2 (lightest) | 30 ms | 158 ms | 534 ms | same |
+| cyl id 2 | 36 ms | 139 ms | 533 ms | same |
+
+Roughly 0.5-1.2 us/px depending on motif complexity; memory is exactly
+w\*h\*4 bytes per texture.
+
+## Resolution and caching recommendations (from measurements)
+
+- **512px is the practical default** per piece: ~160-320 ms one-shot cost,
+  1 MiB per texture — all twelve pieces fit in ~12 MiB GPU memory.
+- 1024px costs ~0.5-1.2 s per piece per render: only worth it for hero/closeup
+  pieces, and should be generated once at load time, never per frame.
+- 256px is adequate for distant/small vessels (~30-70 ms, 0.25 MiB).
+- **Cache keyed by (id, mode, width, height, seed, palette)** — the samplers
+  are pure, so a rendered buffer is immutable and shareable across pieces
+  using the same glaze; regenerating is pure waste. A full 12-piece 512px
+  warm cache is ~12 MiB and ~2-3 s of one-time CPU; consider generating
+  lazily per first shelf appearance or in a worker during load.
+- Cylindrical textures for tall vessels can use lower height resolution
+  (e.g. 512x256) since motifs are large-scale; measure on the real shelf.
+
+## Limitations
+
+- No mip generation — downstream texture pipeline should generate mipmaps
+  from these base levels as usual.
+- Timing measured on this cloud VM; browser/main-thread costs will differ
+  modestly but the scaling is linear in pixel count.
+- Sampler itself untouched; no defects found requiring a separate proposal.
