@@ -130,3 +130,83 @@ geometry rework + density tuning) · 20: 5 min · 24: 5 min · 25: 10 min
 - Grain/noise amplitudes were tuned for the flat renders; glazing under lighting
   may want slightly less grain contrast.
 - Cylindrical sampler is a flat unwrap with no curvature correction.
+
+---
+
+# Q-2595 amendment — continuous cylindrical wrap
+
+## What was wrong
+
+The Q-2591 cylindrical sampler was a naive planar unwrap: azimuth mapped
+linearly onto planar x, but the motifs were never periodic in x, so the wrap
+join jumped. Independent probe: channel jumps up to 220 (02, 14), 147 (34)
+across the seam.
+
+## Fix (cylindrical path only — planar seed-zero samples bit-identical)
+
+1. **Integer-fitted structures** per motif so an exact integer number of
+   periods fits the 2.04 circumference: stripe frequency 2.3 -> 5/2.04 (02);
+   lattice cells 0.52->2.04/4 with x-index wrap modulo 4 (06), 0.30->2.04/7
+   mod 7 (08), 0.29->2.04/7 mod 7 (17); river wave number 3.1 -> tau/2.04
+   (14); lattice spacing 0.30 -> 2.04/(5*sqrt2) (34). Lattice hash indices
+   wrap modulo the fitted x-cell count, making scatter motifs exactly
+   periodic copies.
+2. **Noise amplitude taper**: all position-based noise (grain, stripe wobble
+   and brush tone, river flow/speckle, two-tone transition, lattice wobble)
+   is multiplied by smoothstep(1.02, 0.72, |x|) — full strength over the
+   middle 70% of the vessel, fading to zero at the back seam band. No mirror
+   folding anywhere: there is no symmetry axis artifact; noise-driven detail
+   simply relaxes toward the seam, which reads as a slightly calmer band at
+   the vessel back.
+3. **Shell ribs (20)** are mirror-complementary in phase across the seam by
+   construction (integer rib count), so the fan lines join continuously into
+   a chevron at the back — inherent to wrapping a radial fan around a
+   cylinder, documented as a motif property, not a defect. Their wobble is
+   tapered to zero at the seam exactly.
+4. **Placed motifs** (12 poppies, 24 leaves, 25 reeds, 26 fish, 31 heron)
+   never straddle the seam in the planar layout, so they need no treatment.
+
+## Evidence
+
+- `cyl-unwrap.ppm/png` — full unwrapped cylinders (azimuth x height) per id.
+- `cyl-join-closeup.ppm/png` — azimuth 0.85..1.15 with the join at image
+  center for every id: stripes, foam lines, pebbles, rice, stars, lattice
+  and reeds all cross the join without a break.
+- Probe results in the test output: **max channel jump 1** (was 220) across
+  12 ids x 4 seeds (0,1,7,42) x 101 heights, both probe directions
+  (1-1e-6 vs 1+1e-6 and -1e-6 vs +1e-6).
+- Exact periodicity: samplePatternCyl(az) == samplePatternCyl(az +/- 1)
+  bit-exact at probe points for every id.
+- Orientation verified: height 0 = bottom (cream on 25), 1 = top (celadon).
+- **Planar regression pinned in the test**: dense-grid FNV hashes of the
+  accepted seed-zero planar samples for all twelve ids — all bit-identical,
+  so approved planar defaults are provably unchanged.
+
+## Multi-seed hue audit
+
+Neighbour dominant-hue separation re-measured for seeds 0, 1, 2: worst pair
+remains 17<->20 at 32.3 deg (seed-invariant within measurement noise because
+coverage is structurally stable). All pairs >= 30 deg on every seed.
+
+## Gold contrast and the 17/20 margin — limitations and proposals (NOT applied)
+
+- Gold-like pigment luminance contrast against its own base: ochre stars
+  5.43:1, golden fish 7.44:1 — both strong; the risk to kintsugi gold seams
+  is hue confusion, not contrast. Ochre #dfa936 (hue 41) and fish gold
+  #eeb23d (hue 40) sit squarely in gold-leaf hue territory; on pieces with
+  many fine gold seams a dense field of hue-matched stars could camouflage
+  seam lines. Both motifs are compact blobs (not seam-wide lines) so the
+  confusion risk is limited — flagged for the lead's real-render review.
+- 17/20 separation is the tight pair at 32.3 deg with a thin salience margin
+  (.300 vs .288). **Proposed correction, not applied**: shift black tea brown
+  #52302b toward plum-brown (approx #4a2c33, hue ~340) which opens the gap
+  to ~38 deg and also distances the brown from the ochre stars themselves,
+  or reduce star density back toward the Q-2591 first-pass field and move
+  coral #cc7162 a few degrees toward red. Decision left to the author since
+  the current state passes the gate.
+- The seam band (outer ~15% of circumference each side of center-back) has
+  reduced noise/grain texture by design; on heavily noise-driven glazes a
+  careful eye can tell the back is calmer. Alternative future improvement:
+  true periodic lattice noise (integer-wrapped value noise at every octave)
+  instead of tapering — more implementation surface for no visual gain at
+  this scale.

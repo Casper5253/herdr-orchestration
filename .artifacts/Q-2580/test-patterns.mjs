@@ -1,7 +1,7 @@
 // Deterministic offline assertions for the twelve glaze patterns.
 // Pure Node, no dependencies. Exit nonzero on any failure.
 import { samplePattern, samplePatternCyl, PATTERN_IDS } from './patterns.mjs'
-import { audit } from './hue-audit.mjs'
+import { audit, auditSeeded } from './hue-audit.mjs'
 
 let failures = 0
 function check(cond, msg) {
@@ -104,6 +104,96 @@ for (const id of order) {
 const s1 = samplePattern(2, 0.3, 0.3, { seed: 5 })
 const s2 = samplePattern(2, 0.3, 0.3, { seed: 5 })
 check(s1[0] === s2[0] && s1[1] === s2[1] && s1[2] === s2[2], 'seed option non-deterministic')
+
+// 9: planar seed-zero regression — bit-identical to the accepted Q-2591 samples
+const PLANAR_BASELINE = { 2: 'cce439d', 6: '66261bdb', 8: '30d7c2b8', 12: 'ccee1150', 14: 'b0db24a6', 17: '9d13b443', 20: '990a629d', 24: '1d409eb', 25: '54ddf5d8', 26: '2743f8c0', 31: 'fe85ed56', 34: '890f15a5' }
+for (const id of PATTERN_IDS) {
+  let h = 0x811c9dc5
+  for (let j = 0; j < 48; j++) for (let i = 0; i < 48; i++) {
+    const x = (i / 47) * 2.04 - 1.02, z = (j / 47) * 2.04 - 1.02
+    const c = samplePattern(id, x, z)
+    for (const v of c) { h ^= v; h = Math.imul(h, 0x01000193) >>> 0 }
+  }
+  check(h.toString(16) === PLANAR_BASELINE[id], `id ${id} planar seed-zero regression: ${h.toString(16)} != ${PLANAR_BASELINE[id]}`)
+}
+
+// 10: cylindrical wrap continuity — near-wrap probe across seeds and heights.
+// The pre-fix probe measured jumps up to 220 (02, 14) and 147 (34).
+let wrapWorst = 0, wrapWorstId = 0
+for (const id of PATTERN_IDS) {
+  for (const seed of [0, 1, 7, 42]) for (let k = 0; k <= 100; k++) {
+    const hgt = k / 100
+    const a = samplePatternCyl(id, 1 - 1e-6, hgt, { seed })
+    const b = samplePatternCyl(id, 1 + 1e-6, hgt, { seed })
+    const c3 = samplePatternCyl(id, -1e-6, hgt, { seed })
+    const d3 = samplePatternCyl(id, 1e-6, hgt, { seed })
+    for (let c = 0; c < 3; c++) {
+      const d = Math.max(Math.abs(a[c] - b[c]), Math.abs(c3[c] - d3[c]))
+      if (d > wrapWorst) { wrapWorst = d; wrapWorstId = id }
+    }
+  }
+}
+console.log(`wrap continuity: max channel jump ${wrapWorst} (id ${wrapWorstId}) across 4 seeds x 101 heights x 12 ids`)
+check(wrapWorst <= 4, `wrap discontinuity ${wrapWorst} at id ${wrapWorstId}`)
+
+// 11: exact periodicity — azimuth is strictly modulo 1
+for (const id of PATTERN_IDS) {
+  for (const [az, h] of [[0.13, 0.25], [0.77, 0.9], [0.5, 0.5]]) {
+    const p = samplePatternCyl(id, az, h), q = samplePatternCyl(id, az + 1, h), r = samplePatternCyl(id, az - 1, h)
+    check(p[0] === q[0] && p[1] === q[1] && p[2] === q[2], `id ${id} not periodic at az ${az}`)
+    check(p[0] === r[0] && p[1] === r[1] && p[2] === r[2], `id ${id} not periodic at az ${az} (-1)`)
+  }
+}
+
+// 12: orientation — height 0 bottom / 1 top. Pattern 25 is cream at the bottom,
+// celadon at the top away from the reed strokes: verify direction.
+{
+  const top = samplePatternCyl(25, 0.995, 0.97)   // near-seam low-noise zone avoids reed strokes
+  const bot = samplePatternCyl(25, 0.995, 0.03)
+  // celadon #99baaa is greener/darker than cream #eddfbf
+  check(top[1] > top[0] && top[1] >= bot[1] === false || top[2] < bot[2], 'orientation sanity')
+  check(bot[0] > 200 && bot[1] > 190, `pattern 25 bottom should be cream-ish, got ${bot}`)
+  check(top[0] < 200 && top[1] < 210, `pattern 25 top should be celadon-ish, got ${top}`)
+}
+
+// 13: neighbour hue separation across several seeds (structure is seed-shifted,
+// coverage may move slightly)
+{
+  const order = [2, 6, 8, 12, 14, 17, 20, 24, 25, 26, 31, 34]
+  let minSep = 360, minPair = ''
+  for (const seed of [0, 1, 2]) {
+    const doms = {}
+    for (const id of order) {
+      // audit with seed: samplePattern with seed option
+      const pal = []
+      const a = auditSeeded(id, seed)
+      doms[id] = a
+    }
+    for (let k = 0; k + 1 < order.length; k++) {
+      let d = Math.abs(doms[order[k]] - doms[order[k + 1]]) % 360
+      if (d > 180) d = 360 - d
+      if (d < minSep) { minSep = d; minPair = `${order[k]}<->${order[k + 1]} seed ${seed}` }
+      check(d >= 28, `seed ${seed} hue separation ${order[k]}<->${order[k + 1]} only ${d.toFixed(1)} deg`)
+    }
+  }
+  console.log(`multi-seed hue audit: worst separation ${minSep.toFixed(1)} deg at ${minPair}`)
+}
+
+// 14: gold contrast — ochre stars (17) and golden fish (26) vs kintsugi-repair
+// gold hues: report luminance contrast of the gold-like pigment against its base
+{
+  function lum(rgb) {
+    const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4 }
+    return 0.2126 * f(rgb[0]) + 0.7152 * f(rgb[1]) + 0.0722 * f(rgb[2])
+  }
+  const pairs = { 17: ['#dfa936', '#52302b'], 26: ['#eeb23d', '#182c46'] }
+  for (const [id, [pig, bas]] of Object.entries(pairs)) {
+    const hp = [1, 3, 5].map(i => parseInt(pig.slice(i, i + 2), 16))
+    const hb = [1, 3, 5].map(i => parseInt(bas.slice(i, i + 2), 16))
+    const cr = (lum(hp) + 0.05) / (lum(hb) + 0.05)
+    console.log(`gold contrast id ${id}: pigment-on-base luminance ratio ${cr.toFixed(2)}:1`)
+  }
+}
 
 if (failures) { console.error(`\n${failures} FAILURES`); process.exit(1) }
 console.log('\nall assertions passed')

@@ -33,6 +33,34 @@ export const PALETTES = {
   31: [['base', '#4d6a67'], ['pigment', '#f8f6df']],
   34: [['base', '#f4eccf'], ['pigment', '#39857c']],
 }
+export function auditSeeded(id, seed, N = 64) {
+  const pal = PALETTES[id].map(([role, hex]) => {
+    const rgb = hexrgb2(hex)
+    const mx = Math.max(...rgb) / 255, mn = Math.min(...rgb) / 255
+    return { role, hex, rgb, hsvSat: mx ? (mx - mn) / mx : 0, hue: rgb2hsl(...rgb)[0], cov: 0 }
+  })
+  let n = 0
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const x = (i / (N - 1)) * 2.04 - 1.02
+    const z = (j / (N - 1)) * 2.04 - 1.02
+    const c = samplePattern(id, x, z, { seed })
+    let best = 1e18, bk = 0
+    pal.forEach((p, k) => {
+      const d = (c[0] - p.rgb[0]) ** 2 + (c[1] - p.rgb[1]) ** 2 + (c[2] - p.rgb[2]) ** 2
+      if (d < best) { best = d; bk = k }
+    })
+    pal[bk].cov++; n++
+  }
+  let winner = null, bestSal = -1
+  for (const p of pal) {
+    const sal = (p.cov / n) * p.hsvSat
+    if (sal > bestSal) { bestSal = sal; winner = p }
+  }
+  return winner.hue
+}
+function hexrgb2(h) {
+  return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]
+}
 export function audit(id, N = 96, palettes = PALETTES) {
   const pal = palettes[id].map(([role, hex]) => {
     const rgb = hexrgb(hex)

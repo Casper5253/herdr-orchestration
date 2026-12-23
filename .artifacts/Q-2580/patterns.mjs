@@ -55,9 +55,9 @@ function fbm(x, z, seed, oct = 3) {
 }
 
 // Subtle ceramic grain, shared by all glazes (±small luminance/pigment wobble).
-function applyGrain(rgb, x, z, seed) {
-  const g = (fbm(x * 9 + 40, z * 9 + 40, seed + 7, 3) - 0.5) * 9
-  const g2 = (fbm(x * 23 + 90, z * 23 + 90, seed + 31, 2) - 0.5) * 4
+function applyGrain(rgb, x, z, seed, tap = 1) {
+  const g = (fbm(x * 9 + 40, z * 9 + 40, seed + 7, 3) - 0.5) * 9 * tap
+  const g2 = (fbm(x * 23 + 90, z * 23 + 90, seed + 31, 2) - 0.5) * 4 * tap
   return [
     clamp(Math.round(rgb[0] + g + g2), 0, 255),
     clamp(Math.round(rgb[1] + g + g2 * 0.6), 0, 255),
@@ -72,40 +72,45 @@ function glaze(base, pigment, d, edge) {
 }
 
 /* ---------------- 02 Blue stripe: cobalt stripes on chalk ---------------- */
-function p02(x, z, seed) {
+function p02(x, z, seed, C) {
+  const nx = C ? C.nx : x
+  const fr = C && C.fr ? C.fr : 2.3
   const base = hexrgb('#fff9e7'), pig = hexrgb('#254888')
   // Bold hand-painted vertical stripes with slight wobble and width variation.
-  const wob = (fbm(z * 1.6, x * 0.4, seed + 11, 2) - 0.5) * 0.22
-  const sx = (x + wob) * 2.3
+  const tap = C ? C.t : 1
+  const wob = (fbm(z * 1.6, x * 0.4, seed + 11, 2) - 0.5) * 0.22 * tap
+  const sx = (x + wob) * fr
   const f = sx - Math.floor(sx)
   // stripe occupies center ~58% of each period, edges softly rounded
   const d = Math.abs(f - 0.5) - 0.24
   let rgb = glaze(base, pig, d, 0.035)
   // faint brush-tone variation inside the stripes
-  const tone = fbm(x * 5 + 7, z * 5, seed + 12, 2)
+  const tone = (fbm(x * 5 + 7, z * 5, seed + 12, 2) - 0.5) * tap + 0.5
   if (d < 0) rgb = mixc(rgb, mixc(pig, base, 0.12), clamp((tone - 0.5) * 0.9, 0, 0.5))
   return rgb
 }
 
 /* ---------------- 06 Pebble dish: charcoal stones on duck egg ---------------- */
-function p06(x, z, seed) {
+function p06(x, z, seed, C) {
+  const cell = C && C.cell ? C.cell : 0.52
+  const ncx = C && C.ncx ? C.ncx : 0
   const base = hexrgb('#add5ce'), pig = hexrgb('#393a39')
   // Jittered grid of rounded organic stones.
-  const cell = 0.52
   const gx = x / cell, gz = z / cell
   const ix = Math.floor(gx), iz = Math.floor(gz)
   let best = 1e9
   for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
     const cx = ix + dx, cz = iz + dz
-    const jx = (ih(cx, cz, seed + 21) - 0.5) * 0.5
-    const jz = (ih(cx, cz, seed + 22) - 0.5) * 0.5
+    const cwx = ncx ? ((cx % ncx) + ncx) % ncx : cx
+    const jx = (ih(cwx, cz, seed + 21) - 0.5) * 0.5
+    const jz = (ih(cwx, cz, seed + 22) - 0.5) * 0.5
     const px = (cx + 0.5 + jx) * cell, pz = (cz + 0.5 + jz) * cell
-    const r = cell * (0.33 + ih(cx, cz, seed + 23) * 0.12)
+    const r = cell * (0.33 + ih(cwx, cz, seed + 23) * 0.12)
     // organic wobble of the stone outline
     const dxp = x - px, dzp = z - pz
     const dist = Math.hypot(dxp, dzp)
     const ang = Math.atan2(dzp, dxp)
-    const wob = (vnoise(Math.cos(ang) * 1.2 + cx * 7, Math.sin(ang) * 1.2 + cz * 7, seed + 24) - 0.5) * 0.035
+    const wob = (vnoise(Math.cos(ang) * 1.2 + cwx * 7, Math.sin(ang) * 1.2 + cz * 7, seed + 24) - 0.5) * 0.035
     const d = dist - r + wob
     if (d < best) best = d
   }
@@ -113,19 +118,21 @@ function p06(x, z, seed) {
 }
 
 /* ---------------- 08 Rice bowl: indigo grains on porcelain ---------------- */
-function p08(x, z, seed) {
+function p08(x, z, seed, C) {
+  const cell = C && C.cell ? C.cell : 0.30
+  const ncx = C && C.ncx ? C.ncx : 0
   const base = hexrgb('#f9f7f0'), pig = hexrgb('#2b3c70')
   // Scattered elongated rice-grain dashes at varied angles.
-  const cell = 0.30
   const gx = x / cell, gz = z / cell
   const ix = Math.floor(gx), iz = Math.floor(gz)
   let best = 1e9
   for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
     const cx = ix + dx, cz = iz + dz
-    const jx = (ih(cx, cz, seed + 31) - 0.5) * 0.45
-    const jz = (ih(cx, cz, seed + 32) - 0.5) * 0.45
+    const cwx = ncx ? ((cx % ncx) + ncx) % ncx : cx
+    const jx = (ih(cwx, cz, seed + 31) - 0.5) * 0.45
+    const jz = (ih(cwx, cz, seed + 32) - 0.5) * 0.45
     const px = (cx + 0.5 + jx) * cell, pz = (cz + 0.5 + jz) * cell
-    const ang = ih(cx, cz, seed + 33) * TAU
+    const ang = ih(cwx, cz, seed + 33) * TAU
     const ca = Math.cos(ang), sa = Math.sin(ang)
     const lx = (x - px) * ca + (z - pz) * sa
     const lz = -(x - px) * sa + (z - pz) * ca
@@ -147,7 +154,7 @@ function flowerMask(x, z, cx, cz, R, petals, rot, seed) {
   const wob = (fbm(Math.cos(th) * 2 + cx * 5, Math.sin(th) * 2 + cz * 5, seed, 2) - 0.5) * 0.12
   return r - R * lob * (1 + wob)
 }
-function p12(x, z, seed) {
+function p12(x, z, seed, C) {
   const base = hexrgb('#b16a4d'), pig = hexrgb('#bd302a')
   const dark = mixc(pig, [40, 10, 8], 0.45)
   let rgb = base
@@ -167,18 +174,21 @@ function p12(x, z, seed) {
 }
 
 /* ---------------- 14 River plate: white foam on deep blue ---------------- */
-function p14(x, z, seed) {
+function p14(x, z, seed, C) {
+  const nx = C ? C.nx : x
+  const kw = C && C.kw ? C.kw : 3.1
   const base = hexrgb('#244581'), pig = hexrgb('#fff9e2')
   // Sinuous horizontal flow bands with foam speckle along crests.
   let rgb = base
-  const flow = z + 0.16 * Math.sin(x * 3.1 + fbm(x * 2, z * 2, seed + 51, 2) * 4.0)
+  const tap = C ? C.t : 1
+  const flow = z + 0.16 * Math.sin(x * kw + fbm(x * 2, z * 2, seed + 51, 2) * 4.0 * tap)
   const band = flow * 4.2
   const f = band - Math.floor(band)
   // thin crest line per band
   const dLine = Math.abs(f - 0.5) - 0.075
   rgb = glaze(rgb, pig, dLine / 4.2, 0.016)
   // foam speckle clustered near the crest lines
-  const sp = fbm(x * 14 + 3, z * 14, seed + 52, 3)
+  const sp = (fbm(x * 14 + 3, z * 14, seed + 52, 3) - 0.5) * tap + 0.5
   const nearCrest = smoothstep(0.24, 0.05, Math.abs(f - 0.5))
   if (nearCrest > 0 && sp > 0.62 - nearCrest * 0.18) {
     rgb = mixc(rgb, pig, clamp((sp - 0.55) * 2.2, 0, 0.85))
@@ -197,19 +207,21 @@ function starMask(lx, lz, R, points, rot) {
   const spik = 0.40 + 0.60 * tri
   return r - R * spik
 }
-function p17(x, z, seed) {
+function p17(x, z, seed, C) {
+  const cell = C && C.cell ? C.cell : 0.29
+  const ncx = C && C.ncx ? C.ncx : 0
   const base = hexrgb('#52302b'), pig = hexrgb('#dfa936')
-  const cell = 0.29
   const gx = x / cell, gz = z / cell
   const ix = Math.floor(gx), iz = Math.floor(gz)
   let best = 1e9
   for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
     const cx = ix + dx, cz = iz + dz
-    const jx = (ih(cx, cz, seed + 61) - 0.5) * 0.20
-    const jz = (ih(cx, cz, seed + 62) - 0.5) * 0.20
+    const cwx = ncx ? ((cx % ncx) + ncx) % ncx : cx
+    const jx = (ih(cwx, cz, seed + 61) - 0.5) * 0.20
+    const jz = (ih(cwx, cz, seed + 62) - 0.5) * 0.20
     const px = (cx + 0.5 + jx) * cell, pz = (cz + 0.5 + jz) * cell
-    const R = 0.115 + ih(cx, cz, seed + 63) * 0.06
-    const rot = ih(cx, cz, seed + 64) * TAU
+    const R = 0.115 + ih(cwx, cz, seed + 63) * 0.06
+    const rot = ih(cwx, cz, seed + 64) * TAU
     const d = starMask(x - px, z - pz, R, 5, rot)
     if (d < best) best = d
   }
@@ -217,7 +229,8 @@ function p17(x, z, seed) {
 }
 
 /* ---------------- 20 Shell dish: coral ribs on pearl ---------------- */
-function p20(x, z, seed) {
+function p20(x, z, seed, C) {
+  const nx = C ? C.nx : x
   const base = hexrgb('#f2e7d8'), pig = hexrgb('#cc7162')
   // Scallop fan: ribs radiating from a low focus, plus faint growth arcs.
   const fx = 0, fz = 1.05
@@ -229,7 +242,11 @@ function p20(x, z, seed) {
     const ribN = 9
     const a = ang / Math.PI * ribN
     const fr = a - Math.floor(a)
-    const wob = (fbm(r * 3, ang * 3, seed + 71, 2) - 0.5) * 0.14
+    // cyl: rib phase is mirror-complementary across the seam, so any wobble must
+    // vanish at the seam band — taper it with cos(x*pi/2.04) (zero at |x|=1.02)
+    const wob = C
+      ? Math.cos(x * Math.PI / 2.04) * (fbm(x * 3, z * 3, seed + 71, 2) - 0.5) * 0.14
+      : (fbm(r * 3, ang * 3, seed + 71, 2) - 0.5) * 0.14
     const d = (Math.abs(fr - 0.5 + wob) - 0.13) * (r * Math.PI / ribN)
     rgb = glaze(rgb, pig, d, 0.018)
   }
@@ -265,7 +282,7 @@ function leafVeins(x, z, cx, cz, len, rot, seed) {
   }
   return d
 }
-function p24(x, z, seed) {
+function p24(x, z, seed, C) {
   const base = hexrgb('#667145'), pig = hexrgb('#bf7540')
   let rgb = base
   const d1 = leafVeins(x, z, -0.28, -0.15, 0.62, -0.5, seed + 81)
@@ -276,10 +293,12 @@ function p24(x, z, seed) {
 }
 
 /* ---------------- 25 Tall vase: vermilion reeds on celadon/cream ---------------- */
-function p25(x, z, seed) {
+function p25(x, z, seed, C) {
+  const nx = C ? C.nx : x
   const celadon = hexrgb('#99baaa'), cream = hexrgb('#eddfbf'), pig = hexrgb('#bc4b32')
   // two-tone ground: celadon upper, cream lower, soft horizontal transition
-  const tt = smoothstep(0.28, 0.52, z + (fbm(x * 3, z * 3, seed + 91, 2) - 0.5) * 0.1)
+  const tap = C ? C.t : 1
+  const tt = smoothstep(0.28, 0.52, z + (fbm(x * 3, z * 3, seed + 91, 2) - 0.5) * 0.1 * tap)
   let rgb = mixc(celadon, cream, tt)
   // vertical reeds with gentle sway, a few leaf blades
   const xs = [-0.62, -0.34, -0.05, 0.26, 0.58]
@@ -321,7 +340,7 @@ function fishMask(x, z, cx, cz, len, rot) {
   }
   return Math.min(body, tail)
 }
-function p26(x, z, seed) {
+function p26(x, z, seed, C) {
   const base = hexrgb('#182c46'), pig = hexrgb('#eeb23d')
   let rgb = base
   const d1 = fishMask(x, z, -0.30, -0.34, 0.56, 0.25)
@@ -341,7 +360,7 @@ function capsule(x, z, ax, az, bx, bz, r) {
   t = clamp(t, 0, 1)
   return Math.hypot(x - (ax + dx * t), z - (az + dz * t)) - r
 }
-function p31(x, z, seed) {
+function p31(x, z, seed, C) {
   const base = hexrgb('#4d6a67'), pig = hexrgb('#f8f6df')
   // one large standing heron in profile, facing right.
   // slate hue adjusted cooler-green for neighbour separation (see REPORT).
@@ -366,12 +385,14 @@ function p31(x, z, seed) {
 }
 
 /* ---------------- 34 Incense jar: jade lattice on cream ---------------- */
-function p34(x, z, seed) {
+function p34(x, z, seed, C) {
+  const nx = C ? C.nx : x
   const base = hexrgb('#f4eccf'), pig = hexrgb('#39857c')
   // diagonal crosshatch lattice with soft hand-drawn wobble
-  const sp = 0.30
-  const wob1 = (fbm(x * 2.5, z * 2.5, seed + 101, 2) - 0.5) * 0.05
-  const wob2 = (fbm(x * 2.5 + 9, z * 2.5 + 9, seed + 102, 2) - 0.5) * 0.05
+  const sp = C && C.sp ? C.sp : 0.30
+  const tap = C ? C.t : 1
+  const wob1 = (fbm(x * 2.5, z * 2.5, seed + 101, 2) - 0.5) * 0.05 * tap
+  const wob2 = (fbm(x * 2.5 + 9, z * 2.5 + 9, seed + 102, 2) - 0.5) * 0.05 * tap
   const u1 = ((x + z) / Math.SQRT2 + wob1) / sp
   const u2 = ((x - z) / Math.SQRT2 + wob2) / sp
   const f1 = u1 - Math.floor(u1), f2 = u2 - Math.floor(u2)
@@ -400,14 +421,38 @@ export function samplePattern(id, x, z, options = {}) {
   return applyGrain(fn(x, z, seed), x, z, seed)
 }
 
-// Cylindrical sampler for tall vessels: azimuth 0..1 around, height 0..1
-// bottom-to-top. Simple planar unwrap of the same motifs — no curvature
-// correction, no fake surface detail; motifs compress horizontally where
-// the vessel narrows. Documented in REPORT.md.
+// Cylindrical sampler for tall vessels: azimuth 0..1 around (wraps cleanly),
+// height 0..1 bottom-to-top. Continuous periodic seam treatment: structural
+// frequencies/cells are integer-fitted around the circumference and all
+// position-based noise evaluates on a folded coordinate that matches exactly
+// at both seam edges, so the wrap join is continuous. Placed motifs sit away
+// from the seam. Still a planar unwrap — no curvature correction, no fake
+// surface detail. Documented in REPORT.md.
+function cylContext(n, t) {
+  switch (n) {
+    case 2: return { t, fr: 5 / 2.04 }
+    case 6: return { t, cell: 2.04 / 4, ncx: 4 }
+    case 8: return { t, cell: 2.04 / 7, ncx: 7 }
+    case 14: return { t, kw: TAU / 2.04 }
+    case 17: return { t, cell: 2.04 / 7, ncx: 7 }
+    case 34: return { t, sp: 2.04 / (5 * Math.SQRT2) }
+    default: return { t }
+  }
+}
 export function samplePatternCyl(id, azimuth, height, options = {}) {
-  const x = ((azimuth % 1 + 1) % 1) * 2.04 - 1.02
+  const n = typeof id === 'string' ? parseInt(id, 10) : id
+  const fn = TABLE[n]
+  if (!fn) throw new Error('unknown pattern id ' + id)
+  const seed = (options.seed | 0) + n * 1000
+  const a = ((azimuth % 1) + 1) % 1
+  const x = a * 2.04 - 1.02
   const z = (1 - clamp(height, 0, 1)) * 2.04 - 1.02
-  return samplePattern(id, x, z, options)
+  // noise amplitudes taper to zero toward the seam (back of the vessel), so
+  // the wrap join is continuous with no mirror artifacts; structural parts of
+  // every motif are integer-fitted or placed away from the seam.
+  const t = smoothstep(1.02, 0.72, Math.abs(x))
+  const rgb = fn(x, z, seed, cylContext(n, t))
+  return applyGrain(rgb, x, z, seed, t)
 }
 
 export default samplePattern
