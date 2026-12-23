@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import os
@@ -1912,6 +1913,11 @@ def test_v1_batches_pending_messages_in_order_once(v1_steering, monkeypatch, con
         })
     assert say.say("sol2", bodies[2], topic="stall:cloud2") == (0 if confirmed else 1)
     assert hc.sent == [("dev-sol2", expected)]
+    records = say._all_records(key)
+    assert len(records) == 3
+    assert all(say._record_state(record) == ("delivered" if confirmed else "uncertain") for record in records)
+    say.retry_pending()
+    assert hc.sent == [("dev-sol2", expected)]
 
 
 @pytest.fixture
@@ -1951,20 +1957,29 @@ def test_watch_round_starts_idle_opencode_once(queued_team, tmp_path):
     assert len(hc.sent) == 1
 
 
-def test_watch_races_pending_under_same_claim(queued_team, tmp_path):
+@pytest.mark.parametrize("watch_first", [False, True])
+def test_watch_races_pending_under_same_claim(queued_team, tmp_path, monkeypatch, capsys, watch_first):
     hc = queued_team
-    attempts = []
+    admit = say._admit_delivery
+    younger = say._write_outbox("dev__codex", "dev-codex", "dev-opencode", "Next",
+                                "[team from dev-codex] Next", session_id=hc.members["dev-opencode"]["session_id"])
+    say._write_state(younger, "queued-busy")
 
-    def competing_sender(name):
-        hc.on_send = None
-        lead = hc.own
-        hc.own = lambda: hc.members["dev-codex"]
-        attempts.append(say.retry_pending())
-        hc.own = lead
+    def run(watch):
+        hc.own = lambda: hc.members["dev-lead" if watch else "dev-codex"]
+        return _watch_round() if watch else say.retry_pending()
 
-    hc.on_send = competing_sender
-    _watch_round()
-    assert attempts
+    def compete(*args, **kwargs):
+        monkeypatch.setattr(say, "_admit_delivery", admit)
+        own = hc.own
+        run(not watch_first)
+        hc.own = own
+        return admit(*args, **kwargs)
+
+    monkeypatch.setattr(say, "_admit_delivery", compete)
+    run(watch_first)
+    assert "delivery in flight" in capsys.readouterr().out
+    assert say._read_record(younger)["state"] == "queued-busy"
     assert len(hc.sent) == 1
     assert _record_for(tmp_path)["state"] == "delivered"
 
@@ -1977,11 +1992,134 @@ def test_watch_finished_task_never_sent(queued_team, tmp_path, monkeypatch, stat
     record = _record_for(tmp_path)
     assert record["state"] == "expired"
     assert f"Q-2643 is {status}" in record["note"]
-    records = say._all_records(key)
-    assert len(records) == 3
-    assert all(say._record_state(record) == ("delivered" if confirmed else "uncertain") for record in records)
-    say.retry_pending()
-    assert hc.sent == [("dev-sol2", expected)]
+
+
+def test_watch_names_missing_sender_and_holds(queued_team, tmp_path, capsys):
+    del queued_team.members["dev-codex"]
+    _watch_round()
+    assert "missing sender dev-codex" in capsys.readouterr().out
+    assert _record_for(tmp_path)["state"] == "queued-busy"
+    assert queued_team.sent == queued_team.keys == []
+
+
+def test_watch_rechecks_identity_under_claim(queued_team, monkeypatch):
+    claim = say._claim
+
+    def replace_before_claim(path):
+        say._write_state(path, "queued-busy", text="[team from dev-lead] changed")
+        return claim(path)
+
+    monkeypatch.setattr(say, "_claim", replace_before_claim)
+    _watch_round()
+    assert queued_team.sent == queued_team.keys == []
+
+
+def test_watch_cannot_be_run_by_worker(queued_team):
+    from hx import say_replay
+
+    queued_team.own = lambda: queued_team.members["dev-codex"]
+    with pytest.raises(ValueError, match="requires the team lead"):
+        say_replay.drain_queued(_deliver=say._deliver)
+    assert queued_team.sent == queued_team.keys == []
+
+
+def test_watch_uncertain_attempt_never_replayed(queued_team, tmp_path):
+    from hx.__main__ import main
+
+    hc = queued_team
+
+    def interrupted(name):
+        raise TimeoutError("transport reply lost")
+
+    hc.on_send = interrupted
+    assert main(["say", "--drain-queued"]) == 1
+    assert _record_for(tmp_path)["state"] == "uncertain"
+    _watch_round()
+    assert len(hc.sent) == 1
+
+
+def test_watch_finished_pointer_without_explicit_task(queued_team, monkeypatch, tmp_path):
+    record = _record_for(tmp_path)
+    path = next(tmp_path.rglob(record["id"] + ".json"))
+    brief = tmp_path / ".hx" / "briefs" / "Q-2643.md"
+    brief.parent.mkdir(exist_ok=True)
+    brief.write_text("Jotarium: Q-2643\n", encoding="utf-8")
+    body = f"New brief: read {brief.as_posix()} and do exactly that."
+    say._write_state(path, "queued-busy", task_id=None, body=body, text=say.with_header("dev-codex", body))
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda ref: "done" if ref == "Q-2643" else "active")
+    _watch_round()
+    assert say._read_record(path)["state"] == "expired"
+    assert queued_team.sent == queued_team.keys == []
+
+
+@pytest.mark.parametrize("seat", ["dev-codex", "dev-opencode"])
+@pytest.mark.parametrize("change", [{"session_id": "replacement"}, {"created_ms": 42}, {"pid": 205}])
+def test_watch_rejects_replaced_seat(queued_team, seat, change):
+    queued_team.members[seat].update(change)
+    _watch_round()
+    assert queued_team.sent == queued_team.keys == []
+
+
+@pytest.mark.parametrize("guard", ["pressure", "admission", "status", "draft"])
+def test_watch_holds_then_recovers(queued_team, tmp_path, monkeypatch, guard):
+    hc = queued_team
+    with monkeypatch.context() as patch:
+        if guard == "pressure":
+            patch.setattr(say, "_under_pressure", lambda name: True)
+        elif guard == "admission":
+            patch.setattr(say, "_admit_delivery", lambda *a, **k: (False, "compaction active"))
+        elif guard == "status":
+            patch.setattr(say_intent, "_jotarium_status", lambda ref: None)
+        else:
+            screens = iter([_OPENCODE_EMPTY, "┃  unsent draft\nBuild · opencode"])
+            patch.setattr(hc, "read", lambda *a, **k: next(screens))
+        _watch_round()
+    assert hc.sent == hc.keys == []
+    assert _record_for(tmp_path)["state"] == "queued-busy"
+    _watch_round()
+    assert len(hc.sent) == 1
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_watch_rechecks_after_refused_send(queued_team, replacement):
+    hc = queued_team
+    send = hc.send_checked
+
+    def moved(name, text, **kwargs):
+        assert kwargs["expected_member"]["session_id"] == hc.members[name]["session_id"]
+        hc.send_checked = send
+        hc.members[name]["turn"] += 1
+        if replacement:
+            hc.members[name]["session_id"] = "replacement"
+        raise host.SendNotAttempted(host.RECEIVER_MOVED_ON)
+
+    hc.send_checked = moved
+    _watch_round()
+    assert len(hc.sent) == (0 if replacement else 1)
+    assert not hc.keys
+
+
+def test_watch_oldest_first_across_senders_and_one_per_round(queued_team, tmp_path):
+    hc = queued_team
+    name = "dev-opencode"
+    hc.members[name]["status"] = "working"
+    hc.views[name] = (Path(__file__).parent / "fixtures" / "q1858-opencode-busy.txt").read_text(
+        encoding="utf-8")
+    assert say.say("opencode", "older", task="Q-2653") == 0
+    lead = _record_for(tmp_path, "older")
+    # The lead directory sorts after dev__codex. Reverse their creation order.
+    path = next(tmp_path.rglob(lead["id"] + ".json"))
+    earlier = datetime.datetime.fromisoformat(_record_for(tmp_path)["created_at"]) - datetime.timedelta(seconds=1)
+    say._write_state(path, "queued-busy", created_at=earlier.isoformat())
+    _watch_round()
+    assert not hc.sent
+    hc.members[name]["status"] = "done"
+    hc.views[name] = _OPENCODE_EMPTY
+    _watch_round()
+    assert hc.sent == [(name, "[team from dev-lead] older")]
+    _watch_round()
+    assert hc.sent[-1] == (name, "[team from dev-codex] brief ends here")
+    assert len(hc.sent) == 2
 
 
 def test_long_report_pointer_includes_title(tmp_path):
