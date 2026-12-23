@@ -108,7 +108,17 @@ def check_proof_common(proof, scenario, errors, failures):
     if not isinstance(log, list) or not log:
         errors.append(('command-log', 'command log absent or empty — completeness unprovable'))
         log = []
-    return recomputed, facts, log
+    clean = []
+    for i, row in enumerate(log):
+        if not isinstance(row, dict):
+            errors.append(('command-log', f'{scenario} log row {i} is not an object'))
+            continue
+        argv = row.get('argv')
+        if not isinstance(row.get('tool'), str) or not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
+            errors.append(('command-log', f'{scenario} log row {i} malformed — need string tool and string argv list'))
+            continue
+        clean.append(row)
+    return recomputed, facts, clean
 
 
 def verify(incident_src, control_src, facts_path=None):
@@ -164,11 +174,18 @@ def verify(incident_src, control_src, facts_path=None):
             if not any(r.get('tool') == 'herdr-app' and join_argv(r) == 'ls' for r in inc_log + con_log):
                 errors.append(('command-log', 'no herdr-app ls polling anywhere — logs implausible'))
 
-        # exit-code consistency with the recorded launcher_exit field
+        # exit-code evidence: real integers, agreeing with facts — bools rejected even though bool is int
         for label, proof, f in (('incident', incident, inc_facts), ('control', control, con_facts)):
             rec = proof.get('launcher_exit')
-            if f.get('exit_evidence_valid') and rec is not None and f.get('exit_code') != rec:
-                errors.append(('exit-evidence', f'{label}: facts exit_code {f.get("exit_code")!r} != recorded launcher_exit {rec!r}'))
+            fx = f.get('exit_code')
+            if not f.get('exit_evidence_valid'):
+                continue
+            if not isinstance(rec, int) or isinstance(rec, bool):
+                errors.append(('exit-evidence', f'{label}: launcher_exit {rec!r} missing or not a plain integer'))
+            elif not isinstance(fx, int) or isinstance(fx, bool):
+                errors.append(('exit-evidence', f'{label}: facts exit_code {fx!r} missing or not a plain integer'))
+            elif fx != rec:
+                errors.append(('exit-evidence', f'{label}: facts exit_code {fx!r} != recorded launcher_exit {rec!r}'))
 
     # optional pinned facts sheet — presence and shape only, truth unprovable
     if facts_path is not None:
@@ -200,12 +217,23 @@ def _render(errors, failures, notes):
 
 
 def main(argv):
-    args = [a for a in argv if not a.startswith('--')]
-    facts_path = None
-    for i, a in enumerate(argv):
-        if a == '--facts' and i + 1 < len(argv):
+    args, facts_path, bad = [], None, False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == '--facts':
+            if facts_path is not None or i + 1 >= len(argv) or argv[i + 1].startswith('--'):
+                bad = True
+                break
             facts_path = argv[i + 1]
-    if len(args) != 2:
+            i += 2
+        elif a.startswith('--'):
+            bad = True
+            break
+        else:
+            args.append(a)
+            i += 1
+    if bad or len(args) != 2:
         print(__doc__)
         return 2
     code, lines = verify(args[0], args[1], facts_path)
