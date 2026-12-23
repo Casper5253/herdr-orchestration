@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from hx import __main__, say, say_outbox, say_proof, say_replay
+from hx import __main__, host, say, say_outbox, say_proof, say_replay
 from test_q2018_busy_codex import BODY, ENVELOPE, SID, TEXT, record, scenario  # noqa: F401
 from test_q2448_separate_enter import flat_send
 from test_q2462_receipt_read import _observe_info, _one_enter_delivery, _queued_delivery
@@ -290,3 +290,24 @@ def test_crash_at_enter_cannot_replay_key_or_paste(scenario):
     hc.accept()
     say.retry_pending(record_id=path.stem)
     assert record(path)["delivered"] and hc.keys == ["enter"] and hc.calls == [TEXT]
+
+
+@pytest.mark.parametrize("before,after,sent", [
+    ("done", "idle", True), ("idle", "done", True), ("idle", "idle", True),
+    ("done", "working", False), ("idle", "working", False), ("working", "done", False), ("idle", "blocked", False)])
+def test_a_look_at_a_finished_seat_does_not_refuse_the_send(monkeypatch, before, after, sent):
+    # 23 Dec 11:54, live: every message to t10y and t112 was refused this way.
+    seat = dict(name="dev-sol2", team="dev", role="sol2", kind="codex", address="t9", created_ms=5,
+                session_id="s1", pid=7, turn=3, status=before)
+    hc, calls = host.HcHost.__new__(host.HcHost), []
+    monkeypatch.setattr(hc, "_member_named", lambda name: dict(seat, status=after), raising=False)
+    def run(*args, **kwargs):
+        calls.append(args)
+        raise OSError("transport reached")
+    monkeypatch.setattr(hc, "_run", run, raising=False)
+    if sent:
+        hc.send_checked("dev-sol2", "text", expected_member=seat)
+    else:
+        with pytest.raises(host.SendNotAttempted):
+            hc.send_checked("dev-sol2", "text", expected_member=seat)
+    assert bool(calls) is sent
