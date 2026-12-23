@@ -563,18 +563,20 @@ def _lead_roster(operation):
     return detected, lead, roster
 
 
-def _team_records(team, state):
+def _team_records(team, state, *, index=None):
     """Include disappeared senders, but never trust a joined display name alone."""
-    root = (paths.hx_dir() / "outbox").resolve()
+    root = index.root if index else (paths.hx_dir() / "outbox").resolve()
     for directory in sorted([*root.glob(f"{team}__*"), *root.glob(f"{team}-*")]):
         prefix = team + ("__" if directory.name.startswith(team + "__") else "-")
         role = directory.name.removeprefix(prefix)
-        if not host.HC_LABEL.fullmatch(role) or directory.resolve() != directory:
+        if not host.HC_LABEL.fullmatch(role) or directory.resolve() != directory or not directory.is_dir():
             continue
-        for path in sorted(directory.glob("*.json")):
-            if path.resolve() != path:
-                continue
-            record = say_outbox._read_record(path)
+        if index:
+            entries = index.queued(directory)
+        else:
+            entries = ((p, say_outbox._read_record(p)) for p in sorted(directory.glob("*.json"))
+                       if p.resolve() == p)
+        for path, record in entries:
             if record and say_outbox._record_state(record) != state:
                 continue
             key = (record or {}).get("sender_key")
@@ -585,46 +587,57 @@ def _team_records(team, state):
 
 def drain_queued(*, _deliver) -> int:
     """One watch tick. Only a terminal disposition can let a younger brief pass."""
+    from hx import say_queue
+
     detected, lead, roster = _lead_roster("queue delivery")
     team = lead["team"]
+    indexes = [say_queue.Index(root, team) for root in say_queue.roots(roster)]
     queue = []
-    for path, record, valid in _team_records(team, "queued-busy"):
-        if not record:
-            continue
-        target = record.get("target")
-        created = context._timestamp(record.get("created_at"))
-        if (not valid or record.get("id") != path.stem or not re.fullmatch("[0-9a-f]{32}", path.stem)
-                or not isinstance(target, str) or not target.startswith(team + "-")
-                or not isinstance(record.get("body"), str) or not record["body"]
-                or not created or record.get("control") or record.get("now")
-                or record.get("unverified_sender") or record.get("batch_id") or record.get("batch_messages")):
-            print(f"Held {path.stem}: invalid queued record")
-            continue
-        queue.append((created, path, record))
+    for index in indexes:
+        for path, record, valid in _team_records(team, "queued-busy", index=index):
+            target = record.get("target")
+            created = context._timestamp(record.get("created_at"))
+            if (not valid or record.get("id") != path.stem or not re.fullmatch("[0-9a-f]{32}", path.stem)
+                    or not isinstance(target, str) or not target.startswith(team + "-")
+                    or not host.HC_LABEL.fullmatch(target[len(team)+1:])
+                    or not isinstance(record.get("body"), str) or not record["body"]
+                    or not created or record.get("control") or record.get("now")
+                    or record.get("unverified_sender") or record.get("batch_id") or record.get("batch_messages")):
+                index.hold(path, None, "invalid queued record")
+                continue
+            queue.append((created, path, record, index))
+
+    expired = say_queue.expire_gone(detected, lead, roster, queue)
     seen = set()
-    for _, path, record in sorted(queue):
+    for _, path, record, index in sorted(queue):
         target, sender = record["target"], record["sender"]
-        if target in seen:
+        if path in expired or target in seen:
             continue
         seen.add(target)
-        member = roster.get(sender)
-        if not member or member["team"] != team or member["role"] != sender[len(team)+1:]:
-            print(f"Held {path.stem} -> {target}: missing sender {sender}")
+        member, receiver = roster.get(sender), roster.get(target)
+        if (not member or member["team"] != team or member["role"] != sender[len(team)+1:]
+                or not receiver or receiver["team"] != team or receiver["status"] not in host.SETTLED
+                or not host._same_bound_member(receiver, receiver) or say_queue.gone(record, roster)):
             continue
-        receiver = roster.get(target)
-        if not receiver or receiver["team"] != team or receiver["status"] not in host.SETTLED:
+        with paths.in_project(index.root.parent.parent), say_outbox.watch_reads():
+            if index.unchanged(path, record, detected, receiver):
+                continue
+            pinned = receiver.copy()
+            sender_member = member.copy()
+            for _ in range(3):
+                state, reason, (_, word) = _deliver(
+                    detected, sender_member, target, record["body"], path, retry=True,
+                    roster=roster, allow_batch=False, carrier=lead, queued=record, pinned=pinned)
+                if state != "pending" or reason != host.RECEIVER_MOVED_ON:
+                    break
+        if state in {"queued-busy", "pending"}:
+            index.hold(path, pinned, reason or word)
             continue
-        pinned = receiver.copy()
-        sender_member = member.copy()
-        for _ in range(3):
-            state, reason, (_, word) = _deliver(
-                detected, sender_member, target, record["body"], path, retry=True,
-                roster=roster, allow_batch=False, carrier=lead, queued=record, pinned=pinned)
-            if state != "pending" or reason != host.RECEIVER_MOVED_ON:
-                break
         print(f"{path.stem} from {sender} -> {target}: {word}" + (f" ({reason})" if reason else ""))
         if state in {"expired", "cancelled"}:
             seen.remove(target)
+    for index in indexes:
+        index.save()
     return 0
 
 

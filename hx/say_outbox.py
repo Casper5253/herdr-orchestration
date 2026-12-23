@@ -7,6 +7,8 @@ import os
 import re
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from hx import briefs, cloud_brief, host, ledger, paths
@@ -263,12 +265,51 @@ def _sender_directories(sender_key: str, outbox_root: Path | None = None) -> tup
     return current, legacy
 
 
+_watch_reads = ContextVar("watch_reads", default=None)
+
+
+@contextmanager
+def watch_reads():
+    """Share sibling reads during one delivery. Never cache claims or the record under claim."""
+    token = _watch_reads.set({})
+    try:
+        yield
+    finally:
+        _watch_reads.reset(token)
+
+
+def _watch_entries(directory, cache):
+    # Writers replace files atomically. Rescan names and stamps for every
+    # supersession check so a sibling arriving mid-delivery is still seen.
+    if not directory.is_dir():
+        return
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if not entry.name.endswith(".json"):
+                continue
+            try:
+                info = entry.stat()
+            except FileNotFoundError:
+                continue
+            stamp = info.st_mtime_ns, info.st_size
+            cached = cache.get(entry.path)
+            if cached is None or cached[0] != stamp:
+                path = Path(entry.path)
+                cached = stamp, path, _read_record(path)
+                if cached[2] is not None:
+                    cache[entry.path] = cached
+            yield cached[1], cached[2]
+
+
 def _scan_sender_entries(
     sender_key: str,
     outbox_root: Path | None = None,
 ) -> list[tuple[Path, dict | None]]:
     entries = []
     for directory in set(_sender_directories(sender_key, outbox_root)):
+        if (cache := _watch_reads.get()) is not None:
+            entries.extend(_watch_entries(directory, cache))
+            continue
         for path in directory.glob("*.json"):
             entries.append((path, _read_record(path)))
     return entries

@@ -1138,7 +1138,8 @@ def _deliver(
             return _record_outcome(path, where, held if state == "pending" else state, note)
         if work and not force and not current.get("control"):
             try:
-                _validate_brief_for_receiver(body, destination, policy, detected, emit_notes=retry, roster=roster)
+                _validate_brief_for_receiver(body, destination, policy, detected,
+                                             emit_notes=retry and not carrier, roster=roster)
             except briefs.BriefError as exc:
                 _write_state(path, "failed", note=f"refused: {exc}")
                 return "failed", f"refused: {exc}", (where, "failed")
