@@ -661,7 +661,15 @@ def _send_checked(name: str, text: str, *, wait: bool = False,
 
 
 def _send_slash(member: host.Member, command: str) -> bool:
-    return _detect().send_slash(member, command)
+    # Reset-class commands require positively observed staging before Enter: an
+    # empty composer before typing and after a real submit are the same observable,
+    # so swallowed keys must never read as acceptance. Other slash callers (compact)
+    # keep the proven type-Enter-verify ordering exactly — the opt-in is keyed on
+    # the configured reset command set only. Test doubles patch this seam with the
+    # same two-argument signature, so the signature must not change.
+    configured = (usage.load_policy().get("context") or {}).get("reset_commands") or RESET_COMMANDS
+    require = command in set(configured.values())
+    return _detect().send_slash(member, command, require_staging=require)
 
 
 def agent_info(name: str) -> host.Member:

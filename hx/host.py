@@ -786,7 +786,10 @@ class HerdrHost:
     def send(self, name: str, text: str) -> int:
         return spawn.run(["herdr", "agent", "prompt", name, text], timeout=60).returncode
 
-    def send_slash(self, member: Member | str, command: str) -> bool:
+    def send_slash(self, member: Member | str, command: str, *, require_staging: bool = False) -> bool:
+        # require_staging accepted for interface parity: this host sends through
+        # `herdr agent prompt` and has no composer access, so positive staging
+        # evidence is unenforceable here — acceptance stays transport-level.
         name = str(member["name"]) if isinstance(member, dict) else member
         return self.send(name, command) == 0
 
@@ -1531,7 +1534,7 @@ class HcHost:
             address = self._send_address(member)
         return self._run("keys", address, *keys, timeout=30).returncode == 0
 
-    def send_slash(self, member: Member | str, command: str) -> bool:
+    def send_slash(self, member: Member | str, command: str, *, require_staging: bool = False) -> bool:
         """Type a slash command into the member's terminal as keys, then Enter.
 
         `hc send` wraps text in `<hc from=...>`, so a slash command sent as a
@@ -1543,6 +1546,13 @@ class HcHost:
         provider's slash-command menu instead of submitting: the screen is
         read, one more Enter goes out only while the command still sits in
         the composer, and True means the staged text is verifiably gone.
+
+        `require_staging` is opt-in for reset callers only: before the first
+        Enter the composer must observably hold the typed command, or the send
+        is refused. An empty composer before typing and one after a real submit
+        are the same observable, so absence alone can never prove acceptance —
+        swallowed keys (exit 0, nothing typed) must not pass as a send. Other
+        callers keep the proven type-Enter-verify ordering exactly.
         """
         if not command.startswith("/"):
             raise ValueError("send_slash types slash commands like /compact or /clear")
@@ -1559,6 +1569,12 @@ class HcHost:
         kind = str(resolved.get("kind") or "")
         if self._run("keys", address, *command, timeout=30).returncode != 0:
             return False
+        if require_staging and kind != "codex":
+            # Codex already proves staging through _enter_refusal below; other
+            # kinds only get positive staging evidence when the caller opts in.
+            time.sleep(SLASH_ENTER_SETTLE_SECONDS)
+            if self._staged_command(address, command, kind) is not True:
+                return False
         if kind == "codex":
             time.sleep(SLASH_ENTER_SETTLE_SECONDS)
             refusal = self._enter_refusal(address, command)

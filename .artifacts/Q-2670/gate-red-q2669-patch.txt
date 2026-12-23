@@ -1,0 +1,6 @@
+FAILED tests/test_host_tools.py::test_send_slash_keeps_main_key_ordering_off_codex[dev-devin-\u276d \n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nSWE-2 High \xb7 accept edits-True]
+FAILED tests/test_host_tools.py::test_send_slash_keeps_main_key_ordering_off_codex[dev-claude-> /compact-False]
+FAILED tests/test_host_tools.py::test_send_slash_ignores_the_command_in_output_above_the_composer
+FAILED tests/test_host_tools.py::test_send_slash_ignores_a_scrollback_echo_above_an_empty_prompt
+FAILED tests/test_host_tools.py::test_staged_command_matches_the_exact_command_only
+15 failed, 32 passed in 1.60s
