@@ -786,7 +786,14 @@ class HerdrHost:
     def send(self, name: str, text: str) -> int:
         return spawn.run(["herdr", "agent", "prompt", name, text], timeout=60).returncode
 
-    def send_slash(self, member: Member | str, command: str) -> bool:
+    def send_slash(self, member: Member | str, command: str, *, require_staging: bool = False) -> bool:
+        # require_staging fails closed: this host sends through `herdr agent
+        # prompt`, a single shot with no composer access, so positive staging
+        # evidence is unenforceable and a strict reset can never be proven.
+        # The send is refused rather than risking an unverifiable submit; this
+        # says nothing about provider acceptance either way.
+        if require_staging:
+            return False
         name = str(member["name"]) if isinstance(member, dict) else member
         return self.send(name, command) == 0
 
@@ -1531,7 +1538,7 @@ class HcHost:
             address = self._send_address(member)
         return self._run("keys", address, *keys, timeout=30).returncode == 0
 
-    def send_slash(self, member: Member | str, command: str) -> bool:
+    def send_slash(self, member: Member | str, command: str, *, require_staging: bool = False) -> bool:
         """Type a slash command into the member's terminal as keys, then Enter.
 
         `hc send` wraps text in `<hc from=...>`, so a slash command sent as a
@@ -1543,6 +1550,13 @@ class HcHost:
         provider's slash-command menu instead of submitting: the screen is
         read, one more Enter goes out only while the command still sits in
         the composer, and True means the staged text is verifiably gone.
+
+        `require_staging` is opt-in for reset callers only: before the first
+        Enter the composer must observably hold the typed command, or the send
+        is refused. An empty composer before typing and one after a real submit
+        are the same observable, so absence alone can never prove acceptance —
+        swallowed keys (exit 0, nothing typed) must not pass as a send. Other
+        callers keep the proven type-Enter-verify ordering exactly.
         """
         if not command.startswith("/"):
             raise ValueError("send_slash types slash commands like /compact or /clear")
@@ -1559,6 +1573,12 @@ class HcHost:
         kind = str(resolved.get("kind") or "")
         if self._run("keys", address, *command, timeout=30).returncode != 0:
             return False
+        if require_staging and kind != "codex":
+            # Codex already proves staging through _enter_refusal below; other
+            # kinds only get positive staging evidence when the caller opts in.
+            time.sleep(SLASH_ENTER_SETTLE_SECONDS)
+            if self._staged_command(address, command, kind) is not True:
+                return False
         if kind == "codex":
             time.sleep(SLASH_ENTER_SETTLE_SECONDS)
             refusal = self._enter_refusal(address, command)
@@ -1643,7 +1663,15 @@ class HcHost:
         state = detail.get("status") if isinstance(detail, dict) else None
         if not isinstance(state, dict) or state.get("state") not in SETTLED:
             return None
-        text = data.get("text") if isinstance(data, dict) else None
+        # A nonzero or partial read is no evidence at all: truncated JSON can
+        # still parse with the command visible, and a partial screen can show
+        # a composer that settled content would contradict — neither may
+        # authorize Enter nor prove acceptance.
+        if completed.returncode != 0 or not isinstance(data, dict):
+            return None
+        if data.get("complete") is not True:
+            return None
+        text = data.get("text")
         if not isinstance(text, str):
             return None
         staged = _composer_text(text, kind)
