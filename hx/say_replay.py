@@ -516,9 +516,11 @@ def _reconcile_one(detected, lead, roster, path, record, dry_run):
         return "keep", "incomplete or ambiguous identity"
     if say_outbox._claim_path(path).exists():
         return "keep", "claim outstanding"
-    if say_proof.late(detected, path, record, dry_run=dry_run, legacy=True):
-        return "submitted", "exact user input in original session"
+    # Proof needs the original live session, so a replaced seat never has any.
+    # Decide that first: it saves reading a whole session log per old record.
     reason = _missing_reason(record, roster)
+    if not reason and say_proof.late(detected, path, record, dry_run=dry_run, legacy=True):
+        return "submitted", "exact user input in original session"
     if not reason:
         if record.get("receipt") == "queued":
             return "queued", "held by receiver, submission still open"

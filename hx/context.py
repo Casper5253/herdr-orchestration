@@ -332,7 +332,9 @@ def empty_composer(screen: host.ReadText, kind: str) -> bool:
 # Age makes an unknown result eligible for inspection, never for expiry.
 IDLE_PROOF_DELAY = 60
 _DEVIN_COMPACTING = re.compile(r"\s*[\u2800-\u28ff]+\s+Compacting\b")
-_DEVIN_NOTICE = re.compile(r"Update v\S+ available!|Use Shift\+Tab to cycle .*")
+_DEVIN_NOTICE = re.compile(
+    r"(?:Use Shift\+Tab to cycle permission modes, and /plan and /ask to switch profiles)?"
+    r" ?(?:Update v\S+ available!)?")
 
 
 def _hold_owner(name: str, policy: dict) -> str:
@@ -397,10 +399,13 @@ def release_idle_hold(agent: host.Member, led: ledger.Ledger, *, detected=None,
             # /compact shows an idle status and an empty prompt while it runs.
             if any(_DEVIN_COMPACTING.match(row) for row in rows):
                 return False
-            # Devin adds at most a tip and an update notice under its footer.
-            for _ in range(2):
-                if rows and _DEVIN_NOTICE.fullmatch(rows[-1].strip()):
-                    rows.pop()
+            # Devin adds a tip and an update notice under its footer, and wraps
+            # both in a narrow pane. Read what follows the last rule as one text.
+            rule = max((i for i, row in enumerate(rows)
+                        if host._DEVIN_FOOTER_RULE.fullmatch(row.strip())), default=None)
+            if rule is None or not _DEVIN_NOTICE.fullmatch(" ".join(" ".join(rows[rule + 2:]).split())):
+                return False
+            rows = rows[:rule + 2]
             if (len(rows) < 3 or not host._DEVIN_STATUS_LINE.fullmatch(rows[-1].strip())
                     or not host._DEVIN_FOOTER_RULE.fullmatch(rows[-2].strip())
                     or "Guide Devin while it works" in rows[-3]):
