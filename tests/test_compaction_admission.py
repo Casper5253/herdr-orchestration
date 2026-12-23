@@ -271,7 +271,7 @@ def test_quick_compaction_interrupt_leaves_unknown(
     assert lease.get("token")
 
 
-def test_two_concurrent_sends_one_waits_then_retry(
+def test_two_concurrent_senders_wait_their_turn(
     fake: FakeHc, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(say, "DELIVERY_WAIT_SECONDS", .05)
@@ -300,6 +300,8 @@ def test_two_concurrent_sends_one_waits_then_retry(
 
     first = threading.Thread(target=run, args=("first",), daemon=True)
     second = threading.Thread(target=run, args=("second",), daemon=True)
+    monkeypatch.setattr(fake, "own", lambda: fake.members[
+        "dev-lead" if threading.current_thread() is first else "dev-codex"])
     try:
         first.start()
         assert fake.entered.wait(30), "the first send never reached the transport"
@@ -318,8 +320,11 @@ def test_two_concurrent_sends_one_waits_then_retry(
         if second.ident is not None:
             second.join(30)
     assert not errors, errors
-    assert sorted(results) == [0, 1]
-    assert len(fake.sent) == 1
+    assert results == [0, 0]
+    assert fake.sent == [
+        ("dev-opencode", "[team from dev-lead] first"),
+        ("dev-opencode", "[team from dev-codex] second"),
+    ]
 
     assert say.retry_pending() == 0
     assert len(fake.sent) == 2
