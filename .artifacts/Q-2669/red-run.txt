@@ -1,0 +1,4 @@
+tests/test_q2669_reset_acceptance.py:129: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_q2669_reset_acceptance.py::test_swallowed_keys_are_not_accepted
+1 failed, 8 passed in 2.66s

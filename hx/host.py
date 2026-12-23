@@ -1559,8 +1559,15 @@ class HcHost:
         kind = str(resolved.get("kind") or "")
         if self._run("keys", address, *command, timeout=30).returncode != 0:
             return False
+        # Positive staging evidence: the composer must observably hold the typed
+        # command before Enter is ever pressed. An empty composer before typing
+        # and an empty composer after a real submit are the same observable, so
+        # absence alone can never prove acceptance — keys that were swallowed
+        # whole (exit 0, nothing typed) must not pass as a successful send.
+        time.sleep(SLASH_ENTER_SETTLE_SECONDS)
+        if self._staged_command(address, command, kind) is not True:
+            return False
         if kind == "codex":
-            time.sleep(SLASH_ENTER_SETTLE_SECONDS)
             refusal = self._enter_refusal(address, command)
             if refusal is not None:
                 raise SendNotAttempted(refusal)
