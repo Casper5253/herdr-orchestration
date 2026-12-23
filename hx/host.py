@@ -1437,14 +1437,31 @@ class HcHost:
             return None
         return found
 
-    def all_members(self) -> list[Member]:
-        completed = self._run("ls", "--json")
+    def _terminals(self, *options: str) -> list[dict[str, Any]]:
+        completed = self._run("ls", *options, "--json")
         listing = self._json(completed)
         terminals = listing.get("terminals") if isinstance(listing, dict) else None
-        if completed.returncode != 0 or not isinstance(terminals, list):
+        if completed.returncode != 0 or not isinstance(terminals, list) or listing.get("error"):
             raise ValueError("hc returned no valid terminal list")
         if any(not isinstance(row, dict) for row in terminals):
             raise ValueError("hc returned no valid terminal list")
+        return terminals
+
+    def finished_window(self, address: str, created_ms: int | float, replacement: str) -> bool:
+        """hc ls includes finished windows with --all, but only get gives their generation."""
+        terminals = self._terminals("--all")
+        old = [row for row in terminals if row.get("address") == address]
+        live = [row for row in terminals if row.get("address") == replacement]
+        if (len(old) != 1 or old[0].get("state") != "finished"
+                or len(live) != 1 or live[0].get("state") != "live"):
+            return False
+        detail = self._detail(address)
+        return (detail.get("address") == address and detail.get("state") == "finished"
+                and old[0].get("created_ms", created_ms) == created_ms
+                and detail.get("created_ms") == created_ms)
+
+    def all_members(self) -> list[Member]:
+        terminals = self._terminals()
         parents = _process_parents()
         msys = _MsysParents()
         members = []

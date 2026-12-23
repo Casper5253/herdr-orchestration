@@ -113,3 +113,53 @@ def test_delivery_releases_only_finished_window(windows):
     controller.ledger.mutate_leases(lambda data: data["sessions"].update({LIVE: live}))
     assert not say._admit_delivery(NAME, "sender", current)[0]
     assert controller.ledger._load_leases()["sessions"] == {LIVE: live}
+
+
+@pytest.mark.parametrize("key", [OLD, RESET])
+def test_decide_allows_compaction_after_replacement(windows, key):
+    controller, _, _, _ = windows
+    seed(controller, key)
+    result = controller.decide(NAME)
+    assert result["action"] == "compact-needed", result
+    assert not controller.ledger._load_leases()["sessions"]
+
+
+def test_recover_preserves_live_unknown_operation(windows):
+    controller, current, _, _ = windows
+    old = seed(controller, OLD)
+    live = dict(old, address="t121", terminal_created_ms=current["created_ms"],
+                requested_at=context._now().isoformat(), token=str(uuid4()))
+    controller.ledger.mutate_leases(lambda data: data["sessions"].update({LIVE: live}))
+    assert controller.recover(NAME)["operation_session"] == OLD
+    assert controller.ledger._load_leases()["sessions"] == {LIVE: live}
+
+
+def test_check_again_before_release(windows, monkeypatch):
+    controller, current, _, details = windows
+    old = seed(controller, OLD)
+    hc = host.detect()
+    check = hc.finished_window
+
+    def reuse_after_check(*args):
+        proof = check(*args)
+        details["t11x"]["created_ms"] += 1
+        return proof
+
+    monkeypatch.setattr(hc, "finished_window", reuse_after_check)
+    assert not context.release_verified_compact_replacement(current, controller.ledger)
+    assert controller.ledger._load_leases()["sessions"] == {OLD: old}
+
+
+def test_changed_operation_survives(windows, monkeypatch):
+    controller, current, _, _ = windows
+    original = seed(controller, RESET)
+    other = dict(original, token=str(uuid4()))
+    mutate = controller.ledger.mutate_leases
+
+    def replace_before_mutation(clear):
+        mutate(lambda data: data["sessions"].update({RESET: other}))
+        return mutate(clear)
+
+    monkeypatch.setattr(controller.ledger, "mutate_leases", replace_before_mutation)
+    assert not context.release_verified_compact_replacement(current, controller.ledger)
+    assert controller.ledger._load_leases()["sessions"] == {RESET: other}
