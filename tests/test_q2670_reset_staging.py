@@ -1,7 +1,8 @@
 """Q-2670 focused regression — reset-specific staging correction (Q-2669 port).
 
-The correction is reset-specific: require_staging is keyed on the configured reset
-command set inside the real _send_slash seam; other slash callers are untouched.
+The correction is reset-specific: require_staging follows the controller's reset
+intent (Q-2671) inside the real _send_slash seam; other slash callers are
+untouched. Staging evidence requires a complete, successful, readable pane read.
 The original Q-2669 red/green assertions are ported unchanged in intent:
 
 Direct behavior assertions against the actual reset entry point and the real
@@ -31,6 +32,8 @@ class StatefulTerminal:
         self.fail_keys = False
         self.drop_enters = False
         self.submissions = []
+        self.read_complete = True
+        self.read_rc = 0
 
     def run(self, argv):
         if argv[1:2] == ['keys']:
@@ -58,7 +61,7 @@ class StatefulTerminal:
                 'labels': {'team': 'dev', 'role': role},
                 'status': {'state': 'idle'}})
         if argv[1:2] == ['read']:
-            return 0, json.dumps({'text': self.render(), 'complete': True})
+            return self.read_rc, json.dumps({'text': self.render(), 'complete': self.read_complete})
         return 0, '{}'
 
     def render(self):
@@ -245,5 +248,100 @@ def test_compact_caller_does_not_require_staging(tmp_path, monkeypatch):
     # compact path: swallowed keys read as accepted post-Enter — the documented
     # pre-existing behavior for non-reset callers, preserved exactly
     assert context._send_slash(member, '/compact') is True
-    # reset path on the same terminal: refused, because /new is a reset command
-    assert context._send_slash(member, '/new') is False
+    # a direct seam call carries no reset intent even for a reset command string:
+    # strictness is the controller's operation property, not membership-derived
+    assert context._send_slash(member, '/new') is True
+    # the actual reset path on the same terminal: refused — the controller's
+    # intent makes /new strict, and nothing is ever staged
+    with pytest.raises(RuntimeError, match='host did not accept'):
+        controller.reset('dev-opencode')
+    assert terminals['pane-opencode'].submissions == []
+
+
+# ---------- Q-2671: complete/successful/readable observations + reset intent ----------
+
+def test_incomplete_read_never_authorizes_enter(tmp_path, monkeypatch):
+    """Actual HcHost, strict reset: keys land and the composer genuinely holds the
+    command, but every read is partial (complete False). Enter must never be
+    pressed on partial evidence — no submission, reset refused."""
+    controller, terminals, sent = make_harness(tmp_path, monkeypatch, {
+        'dev-opencode': ('opencode', 'old')})
+    terminals['pane-opencode'].read_complete = False
+    with pytest.raises(RuntimeError, match='host did not accept'):
+        controller.reset('dev-opencode')
+    assert terminals['pane-opencode'].submissions == []
+    assert not [a for a in sent if a[1:3] == ['keys', 'pane-opencode'] and 'enter' in a]
+
+
+def test_nonzero_read_never_authorizes_enter(tmp_path, monkeypatch):
+    """Actual HcHost, strict reset: the read command itself fails nonzero while
+    the composer holds the command — no evidence, no Enter, no acceptance."""
+    controller, terminals, sent = make_harness(tmp_path, monkeypatch, {
+        'dev-opencode': ('opencode', 'old')})
+    terminals['pane-opencode'].read_rc = 1
+    with pytest.raises(RuntimeError, match='host did not accept'):
+        controller.reset('dev-opencode')
+    assert terminals['pane-opencode'].submissions == []
+    assert not [a for a in sent if a[1:3] == ['keys', 'pane-opencode'] and 'enter' in a]
+
+
+def test_partial_read_after_submit_cannot_prove_acceptance(tmp_path, monkeypatch):
+    """Reads start complete, staging is proven and the reset is genuinely
+    submitted — then reads turn partial. An empty composer on a partial screen
+    is not acceptance evidence: the send reports unverified even though the
+    submit really happened."""
+    controller, terminals, sent = make_harness(tmp_path, monkeypatch, {
+        'dev-opencode': ('opencode', 'old')})
+    term = terminals['pane-opencode']
+    real_run = term.run
+
+    def flip_after_submit(argv):
+        rc, out = real_run(argv)
+        if term.submissions:
+            term.read_complete = False
+        return rc, out
+
+    term.run = flip_after_submit
+    with pytest.raises(RuntimeError):
+        controller.reset('dev-opencode')
+    assert term.submissions == ['/new']  # the submit happened; acceptance still unproven
+
+
+def test_policy_override_cannot_bypass_strictness(tmp_path, monkeypatch):
+    """Reset intent is the controller's: an overridden reset command string that
+    is no member of the default command set is still strict."""
+    controller, terminals, sent = make_harness(tmp_path, monkeypatch, {
+        'dev-opencode': ('opencode', 'old')})
+    controller.policy.setdefault('context', {})['reset_commands'] = {'opencode': '/custom-reset'}
+    terminals['pane-opencode'].drop_keys = True
+    with pytest.raises(RuntimeError, match='host did not accept'):
+        controller.reset('dev-opencode')
+    assert terminals['pane-opencode'].submissions == []
+
+
+def test_reset_command_colliding_with_compact_never_makes_compaction_strict(tmp_path, monkeypatch):
+    """Collision: even when the configured reset command IS '/compact', the
+    compaction path keeps the proven non-strict ordering — only the controller's
+    own reset send carries intent."""
+    controller, terminals, sent = make_harness(tmp_path, monkeypatch, {
+        'dev-opencode': ('opencode', 'old')})
+    controller.policy.setdefault('context', {})['reset_commands'] = {'opencode': '/compact'}
+    terminals['pane-opencode'].drop_keys = True
+    member = host.member({'name': 'dev-opencode', 'pane_id': 'pane-opencode', 'agent': 'opencode',
+                          'agent_status': 'idle', 'cwd': '/tmp', 'agent_session': {'value': 'old'}})
+    # compaction caller: unchanged, non-strict, accepted post-Enter as before
+    assert context._send_slash(member, '/compact') is True
+    # the same string as an actual reset: strict, refused on swallowed keys
+    with pytest.raises(RuntimeError, match='host did not accept'):
+        controller.reset('dev-opencode')
+
+
+def test_herdr_host_fails_closed_for_strict_reset(tmp_path, monkeypatch):
+    """HerdrHost has no composer access: strict reset is refused before anything
+    is sent — transport-level acceptance is never claimed as staging evidence."""
+    calls = []
+    monkeypatch.setattr(host.spawn, 'run', lambda *a, **k: calls.append(a) or
+                        type('Result', (), {'returncode': 0, 'stdout': '{}', 'stderr': ''})())
+    h = host.HerdrHost()
+    assert h.send_slash('dev-opencode', '/new', require_staging=True) is False
+    assert calls == []  # nothing sent at all

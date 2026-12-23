@@ -787,9 +787,13 @@ class HerdrHost:
         return spawn.run(["herdr", "agent", "prompt", name, text], timeout=60).returncode
 
     def send_slash(self, member: Member | str, command: str, *, require_staging: bool = False) -> bool:
-        # require_staging accepted for interface parity: this host sends through
-        # `herdr agent prompt` and has no composer access, so positive staging
-        # evidence is unenforceable here — acceptance stays transport-level.
+        # require_staging fails closed: this host sends through `herdr agent
+        # prompt`, a single shot with no composer access, so positive staging
+        # evidence is unenforceable and a strict reset can never be proven.
+        # The send is refused rather than risking an unverifiable submit; this
+        # says nothing about provider acceptance either way.
+        if require_staging:
+            return False
         name = str(member["name"]) if isinstance(member, dict) else member
         return self.send(name, command) == 0
 
@@ -1659,7 +1663,15 @@ class HcHost:
         state = detail.get("status") if isinstance(detail, dict) else None
         if not isinstance(state, dict) or state.get("state") not in SETTLED:
             return None
-        text = data.get("text") if isinstance(data, dict) else None
+        # A nonzero or partial read is no evidence at all: truncated JSON can
+        # still parse with the command visible, and a partial screen can show
+        # a composer that settled content would contradict — neither may
+        # authorize Enter nor prove acceptance.
+        if completed.returncode != 0 or not isinstance(data, dict):
+            return None
+        if data.get("complete") is not True:
+            return None
+        text = data.get("text")
         if not isinstance(text, str):
             return None
         staged = _composer_text(text, kind)

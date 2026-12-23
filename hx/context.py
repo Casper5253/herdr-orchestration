@@ -10,6 +10,7 @@ import os
 import re
 import sqlite3
 import subprocess
+import threading
 import time
 import uuid
 from itertools import chain
@@ -660,15 +661,19 @@ def _send_checked(name: str, text: str, *, wait: bool = False,
     return _detect().send_checked(name, text, wait=wait, until=until, timeout_ms=timeout_ms)
 
 
+_RESET_INTENT = threading.local()
+
+
 def _send_slash(member: host.Member, command: str) -> bool:
-    # Reset-class commands require positively observed staging before Enter: an
-    # empty composer before typing and after a real submit are the same observable,
-    # so swallowed keys must never read as acceptance. Other slash callers (compact)
-    # keep the proven type-Enter-verify ordering exactly — the opt-in is keyed on
-    # the configured reset command set only. Test doubles patch this seam with the
-    # same two-argument signature, so the signature must not change.
-    configured = (usage.load_policy().get("context") or {}).get("reset_commands") or RESET_COMMANDS
-    require = command in set(configured.values())
+    # Reset strictness is keyed on the controller's reset intent, not on
+    # command-string membership in a reloaded global policy: only a command the
+    # Controller itself is sending as a reset (marked through _RESET_INTENT for
+    # exactly that one send) gets the positive-staging opt-in. A policy override
+    # cannot weaken reset strictness, and a collision — some provider's reset
+    # command literally being "/compact" — can never make compaction strict.
+    # Test doubles patch this seam with the same two-argument signature, so the
+    # signature must not change.
+    require = getattr(_RESET_INTENT, "command", None) == command
     return _detect().send_slash(member, command, require_staging=require)
 
 
@@ -1264,7 +1269,13 @@ class Controller:
             raise RuntimeError(verdict["reason"])
         refused = None
         try:
-            accepted = _send_slash(agent, command)
+            # Exactly this send carries the reset intent: strict staging follows
+            # the controller's own resolved command, whatever string it is.
+            _RESET_INTENT.command = command
+            try:
+                accepted = _send_slash(agent, command)
+            finally:
+                _RESET_INTENT.command = None
         except host.SendNotAttempted as exc:
             refused = str(exc)
             accepted = False
