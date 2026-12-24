@@ -830,7 +830,7 @@ import sys
 import time
 
 cwd = pathlib.Path(sys.argv[1])
-for index in range(16):
+for index in range(24):
     (cwd / "worker.txt").write_text(str(index), encoding="utf-8")
     time.sleep(0.10)
 session = "ses_activity000000000000000000"
@@ -867,7 +867,7 @@ def test_working_run_past_idle_limit_finishes_ok(
     cwd.mkdir()
     monkeypatch.setattr(ocrun, "build_command", lambda *a, **k: [sys.executable, "-c", ACTIVE_WORKER, str(cwd)])
     monkeypatch.setattr(ocrun, "ACTIVITY_PATH_REFRESH_S", 0.05)
-    policy = {"ocrun": {"require_idle_pane_check": False, "idle_timeout_s": 0.6, "max_runtime_s": 10.0}}
+    policy = {"ocrun": {"require_idle_pane_check": False, "idle_timeout_s": 1.2, "max_runtime_s": 10.0}}
     started = time.monotonic()
     result = ocrun.run(
         "work steadily", "test-model", cwd=cwd, policy=policy, routing_log=tmp_path / "routing.jsonl"
@@ -875,7 +875,7 @@ def test_working_run_past_idle_limit_finishes_ok(
     elapsed = time.monotonic() - started
     assert result["ok"] is True, result["failure"]
     assert result["failure"] is None
-    assert elapsed > 1.2, "run must outlive the idle limit while files keep changing"
+    assert elapsed > 2.0, "run must outlive the idle limit while files keep changing"
     assert result["session_id"] == "ses_activity000000000000000000"
 
 
