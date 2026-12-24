@@ -9,7 +9,7 @@
     "alias_note": "The coordinator is dev-sol-orch. Old astra/dev-astra input resolves to the same live coordinator for exactly seven days after the team lead runs `hx alias activate --team dev`; missing, unreadable, malformed or expired activation state fails closed. No duplicate astra identity and no automatic relabel or restart."
   },
   "team_v1": {
-    "sol-orch": {"kind": "codex", "model": "gpt-6.3-astra", "space": "Leads"},
+    "sol-orch": {"kind": "codex", "model": "gpt-6.2-sol", "effort": "medium", "space": "Leads"},
     "astra-deep": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "space": "Leads"},
     "sol1": {"kind": "codex", "space": "Pod 1", "cloud": "cloud1"},
     "cloud1": {"kind": "devin", "space": "Pod 1", "slot": "DEVIN-CLOUD-02", "parent": "sol1"},
