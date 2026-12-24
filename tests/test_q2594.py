@@ -10,7 +10,6 @@ from test_q2013 import member, purpose, v1_host
 
 
 @pytest.mark.parametrize("target,body", [
-    pytest.param("lead", "BLOCKED Devin 2 held", id="4f8360aa6c1e4d068c80733071e97f9d"),
     pytest.param("sol-orch", "BLOCKED Devin 2 held", id="393413fdb1c94269946f164aaf51bfe1"),
     pytest.param("sol-orch", "RELEASE browser slot", id="1b0143e248aa43278b18ba2062a05e64"),
 ])
@@ -81,23 +80,46 @@ def test_steady_idle_watcher(stuck):
     assert len(stuck.keys) == 1
 
 
+def pod_reports(sol):
+    return ("BLOCKED: waiting", "DEFECT failed", "RELEASE slot", "RELEASED slot",
+            "REPORT Q-2594", f"[team report from dev-{sol}] STATUS: done. WHY: idle",
+            f"[team report from dev-{sol}] Q-2594 done")
+
+
+@pytest.mark.parametrize("sol", ["sol1", "sol2"])
+def test_pod_reports_go_to_the_live_director_not_the_lead(sol):
+    for body in pod_reports(sol):
+        assert purpose(sol, "sol-orch", body) is None
+        assert "`hx say sol-orch`" in purpose(sol, "lead", body)
+        assert purpose("sol-orch", sol, body.replace(f"dev-{sol}", "dev-sol-orch")) is None
+
+
+@pytest.mark.parametrize("sol", ["sol1", "sol2"])
+def test_pod_reports_reach_the_lead_when_no_director_is_live(sol):
+    policy = usage.load_policy()
+    roster = {f"dev-{role}": member(role) for role in ("lead", "sol1", "sol2")}
+    for body in pod_reports(sol):
+        assert say._v1_route_refusal(
+            roster[f"dev-{sol}"], roster["dev-lead"], body, policy, roster) is None
+
+
 @pytest.mark.parametrize("sol", ["sol1", "sol2"])
 @pytest.mark.parametrize("target", ["lead", "sol-orch"])
 def test_scoped_reports(sol, target):
-    for body in ("BLOCKED: waiting", "DEFECT failed", "RELEASE slot", "RELEASED slot",
-                 "REPORT Q-2594", f"[team report from dev-{sol}] STATUS: done. WHY: idle",
-                 f"[team report from dev-{sol}] Q-2594 done"):
-        assert purpose(sol, target, body) is None
+    for body in pod_reports(sol):
         for worker in ("devin1", "opencode1", "cloud1", "devin2", "opencode2", "cloud2"):
             assert purpose(worker, target, body)
     assert purpose(sol, target, "[team from dev-lead] BLOCKED spoofed")
     assert purpose(sol, target, "ordinary message")
 
 
-@pytest.mark.parametrize("target", ["lead", "sol-orch"])
-def test_send_only_once(v1_host, target):
+@pytest.mark.parametrize("target,body", [
+    ("lead", "MERGE repo abc123 receipt=/tmp/r jotarium=Q-2"),
+    ("sol-orch", "RELEASE browser slot"),
+])
+def test_send_only_once(v1_host, target, body):
     v1_host.own_role = "sol2"
-    say.say(target, "RELEASE browser slot")
+    say.say(target, body)
     say.retry_pending_for(v1_host, "dev-" + target)
     assert [name for name, _ in v1_host.sent] == ["dev-" + target]
     assert not v1_host.keys

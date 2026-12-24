@@ -38,6 +38,7 @@ Creator, 18 Dec: "Leads (opus, sol-orch) can communicate with eachother but not 
 | Deep Astra | Sol Orch (`sol-orch`) | anyone else |
 
 - Both pod leads report to Sol Orch (`sol-orch`) for Layer 1 review, including Pod 2 tooling gates, and both send merge requests to Sol Orch first. Opus receives reserved merge or publication decisions after Sol Orch's check. Ordinary inter-pod messages are denied; coordination goes through Sol Orch.
+- Creator, 24 Dec: "make sure that the pods report to the director and vice versa". The director is Sol Orch: it hands the pods their work and receives their reports. While its seat is live, `hx say` refuses a pod report addressed to `lead`; if the seat is gone, reports reach `lead` until it is back.
 - Leads to leads: decisions and reserved actions only, batched, at most one message per subject. No progress updates, no copies.
 - Old `astra` / `dev-astra` input resolves to the same `dev-sol-orch` coordinator only during the feature's one-week compatibility window activated by the team lead. Missing, unreadable, malformed or expired activation evidence fails closed. There is no duplicate `astra` identity and no automatic relabel or restart.
 - Every worker brief's Report line names its pod lead (`hx say sol1` or `hx say sol2`), never `lead` or `sol-orch`.
