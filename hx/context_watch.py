@@ -16,7 +16,6 @@ def _identity(member: host.Member) -> tuple:
 # Controller refusals can contain Git stderr, provider output or checkpoint text.
 # Only fixed reason codes belong in the regular watch log.
 _HOLD_REASONS = {
-    "pane repository contains uncheckpointed edits": "pane-uncheckpointed",
     "agent has dirty files owned by an open task": "open-task-edits",
     "worktree contains edits outside": "worktree-ownership",
     "cannot verify worktree": "worktree-unverified",

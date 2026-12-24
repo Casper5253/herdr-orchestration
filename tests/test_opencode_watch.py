@@ -294,7 +294,7 @@ def previous_work(seat, monkeypatch, tmp_path, *, dirty=True):
     def git(args, cwd):
         if args[0] == "rev-parse":
             return 0, str(root), ""
-        if dirty and args[0] == "status" and cwd == root:
+        if dirty and args[0] == "status" and cwd == work:
             return 0, "?? private-untracked-file\0", ""
         return 0, "", ""
     monkeypatch.setattr(checkpoint, "_run_git", git)
@@ -321,19 +321,19 @@ def test_watch_request_on_a_registered_task_keeps_the_task_guard(seat, monkeypat
 
 
 @pytest.mark.parametrize("fraction", [.51, .80, .84])
-def test_previous_closed_task_and_dirty_pane_remain_held_with_reason(seat, monkeypatch, tmp_path, fraction):
+def test_previous_closed_task_with_unsaved_edits_remains_held_with_reason(seat, monkeypatch, tmp_path, fraction):
     previous_work(seat, monkeypatch, tmp_path)
     seat.publish(fraction)
     decision = context.Controller(seat.led, seat.policy).decide(NAME)
     assert decision["task_id"] == "previous"
-    assert decision["reason"] == "pane repository contains uncheckpointed edits"
+    assert decision["reason"] == "worktree contains edits outside checkpoint task ownership"
     assert decision["telemetry"]["utilisation"] == fraction
     for _ in range(2):
         seat.run()
     assert not seat.keys and not seat.reads
     assert not (seat.led.repo_root / ".hx" / "watch-checkpoints").exists()
     assert seat.events == [dict(type="context-held", seat=NAME, turn=33, stage="decision",
-                                reason="pane-uncheckpointed", utilisation=fraction)]
+                                reason="worktree-ownership", utilisation=fraction)]
     seat.raw["turn"] = 34
     seat.run()  # a stale ready observation cannot authorise this new turn
     assert len(seat.events) == 1

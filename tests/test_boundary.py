@@ -41,7 +41,7 @@ def test_boundary_records_every_disposition(boundary_controller, monkeypatch, ca
     elif case == 'unknown':
         sample['utilisation'] = None
     elif case == 'dirty':
-        monkeypatch.setattr(controller, '_dirty_paths', lambda path: {'outside-owned-files'})
+        monkeypatch.setattr(controller, '_dirty_paths', lambda path, scratch=False: {'outside-owned-files'})
     elif case == 'pressure':
         sample['utilisation'] = .89
     result = controller.boundary('dev-codex', 'one')
