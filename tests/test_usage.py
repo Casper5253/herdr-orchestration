@@ -271,6 +271,36 @@ def test_codex_usage_skips_a_newer_rollout_without_token_count(tmp_path, policy,
     assert result["context"]["input_tokens"] == 1000
 
 
+def _codex_reading(at, percent):
+    return json.dumps({"timestamp": at, "type": "event_msg", "payload": {
+        "type": "token_count", "info": {}, "rate_limits": {
+            "primary": {"used_percent": percent, "window_minutes": 10080, "resets_at": 1}, "secondary": None}}})
+
+
+def test_codex_usage_takes_the_newest_reading_not_the_newest_file(tmp_path, policy, now):
+    """24 Dec 2026: Windows kept the modified time of three running sessions at 12:06, so a
+    finished session from 12:14 hid their readings for six hours (20% shown, 26% used)."""
+    finished = tmp_path / "finished.jsonl"
+    finished.write_text(_codex_reading("2026-10-16T06:00:00Z", 20.0), encoding="utf-8")
+    running = tmp_path / "running.jsonl"
+    running.write_text(_codex_reading("2026-10-16T11:59:00Z", 26.0), encoding="utf-8")
+    os.utime(finished, (now.timestamp() - 3600, now.timestamp() - 3600))
+    os.utime(running, (now.timestamp() - 7200, now.timestamp() - 7200))
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["rollout"] == str(running)
+    assert result["rate_limits"]["primary"]["used_percent"] == 26.0
+    assert result["sample_age_seconds"] == 60
+
+
+def test_codex_usage_finds_a_reading_far_before_the_end(tmp_path, policy, now):
+    rollout = tmp_path / "long.jsonl"
+    filler = json.dumps({"type": "response_item", "payload": {"text": "x" * 1000}})
+    rollout.write_text("\n".join([_codex_reading("2026-10-16T11:00:00Z", 31.0)] + [filler] * 200), encoding="utf-8")
+    assert codex_usage(policy, sessions_dir=tmp_path, now=now)["rate_limits"]["primary"]["used_percent"] == 31.0
+
+
 def test_codex_usage_skips_several_newer_rollouts_without_token_count(tmp_path, policy, now):
     older = tmp_path / "2026" / "10" / "16" / "valid.jsonl"
     _make_codex_rollout(older)

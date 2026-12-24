@@ -21,6 +21,7 @@ _CLAUDE_STATUS_SCAN_LIMIT = 2048
 _CODEX_LOOKBACK_DAYS = 30
 _CODEX_SCAN_LIMIT = 8192
 _CODEX_TAIL_BYTES = 4 * 1024 * 1024
+_CODEX_FIRST_TAIL_BYTES = 64 * 1024
 
 
 def _repo_root() -> Path:
@@ -473,13 +474,24 @@ def codex_weekly_window(limits: dict[str, Any]) -> dict[str, Any] | None:
 def _codex_token_count_sample(
     rollout: Path,
 ) -> tuple[dict[str, Any] | None, datetime.datetime | None, str | None]:
+    # The last reading is nearly always close to the end; read the long tail only without one.
+    result = _codex_tail_sample(rollout, min(_CODEX_FIRST_TAIL_BYTES, _CODEX_TAIL_BYTES))
+    if result[2] is None and result[1] is None and _CODEX_FIRST_TAIL_BYTES < _CODEX_TAIL_BYTES:
+        return _codex_tail_sample(rollout, _CODEX_TAIL_BYTES)
+    return result
+
+
+def _codex_tail_sample(
+    rollout: Path,
+    tail_bytes: int,
+) -> tuple[dict[str, Any] | None, datetime.datetime | None, str | None]:
     last_token_count: dict[str, Any] | None = None
     last_sample_ts: datetime.datetime | None = None
     try:
         with open(rollout, "rb") as fh:
-            start = max(0, fh.seek(0, os.SEEK_END) - _CODEX_TAIL_BYTES)
+            start = max(0, fh.seek(0, os.SEEK_END) - tail_bytes)
             fh.seek(max(0, start - 1))
-            tail = fh.read(_CODEX_TAIL_BYTES + bool(start))
+            tail = fh.read(tail_bytes + bool(start))
         if start:
             tail = tail.partition(b"\n")[2]
         for line in reversed(tail.splitlines()):
@@ -539,6 +551,8 @@ def codex_usage(
     last_token_count: dict[str, Any] | None = None
     last_sample_ts: datetime.datetime | None = None
     read_error: tuple[Path, str] | None = None
+    # Compare the readings, never the files: Windows leaves the modified time of a file
+    # that a running session holds open hours behind its content.
     for candidate in rollouts:
         payload, sample_ts, error = _codex_token_count_sample(candidate)
         if error is not None:
@@ -546,8 +560,9 @@ def codex_usage(
             continue
         if payload is None:
             continue
-        rollout, last_token_count, last_sample_ts = candidate, payload, sample_ts
-        break
+        if rollout is None or (sample_ts is not None
+                               and (last_sample_ts is None or sample_ts > last_sample_ts)):
+            rollout, last_token_count, last_sample_ts = candidate, payload, sample_ts
 
     if rollout is None or last_token_count is None:
         if read_error is not None:
