@@ -43,6 +43,8 @@ def _timestamp(value: Any) -> dt.datetime | None:
         return None
 
 
+# Untracked files here are scratch or hx's own mail, never unsaved work.
+_SCRATCH_DIRS = (".artifacts/", ".hx/outbox/")
 RESET_COMMANDS = {"opencode": "/new", "devin": "/clear", "claude": "/clear"}
 POLL_INTERVAL_SECONDS = 0.25
 
@@ -359,6 +361,22 @@ def _hold_owner(name: str, policy: dict) -> str:
     prefix = usage.team_prefix(policy)
     spec = (policy.get("team_v1") or {}).get(name.removeprefix(prefix), {})
     return prefix + (spec.get("parent") or policy.get("lead_role", "lead"))
+
+
+def _seat_blocker(sessions: dict[str, Any], key: str, agent: host.Member) -> str | None:
+    """Name the second reservation that keeps release_idle_hold from freeing this seat."""
+    for other, row in sessions.items():
+        if other == key or not isinstance(row, dict) or row.get("agent") != agent.get("name"):
+            continue
+        # Only a plain held row is a task's own reservation. A row with a token is another
+        # context operation, and releasing its task would not free it.
+        if (row.get("state") == "held" and "token" not in row
+                and row.get("task_id") and row.get("project")):
+            # The project field is the ledger path, <repo>/.hx/ledger.json.
+            return (f"task {row['task_id']} still reserves this seat; close it, or run hx task release "
+                    f"{row['task_id']} in {Path(row['project']).parent.parent}, then recover again")
+        return f"another reservation ({other}) still holds this seat"
+    return None
 
 
 def release_idle_hold(agent: host.Member, led: ledger.Ledger, *, detected=None,
@@ -1386,7 +1404,7 @@ class Controller:
             raise ValueError("task is not the current task or most recent boundary for agent")
         return task
 
-    def _dirty_paths(self, workdir: Path) -> set[str]:
+    def _dirty_paths(self, workdir: Path, scratch: bool = False) -> set[str]:
         rc, dirty, error = checkpoint._run_git(
             ["status", "--porcelain", "-z", "--untracked-files=all"], workdir)
         if rc:
@@ -1398,6 +1416,8 @@ class Controller:
                 continue
             if len(entry) < 4:
                 raise ValueError("cannot verify malformed worktree status")
+            if not scratch and entry.startswith("?? ") and entry[3:].startswith(_SCRATCH_DIRS):
+                continue
             paths.add(ledger._canonical_path(workdir / entry[3:]))
             if "R" in entry[:2] or "C" in entry[:2]:
                 original = next(entries, "")
@@ -1407,6 +1427,11 @@ class Controller:
         return paths
 
     def _check_worktrees(self, agent: host.Member, task: dict[str, Any]) -> None:
+        """Unsaved edits block a compaction only where this agent's own work lives.
+
+        That is the whole worktree of its task, and in the repository its pane happens
+        to stand in, the files of its own open task. Other edits there belong to others.
+        """
         workdir = Path(task.get("worktree") or self.ledger.repo_root)
         owned = {ledger._canonical_path(path) for path in task.get("files", [])}
         if self._dirty_paths(workdir) - owned:
@@ -1422,7 +1447,8 @@ class Controller:
         pane_root = Path(root.strip())
         if ledger._canonical_path(pane_root) == ledger._canonical_path(workdir):
             return
-        pane_dirty = self._dirty_paths(pane_root)
+        # Scratch counts here: only files of the agent's own open task can block below.
+        pane_dirty = self._dirty_paths(pane_root, scratch=True)
         if not pane_dirty:
             return
         pane_ledger_path = pane_root / ".hx" / "ledger.json"
@@ -1440,7 +1466,6 @@ class Controller:
             }
             if pane_dirty & open_owned:
                 raise ValueError("agent has dirty files owned by an open task in pane repository")
-        raise ValueError("pane repository contains uncheckpointed edits")
 
     def _decide_lead(self, result: dict[str, Any], agent: host.Member, session_id: str | None,
                      task_id: str | None, work_item: str | None) -> dict[str, Any]:
@@ -2259,7 +2284,8 @@ class Controller:
                     return {"action": "keep",
                             "reason": "live session unknown and the held session may still be active"}
                 if agent.get("kind") == "devin" and lease.get("state") == "compact-unknown":
-                    return {"action": "keep", "reason": "recovery requires an idle empty Devin pane"}
+                    return {"action": "keep", "reason": _seat_blocker(sessions, key, agent)
+                            or "recovery requires an idle empty Devin pane"}
                 if lease.get("state") == "compact-unknown" or lease.get("phase") in (None, "requested"):
                     requested = _timestamp(lease.get("requested_at") or lease.get("reserved_at"))
                     if (not requested or agent.get("status") not in READY
@@ -2286,7 +2312,8 @@ class Controller:
                     return {"action": "keep", "reason": "previous window is not verified finished"}
                 held_sid = reset_hold.get("session_id")
                 if agent.get("kind") == "devin" and live_sid == held_sid:
-                    return {"action": "keep", "reason": "recovery requires an idle empty Devin pane"}
+                    return {"action": "keep", "reason": _seat_blocker(sessions, f"reset:{name}", agent)
+                            or "recovery requires an idle empty Devin pane"}
                 held_sample = held_samples.get(str(held_sid or ""))
                 requested = _timestamp(reset_hold.get("requested_at"))
                 idle_proof = agent.get("status") in READY and (

@@ -394,3 +394,36 @@ def test_compact_sends_slash_compact_for_codex_too(controller, monkeypatch):
     result = controller.compact("dev-devin")
     assert result["action"] == "compacted"
     assert controller.calls[0][1] == "/compact"
+
+
+@pytest.mark.parametrize("state", ["compact-unknown", "reset-unknown"])
+def test_recover_names_the_task_that_still_reserves_the_seat(controller, state):
+    """24 Dec 2026: the pane was idle and empty, yet recover asked for an idle empty pane.
+    The real blocker was a stopped task that still reserved Devin 1 (Q-2763, case 4)."""
+    sid = context._session(context.agent_info("dev-devin"))
+    key = sid if state == "compact-unknown" else "reset:dev-devin"
+    unknown = {"agent": "dev-devin", "session_id": sid, "token": "0" * 32, "state": state, "phase": "unknown",
+               "reset_of": "dev-devin", "reserved_at": "2026-12-24T13:21:20+00:00", "requested_at": "2026-12-24T13:21:20+00:00"}
+    task = {"agent": "dev-devin", "holder": "dev-devin", "state": "held", "task_id": "Q-2756-look1",
+            "project": str(controller.ledger.repo_root / ".hx" / "ledger.json")}
+    controller.ledger.mutate_leases(lambda leases: leases["sessions"].update({key: unknown, "dev-devin": task}))
+
+    blocked = controller.recover("dev-devin")
+    assert blocked["action"] == "keep"
+    assert "task Q-2756-look1 still reserves this seat" in blocked["reason"]
+    assert "hx task release Q-2756-look1 in " + str(controller.ledger.repo_root) in blocked["reason"]
+
+    controller.ledger.mutate_leases(lambda leases: leases["sessions"].pop("dev-devin"))
+    assert "Q-2756-look1" not in controller.recover("dev-devin")["reason"]
+
+
+def test_recover_never_advises_a_task_release_for_another_context_operation(controller):
+    """Codex review of Q-2763: a token row can carry a task id, but releasing that task frees nothing."""
+    sid = context._session(context.agent_info("dev-devin"))
+    unknown = {"agent": "dev-devin", "session_id": sid, "token": "0" * 32, "state": "compact-unknown", "phase": "unknown",
+               "reserved_at": "2026-12-24T13:21:20+00:00", "requested_at": "2026-12-24T13:21:20+00:00"}
+    other = dict(unknown, session_id="older", token="1" * 32, task_id="Q-1")
+    controller.ledger.mutate_leases(lambda leases: leases["sessions"].update({sid: unknown, "older": other}))
+    reason = controller.recover("dev-devin")["reason"]
+    assert "task release" not in reason
+    assert "another reservation (older)" in reason

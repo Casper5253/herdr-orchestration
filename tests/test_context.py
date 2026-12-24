@@ -237,30 +237,63 @@ def test_dirty_open_task_in_pane_repository_blocks_compaction(cross_repo):
     assert not controller.calls
 
 
-@pytest.mark.parametrize("dirty_tree", ["task", "pane"])
-def test_cross_repo_unknown_dirt_blocks_compaction(cross_repo, dirty_tree):
+def test_unknown_dirt_in_the_task_worktree_blocks_compaction(cross_repo):
     controller, pane_root, statuses, calls = cross_repo
-    root = controller.ledger.repo_root if dirty_tree == "task" else pane_root
-    statuses[root] = "?? unrecorded.py\0"
+    statuses[controller.ledger.repo_root] = "?? unrecorded.py\0"
     result = controller.compact("hx-codex")
     assert result["action"] == "keep"
-    assert "ownership" in result["reason"] if dirty_tree == "task" else "uncheckpointed" in result["reason"]
+    assert "ownership" in result["reason"]
     assert not controller.calls
+
+
+def test_scratch_files_and_foreign_edits_do_not_block_compaction(cross_repo):
+    """24 Dec 2026: Devin 1 stood still twice over 799 untracked files in .artifacts and
+    other people's edits in the repository its pane was opened in (Q-2763)."""
+    controller, pane_root, statuses, calls = cross_repo
+    statuses[controller.ledger.repo_root] = "".join(
+        f"?? .artifacts/Q-2756/shot-{n}.png\0" for n in range(799)) + "?? .hx/outbox/a.json\0"
+    statuses[pane_root] = " M someone-elses.py\0?? cloud-briefs/Q-1.md\0"
+    assert controller.decide("hx-codex")["action"] == "compact"
+    assert controller.compact("hx-codex")["action"] == "compacted"
+
+
+def test_owned_scratch_of_an_open_pane_task_still_blocks(cross_repo):
+    """Codex review of Q-2763: ignored scratch must not hide a file the agent itself owns."""
+    controller, pane_root, statuses, calls = cross_repo
+    pane_ledger = ledger.Ledger(repo_root=pane_root, ledger_path=pane_root / ".hx" / "ledger.json",
+                                lock_path=pane_root / ".hx" / "ledger.lock", leases_path=controller.ledger.leases_path)
+    pane_ledger.add_task("probe", "Other work", "hx-codex", [".artifacts/probe.mjs"], base_commit="base")
+    pane_ledger.set_status("probe", "in_progress")
+    statuses[pane_root] = "?? .artifacts/probe.mjs\0"
+    result = controller.compact("hx-codex")
+    assert result["action"] == "keep"
+    assert "owned by an open task in pane repository" in result["reason"]
+    assert not controller.calls
+
+
+@pytest.mark.parametrize("status", [" M .artifacts/kept.py\0", "?? src/.artifacts/new.py\0", "?? .hx/briefs/new.md\0"])
+def test_only_untracked_scratch_is_ignored(cross_repo, status):
+    controller, pane_root, statuses, calls = cross_repo
+    statuses[controller.ledger.repo_root] = status
+    result = controller.compact("hx-codex")
+    assert result["action"] == "keep"
+    assert "ownership" in result["reason"]
 
 
 def test_cross_repo_dirt_is_rechecked_before_sending(cross_repo, monkeypatch):
     controller, pane_root, statuses, calls = cross_repo
+    task_root = controller.ledger.repo_root
     assert controller.decide("hx-codex")["action"] == "compact"
     original_validate = checkpoint.validate_checkpoint
 
     def validate(*args, **kwargs):
-        statuses[pane_root] = " M newly-dirty.py\0"
+        statuses[task_root] = " M newly-dirty.py\0"
         return original_validate(*args, **kwargs)
 
     monkeypatch.setattr(checkpoint, "validate_checkpoint", validate)
     result = controller.compact("hx-codex")
     assert result["action"] == "keep"
-    assert "uncheckpointed" in result["reason"]
+    assert "ownership" in result["reason"]
     assert not controller.calls
 
 
