@@ -810,8 +810,10 @@ def _route_error(sender: host.Member, destination: host.Member, correct: str) ->
 
 
 def _v1_route_refusal(sender: host.Member, destination: host.Member, message: str,
-                      policy: dict, roster: dict[str, host.Member]) -> str | None:
-    return say_routing._v1_route_refusal(sender, destination, message, policy, roster)
+                      policy: dict, roster: dict[str, host.Member],
+                      *, accepted: bool = False) -> str | None:
+    return say_routing._v1_route_refusal(
+        sender, destination, message, policy, roster, accepted=accepted)
 
 
 def _v1_admission(sender: host.Member, destination: host.Member, message: str,
@@ -1122,7 +1124,8 @@ def _deliver(
                 state, note = transition
                 _write_state(path, state, note=note)
                 return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
-        route_refusal = _v1_route_refusal(sender_member, destination, body, policy, roster or {})
+        route_refusal = _v1_route_refusal(
+            sender_member, destination, body, policy, roster or {}, accepted=retry)
         if route_refusal:
             note = f"refused: {route_refusal}"
             return _record_outcome(path, where, "failed", note)
