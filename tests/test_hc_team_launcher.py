@@ -924,7 +924,7 @@ def test_v1_dry_run_prints_full_layout_without_real_session_ids(stage):
 
     coordinator_run = next(line for line in lines
                      if line.startswith("hc run --bg --outlive-parent --name dev-sol-orch"))
-    assert "-m gpt-6.3-astra" in coordinator_run
+    assert "-m gpt-6.2-sol" in coordinator_run
     assert "-c model_reasoning_effort=medium" in coordinator_run
     assert "-c mcp_servers.codedb.enabled=false" in coordinator_run
     assert "-c mcp_servers.davinci_resolve.enabled=false" in coordinator_run
@@ -935,7 +935,7 @@ def test_v1_dry_run_prints_full_layout_without_real_session_ids(stage):
         flag = f"-c plugins.{plugin}@openai-bundled.enabled=false"
         assert flag in coordinator_run
         assert out.count(flag) == 3
-    assert out.count("-m gpt-6.2-sol") == 2
+    assert out.count("-m gpt-6.2-sol") == 3
 
     assert f"herdr-app do space.new --name 'Pod 1' --folder {stage.pod1}" in out
     assert f"herdr-app do space.new --name 'Pod 2' --folder {stage.project}" in out
@@ -1210,8 +1210,10 @@ def test_v1_default_roster_omits_deep_astra(stage):
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "dev-astra-deep" not in proc.stdout
-    assert "gpt-6.3-astra" in proc.stdout
-    assert proc.stdout.count("-m gpt-6.3-astra") == 1
+    assert "gpt-6.3-astra" not in proc.stdout
+    coordinator_run = next(line for line in proc.stdout.splitlines() if line.startswith(
+        "hc run --bg --outlive-parent --name dev-sol-orch "))
+    assert "-m gpt-6.2-sol -c model_reasoning_effort=medium" in coordinator_run
     assert proc.stdout.count("-c mcp_servers.codedb.enabled=false") == 3
 
 
@@ -1237,10 +1239,10 @@ def test_v1_deep_astra_flag_adds_the_opt_in_seat_in_leads(stage):
     ):
         assert flag in deep_run
     assert proc.stdout.count("-c mcp_servers.codedb.enabled=false") == 4
-    assert proc.stdout.count("-m gpt-6.3-astra") == 2
+    assert proc.stdout.count("-m gpt-6.3-astra") == 1
     coordinator_run = next(line for line in lines if line.startswith(
         "hc run --bg --outlive-parent --name dev-sol-orch "))
-    assert "-m gpt-6.3-astra" in coordinator_run
+    assert "-m gpt-6.2-sol" in coordinator_run
 
     assert [line for line in lines if line.startswith("herdr-app do space.new")] == [
         f"herdr-app do space.new --name 'Pod 1' --folder {stage.pod1} --tab 1 --focus false",

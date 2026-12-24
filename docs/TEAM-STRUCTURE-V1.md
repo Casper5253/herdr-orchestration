@@ -7,7 +7,7 @@ An experiment, not a final design (Jotarium F-33, inside EXP-P01). Optimise acce
 | Space | Seat | Role label | Program | Repo (cwd) | Duty |
 |---|---|---|---|---|---|
 | Leads | Opus | `lead` | Claude Code | any | Co-leads Layer 1. Oversees Pod 2 and owns portfolio priorities, reserved publication/merge decisions and the final call. Talks to Casper. |
-| Leads | Sol Orch | `sol-orch` (`dev-sol-orch`) | Codex model and effort from `team_v1.sol-orch` (default gpt-6.3-astra, medium) | herdr-orchestration | Coordinator, co-leads Layer 1. Oversees Pod 1, handles both pod report inboxes, critical reviews, systems design and longer-term proposals across pods. |
+| Leads | Sol Orch | `sol-orch` (`dev-sol-orch`) | Codex model and effort from `team_v1.sol-orch` (default gpt-6.2-sol, medium) | herdr-orchestration | Coordinator, co-leads Layer 1. Oversees Pod 1, handles both pod report inboxes, critical reviews, systems design and longer-term proposals across pods. |
 | Leads | Deep Astra | `astra-deep` | Codex model and effort from `team_v1.astra-deep` (default gpt-6.3-astra, high) | herdr-orchestration | Opt-in bounded deep design seat. Its model and effort are independent of the coordinator. |
 | Pod 1 | Sol 1 | `sol1` | Codex gpt-6.2-sol | todo-rpg (Jotarium) | Owns the pod's workstream end to end. |
 | Pod 1 | Devin Cloud 1 | `cloud1` | `devin --cloud -r` slot DEVIN-CLOUD-02 (Free) | cloud box | Implementation worker for Pod 1. |
