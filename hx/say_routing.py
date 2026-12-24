@@ -289,7 +289,11 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
             return None
         return _route_error(sender, destination, "the owning Sol instead of a worker")
 
-    if source in {"sol1", "sol2"} and target in {coordinator_role, lead_role}:
+    # Creator, 24 Dec: the pods report to the director. The lead hears from a pod
+    # directly only while no coordinator seat is live to receive the report.
+    coordinator_live = any(member.get("role") == coordinator_role for member in roster.values())
+    if source in {"sol1", "sol2"} and (
+            target == coordinator_role or (target == lead_role and not coordinator_live)):
         if purpose in {"blocked", "defect", "release"}:
             return None
         if purpose == "report":
