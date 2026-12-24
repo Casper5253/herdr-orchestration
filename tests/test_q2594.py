@@ -125,6 +125,19 @@ def test_send_only_once(v1_host, target, body):
     assert not v1_host.keys
 
 
+@pytest.mark.parametrize("retry,expected", [(True, "delivered"), (False, "failed")])
+def test_report_accepted_for_the_lead_survives_the_return_of_the_director(v1_host, retry, expected):
+    sender, lead = v1_host.members["dev-sol1"], v1_host.members["dev-lead"]
+    body = "[team report from dev-sol1] STATUS: done. WHY: idle"
+    path = say._write_outbox(say._sender_key(sender), sender["name"], lead["name"],
+                             body, body, session_id=lead["session_id"])
+    say._write_state(path, "pending")
+    outcome, note, _ = say._deliver(v1_host, sender, "lead", body, path, retry=retry,
+                                    roster=v1_host.team("dev-"), ram={"free_gb": 4.0})
+    assert outcome == expected, note
+    assert [name for name, _ in v1_host.sent] == (["dev-lead"] if retry else [])
+
+
 def test_owner_visible_during_hold(stuck):
     owner = "dev-sol" + stuck.name[-1]
     assert stuck.sessions()[stuck.key]["owner"] == owner

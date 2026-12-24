@@ -236,7 +236,8 @@ def _route_error(sender: host.Member, destination: host.Member, correct: str) ->
 
 
 def _v1_route_refusal(sender: host.Member, destination: host.Member, message: str,
-                      policy: dict, roster: dict[str, host.Member]) -> str | None:
+                      policy: dict, roster: dict[str, host.Member],
+                      *, accepted: bool = False) -> str | None:
     """Creator-owned v1 communication matrix, keyed by verified Member identity.
 
     Message text can narrow an otherwise reserved purpose, but never widens a
@@ -290,8 +291,9 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
         return _route_error(sender, destination, "the owning Sol instead of a worker")
 
     # Creator, 24 Dec: the pods report to the director. The lead hears from a pod
-    # directly only while no coordinator seat is live to receive the report.
-    coordinator_live = any(member.get("role") == coordinator_role for member in roster.values())
+    # directly only while no coordinator seat is live to receive the report. A report
+    # already accepted for the lead is still delivered when the coordinator returns.
+    coordinator_live = not accepted and any(member.get("role") == coordinator_role for member in roster.values())
     if source in {"sol1", "sol2"} and (
             target == coordinator_role or (target == lead_role and not coordinator_live)):
         if purpose in {"blocked", "defect", "release"}:
