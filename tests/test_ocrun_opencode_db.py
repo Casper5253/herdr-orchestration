@@ -330,6 +330,7 @@ def test_headless_opencode_run_uses_durable_isolated_db_env_and_metadata(
 def test_policy_off_preserves_the_shared_db_environment_exactly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.delenv("OPENCODE_DB", raising=False)
     repo = tmp_path / "repo"
     repo.mkdir()
     captured: dict[str, str] = {}

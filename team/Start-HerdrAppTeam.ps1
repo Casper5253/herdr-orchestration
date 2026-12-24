@@ -217,7 +217,7 @@ function Invoke-Planned([string[]]$Argv, [switch]$RedactSession) {
         # Windows PowerShell 5.1 turns native stderr into a terminating error
         # under Stop, before it can be redacted. Keep the override local.
         $ErrorActionPreference = 'Continue'
-        $merged = @(& $hostTools[$Argv[0]] @rest 2>&1)
+        $merged = @(& $hostTools[$Argv[0]] @rest 2>&1 | ForEach-Object { $_ })
         $exitCode = $LASTEXITCODE
     } catch {
         $safeError = Protect-OutputText -Text $_.Exception.Message -Secrets $secrets
