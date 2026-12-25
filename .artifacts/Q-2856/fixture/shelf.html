@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Kintsugi shelf</title>
+<style>
+:root { color-scheme:dark; --ink:#f5e8d2; --bg:#281712; --gold:#ffd47d; }
+* { box-sizing:border-box }
+html,body { margin:0; min-height:100%; background:radial-gradient(ellipse at 50% 0%,#4a2c20 0%,#2b1812 46%,#1d100c 100%) fixed,#281712; color:var(--ink); font-family:Georgia,'Times New Roman',serif }
+body { min-height:100vh; overflow-x:hidden }
+main { width:min(1120px,92vw); margin:0 auto; padding:clamp(18px,4vh,44px) 0 72px }
+.level + .level { margin-top:clamp(28px,5vh,54px) }
+.level h2 { font-weight:400; font-size:clamp(22px,2.4vw,30px); letter-spacing:.01em; margin:0 0 14px; color:#f6dfbd; display:flex; align-items:baseline; gap:10px }
+.level h2 span { font:700 12px/1 system-ui,sans-serif; letter-spacing:.16em; color:var(--gold); border:1px solid #ffd47d55; border-radius:99px; padding:6px 8px }
+.pieces { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr)); gap:clamp(16px,2.4vw,28px); justify-items:center }
+.piece { width:100%; max-width:520px; background:linear-gradient(180deg,#3a241bdb,#2a1813e8); border:1px solid #ffdda82b; border-radius:18px; padding:16px; box-shadow:0 18px 40px #15080566,inset 0 1px #ffffff18 }
+.name { font-weight:400; font-size:clamp(19px,2vw,24px); margin:0 0 10px; display:flex; gap:10px; align-items:baseline }
+.name b { font:700 12px/1 system-ui,sans-serif; letter-spacing:.13em; color:var(--gold); opacity:.9 }
+.stage { position:relative; aspect-ratio:4/3; border-radius:12px; overflow:hidden; background:#39251e; border:1px solid #ffdda822 }
+.stage:after { content:""; position:absolute; inset:0; pointer-events:none; background:radial-gradient(ellipse closest-side,transparent 48%,#1c0b1755 130%) }
+.stage canvas { display:block; width:100%; height:100%; touch-action:pan-y; cursor:grab; outline:none; background:#39251e }
+.stage canvas:active { cursor:grabbing }
+.stage canvas:focus-visible { outline:2px solid #ffe3ac; outline-offset:-3px; border-radius:12px }
+.switch { display:flex; align-items:center; min-height:44px; width:100%; margin:12px 0 0; padding:3px; gap:3px; border:1px solid #ffdda833; border-radius:999px; background:#20110de6; font:13px/1.2 system-ui,sans-serif; color:#d8b89b; cursor:pointer }
+.switch span { flex:1; padding:9px 10px; border-radius:999px; transition:background .2s,color .2s }
+.switch[aria-checked="false"] span:first-child { background:linear-gradient(180deg,#8a3c2c,#63271f); color:#ffe9db; box-shadow:0 2px 10px #17080599 }
+.switch[aria-checked="true"] span:last-child { background:linear-gradient(180deg,#d99b3e,#a86b22); color:#2b1709; box-shadow:0 2px 12px #e7a83f55 }
+.switch:focus-visible { outline:2px solid #ffe3ac; outline-offset:3px }
+#playable { margin:0 0 clamp(28px,5vh,54px) }
+#playable h2 { font-weight:400; font-size:clamp(22px,2.4vw,30px); letter-spacing:.01em; margin:0 0 14px; color:#f6dfbd }
+.playable-list { display:flex; flex-wrap:wrap; gap:12px 22px; align-items:center }
+.playable-item { display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap }
+.playable-name { font-size:15px; color:#f6dfbd }
+.mend-link { display:inline-flex; align-items:center; justify-content:center; min-height:44px; padding:0 16px; border:1px solid #f9d791; border-radius:999px; color:#2b1709; background:linear-gradient(180deg,#d99b3e,#a86b22); font:15px/1.2 system-ui,sans-serif; text-decoration:none }
+.mend-link:hover,.mend-link:focus-visible { outline:2px solid #ffe3ac; outline-offset:2px; box-shadow:0 0 14px #f4a92b77 }
+@media(max-width:520px) { main { width:min(100% - 24px,1120px) } .piece { padding:12px }  }
+@media(prefers-reduced-motion:reduce) { .switch span { transition:none } }
+</style>
+</head>
+<body>
+<main id="shelf">
+<nav id="playable" aria-label="Playable pieces"></nav>
+<section class="level" data-level="1"><h2><span>1</span> Easy</h2><div class="pieces" data-pieces="1"></div></section>
+<section class="level" data-level="2"><h2><span>2</span> Learning</h2><div class="pieces" data-pieces="2"></div></section>
+<section class="level" data-level="3"><h2><span>3</span> Steady</h2><div class="pieces" data-pieces="3"></div></section>
+<section class="level" data-level="4"><h2><span>4</span> Skilled</h2><div class="pieces" data-pieces="4"></div></section>
+<section class="level" data-level="5"><h2><span>5</span> Expert</h2><div class="pieces" data-pieces="5"></div></section>
+<section class="level" data-level="6"><h2><span>6</span> Pro</h2><div class="pieces" data-pieces="6"></div></section>
+</main>
+<script type="module" src="/shelf.js"></script>
+</body>
+</html>
