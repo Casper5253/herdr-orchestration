@@ -374,3 +374,67 @@ def test_pace_displays_free_cloud_pool_only_for_v1_roster():
     assert "cloud" not in flat["pools"]
     assert v1["pools"]["cloud"]["status"] == "free"
     assert "cloud free" in v1["line"]
+
+
+def _codex_report(percent, reset_hours=2.0):
+    snap = snapshot(codex_primary=percent)
+    snap["codex"]["rate_limits"]["primary"]["resets_at"] = int((NOW + dt.timedelta(hours=reset_hours)).timestamp())
+    return pace.build(snap, POLICY, NOW)
+
+
+def test_pool_alert_reset_first_suppresses_80_and_90():
+    assert pace.pool_alerts(_codex_report(80.0, reset_hours=1.0), NOW) == []
+    assert pace.pool_alerts(_codex_report(90.0, reset_hours=0.5), NOW) == []
+
+
+def test_pool_alert_empty_first_is_one_line_with_empty_and_reset_hours():
+    alerts = pace.pool_alerts(_codex_report(80.0, reset_hours=2.0), NOW)
+    assert len(alerts) == 1
+    assert alerts[0]["threshold"] == 80
+    assert alerts[0]["message"] == "Codex 5h pool is at 80%; it runs out about 13:00 UTC and resets at 14:00 UTC."
+
+
+def test_pool_alert_unknown_pace_or_under_30_minutes_shows_percentage_without_hour():
+    snap = snapshot()
+    snap["claude"]["rate_limits"]["five_hour"]["used_percentage"] = 80.0
+    unknown = pace.build(snap, POLICY, NOW)
+    early = _codex_report(80.0, reset_hours=4.75)
+    for report in (unknown, early):
+        alerts = pace.pool_alerts(report, NOW)
+        assert alerts
+        assert all("UTC" not in row["message"] for row in alerts)
+        assert all("80%" in row["message"] for row in alerts)
+
+
+def test_pool_alert_jump_past_both_thresholds_sends_only_90(tmp_path):
+    sent = []
+    state = tmp_path / "alerts.json"
+    messages = pace.deliver_pool_alerts(_codex_report(91.0), NOW, state, sent.append)
+    assert len(messages) == 1
+    assert "91%" in messages[0]["message"]
+    assert messages[0]["threshold"] == 90
+    assert "80%" not in messages[0]["message"]
+    assert pace.deliver_pool_alerts(_codex_report(91.0), NOW, state, sent.append) == []
+    assert sent == [row["message"] for row in messages]
+
+
+def test_pool_alert_dedupe_80_then_90_and_new_reset_starts_fresh(tmp_path):
+    sent = []
+    state = tmp_path / "alerts.json"
+    first = pace.deliver_pool_alerts(_codex_report(80.0), NOW, state, sent.append)
+    second = pace.deliver_pool_alerts(_codex_report(90.0), NOW, state, sent.append)
+    assert [row["threshold"] for row in first + second] == [80, 90]
+    assert pace.deliver_pool_alerts(_codex_report(90.0), NOW, state, sent.append) == []
+    fresh = pace.deliver_pool_alerts(_codex_report(80.0, reset_hours=3.0), NOW, state, sent.append)
+    assert len(fresh) == 1
+    assert fresh[0]["threshold"] == 80
+    assert len(sent) == 3
+
+
+def test_pool_alert_same_reset_seconds_apart_warns_once(tmp_path):
+    sent = []
+    state = tmp_path / "alerts.json"
+    pace.deliver_pool_alerts(_codex_report(85.0), NOW, state, sent.append)
+    pace.deliver_pool_alerts(_codex_report(85.0, reset_hours=2.0 + 3 / 3600), NOW, state, sent.append)
+    pace.deliver_pool_alerts(_codex_report(85.0, reset_hours=2.0 - 3 / 3600), NOW, state, sent.append)
+    assert len(sent) == 1

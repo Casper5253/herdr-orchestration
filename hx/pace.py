@@ -4,9 +4,12 @@ from __future__ import annotations
 import datetime as dt
 import json
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from hx import devin, team_structure, usage
+
+ALERTS_SENT = Path.home() / ".herdr-team" / "state" / "pool-alerts.json"
 
 POOL_ORDER = ("claude", "codex", "opencode", "devin")
 POOL_LABELS = {
@@ -502,12 +505,124 @@ def reason_for(report: dict[str, Any] | None, worker: Any) -> str:
     return str(entry.get("reason") or "")
 
 
-def command(as_json: bool = False) -> int:
+def command(as_json: bool = False, alerts: bool = False) -> int:
     policy = usage.load_policy()
     report = build(usage.usage_snapshot(policy), policy)
+    if alerts:
+        deliver_pool_alerts(report, dt.datetime.now(dt.timezone.utc), ALERTS_SENT, print)
+        return 0
     if as_json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
         print(report["line"])
         print(report["deep_line"])
     return 0
+
+
+def pool_alerts(report: dict[str, Any], now: dt.datetime) -> list[dict[str, Any]]:
+    """Threshold alert candidates for quota pools, without sending or deduplicating them."""
+    alerts: list[dict[str, Any]] = []
+    for pool in (report.get("pools") or {}).values():
+        if not isinstance(pool, dict):
+            continue
+        label = str(pool.get("label") or pool.get("pool") or "pool")
+        pool_name = str(pool.get("pool") or "")
+        for window in pool.get("windows") or []:
+            if not isinstance(window, dict):
+                continue
+            used = window.get("used")
+            if not isinstance(used, (int, float)) or isinstance(used, bool):
+                continue
+            percent = float(used) * 100.0
+            if percent < 80.0:
+                continue
+            threshold = 90 if percent >= 90.0 else 80
+            name = str(window.get("name") or "window")
+            reset = _instant(window.get("reset_at"))
+            elapsed = window.get("elapsed")
+            remaining = window.get("remaining_seconds")
+            timed = (
+                reset is not None
+                and isinstance(elapsed, (int, float)) and not isinstance(elapsed, bool)
+                and isinstance(remaining, (int, float)) and not isinstance(remaining, bool)
+                and 0 < float(elapsed) < 1
+                and float(used) > 0
+            )
+            empty_at: dt.datetime | None = None
+            if timed:
+                length_seconds = float(remaining) / (1.0 - float(elapsed))
+                elapsed_seconds = length_seconds * float(elapsed)
+                if elapsed_seconds >= 30 * 60:
+                    empty_in = elapsed_seconds / float(used) - elapsed_seconds
+                    exact_empty = now + dt.timedelta(seconds=empty_in)
+                    empty_at = exact_empty.replace(minute=0, second=0, microsecond=0)
+                    if exact_empty.minute or exact_empty.second or exact_empty.microsecond:
+                        empty_at += dt.timedelta(hours=1)
+                    if exact_empty >= reset:
+                        continue
+                else:
+                    timed = False
+            base = f"{label} {name} pool is at {percent:.0f}%"
+            if empty_at is not None and reset is not None:
+                message = (
+                    f"{base}; it runs out about {empty_at.strftime('%H:%M UTC')}"
+                    f" and resets at {reset.strftime('%H:%M UTC')}."
+                )
+            else:
+                message = f"{base}."
+            alerts.append({
+                "pool": pool_name,
+                "window": name,
+                "threshold": threshold,
+                "reset_at": reset.isoformat() if reset is not None else "unknown",
+                "percent": percent,
+                "message": message,
+            })
+    return alerts
+
+
+def _reset_key(reset_at: Any) -> str:
+    """One name per reset: some pools report the same reset a few seconds apart."""
+    reset = _instant(reset_at)
+    return "unknown" if reset is None else str(round(reset.timestamp() / 600))
+
+
+def _alert_state(path: Path) -> dict[str, list[int]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    raw = data.get("sent") if isinstance(data, dict) else None
+    state: dict[str, list[int]] = {}
+    if isinstance(raw, dict):
+        for key, values in raw.items():
+            if isinstance(key, str) and isinstance(values, list):
+                state[key] = [int(v) for v in values if v in (80, 90)]
+    return state
+
+
+def deliver_pool_alerts(
+    report: dict[str, Any],
+    now: dt.datetime,
+    state_path: Path,
+    send: Any,
+) -> list[dict[str, Any]]:
+    """Send due pool alerts through the caller-provided sender and remember them."""
+    path = Path(state_path)
+    state = _alert_state(path)
+    delivered: list[dict[str, Any]] = []
+    for alert in pool_alerts(report, now):
+        key = "|".join((alert["pool"], alert["window"], _reset_key(alert["reset_at"])))
+        sent_thresholds = set(state.get(key, []))
+        if any(sent >= int(alert["threshold"]) for sent in sent_thresholds):
+            continue
+        send(alert["message"])
+        delivered.append(alert)
+        sent_thresholds.add(int(alert["threshold"]))
+        state[key] = sorted(sent_thresholds)
+    if delivered:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps({"sent": state}, indent=2, sort_keys=True), encoding="utf-8")
+        tmp.replace(path)
+    return delivered

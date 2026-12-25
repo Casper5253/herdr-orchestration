@@ -25,7 +25,9 @@ def _add_pace_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Pool pacing from hx usage: used share, elapsed share and pace per window.",
     )
     parser.add_argument("--json", action="store_true", dest="as_json")
-    parser.set_defaults(func=lambda args: pace.command(as_json=args.as_json))
+    parser.add_argument("--alerts", action="store_true",
+                        help="Print each new 80 or 90 percent warning once, and nothing when there is none.")
+    parser.set_defaults(func=lambda args: pace.command(as_json=args.as_json, alerts=args.alerts))
 
 
 def _add_split_parser(subparsers: argparse._SubParsersAction) -> None:
