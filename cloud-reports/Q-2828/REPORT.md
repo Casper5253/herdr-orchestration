@@ -64,14 +64,27 @@ At 390 the spout reads open and both bands read. The top view shows the
 open mouth, inner surface and glazed rim; the separations view shows the
 beak whole on its quarter shard.
 
+### Gate correction (round 4)
+Independent check found 14 inverted outer triangles at station pairs 14–16 —
+shell compression on the inside of the bend. Fixed by reshaping the control
+path onto a constant-radius arc (centre (44,57), radius 22 mm, sampled every
+~19.5°) so the spine's curvature radius stays larger than the local tube
+radius everywhere; the sheet endpoints (44,35) → (68,65) are exact and the
+horizontal root tangent — hence the wall seat — is preserved. Verified per
+triangle from the actual position and normal attributes: **zero inverted and
+zero degenerate triangles across all 5200 tube triangles** (both surfaces and
+both rims), and zero tube vertices inside the pot interior. New kit
+regression asserts exactly this for every emitted tube triangle — strictly
+positive cross·normal and nonzero area — so a fold can never come back
+hidden. Diameters, seat, mouth, glaze, outline, old hashes and non-tube
+behaviour unchanged: kit 0, rows 0, both touch checks 0, ribbon-mug/snow-lid/
+vase/plum/honey-dip digests byte-identical to pristine. Four pictures
+refreshed; the beak now sweeps in one smooth curve.
+
 ### What still bothers me
 - The bore is visual only: the pot wall keeps its inner surface, so no
   hole connects the spout to the interior — the brief's scope excludes
   cutting the wall, and the inside of the pot is verified clean.
-- A handful of triangles on the inside of the tightest bend invert their
-  geometric winding (shell compression). Vertex normals remain correct and
-  the game materials are double-sided, so nothing visible; the rim and cap
-  windings the brief asks about are exact.
 - The mouth tangent is near-vertical because the sheet fixes the mouth
   above the rim; a small outward lean would read even more hōhin.
 - The spout is flat cream — the single-colour-per-part contract means the

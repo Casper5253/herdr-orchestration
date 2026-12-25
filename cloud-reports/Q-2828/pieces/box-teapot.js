@@ -63,7 +63,7 @@ function inside(row,size){
 // the beak: one tapered hollow tube in the 45° radial plane, root tangent
 // nearly horizontal so the root rim seats inside the 4 mm wall. mm sheet
 // dimensions converted to the row's metres; heights are above the base.
-const SPOUT=[[44,35],[56,35],[63,42],[66.5,54],[68,65]].map(([x,h])=>[x/1000,BASEY+h/1000])
+const SPOUT=[[44,35],[51.34,36.26],[57.85,39.9],[62.76,45.51],[65.52,52.43],[68,65]].map(([x,h])=>[x/1000,BASEY+h/1000])
 const SPOT=Math.PI/4
 export default {
   route:'box-teapot', order:140, flowers:false,

@@ -240,6 +240,18 @@ for(const piece of PIECES.filter(piece=>!only||piece.route===only)){
           if(k===entry.shard-1)continue
           assert.equal(o.length,bare.fit.outlines[k].length,route+' only the tube shard outline grows')
         }
+        // regression: every emitted tube triangle — both surfaces and both
+        // rims — has strictly positive cross·normal and nonzero area. The
+        // sweep must never fold; a double-sided material only hides a fold.
+        for(let tt=0;tt<totalTris;tt++){
+          const i=tt*3
+          const a=new T.Vector3().fromBufferAttribute(pos,i),b=new T.Vector3().fromBufferAttribute(pos,i+1),cc=new T.Vector3().fromBufferAttribute(pos,i+2)
+          const e1=b.clone().sub(a),e2=cc.clone().sub(a)
+          const cross=e1.cross(e2)
+          assert.ok(cross.length()>1e-12,route+' no degenerate tube triangles')
+          const n=new T.Vector3().fromBufferAttribute(nor,i)
+          assert.ok(cross.dot(n)>0,route+' no inverted tube triangles')
+        }
         // the join stays clear of both seams: tube azimuths keep a margin from
         // the shard edge angles
         const sector=Math.PI*2/row.strips
