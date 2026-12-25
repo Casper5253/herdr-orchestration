@@ -302,7 +302,7 @@ export function createStory({scene,camera,cotton=null,linen=null,pits=null,pivot
   const buttonTargets=[new V(-.047,.006,.086),new V(-.015,.006,.105),new V(.020,.006,.078),new V(.052,.006,.103)]
   const stillQ=new Q(),rollQ=new Q().setFromEuler(new T.Euler(0,0,Math.PI/2))
   const buttonRollDuration=.34,buttonRollGap=.36
-  let sim=null,phase='enter',phaseAt=0,time=0,openAt=null,knocks=0,answerMs=null
+  let sim=null,phase='enter',phaseAt=0,time=0,openAt=null,knocks=0,resumed=false,answerMs=null
   let advancing=false
   if(visit.returned){
     phase=tomorrow?'waiting':'returned'
@@ -364,6 +364,15 @@ export function createStory({scene,camera,cotton=null,linen=null,pits=null,pivot
     phaseAt=time
     answerMs=0
     click()
+  }
+  // A visit that was put down halfway: no knock and no scarf, everything where it was left.
+  function resume(){
+    resumed=true
+    openAt=time-9
+    phase='opening'
+    group.rotation.set(0,0,0)
+    for(const p of pieces)p.mesh.visible=true
+    updateOpening()
   }
   function scatterPosition(p,t,out){
     const from=p.storyFrom,home=p.home
@@ -466,7 +475,7 @@ export function createStory({scene,camera,cotton=null,linen=null,pits=null,pivot
   }
   function tick(dt){
     time+=dt
-    if(!visit.returned&&knocks<knockCount&&time>=.12+knocks*.34){
+    if(!visit.returned&&!resumed&&knocks<knockCount&&time>=.12+knocks*.34){
       knock()
       knocks++
     }
@@ -591,6 +600,7 @@ export function createStory({scene,camera,cotton=null,linen=null,pits=null,pivot
     buttons:buttons.map(b=>({index:b.index,color:b.color,state:b.state,visible:b.mesh.visible,position:b.mesh.position.toArray()})),
     pieces:pieces.map(p=>({id:p.id,state:p.state,visible:p.mesh.visible,position:p.mesh.position.toArray()}))
   })
+  tick.resume=resume
   tick.holdsPieces=()=>phase==='enter'||phase==='ready'||phase==='opening'
   tick.group=group
   tick.bundlePoint=()=>screenOf(tomorrow?.visible?tomorrow.position:group.position)

@@ -25,8 +25,13 @@ builder discover it automatically.
    Leave any stroke made by gold blank in the painting. Set `paint.wrap` to
    true when u runs once around the wall, so the paint continues past the
    edge of the image.
-5. Optionally set `hardware` on the export to `'knob'`, `'strap'`, `'spout'`
-   or `'cap'`. This reserves a slot only. Use `flowers: false` to hide the sprig.
+5. Optionally set `attach` on the export to carry a part on one shard:
+   `{shard:2, strap:{path, angle, width, thickness}, colour:{x,y,z}}` sweeps
+   one closed rounded band along a smooth curve through `path` in the
+   vertical plane at `angle` round the axis; `turn` instead turns a profile
+   round the axis. Metres, in the same space as the row. The part joins the
+   shard as glaze, takes the paint at `colour`, and its silhouette joins the
+   shard outline. Use `flowers: false` to hide the sprig.
 
 Everything the row needs is in your file: `strips`, `wall`, `cuts`, `slots`,
 `angles`, `ovalX`, `ovalZ`. Run the checks here. With `PIECE_ROW=<route>` they

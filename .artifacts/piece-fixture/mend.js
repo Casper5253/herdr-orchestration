@@ -60,7 +60,7 @@ export async function mend({scene,bowl,camera,canvas,pivot,autoJoin=false,fit=bo
     }else if(i===5||i===2){foot.scale.setScalar(.45);shadow.scale.setScalar(.6)}
     shadow.name='Shade_'+(i+1)
     foot.name='Foot_'+(i+1)
-    return {mesh,seat,home,rest,angle:angles[i],shadow,foot,outline,id:i+1}
+    return {mesh,seat,home,rest,angle:angles[i],shadow,foot,outline,id:i+1,restSaved:true}
   })
   for(const p of pieces)scene.add(p.mesh)
   const sim=await physics(pieces,{anchorAngleTolerance:plum ? .028 : .014,...(plum?{settleDampDelay:.18,settleAngularDamping:1000,settleLinearDamping:400}:{})})
@@ -77,6 +77,7 @@ export async function mend({scene,bowl,camera,canvas,pivot,autoJoin=false,fit=bo
     return [(u.x+1)*innerWidth/2,(1-u.y)*innerHeight/2]
   }
   const axis=new V(),orientation=new Q()
+  const fitLayout=fit.layout??fit.label??'bowl'
   const fits=[]
   let count=0
   if(autoJoin){
@@ -106,6 +107,10 @@ export async function mend({scene,bowl,camera,canvas,pivot,autoJoin=false,fit=bo
   })
   let drag,parked=null,pointer=null,prompt=false,lastAction=performance.now()
   const twist=new TwistTracker()
+  const fitReleaseListeners=new Set()
+  function emitFitRelease(){
+    for(const listener of fitReleaseListeners)listener(snapshotFitState())
+  }
   const verbPoint=()=>{
     if(parked){const [x,y]=toScreen(worldSeat(parked));return {x,y:Math.min(innerHeight-60,y+130)}}
     if(pointer)return pointer
@@ -202,7 +207,16 @@ export async function mend({scene,bowl,camera,canvas,pivot,autoJoin=false,fit=bo
     if(parked&&(plateTurn||!p||p===parked||p.state!=='loose'))return circle(e)
     if(plateTurn)return
     if(!p||p.state!=='loose')return
+    // Another shard may lie where the finger starts its circle. The movement tells which one is meant.
+    if(parked&&touch){
+      circle(e)
+      drag.other={p,x:e.clientX,y:e.clientY}
+      return
+    }
     if(parked)letGo(parked,false)
+    hold(e,p,touch)
+  }
+  function hold(e,p,touch){
     e.stopImmediatePropagation()
     lastAction=performance.now()
     settlePrompt()
@@ -254,6 +268,18 @@ export async function mend({scene,bowl,camera,canvas,pivot,autoJoin=false,fit=bo
     e.stopImmediatePropagation()
     lastAction=performance.now()
     if(drag.touches.has(e.pointerId))drag.touches.set(e.pointerId,{x:e.clientX,y:e.clientY})
+    if(drag.other){
+      const {p,x:fromX,y:fromY}=drag.other,[x,y]=toScreen(worldSeat(drag.p))
+      const mx=e.clientX-fromX,my=e.clientY-fromY,far=Math.hypot(fromX-x,fromY-y)||1
+      if(Math.hypot(mx,my)<14)return
+      const out=Math.abs(mx*(fromX-x)+my*(fromY-y))/far,round=Math.abs(mx*(fromY-y)-my*(fromX-x))/far
+      drag.other=null
+      if(out>round){
+        letGo(drag.p,false)
+        hold({clientX:fromX,clientY:fromY,pointerId:e.pointerId,timeStamp:e.timeStamp,stopImmediatePropagation(){}},p,true)
+        return move(e)
+      }
+    }
     if(drag.around!=null){
       const [x,y]=toScreen(worldSeat(drag.p)),next=Math.atan2(e.clientY-y,e.clientX-x)
       // Close to the centre a small slip would spin the piece.
@@ -343,6 +369,8 @@ export async function mend({scene,bowl,camera,canvas,pivot,autoJoin=false,fit=bo
     p.releaseError=p.range
     p.offset=p.from.clone().sub(worldSeat(p)).applyQuaternion(pivot.quaternion.clone().invert())
     p.release=performance.now()
+    if(!good)p.restSaved=false
+    emitFitRelease()
   }
   canvas.addEventListener('pointerdown',pick,true)
   canvas.addEventListener('pointermove',move,true)
@@ -429,6 +457,10 @@ export async function mend({scene,bowl,camera,canvas,pivot,autoJoin=false,fit=bo
     sim.step(dt)
     for(const p of pieces){
       p.age+=dt
+      if(p.state==='loose'&&p.settled!=null&&!p.restSaved){
+        p.restSaved=true
+        emitFitRelease()
+      }
       if(p.outline)p.outline.visible=p.state==='loose'||p.state==='returning'
       if(p.state==='held')follow(p,dt)
       if(['seating','returning'].includes(p.state))animate(p)
@@ -463,8 +495,101 @@ export async function mend({scene,bowl,camera,canvas,pivot,autoJoin=false,fit=bo
     wobble:p.wobble,touch:p.firstTouch,rock:p.rock,settled:p.settled,initial:p.initial,response:p.response,hinted:p.hinted,
     range:p.range,angle:p.angle,ready:drag?.p===p&&drag.ready,fitError:p.fitError,error:p.releaseError,fit:p.join-p.release,sound:p.sound,audioDelay:p.audioDelay
   }))
+  function snapshotFitState(){
+    const seatedIds=[],seatedErrors=Array(pieces.length).fill(null),poses=Array(pieces.length).fill(null),states=[]
+    for(const p of pieces){
+      const error=fits[p.id-1]
+      const seated=p.state==='joined'||error!=null
+      states[p.id-1]=p.state
+      if(seated){
+        seatedIds.push(p.id)
+        seatedErrors[p.id-1]=error??p.fitError??0
+      }else if(p.state==='loose'&&p.settled!=null){
+        poses[p.id-1]=[...p.mesh.position.toArray(),...p.mesh.quaternion.toArray(),p.settled]
+      }else{
+        const home=p.home.clone()
+        home.y=.005+depth(p,p.rest)
+        poses[p.id-1]=[...home.toArray(),...p.rest.toArray(),0]
+      }
+    }
+    return {version:1,layout:fitLayout,total:pieces.length,seatedIds,seatedErrors,poses,states}
+  }
+  function lowPoint(p){
+    if(!p.vertices)return null
+    const low=new V(),v=new V()
+    let n=0
+    if(p.vertices instanceof Float32Array){
+      for(let i=0;i<p.vertices.length;i+=3){
+        v.set(p.vertices[i],p.vertices[i+1],p.vertices[i+2]).applyQuaternion(p.mesh.quaternion).add(p.mesh.position)
+        if(v.y<.007){low.add(v);n++}
+      }
+    }else for(const vertex of p.vertices){
+      v.copy(vertex).applyQuaternion(p.mesh.quaternion).add(p.mesh.position)
+      if(v.y<.007){low.add(v);n++}
+    }
+    return n?low.divideScalar(n):null
+  }
+  function restoreFitState(state){
+    if(!state||state.version!==1||state.total!==pieces.length)throw Error('unsupported fit resume state')
+    if(state.layout&&state.layout!==fitLayout)throw Error('fit resume layout mismatch')
+    count=0
+    fits.length=0
+    for(const p of pieces){
+      const index=p.id-1,error=state.seatedErrors?.[index],seated=state.seatedIds?state.seatedIds.includes(p.id):error!=null
+      if(seated){
+        const fitError=error??0
+        fits[index]=fitError
+        count++
+        p.fitError=fitError
+        p.body.setEnabled(false)
+        p.state='joined'
+        p.mesh.scale.setScalar(1-fitError*.018)
+        pivot.add(p.mesh)
+        p.mesh.position.copy(p.seat)
+        p.mesh.quaternion.identity()
+        p.shadow.visible=false
+        p.foot.visible=false
+        continue
+      }
+      const pose=state.poses?.[index]
+      scene.add(p.mesh)
+      p.state='loose'
+      p.mesh.scale.setScalar(1)
+      if(pose){
+        p.mesh.position.fromArray(pose.slice(0,3))
+        p.mesh.quaternion.fromArray(pose.slice(3,7))
+        p.settled=pose[7]??0
+      }else{
+        p.mesh.position.copy(p.home)
+        p.mesh.position.y=.005+depth(p,p.rest)
+        p.mesh.quaternion.copy(p.rest)
+        p.settled=0
+      }
+      p.body.setEnabled(true)
+      p.body.setTranslation(p.mesh.position,true)
+      p.body.setRotation(p.mesh.quaternion,true)
+      p.body.setLinvel({x:0,y:0,z:0},true)
+      p.body.setAngvel({x:0,y:0,z:0},true)
+      p.elapsed=p.settled
+      p.age=0
+      p.anchor={pos:p.mesh.position.clone(),q:p.mesh.quaternion.clone(),time:p.elapsed}
+      p.low=lowPoint(p)
+      p.foot.visible=!!p.settled
+      p.shadow.visible=true
+      p.restSaved=true
+      p.body.sleep()
+    }
+    if(!drag)show()
+  }
   const up=new V(),prev=new Q()
   let mask=-1,bottom
+  tick.snapshotFitState=snapshotFitState
+  tick.restoreFitState=restoreFitState
+  tick.onFitRelease=listener=>{
+    if(typeof listener!=='function')throw Error('fit release listener must be a function')
+    fitReleaseListeners.add(listener)
+    return()=>fitReleaseListeners.delete(listener)
+  }
   tick.fits=fits
   tick.total=pieces.length
   tick.dragging=()=>!!drag

@@ -1,5 +1,6 @@
-﻿import * as T from 'three'
+import * as T from 'three'
 import {PIECES,findPiece,paintUV} from './pieces.js'
+import {profile} from './outline.js'
 
 const V=T.Vector3
 const PIECE_ROWS={
@@ -130,45 +131,6 @@ for(const row of Object.values(PIECE_ROWS)){
   if(row.tolerance==null)row.tolerance=3
 }
 const sector=strips=>Math.PI*2/strips
-// One flowing outline through the same stops: monotone cubics, so it never bulges past a stop.
-const flows=new WeakMap()
-function flow(stops){
-  let made=flows.get(stops)
-  if(made)return made
-  const n=stops.length
-  const slopes=axis=>{
-    const d=[],m=[]
-    for(let i=0;i<n-1;i++)d.push((stops[i+1][axis]-stops[i][axis])/(stops[i+1][0]-stops[i][0]))
-    for(let i=0;i<n;i++){
-      const a=d[i-1]??d[i],b=d[i]??d[i-1]
-      m.push(a*b<=0?0:2*a*b/(a+b))
-    }
-    return m
-  }
-  made=[slopes(1),slopes(2)]
-  flows.set(stops,made)
-  return made
-}
-function flowing(shape,u){
-  const {stops}=shape,[mr,my]=flow(stops)
-  let i=0
-  while(i<stops.length-2&&u>stops[i+1][0])i++
-  const [u0,r0,y0]=stops[i],[u1,r1,y1]=stops[i+1],h=u1-u0,k=(u-u0)/h,k2=k*k,k3=k2*k
-  const at=(a,b,ma,mb)=>(2*k3-3*k2+1)*a+(k3-2*k2+k)*h*ma+(3*k2-2*k3)*b+(k3-k2)*h*mb
-  return [at(r0,r1,mr[i],mr[i+1]),shape.baseY+at(y0,y1,my[i],my[i+1])]
-}
-function profile(shape,u){
-  u=T.MathUtils.clamp(u,0,1)
-  if(shape.fracture)return flowing(shape,u)
-  for(let i=0;i<shape.stops.length-1;i++){
-    const [u0,r0,y0]=shape.stops[i],[u1,r1,y1]=shape.stops[i+1]
-    if(u>u1)continue
-    const k=T.MathUtils.smoothstep((u-u0)/(u1-u0),0,1)
-    return [T.MathUtils.lerp(r0,r1,k),shape.baseY+T.MathUtils.lerp(y0,y1,k)]
-  }
-  const [,r,y]=shape.stops.at(-1)
-  return [r,shape.baseY+y]
-}
 function surface(shape,a,u){
   let [r,y]=profile(shape,u)
   if(shape.notch){
@@ -238,6 +200,7 @@ function shard(id,materials,paint){
       positions.push(x,y,z)
       normals.push(...(normal??v.n).toArray())
       if(clay)uv.push((x+z)*9,y*32)
+      else if(v.uv)uv.push(...v.uv)
       else if(glaze)uv.push(...glaze[at])
       else uv.push(.9+x*2.35,.35+z*2.32)
     }
@@ -276,6 +239,200 @@ function shard(id,materials,paint){
   }
   return {triangle,quad,edge,build,outline}
 }
+// — attachments: a strap or turned part emitted into one shard as glaze —
+function crSpline(pts,samples){
+  const P=i=>pts[Math.max(0,Math.min(pts.length-1,i))]
+  const out=[]
+  const per=Math.max(6,Math.ceil(samples/(pts.length-1)))
+  for(let s=0;s<pts.length-1;s++)for(let k=0;k<per;k++){
+    const t=k/per,p0=P(s-1),p1=P(s),p2=P(s+1),p3=P(s+2)
+    out.push([0,1].map(m=>.5*((2*p1[m])+(-p0[m]+p2[m])*t+(2*p0[m]-5*p1[m]+4*p2[m]-p3[m])*t*t+(-p0[m]+3*p1[m]-3*p2[m]+p3[m])*t*t*t)))
+  }
+  out.push([...pts.at(-1)])
+  return out
+}
+const sq=(v,e)=>Math.sign(v)*Math.abs(v)**e
+
+// plane point (x radial, y height) at azimuth angle to world; matches surface()'s x=r sin a, z=r cos a
+function planeToWorld(x,y,angle){
+  return new V(Math.sin(angle)*x,y,Math.cos(angle)*x)
+}
+
+// sweep one closed rounded band along a smooth curve through path, in the
+// vertical plane at angle round the axis. Returns vertices as {p,n,uv} rings.
+function sweepStrap({path,angle=0,width=.015,thickness=.004},uv,stations=56,ring=16,wall){
+  const build=extLen=>{
+    const spine=crSpline(path,stations)
+    // sink both ends along the end tangents, into the wall — adaptively when
+    // wall radii are known, so no cap vertex crosses the inner surface
+    const ext=(tip,next)=>{
+      const dx=tip[0]-next[0],dy=tip[1]-next[1],len=Math.hypot(dx,dy)
+      return [tip[0]+dx/len*extLen,tip[1]+dy/len*extLen]
+    }
+    spine.unshift(ext(spine[0],spine[1]))
+    spine.push(ext(spine.at(-1),spine.at(-2)))
+    return spine
+  }
+  // pick the deepest extension whose end rings still clear the inner wall
+  let extLen=.0015
+  if(wall){
+    const radial=(x,y)=>planeToWorld(x,y,angle)
+    const outX=Math.cos(angle),outZ=-Math.sin(angle)
+    const capClear=(spine,end)=>{
+      const i=end===0?0:spine.length-1
+      const [sx,sy]=spine[i]
+      const [nx,ny]=spine[end===0?1:spine.length-2]
+      let tx=sx-nx,ty=sy-ny
+      const tl=Math.hypot(tx,ty);tx/=tl;ty/=tl
+      const qx=ty,qy=-tx
+      const center=radial(sx,sy)
+      for(let j=0;j<ring;j++){
+        const th=j/ring*Math.PI*2
+        const w=width/2*sq(Math.cos(th),.5),t=thickness/2*sq(Math.sin(th),.5)
+        const p=center.clone().add(radial(sx+qx*w,sy+qy*w).sub(center)).add(new V(outX*t,0,outZ*t))
+        const r=Math.hypot(p.x,p.z)
+        const [inner,outer]=wall(p.y)
+        if(r<inner+.0002||r>outer+.0004)return false
+      }
+      const rc=Math.hypot(center.x,center.z)
+      const [ci,co]=wall(center.y)
+      return rc>=ci+.0002&&rc<=co+.0004
+    }
+    extLen=0
+    for(const tryLen of [.0015,.0012,.0009,.0006,.0003,0]){
+      const spine=build(tryLen)
+      if(capClear(spine,0)&&capClear(spine,1)){extLen=tryLen;break}
+    }
+  }
+  const spine=build(extLen)
+  const radial=(x,y)=>planeToWorld(x,y,angle)
+  const outX=Math.cos(angle),outZ=-Math.sin(angle) // out-of-plane horizontal
+  const rings=[]
+  for(let i=0;i<spine.length;i++){
+    const [sx,sy]=spine[i]
+    const [nx,ny]=spine[Math.min(spine.length-1,i+1)]
+    const [px,py]=spine[Math.max(0,i-1)]
+    let tx=nx-px,ty=ny-py
+    const tl=Math.hypot(tx,ty);tx/=tl;ty/=tl
+    const qx=ty,qy=-tx // in-plane perpendicular — the strap width lies in the vertical plane
+    const center=radial(sx,sy)
+    // roots taper slightly into the wall, like a pulled clay strap
+    const endD=Math.min(i,spine.length-1-i)/spine.length
+    const taper=1-.18*Math.max(0,1-endD*18)
+    const pts=[]
+    for(let j=0;j<ring;j++){
+      const th=j/ring*Math.PI*2
+      const w=width/2*taper*sq(Math.cos(th),.5),t=thickness/2*taper*sq(Math.sin(th),.5)
+      const inplane=radial(sx+qx*w,sy+qy*w).sub(center)
+      const p=center.clone().add(inplane).add(new V(outX*t,0,outZ*t))
+      pts.push({p,center})
+    }
+    rings.push(pts)
+  }
+  // smooth normals from the parametric grid, oriented away from the spine
+  for(let i=0;i<rings.length;i++)for(let j=0;j<ring;j++){
+    const cur=rings[i][j]
+    const along=rings[Math.min(rings.length-1,i+1)][j].p.clone().sub(rings[Math.max(0,i-1)][j].p)
+    const around=rings[i][(j+1)%ring].p.clone().sub(rings[i][(j-1+ring)%ring].p)
+    const n=around.clone().cross(along).normalize()
+    if(n.dot(cur.p.clone().sub(cur.center))<0)n.negate()
+    cur.n=n
+    if(uv)cur.uv=uv
+  }
+  return rings
+}
+
+function radiusAtHeight(shape,y){
+  let best=0,bd=1e9
+  for(let i=0;i<=400;i++){
+    const [r,py]=profile(shape,i/400)
+    const d=Math.abs(py-y)
+    if(d<bd){bd=d;best=r}
+  }
+  return best
+}
+function emitStrap(part,strap,paint,colour,shape){
+  const uv=paint?.projection?paintUV(paint,new V(colour?.x??0,colour?.y??0,colour?.z??0),false):null
+  const wall=shape?y=>{
+    const outer=radiusAtHeight(shape,y)*((shape.ovalX??1)+(shape.ovalZ??1))/2
+    return [outer-shape.wall,outer]
+  }:null
+  const rings=sweepStrap(strap,uv,56,16,wall)
+  const ring=rings[0].length
+  for(let i=0;i<rings.length-1;i++)for(let j=0;j<ring;j++){
+    const a=rings[i][j],b=rings[i][(j+1)%ring],c=rings[i+1][(j+1)%ring],d=rings[i+1][j]
+    part.quad(a,b,c,d)
+  }
+  // cap both ends — they sink inside the wall, but the shard stays a closed solid.
+  // flat cap normals on every cap vertex; winding matches the outward cap normal
+  for(const [end,tip] of [[0,1],[rings.length-1,rings.length-2]]){
+    const capN=rings[end][0].center.clone().sub(rings[tip][0].center).normalize()
+    const flat=v=>({p:v.p,n:capN,uv})
+    const centre={p:rings[end][0].center.clone(),n:capN,uv}
+    for(let j=0;j<ring;j++){
+      const a=flat(rings[end][j]),b=flat(rings[end][(j+1)%ring])
+      if(end===0)part.triangle(centre,b,a)
+      else part.triangle(centre,a,b)
+    }
+  }
+  // the silhouette of the part joins the shard outline, strided
+  for(let i=0;i<rings.length;i+=3)for(let j=0;j<ring;j+=2)part.outline.push(rings[i][j].p)
+}
+
+// a profile turned round the axis, closed on top — for knobs and lids
+function emitTurn(part,turn,paint,colour){
+  const uv=paint?.projection?paintUV(paint,new V(colour?.x??0,colour?.y??0,colour?.z??0),false):null
+  const seg=32,rings=[]
+  for(const [r,y] of turn){
+    const pts=[]
+    for(let j=0;j<seg;j++){
+      const a=j/seg*Math.PI*2
+      pts.push({p:new V(Math.sin(a)*r,y,Math.cos(a)*r)})
+    }
+    rings.push(pts)
+  }
+  for(let i=0;i<rings.length;i++)for(let j=0;j<seg;j++){
+    const cur=rings[i][j]
+    const along=rings[Math.min(rings.length-1,i+1)][j].p.clone().sub(rings[Math.max(0,i-1)][j].p)
+    const around=rings[i][(j+1)%seg].p.clone().sub(rings[i][(j-1+seg)%seg].p)
+    const n=around.clone().cross(along).normalize()
+    if(n.dot(new V(cur.p.x,0,cur.p.z))<0)n.negate()
+    cur.n=n
+    if(uv)cur.uv=uv
+  }
+  for(let i=0;i<rings.length-1;i++)for(let j=0;j<seg;j++){
+    const a=rings[i][j],b=rings[i][(j+1)%seg],c=rings[i+1][(j+1)%seg],d=rings[i+1][j]
+    part.quad(a,b,c,d)
+  }
+  for(const end of [0,rings.length-1]){
+    const y=rings[end][0].p.y
+    const capN=new V(0,end?1:-1,0)
+    const flat=v=>({p:v.p,n:capN,uv})
+    const centre={p:new V(0,y,0),n:capN,uv}
+    for(let j=0;j<seg;j++){
+      const a=flat(rings[end][j]),b=flat(rings[end][(j+1)%seg])
+      if(end===0)part.triangle(centre,b,a)
+      else part.triangle(centre,a,b)
+    }
+  }
+  for(let i=0;i<rings.length;i++)for(let j=0;j<seg;j+=2)part.outline.push(rings[i][j].p)
+}
+
+function emitAttach(part,shardId,attach,paint,pieceName,strips,shape){
+  for(const entry of attach??[]){
+    if(!Number.isInteger(entry.shard)||entry.shard<1||entry.shard>strips+1)throw Error(pieceName+' attach shard '+entry.shard+' does not exist')
+    if(entry.shard!==shardId)continue
+    if(entry.strap){
+      if(!entry.strap.path||entry.strap.path.length<3)throw Error(pieceName+' strap path needs at least 3 points')
+      emitStrap(part,entry.strap,paint,entry.colour,shape)
+    }
+    if(entry.turn){
+      if(!Array.isArray(entry.turn)||entry.turn.length<2)throw Error(pieceName+' turn profile needs at least 2 points')
+      emitTurn(part,entry.turn,paint,entry.colour)
+    }
+  }
+}
+
 const lip=c=>[c.top,...c.rim,c.bottom]
 function petal(part,rows,width,length){
   const inner=rows[0],outer=rows.at(-1)
@@ -307,6 +464,8 @@ export function tallVase({Glaze,Clay,row='vase'}={}){
   const shape=typeof row==='string'?PIECE_ROWS[row]:row
   if(!shape)throw Error('unknown Kintsugi piece row '+row)
   const paint=findPiece(row)?.paint
+  const attach=typeof row==='string'?findPiece(row)?.attach:row.attach
+  const attachName=(typeof row==='string'?row:row.route??row.name??'custom')+' piece' 
   const {strips,width,length}=shape
   const sectorAngle=sector(strips)
   const bowl=new T.Group(),outlines=[],lines=[]
@@ -334,6 +493,7 @@ export function tallVase({Glaze,Clay,row='vase'}={}){
   for(let i=0;i<strips;i++){
     const rows=grid.map(row=>Array.from({length:width+1},(_,j)=>row[(i*width+j)%row.length]))
     const part=shard(i+1,[Glaze,Clay],paint)
+    emitAttach(part,i+1,attach,paint,attachName,strips,shape)
     petal(part,rows,width,length)
     bowl.add(part.build())
     outlines.push(part.outline)
@@ -341,11 +501,12 @@ export function tallVase({Glaze,Clay,row='vase'}={}){
     seam(i,(i+1)*10+strips+1,rows[0].slice().reverse())
   }
   const centre=shard(strips+1,[Glaze,Clay],paint)
+  emitAttach(centre,strips+1,attach,paint,attachName,strips,shape)
   basecap(centre,grid[0],shape.baseY,shape.wall)
   bowl.add(centre.build())
   outlines.push(centre.outline)
   const rowId=typeof row==='string'?row:'custom'
   const reveal={pitch:-.2,href:'?piece='+rowId,label:'Mend the '+(shape.noun??'piece')+' again'}
-  return {bowl,seams:{lines,views,reveal,gold:shape.gold},fit:{label:shape.label,slots:shape.slots,angles:shape.angles,outlines,radius:shape.radius,tolerance:shape.tolerance},row:shape}
+  return {bowl,seams:{lines,views,reveal,gold:shape.gold},fit:{layout:rowId,label:shape.label,slots:shape.slots,angles:shape.angles,outlines,radius:shape.radius,tolerance:shape.tolerance},row:shape}
 }
-export {PIECE_ROWS,profile as profileAt,surface as surfacePoint}
+export {PIECE_ROWS,profile as profileAt,surface as surfacePoint,sweepStrap,radiusAtHeight}

@@ -230,6 +230,7 @@ const story=visit&&!storyCapture?(await import('./story.js')).createStory({
 const waiting=story&&visit.returned
 if(waiting)renderer.domElement.addEventListener('pointerdown',story.tap)
 const mendStep=mending&&!waiting ? await workshop.mend({scene,bowl,camera,canvas:renderer.domElement,pivot,autoJoin:startAtGold,fit:dish.fit,story}) : null
+if(visit&&mendStep&&!storyCapture)(await import('./journey-fit-resume.js')).connectFitResume({visit,mend:mendStep,story})
 // Layers, because the mending loop sets visible again on every frame.
 if(storyCapture)scene.traverse(part=>{if(/^(Target|Shade|Foot)_/.test(part.name))part.layers.disableAll()})
 if(storyCaptureApi&&story)Object.assign(window,{storyCaptureBundlePoint:()=>story.bundlePoint(),storyCaptureState:()=>story.state(),storyCaptureButtons:()=>story.buttonPoints()})

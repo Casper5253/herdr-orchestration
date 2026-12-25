@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import * as T from 'three'
 import {PIECES,findPiece,buildPiece,paintMap} from './pieces.js'
 import {pieceFromHash,hashFromPieceHref} from './mend-page.js'
 import {PLAYABLE_PIECES} from './shelf.js'
@@ -40,7 +41,8 @@ async function capture({bowl,seams,fit},pixels,projection){
     targets:[0,.5,1].map(t=>z.fit(Array(fit?.slots.length??7).fill(t)))
   }))
   for(const zone of scores)assert.ok(zone.targets.every(Number.isFinite),'invalid score target, check the seam pair numbers')
-  return [digest(...mesh),digest(pixels,projection,asset('pits.jpg')),digest(fit??null,seams??joins,scores)]
+  const fitGeometry=fit?Object.fromEntries(Object.entries(fit).filter(([key])=>key!=='layout')):null
+  return [digest(...mesh),digest(pixels,projection,asset('pits.jpg')),digest(fitGeometry,seams??joins,scores)]
 }
 
 // Captured from 382da14 before extracting the four definitions. In order,
@@ -70,14 +72,104 @@ const golden={
 
 assert.deepEqual(PLAYABLE_PIECES.map(p=>p.route),PIECES.map(p=>p.route))
 for(const piece of PIECES.filter(piece=>!only||piece.route===only)){
-  const {route,hash,order,label,row,paint,hardware}=piece
+  const {route,hash,order,label,row,paint,attach}=piece
   assert.ok(label&&Number.isFinite(order),route+' label and order')
-  assert.ok(hardware===null||['knob','strap','spout','cap'].includes(hardware),route+' hardware')
   assert.equal(pieceFromHash('#'+hash),piece)
   assert.equal(findPiece(route),piece)
   assert.equal(hashFromPieceHref('?piece='+route),'#'+hash)
   const model=piece.asset?load(piece.asset(true)):undefined
   const built=await buildPiece(piece,{},model)
+  if(attach){
+    for(const entry of attach){
+      const target=built.bowl.children[entry.shard-1]
+      const g=target.geometry
+      const glazeTris=g.groups[0].count/3
+      // negative control: the same piece without the attachment must fall short on exactly this shard
+      // the route lookup would re-resolve attach, so the control builds the bare row object directly
+      const {tallVase}=await import('./vase.js')
+      const bare=tallVase({row:{...row}})
+      const bareTris=bare.bowl.children[entry.shard-1].geometry.groups[0].count/3
+      assert.ok(glazeTris>bareTris,route+' shard '+entry.shard+' carries the part as glaze')
+      for(const [k,other] of built.bowl.children.entries()){
+        if(k===entry.shard-1)continue
+        assert.equal(other.geometry.groups[0].count,bare.bowl.children[k].geometry.groups[0].count,route+' only shard '+entry.shard+' grows')
+      }
+      if(entry.strap){
+        // normals point away from the strap spine, bounds match the path within 1 mm, ends inside the wall
+        const pos=g.attributes.position,nor=g.attributes.normal
+        const path=entry.strap.path
+        const {sweepStrap}=await import('./vase.js')
+        const spine=sweepStrap(entry.strap,null)
+        // world-space bounds of the glaze-only strap region: compare against path extremes
+        const xs=path.map(([r])=>r),ys=path.map(([,h])=>h)
+        const bb=new T.Box3()
+        for(let i=0;i<g.groups[0].count-bareTris*3;i++){
+          const p=new T.Vector3().fromBufferAttribute(pos,i).add(target.position)
+          bb.expandByPoint(p)
+          const n=new T.Vector3().fromBufferAttribute(nor,i)
+          // outward = away from the dense spine centre at the nearest station
+          let bestD=Infinity,away=null
+          for(const ringPts of spine){
+            const c0=ringPts[0].center
+            const d=(p.x-c0.x)**2+(p.y-c0.y)**2+(p.z-c0.z)**2
+            if(d<bestD){bestD=d;away=new T.Vector3(p.x-c0.x,p.y-c0.y,p.z-c0.z)}
+          }
+          if(away&&away.length()>.0005)assert.ok(n.dot(away.normalize())>0,route+' strap normals point outward')
+        }
+        const c=bb.getCenter(new T.Vector3()),size=bb.getSize(new T.Vector3())
+        const spanR=Math.max(...xs)-Math.min(...xs),spanY=Math.max(...ys)-Math.min(...ys)
+        const diag=Math.hypot(size.x,size.z)
+        assert.ok(Math.abs(diag-spanR)<.001+entry.strap.thickness*2+.002,route+' strap radial bounds match path')
+        assert.ok(Math.abs(size.y-spanY)<.001+entry.strap.width*2+.002,route+' strap height bounds match path')
+        // each end lies inside the wall: endpoint radius between inner and outer surface at that height
+        const {profileAt}=await import('./vase.js')
+        // u is not linear in height: invert by sampling the profile
+        const samples=Array.from({length:400},(_,k)=>profileAt(row,k/399))
+        const radiusAtHeight=h=>{
+          let best=0,bestD=Infinity
+          for(const [r,y] of samples){const d=Math.abs(y-h);if(d<bestD){bestD=d;best=r}}
+          return best
+        }
+        for(const [r,h] of [path[0],path.at(-1)]){
+          const wallR=radiusAtHeight(h)
+          const inner=wallR-row.wall*1.2
+          assert.ok(r<wallR+.0005&&r>inner-.0005,route+' strap end sinks inside the wall')
+        }
+        // the actual emitted cap vertices, read from the mesh positions plus the
+        // shard offset — never a second sweep. Emission contract: strap sides are
+        // (stations-1)*ring quads, then ring triangles per cap, ring fixed at 16.
+        const ringN=16
+        const totalTris=glazeTris-bareTris
+        const stations=(totalTris-2*ringN)/(ringN*2)+1
+        assert.ok(Number.isInteger(stations),route+' strap emission layout resolves')
+        const sideTris=(stations-1)*ringN*2
+        const capVertex=(k)=>{
+          const p=new T.Vector3().fromBufferAttribute(pos,k).add(target.position)
+          const rad=Math.hypot(p.x,p.z)
+          const outer=radiusAtHeight(p.y),inner=outer-row.wall
+          assert.ok(rad>=inner&&rad<=outer,route+' cap vertex seats inside the wall at its own height')
+        }
+        for(let t=sideTris;t<sideTris+2*ringN;t++)for(let k=0;k<3;k++)capVertex(t*3+k)
+        // exterior winding: triangle cross product agrees with the flat cap normal
+        for(let t=sideTris;t<sideTris+2*ringN;t++){
+          const i=t*3
+          const a=new T.Vector3().fromBufferAttribute(pos,i),b=new T.Vector3().fromBufferAttribute(pos,i+1),cc=new T.Vector3().fromBufferAttribute(pos,i+2)
+          const cross=b.clone().sub(a).cross(cc.clone().sub(a))
+          const n=new T.Vector3().fromBufferAttribute(nor,i)
+          assert.ok(cross.dot(n)>0,route+' strap cap winding matches the outward flat normal')
+        }
+        // supplied dimensions against the generated sweep to 1 mm, read from the
+        // emitted mesh by the emission layout: quad (i,j) starts at vertex
+        // (i*ring+j)*6, so opposite ring vertices of a middle station measure
+        // the full width and thickness across the section
+        const mid=Math.floor(stations/2)
+        const rv=j=>new T.Vector3().fromBufferAttribute(pos,(mid*ringN+j)*6)
+        assert.ok(Math.abs(rv(0).distanceTo(rv(ringN/2))-entry.strap.width)<.001,route+' strap width matches the sweep to 1 mm')
+        assert.ok(Math.abs(rv(ringN/4).distanceTo(rv(ringN*3/4))-entry.strap.thickness)<.001,route+' strap thickness matches the sweep to 1 mm')
+      }
+    }
+    console.log('PASS',route,'attachment on shard',attach[0].shard,'adds glaze and stays in bounds')
+  }
   if(row){
     assert.equal(built.fit.slots.length,row.strips+1)
     assert.equal(built.fit.angles.length,row.strips+1)
@@ -103,6 +195,40 @@ for(const piece of PIECES.filter(piece=>!only||piece.route===only)){
   if(golden[route])assert.deepEqual(actual,golden[route],route+' mesh, glaze, fit and scores')
   console.log('PASS',route,golden[route]?'unchanged':'built',...actual.map(h=>h.slice(0,12)))
   if(route==='pear-saucer')checkPear(built,map)
+}
+// a turn part builds from the documented bare array and winds outward
+{
+  const {tallVase}=await import('./vase.js')
+  const mug=findPiece('ribbon-mug')
+  if(mug){
+    const ascending=tallVase({row:{...mug.row,attach:[{shard:2,turn:[[.009,.04],[.009,.05]]}]}})
+    const bareT=tallVase({row:{...mug.row}})
+    const shardT=ascending.bowl.children[1],bareShardT=bareT.bowl.children[1]
+    const extra=shardT.geometry.groups[0].count/3-bareShardT.geometry.groups[0].count/3
+    assert.ok(extra>0,'turn part adds glaze triangles on its shard')
+    const seg=32,sideT=(2-1)*seg*2
+    assert.equal(extra,sideT+2*seg,'turn emission layout resolves')
+    const posT=shardT.geometry.attributes.position,norT=shardT.geometry.attributes.normal
+    for(let t=sideT;t<sideT+2*seg;t++){
+      const i=t*3
+      const a=new T.Vector3().fromBufferAttribute(posT,i),b=new T.Vector3().fromBufferAttribute(posT,i+1),c=new T.Vector3().fromBufferAttribute(posT,i+2)
+      const cross=b.clone().sub(a).cross(c.clone().sub(a))
+      const n=new T.Vector3().fromBufferAttribute(norT,i)
+      assert.ok(cross.dot(n)>0,'turn cap winding matches the outward flat normal')
+      // flat cap normals: every cap vertex carries the same axis normal
+      const nj=new T.Vector3().fromBufferAttribute(norT,i)
+      assert.ok(Math.abs(Math.abs(nj.y)-1)<1e-6,'turn cap normals are flat')
+    }
+  }
+}
+// invalid attachments throw with the piece name
+{
+  const {tallVase}=await import('./vase.js')
+  const mug=findPiece('ribbon-mug')
+  if(mug){
+    assert.throws(()=>tallVase({row:{...mug.row,route:'ribbon-mug',attach:[{shard:99,strap:{path:mug.attach[0].strap.path}}]}}),/ribbon-mug piece attach shard 99/, 'bad shard throws with the piece name')
+    assert.throws(()=>tallVase({row:{...mug.row,route:'ribbon-mug',attach:[{shard:2,strap:{path:[[.04,.02],[.05,.03]]}}]}}),/ribbon-mug piece strap path needs at least 3 points/, 'short path throws')
+  }
 }
 assert.ok(!only||findPiece(only),'no piece '+only)
 for(const route of Object.keys(golden))assert.ok(findPiece(route))

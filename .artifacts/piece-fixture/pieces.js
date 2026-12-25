@@ -10,7 +10,7 @@ const definitions=import.meta.env?.MODE
 
 const byKey=new Map()
 export const PIECES=Object.freeze(definitions.map(def=>{
-  const piece=Object.freeze({hash:def.route,label:def.row?.label,hardware:null,...def})
+  const piece=Object.freeze({hash:def.route,label:def.row?.label,...def})
   for(const key of new Set([piece.hash,piece.route])){
     if(typeof key!=='string'||!/^[a-z][a-z0-9-]*$/.test(key)||byKey.has(key))throw Error('Invalid or duplicate piece key '+key)
     byKey.set(key,piece)
