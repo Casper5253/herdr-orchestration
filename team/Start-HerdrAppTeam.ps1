@@ -412,7 +412,8 @@ if ($lead -notin $panes) { throw "Lead $lead has no app pane." }
 if ($Structure -eq 'v1') {
     $leanFlags = '-c mcp_servers.codedb.enabled=false -c mcp_servers.davinci_resolve.enabled=false -c plugins.computer-use@openai-bundled.enabled=false -c plugins.unified-computer-use@openai-bundled.enabled=false'
     $coordinatorCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.CoordinatorModel) -c model_reasoning_effort=$($v1Config.CoordinatorEffort) $leanFlags"
-    $deepAstraCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.DeepAstraModel) -c model_reasoning_effort=$($v1Config.DeepAstraEffort) $leanFlags"
+    # Astra reads whole documents: at the shared 80K it compacted every 29 calls (25 Dec).
+    $deepAstraCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.DeepAstraModel) -c model_reasoning_effort=$($v1Config.DeepAstraEffort) -c model_auto_compact_token_limit=160000 $leanFlags"
     $solCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.SolModel) $leanFlags"
     $roles = [ordered]@{}
     $roles[$coordinatorRole] = @{

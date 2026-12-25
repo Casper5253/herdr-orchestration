@@ -50,3 +50,6 @@ Change one thing at a time and give each setup at least 500 calls on the seat.
 | 25 Dec to 18:09 | Sol 1 | A | 1405 | 35 of 508 min | 29K to 55K | none seen |
 | 25 Dec 13:36 to 18:09 | director | B | 859 | 15 of 272 min | 28K to 50K | none seen |
 | 25 Dec 18:10 | Sol 1 and Sol 2 | B | start | | 26K | |
+| 25 Dec 18:10 to 21:39 | director | B, rule applied late | 536 | 45 of 212 min | 50K to 65K | cleared 21:39; the stall watch now raises full-seats above 45K |
+| 25 Dec to 21:54 | Astra | A | 291 | 12 of 357 min | 27K to 28K | compacts every 29 calls: the limit is too low for reading, the floor is fine |
+| 25 Dec next start | Astra | D: 160K | starts | | | |
