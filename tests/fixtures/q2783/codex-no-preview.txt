@@ -1,0 +1,53 @@
+
+› <hc from="t13d dev-devin2">[team from dev-devin2] Long report ready: STATUS: done priority Noor
+  layout crash, isolated for adoption. WHY: piece-route is now the one fit layout name in . Read C:
+  \Users\caspe\Documents\Projects\herdr-
+  orchestration.hx\outbox\dev__devin2\f235d9cbdde44d7c982a36959c3e67dd.json.</hc>
+
+    ▸ Explored files · ran 17 commands
+
+• The three-shard test passes a prepared save into mend.js. I found a second failure path when the
+  saved shard count differs from the current piece. I’ll ask Devin 2 to cover that case and exercise
+  the actual save-and-reopen sequence. OpenCode 2’s mouse run is waiting behind go-live.
+    ▸ 10 tool calls · Ran hx say sol-orch '[team report from dev-sol2] Hold observed. LEAD has Q-2109,
+
+
+› <hc from="t10n">[team from dev-lead] dev-cloud2 (t138) ended turn 7 and is idle. Its report is on
+  its own screen, it cannot hx say. Read it now with hc read t138, gate it, and give it the next unit
+  so it is never idle.</hc>
+
+    ▸ 31 tool calls · Ran Get-Content .hx/queue/Q-2793-round2.md -TotalCount 14
+
+• The orchid pot passed all four cloud checks. The active paint code draws the petals as ellipses, even
+  though the brief calls for tapered brush strokes. I’ll send Cloud 2 a correction under Q-2818 and
+  keep the approved shape and colours.
+    ▸ Ran 3 commands
+
+
+› <hc from="t10n">[team from dev-lead] Long report ready: Q-2817 and the Noor fix are adopted,
+  including the count mismatch guard (a save that does not fit gives loose shards). . Read C:
+  \Users\caspe\Documents\Projects\herdr-
+  orchestration.hx\outbox\dev__lead\6c0c9afbc3cd476eaa7beb73a4eb515f.json.</hc>
+
+    ▸ Explored files · ran 23 commands
+
+• Cloud 2 picked up the orchid correction. The lead adopted the Noor fix and cleared the waiting
+  browser runs to stay queued. I’ll fast-forward Devin 2’s branch and preserve its two additional test
+  edits before the Saturday payments task.
+
+
+› <hc from="t13d dev-devin2">[team from dev-devin2] Long report ready: STATUS: done Q-2817 correction.
+  WHY: real mend proves a same-route wrong shard count is refused without throwing, t. Read C:
+  \Users\caspe\Documents\Projects\herdr-
+  orchestration.hx\outbox\dev__devin2\c8cbe9c2d5684df8b806cc2b32525426.json.</hc>
+
+    ▸ Ran git merge --ff-only 3693d9e
+
+• Working (3m 58s • esc to interrupt)
+  └ Tip: Use /mcp to list configured Model Context Protocol tools.
+
+
+› Ask Codex to do anything
+
+  GPT-6.2 Sol medium · ~\Documents\Projects\herdr-orchestration · Read handover report
+  ← for agents · ? for shortcuts                                              ⚠ 1 warning · f2 to view

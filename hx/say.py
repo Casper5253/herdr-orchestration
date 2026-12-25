@@ -995,6 +995,120 @@ def _queued_identity(member: host.Member) -> dict:
     return {key: member.get(key) for key in (*host._TERMINAL_FIELDS, "session_id", "devin_resume_fingerprint")}
 
 
+_PENDING_PREVIEW_STATES = frozenset({"pending", "queued-busy", "uncertain", "accepted"})
+
+
+def _preview_shared_with_pending(
+    path: Path,
+    record: dict,
+    preview: str,
+    text: str,
+    sender: host.Member,
+    message_id: str,
+) -> bool:
+    envelopes = host._codex_envelopes(text, sender)
+    blocks = [rows for rows in host._codex_queued_preview_blocks(preview)
+              if any(host._codex_preview_matches(rows, envelope) for envelope in envelopes)]
+    if not blocks:
+        return True
+    sender_key = record.get("sender_key")
+    try:
+        directories = (say_outbox._sender_directories(sender_key)
+                       if isinstance(sender_key, str) and sender_key
+                       else (path.parent,))
+        entries = []
+        for directory in dict.fromkeys(directories):
+            entries.extend(say_outbox.directory_entries(directory))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+    target = record.get("target")
+    for other_path, other in entries:
+        if other_path == path or not isinstance(other, dict):
+            continue
+        if other.get("id") == message_id or other.get("target") != target:
+            continue
+        if _record_state(other) not in _PENDING_PREVIEW_STATES:
+            continue
+        other_text = other.get("text")
+        if not isinstance(other_text, str) or not other_text:
+            continue
+        other_envelopes = host._codex_envelopes(other_text, sender)
+        if any(host._codex_preview_matches(rows, envelope)
+               for rows in blocks for envelope in other_envelopes):
+            return True
+    return False
+
+
+def _wait_bound_codex(
+    detected: host.Host,
+    path: Path,
+    record: dict,
+    sender: host.Member,
+    before: str,
+    steering: bool,
+) -> tuple[str, str | None]:
+    member = record["proof"]["recipient"]
+    text = record["text"]
+    message_id = path.stem
+    start = time.monotonic()
+    queued = False
+    staged = False
+    preview_before = host._codex_queued_preview_count(
+        before, text, sender, message_id=message_id)
+    try:
+        log = say_proof._log(member["kind"], member["session_id"])
+    except say_proof._READ_ERRORS:
+        log = None
+    codex = member["kind"] == "codex"
+    for attempt in range(9):
+        if attempt:
+            time.sleep(host.CODEX_ENTER_PAUSE if codex else 0.5)
+        staged = False
+        live = say_receipts._host_member(detected, member["name"])
+        if live is None:
+            continue
+        if not say_proof.same_seat(member, live):
+            return "uncertain", "receiver changed during steer"
+        can_enter = codex and 0 < attempt < 8 and not record.get("enter_used")
+        result = say_proof.observe(record, live, log, before_key=can_enter) if log else None
+        if result == "submitted":
+            return ("steered" if steering else "submitted"), None
+        queued = result == "queued"
+        if (not queued and codex and before
+                and not say_receipts._codex_last_queued_is_ours(before, text, sender)):
+            try:
+                screen = detected.read_address(member["address"], 200)
+                if screen.complete or screen.how == "screen":
+                    preview = str(screen)
+                    preview_after = host._codex_queued_preview_count(
+                        preview, text, sender, message_id=message_id)
+                    if preview_after > preview_before:
+                        if host._codex_queued_preview_ends_before_id(
+                                preview, text, sender, message_id=message_id):
+                            if preview_after != preview_before + 1:
+                                return "uncertain", "preview count rose by more than one; do not retry"
+                            if _preview_shared_with_pending(
+                                    path, record, preview, text, sender, message_id):
+                                return "uncertain", "preview matches another pending message; do not retry"
+                        return ("steered" if steering else "submitted"), None
+                    queued = say_receipts._codex_last_queued_is_ours(preview, text, sender)
+                    staged = not queued and host._codex_holds_message(
+                        preview, text, sender, title=live.get("title"))
+                    if staged and result == "absent":
+                        say_proof._enter_once(
+                            detected, path, record, sender, member,
+                            start + host.CODEX_ENTER_DEADLINE)
+            except say_proof._READ_ERRORS:
+                pass
+    if live is None:
+        return "uncertain", "receiver observation missing during steer"
+    if queued:
+        return "queued", "held by receiver; do not retry"
+    if staged:
+        return "staged", f"message still in {member['name']} composer; do not retry"
+    return "uncertain", "submission not proven; do not retry"
+
+
 def _deliver(
     detected: host.Host,
     sender_member: host.Member,
@@ -1454,6 +1568,8 @@ def _deliver(
             if bound or pinned or (current.get("queued_receiver") and isinstance(detected, host.HcHost)
                                    and host._same_bound_member(destination, destination)):
                 options["expected_member"] = destination
+            if attached_cloud:
+                options["plain"] = True
             result = detected.send_checked(name, text, **options)
         except host.SendNotAttempted as exc:
             transport_started = False
@@ -1486,7 +1602,12 @@ def _deliver(
             "sent_turn": result.get("turn"), "session_id": destination.get("session_id"), "samples": []}
         check = None
         if bound and state != "pending":
-            outcome, reason = say_proof.wait(detected, path, intent, transport_sender, before_screen, steer_busy)
+            if destination.get("kind") == "codex":
+                outcome, reason = _wait_bound_codex(
+                    detected, path, intent, transport_sender, before_screen, steer_busy)
+            else:
+                outcome, reason = say_proof.wait(
+                    detected, path, intent, transport_sender, before_screen, steer_busy)
             state = "delivered" if outcome in {"steered", "submitted"} else "uncertain"
         elif idle_codex and state != "pending":
             if initial_recipient and initial_recipient["address"] != destination["address"]:
