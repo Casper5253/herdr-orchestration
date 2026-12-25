@@ -213,13 +213,126 @@ def _codex_holds_message(screen: str, text: str, sender: Member, *,
     return len(held) == 1 and any(_wraps_to(held[0], form) for form in ours)
 
 
+_CODEX_PREVIEW_HEADER = re.compile(
+    r"^\s*[\u2022\u25cf\u25e6]\s*Messages to be submitted after next tool call\b")
+_CODEX_PREVIEW_ITEM = re.compile(r"^\s{2}\u21b3 ?(.*)$")
+_ELLIPSES = ("\u2026", "...")
+
+
+def _codex_queued_preview_blocks(screen: str) -> list[list[str]]:
+    lines = (screen or "").splitlines()
+    blocks: list[list[str]] = []
+    index = 0
+    while index < len(lines):
+        if not _CODEX_PREVIEW_HEADER.match(lines[index]):
+            index += 1
+            continue
+        index += 1
+        current: list[str] | None = None
+        while index < len(lines):
+            line = lines[index]
+            if not line.strip():
+                break
+            item = _CODEX_PREVIEW_ITEM.match(line)
+            if item is not None:
+                if current is not None:
+                    blocks.append(current)
+                current = [item.group(1) or ""]
+            elif current is not None and line.startswith("    "):
+                current.append(line[4:])
+            elif current is not None and line.startswith("  "):
+                current.append(line[2:])
+            else:
+                break
+            index += 1
+        if current is not None:
+            blocks.append(current)
+    return blocks
+
+
+def _codex_preview_matches(rows: list[str], envelope: str) -> bool:
+    if not rows or not envelope:
+        return False
+    if _wraps_to(rows, envelope):
+        return True
+    visible = [row.rstrip() for row in rows]
+    truncated = False
+    if visible:
+        last = visible[-1]
+        for marker in _ELLIPSES:
+            if last == marker:
+                visible = visible[:-1]
+                truncated = True
+                break
+            if last.endswith(marker):
+                visible = visible[:-1] + [last[:-len(marker)]]
+                truncated = True
+                break
+    if not truncated or not visible:
+        return False
+    at = 0
+    for position, row in enumerate(visible):
+        if position:
+            while at < len(envelope) and envelope[at].isspace() and not row.startswith(envelope[at]):
+                at += 1
+        if not envelope.startswith(row, at):
+            return False
+        at += len(row)
+    return at < len(envelope)
+
+
+def _codex_queued_preview_count(screen: str, text: str, sender: Member, *,
+                                message_id: str | None = None) -> int:
+    blocks = _codex_queued_preview_blocks(screen)
+    if not blocks:
+        return 0
+    envelopes = _codex_envelopes(text, sender)
+    id_pattern = (
+        re.compile(rf"(?<![0-9a-f]){re.escape(message_id)}(?![0-9a-f])")
+        if isinstance(message_id, str) and re.fullmatch(r"[0-9a-f]{32}", message_id)
+        else None
+    )
+    count = 0
+    for rows in blocks:
+        if any(_codex_preview_matches(rows, envelope) for envelope in envelopes):
+            count += 1
+        elif id_pattern is not None:
+            joined = "".join("".join(rows).split())
+            if id_pattern.search(joined):
+                count += 1
+    return count
+
+
+def _codex_queued_preview_ends_before_id(screen: str, text: str, sender: Member, *,
+                                          message_id: str | None = None) -> bool:
+    blocks = _codex_queued_preview_blocks(screen)
+    envelopes = _codex_envelopes(text, sender)
+    if not blocks or not envelopes:
+        return False
+    id_pattern = (
+        re.compile(rf"(?<![0-9a-f]){re.escape(message_id)}(?![0-9a-f])")
+        if isinstance(message_id, str) and re.fullmatch(r"[0-9a-f]{32}", message_id)
+        else None
+    )
+    for rows in blocks:
+        if not any(_codex_preview_matches(rows, envelope) for envelope in envelopes):
+            continue
+        if any(_wraps_to(rows, envelope) for envelope in envelopes):
+            continue
+        joined = "".join("".join(rows).split())
+        if id_pattern is None or not id_pattern.search(joined):
+            return True
+    return False
+
+
 def _codex_own_inputs(screen: str, text: str, sender: Member) -> int:
     """How often our exact message, from our terminal, sits in the transcript."""
     lines = (screen or "").rstrip().splitlines()
-    composer = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith("›")), 0)
+    composer = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].startswith("\u203a")), 0)
     envelopes = _codex_envelopes(text, sender)
-    return sum(any(_wraps_to(block, envelope) for envelope in envelopes)
-               for block in _codex_prompt_blocks(lines[:composer]))
+    transcript = sum(any(_wraps_to(block, envelope) for envelope in envelopes)
+                     for block in _codex_prompt_blocks(lines[:composer]))
+    return transcript + _codex_queued_preview_count(screen, text, sender)
 
 
 def _same_terminal(before: Member, live: Member | None) -> bool:
@@ -1378,10 +1491,12 @@ class HcHost:
             terminal_id if terminal_id is not None else os.environ.get("HC_TERMINAL_ID")
         )
 
-    def _run(self, *args: str, timeout: float = 30) -> subprocess.CompletedProcess:
+    def _run(self, *args: str, timeout: float = 30,
+             env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        options = {"env": env} if env is not None else {}
         return spawn.run(
             [tool_path("hc"), *args], capture_output=True, text=True, encoding="utf-8",
-            errors="replace", check=False, timeout=timeout, shell=False,
+            errors="replace", check=False, timeout=timeout, shell=False, **options,
         )
 
     @staticmethod
@@ -1698,6 +1813,7 @@ class HcHost:
         timeout_ms: int | None = None,
         if_status: str | None = None,
         expected_member: Member | None = None,
+        plain: bool = False,
     ) -> SendResult:
         if expected_member is None:
             terminal = self._send_address(name)
@@ -1722,8 +1838,12 @@ class HcHost:
             args.append("--wait")
             args.extend(("--timeout", f"{(timeout_ms or WAIT_DEFAULT_MS) / 1000:g}"))
             process_timeout = (timeout_ms or WAIT_DEFAULT_MS) / 1000 + 15
+        env = None
+        if plain:
+            env = {key: value for key, value in os.environ.items()
+                   if key.upper() != "HC_TERMINAL_ID"}
         try:
-            completed = self._run(*args, timeout=process_timeout)
+            completed = self._run(*args, timeout=process_timeout, env=env)
         except HostToolMissing as exc:
             raise SendNotAttempted(str(exc)) from exc
         except subprocess.TimeoutExpired:
