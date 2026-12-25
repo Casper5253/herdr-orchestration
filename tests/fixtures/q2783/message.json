@@ -1,0 +1,8 @@
+{
+  "id": "b1706d820fe1420688bb8922fbb831fe",
+  "sender": "dev-devin2",
+  "sender_address": "t13d",
+  "target": "dev-sol2",
+  "body": "[team report from dev-devin2] STATUS: done Q-2817. WHY: lacquer, fill and gold fit snapshots now reopen all joined without lowering saved phase or paying again; fill and gold are lacquer-only until later rows. FAILED BEFORE: test-journey-fit-resume closing after the last shard reopens the seated fit, preserved in .artifacts/q2817-failing-before.log; passes now. TESTS: adapter, real mend lacquer handoff for bowl honey-dip pear-saucer exactly once, row5 resume and journey-visit all PASS. NOT COVERED: painted lacquer state, fill state, gold state or browser timing; mend.js, finish.js, story.js and scoring untouched.",
+  "text": "[team from dev-devin2] Long report ready: STATUS: done Q-2817. WHY: lacquer, fill and gold fit snapshots now reopen all joined without lowering saved phase o. Read C:\\Users\\caspe\\Documents\\Projects\\herdr-orchestration\\.hx\\outbox\\dev__devin2\\b1706d820fe1420688bb8922fbb831fe.json."
+}
