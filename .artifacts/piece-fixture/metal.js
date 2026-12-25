@@ -1,4 +1,4 @@
-﻿import * as T from 'three'
+import * as T from 'three'
 import {assetPath} from './asset-path.js'
 import {paintLines} from './paint-lines.js'
 
@@ -38,15 +38,53 @@ function section(path){
     return {p:pos.divideScalar(count),n:normal.normalize(),gap}
   })
 }
+// One bead of metal has no corners: fine rows between the measured ones, then a light rounding.
+// The first and last row stay put, so branches still meet the main line.
+const STEP=.0008,ROUND=.0008
+function flowing(line,samples){
+  const rows=[],owners=[]
+  const at=i=>line[Math.max(0,Math.min(line.length-1,i))]
+  for(let i=0;i<line.length;i++){
+    rows.push({...line[i],p:line[i].p.clone(),n:line[i].n.clone(),widthPhase:line[i].widthPhase??i})
+    owners.push(samples[i])
+    if(i===line.length-1)break
+    const a=line[i],b=line[i+1],length=a.p.distanceTo(b.p)
+    const parts=Math.min(8,Math.ceil(length/STEP))
+    for(let k=1;k<parts;k++){
+      const t=k/parts
+      const curve=(x,y,z,w)=>.5*(2*y+(z-x)*t+(2*x-5*y+4*z-w)*t*t+(3*y-x-3*z+w)*t*t*t)
+      const p0=at(i-1).p,p3=at(i+2).p,mix=(x,y)=>x+(y-x)*t
+      const smooth=p0.distanceTo(a.p)<length*2.5&&p3.distanceTo(b.p)<length*2.5
+      rows.push({
+        p:smooth?new V(curve(p0.x,a.p.x,b.p.x,p3.x),curve(p0.y,a.p.y,b.p.y,p3.y),curve(p0.z,a.p.z,b.p.z,p3.z)):a.p.clone().lerp(b.p,t),
+        n:a.n.clone().lerp(b.n,t).normalize(),gap:mix(a.gap??0,b.gap??0),lift:mix(a.lift??1,b.lift??1),
+        widthPhase:mix(a.widthPhase??i,b.widthPhase??i+1),widthFloor:mix(a.widthFloor??0,b.widthFloor??0)
+      })
+      owners.push(samples[t<.5?i:i+1])
+    }
+  }
+  // Rounds about a millimetre, however close together the rows were measured.
+  let total=0
+  for(let i=1;i<rows.length;i++)total+=rows[i].p.distanceTo(rows[i-1].p)
+  const passes=Math.max(2,Math.min(24,Math.round(2*(ROUND/(total/(rows.length-1)))**2)))
+  for(let pass=0;pass<passes;pass++){
+    const p=rows.map(row=>row.p.clone()),n=rows.map(row=>row.n.clone())
+    for(let i=1;i<rows.length-1;i++){
+      rows[i].p.addScaledVector(p[i-1],.5).addScaledVector(p[i+1],.5).multiplyScalar(.5)
+      rows[i].n.addScaledVector(n[i-1],.5).addScaledVector(n[i+1],.5).normalize()
+    }
+  }
+  return {rows,owners}
+}
 // Neutral window light and alternating bright and dark vertical reflection cards.
 function reflectionCards(){
   const width=512,height=256
   const data=new Float32Array(width*height*4)
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
     const u=x/width,v=y/height
-    const band=(center,r)=>Math.exp(-(((u-center)/r)**4))
-    const window=band(.14,.034)+band(.34,.014)+band(.55,.034)+band(.79,.03)+band(.92,.015)
-    const intensity=.23+.24*v+window*(2.+3.5*v)+.20*Math.sin(u*16)**12
+    const band=(center,r)=>Math.exp(-(((u-center)/r)**2))
+    const window=band(.14,.045)+.45*band(.36,.02)+band(.58,.045)+.7*band(.84,.03)
+    const intensity=.10+.30*v*v+window*(1.5+4.5*v)
     data.set([intensity,intensity*.98,intensity*.94,1],(y*width+x)*4)
   }
   const texture=new T.DataTexture(data,width,height,T.RGBAFormat,T.FloatType)
@@ -54,6 +92,14 @@ function reflectionCards(){
   texture.needsUpdate=true
   return texture
 }
+const GRAIN=`varying vec3 vGrain;
+float speck(vec3 p){return fract(sin(dot(p,vec3(12.99,78.23,37.72)))*43758.55);}
+float grain(vec3 p){
+  vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(mix(speck(i),speck(i+vec3(1,0,0)),f.x),mix(speck(i+vec3(0,1,0)),speck(i+vec3(1,1,0)),f.x),f.y),
+    mix(mix(speck(i+vec3(0,0,1)),speck(i+vec3(1,0,1)),f.x),mix(speck(i+vec3(0,1,1)),speck(i+vec3(1,1,1)),f.x),f.y),f.z);
+}
+`
 export async function metal(pivot,layout){
   const goldStyle=layout?.gold??{}
   const lipOf=y=>goldStyle.lip??T.MathUtils.smoothstep(y,.031,.037)
@@ -70,7 +116,7 @@ export async function metal(pivot,layout){
   })
   const envMap=reflectionCards()
   return (layout?.views??views).map(({yaw,inside,cuts})=>{
-    const vertices=[],indices=[],normals=[],edges=[],sections=[],routes=[],alongs=[],seams=[]
+    const ribbons=[],vertices=[],indices=[],normals=[],edges=[],sections=[],routes=[],alongs=[],seams=[]
     const infos=cuts.map(([pair,trace,start,end,...back])=>({pair,trace,start,end,back}))
     for(const info of infos){
       const route=samples(lines[info.trace],info.start,info.end)
@@ -99,8 +145,11 @@ export async function metal(pivot,layout){
       for(const [index,row] of line.entries())if(!widthPhases.has(row))widthPhases.set(row,index+shift)
     }
     const naturalWidth=(point,phase)=>(.00088+.00014*Math.sin(phase*.17)+.00011*Math.cos(phase*.097)+(point.gap??0)*.35+.00049*lipOf(point.p.y))*(.28+.72*footOf(point.p.y))*(goldStyle.width??1)
-    function emitRibbon(line,sampleCells,seam,sink=0,measured=false,rowSamples=null){
-      if(line.length<2||!sampleCells.length)return
+    function emitRibbon(measuredLine,sampleCells,seam,sink=0,measured=false,rowSamples=null){
+      if(measuredLine.length<2||!sampleCells.length)return
+      const nearest=measuredLine.map(({p},i)=>rowSamples?.[i]??sampleCells.reduce((a,b)=>a.p.distanceToSquared(p)<b.p.distanceToSquared(p)?a:b))
+      const {rows:line,owners}=flowing(measuredLine,nearest)
+      ribbons.push({rows:line.length,measured:measuredLine.length})
       let measuredLength=0
       for(let i=1;i<line.length;i++)measuredLength+=line[i].p.distanceTo(line[i-1].p)
       const logicalLength=Math.max(...sampleCells.map(cell=>cell.along??0))
@@ -110,7 +159,7 @@ export async function metal(pivot,layout){
         const {p,n,gap=0,lift=1}=line[i]
         if(i)along+=p.distanceTo(line[i-1].p)
         let tangent
-        for(let span=3;span;span--){
+        for(let span=5;span;span--){
           tangent=line[Math.min(i+span,line.length-1)].p.clone().sub(line[Math.max(i-span,0)].p)
           if(tangent.lengthSq()>1e-12)break
         }
@@ -130,13 +179,13 @@ export async function metal(pivot,layout){
         }
         const width=Math.max(naturalWidth(line[i],phase),widthFloor)
         const base=vertices.length/3
-        const sample=rowSamples?.[i]??sampleCells.reduce((a,b)=>a.p.distanceToSquared(p)<b.p.distanceToSquared(p)?a:b)
+        const sample=owners[i]
         sections.push({sample,base})
         for(let j=0;j<=6;j++){
           const u=j/3-1
-          const v=p.clone().addScaledVector(side,u*width).addScaledVector(n,(.00036*(1-u*u)-.00004)*(goldStyle.relief??1)*lift-sink)
+          const v=p.clone().addScaledVector(side,u*width).addScaledVector(n,(.00058*Math.sqrt(1-u*u)-.0001)*(goldStyle.relief??1)*lift-sink)
           vertices.push(...v.toArray())
-          normals.push(...n.clone().addScaledVector(side,u*.39).normalize().toArray())
+          normals.push(...n.clone().multiplyScalar(Math.sqrt(1-(u*.9)**2)).addScaledVector(side,u*.9).normalize().toArray())
           edges.push(u)
           alongs.push(measured?along*alongScale:(sample.along??0))
           seams.push(seam)
@@ -271,11 +320,11 @@ export async function metal(pivot,layout){
     g.setIndex(indices)
     g.setAttribute('normal',new T.Float32BufferAttribute(normals,3))
     const level={value:0},lustre={value:1},warn={value:0}
-    const edgeStart={value:goldStyle.edgeStart??.65},edgeDark={value:goldStyle.edgeDark??.62},rimTint={value:goldStyle.rimTint??0}
-    const rimColor={value:new T.Color(...(goldStyle.rimColor??[.06,.012,.005]))},goldTint={value:new T.Color(...(goldStyle.tint??[1,.69,.185]))}
-    const metalLo={value:goldStyle.metalLo??.55},metalHi={value:goldStyle.metalHi??1},roughLo={value:goldStyle.roughLo??.76},roughHi={value:goldStyle.roughHi??.155},goldGlow={value:goldStyle.glow??0}
+    const edgeStart={value:goldStyle.edgeStart??.86},edgeDark={value:goldStyle.edgeDark??.3},rimTint={value:goldStyle.rimTint??0}
+    const rimColor={value:new T.Color(...(goldStyle.rimColor??[.06,.012,.005]))},goldTint={value:new T.Color(...(goldStyle.tint??[1,.58,.115]))}
+    const metalLo={value:goldStyle.metalLo??.55},metalHi={value:goldStyle.metalHi??1},roughLo={value:goldStyle.roughLo??.76},roughHi={value:goldStyle.roughHi??.2},goldGlow={value:goldStyle.glow??0}
     const glint={on:{value:0},seam:{value:-1},from:{value:0},to:{value:0},t:{value:0},start:0}
-    const material=new T.MeshStandardMaterial({side:T.DoubleSide,envMap,envMapIntensity:.40})
+    const material=new T.MeshStandardMaterial({side:T.DoubleSide,envMap,envMapIntensity:goldStyle.env??.58})
     material.onBeforeCompile=shader=>{
       shader.uniforms.level=level
       shader.uniforms.lustre=lustre
@@ -295,8 +344,8 @@ export async function metal(pivot,layout){
       shader.uniforms.glintFrom=glint.from
       shader.uniforms.glintTo=glint.to
       shader.uniforms.glintT=glint.t
-      shader.vertexShader='attribute float coat,bank,along,seam;uniform float level; varying float edge,state,vAlong,vSeam;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nstate=coat;edge=bank;vAlong=along;vSeam=seam;transformed-=normal*.00012*(1.-bank*bank)*(1.-min(level,1.));')
-      shader.fragmentShader='varying float state,edge,vAlong,vSeam;uniform float level,lustre,warn,edgeStart,edgeDark,rimTint,metalLo,metalHi,roughLo,roughHi,goldGlow,glintOn,glintSeam,glintFrom,glintTo,glintT;uniform vec3 rimColor,goldTint;\n'+shader.fragmentShader.replace('#include <metalnessmap_fragment>',`
+      shader.vertexShader='attribute float coat,bank,along,seam;uniform float level; varying float edge,state,vAlong,vSeam;varying vec3 vGrain;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvGrain=position*1450.;state=coat;edge=bank;vAlong=along;vSeam=seam;transformed-=normal*.00012*(1.-bank*bank)*(1.-min(level,1.));')
+      shader.fragmentShader=GRAIN+'varying float state,edge,vAlong,vSeam;uniform float level,lustre,warn,edgeStart,edgeDark,rimTint,metalLo,metalHi,roughLo,roughHi,goldGlow,glintOn,glintSeam,glintFrom,glintTo,glintT;uniform vec3 rimColor,goldTint;\n'+shader.fragmentShader.replace('#include <metalnessmap_fragment>',`
         #include <metalnessmap_fragment>
         diffuseColor.rgb=vec3(.038,.009,.004);
         roughnessFactor=.83;
@@ -310,11 +359,19 @@ export async function metal(pivot,layout){
         if(state>1.5){
           float shine=lustre*smoothstep(2.,3.,state)*smoothstep(.2,.95,level);
           vec3 goldBase=mix(vec3(.29,.12,.034),goldTint,shine);
-          float border=smoothstep(edgeStart,1.,abs(edge));
+          // A dark rim gives a wide line body; on a line of a few pixels it only leaves dark specks.
+          float pixels=2./max(fwidth(edge),.0001);
+          float border=smoothstep(edgeStart,1.,abs(edge))*smoothstep(5.,14.,pixels);
           diffuseColor.rgb=mix(goldBase*(1.-edgeDark*border),rimColor,border*rimTint);
           totalEmissiveRadiance+=goldTint*goldGlow*shine*(1.-border);
           metalnessFactor=mix(metalLo,metalHi,shine);
           roughnessFactor=mix(roughLo,roughHi,shine);
+        }
+      `).replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+        if(state>1.5){
+          // Hand-laid gold is never a perfect mirror: a faint, uneven surface breaks the light.
+          float leaf=.07*lustre*smoothstep(2.,3.,state);
+          normal=normalize(normal+leaf*(vec3(grain(vGrain),grain(vGrain+19.),grain(vGrain+37.))-.5));
         }
       `).replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
         if(glintOn>.5&&state>1.5&&(glintSeam<-.5||abs(vSeam-glintSeam)<.5)){
@@ -326,6 +383,7 @@ export async function metal(pivot,layout){
       `)
     }
     const mesh=new T.Mesh(g,material)
+    mesh.userData.ribbons=ribbons
     pivot.add(mesh)
     const cells=routes.flatMap(r=>r.route)
     function fit(fits){

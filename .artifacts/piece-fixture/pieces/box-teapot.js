@@ -60,8 +60,13 @@ function inside(row,size){
   return data
 }
 
+// The spout leaves the belly at a slant and narrows to the mouth. Millimetres above the base.
+const SPOUT=[[22,27],[38,32],[51,40],[60,50],[67,60],[74,67]].map(([x,h])=>[x/1000,BASEY+h/1000])
+const SPOT=Math.PI/4
 export default {
   route:'box-teapot', order:140, flowers:false,
+  attach:[{shard:1, tube:{path:SPOUT, angle:SPOT, radius:[.0145,.0052], wall:.0014},
+    colour:{x:Math.sin(SPOT)*.048, y:BASEY+.040, z:Math.cos(SPOT)*.048}}],
   paint:{
     size:1024, inside, outside, wrap:true,
     projection:({x,y,z})=>{

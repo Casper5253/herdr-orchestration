@@ -19,6 +19,21 @@ function validStorage(storage){
 function validRecord(record){
   return !!record&&typeof record==='object'&&record.version===RECORD_VERSION&&Array.isArray(record.jobs)&&Array.isArray(record.settled)&&Number.isFinite(record.coins)&&Number.isFinite(record.buttons)
 }
+const WEEK_FIELD_DEFAULTS=Object.freeze({
+  shelf:1,
+  weeksHere:0,
+  trial:Object.freeze([]),
+  qualifying:0,
+  due:0,
+  weeklyNet:0,
+  owned:Object.freeze([]),
+  equipped:Object.freeze([])
+})
+function withWeekFieldDefaults(record){
+  const next={...record}
+  for(const [key,value] of Object.entries(WEEK_FIELD_DEFAULTS))if(next[key]==null)next[key]=Array.isArray(value)?value.slice():value
+  return next
+}
 function validateRecord(record){
   if(!validRecord(record))fail('invalid-record','record is not a supported versioned journey record',{version:record?.version})
 }
@@ -88,7 +103,7 @@ function parseRecord(raw){
   if(raw==null)return {kind:'empty'}
   try{
     const record=JSON.parse(raw)
-    if(validRecord(record))return {kind:'valid',record}
+    if(validRecord(record))return {kind:'valid',record:withWeekFieldDefaults(record)}
     return {kind:record&&typeof record==='object'&&Number.isFinite(record.version)&&record.version>RECORD_VERSION?'newer':'damaged'}
   }catch{return {kind:'damaged'}}
 }

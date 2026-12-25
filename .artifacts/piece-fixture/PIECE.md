@@ -28,7 +28,9 @@ builder discover it automatically.
 5. Optionally set `attach` on the export to carry a part on one shard:
    `{shard:2, strap:{path, angle, width, thickness}, colour:{x,y,z}}` sweeps
    one closed rounded band along a smooth curve through `path` in the
-   vertical plane at `angle` round the axis; `turn` instead turns a profile
+   vertical plane at `angle` round the axis; `tube:{path,angle,radius:[root,
+   mouth],wall}` is a hollow spout whose path starts inside the pot, so it may
+   leave the belly at a slant; `turn` instead turns a profile
    round the axis. Metres, in the same space as the row. The part joins the
    shard as glaze, takes the paint at `colour`, and its silhouette joins the
    shard outline. Use `flowers: false` to hide the sprig.

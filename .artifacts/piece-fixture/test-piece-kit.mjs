@@ -167,6 +167,104 @@ for(const piece of PIECES.filter(piece=>!only||piece.route===only)){
         assert.ok(Math.abs(rv(0).distanceTo(rv(ringN/2))-entry.strap.width)<.001,route+' strap width matches the sweep to 1 mm')
         assert.ok(Math.abs(rv(ringN/4).distanceTo(rv(ringN*3/4))-entry.strap.thickness)<.001,route+' strap thickness matches the sweep to 1 mm')
       }
+      if(entry.tube){
+        // emission contract: ring 28, outer then inner quads, then root and mouth
+        // rims — all read from the mesh positions plus the shard offset
+        const pos=g.attributes.position,nor=g.attributes.normal
+        const ringT=28
+        const totalTris=glazeTris-bareTris
+        const stations=(totalTris-ringT*4)/(ringT*4)+1
+        assert.ok(Number.isInteger(stations),route+' tube emission layout resolves')
+        const sideT=(stations-1)*ringT*2
+        assert.equal(totalTris,2*sideT+ringT*4,route+' tube layout counts')
+        const mv=k=>new T.Vector3().fromBufferAttribute(pos,k).add(target.position)
+        const ml=k=>new T.Vector3().fromBufferAttribute(pos,k) // local, for distances
+        // quads interleave per station pair: outer tri pair then inner tri pair
+        const ov=(i,j)=>((i*ringT+j)*4)*3 // outer vertex layout
+        const iv=(i,j)=>((i*ringT+j)*4+2)*3 // inner pair follows each outer pair
+        // emitted dimensions: root and mouth outside diameters to 1 mm, read
+        // from the rim blocks — rim vertex 0 of each quad is the outer ring point
+        const rimV=(block,j)=>((block+j*2)*3)
+        const rootBase=2*sideT,mouthBase=2*sideT+ringT*2
+        assert.ok(ml(rimV(rootBase,0)).distanceTo(ml(rimV(rootBase,ringT/2)))>entry.tube.radius[1]*3,route+' the root spreads wider than the mouth')
+        assert.ok(Math.abs(ml(rimV(mouthBase,0)).distanceTo(ml(rimV(mouthBase,ringT/2)))-entry.tube.radius[1]*2)<.001,route+' tube mouth diameter matches to 1 mm')
+        // the mouth stays open: inner ring diameter matches radius minus wall
+        const mouthIn=ml(rimV(mouthBase,0)+2).distanceTo(ml(rimV(mouthBase,ringT/2)+2))
+        assert.ok(Math.abs(mouthIn-(entry.tube.radius[1]-entry.tube.wall)*2)<.001,route+' mouth opening matches the tube wall')
+        assert.ok(mouthIn>.004,route+' mouth is visibly open')
+        // exterior normals point away from the spine, interior normals into the
+        // channel — ring centroids reconstructed purely from the mesh
+        for(const i of [1,Math.floor(stations/2),stations-2]){
+          const centroid=new T.Vector3(),innerCentroid=new T.Vector3()
+          for(let j=0;j<ringT;j++){centroid.add(ml(ov(i,j)));innerCentroid.add(ml(iv(i,j)))}
+          centroid.multiplyScalar(1/ringT);innerCentroid.multiplyScalar(1/ringT)
+          for(let j=0;j<ringT;j++){
+            const op=ml(ov(i,j)),no=new T.Vector3().fromBufferAttribute(nor,ov(i,j))
+            assert.ok(no.dot(op.clone().sub(centroid).normalize())>.4,route+' exterior normals point outward')
+            const ip=ml(iv(i,j)),ni=new T.Vector3().fromBufferAttribute(nor,iv(i,j))
+            assert.ok(ni.dot(innerCentroid.clone().sub(ip).normalize())>.4,route+' interior normals point into the channel')
+          }
+        }
+        // the inside of the pot: no tube vertex crosses the inner wall surface
+        const {profileAt}=await import('./vase.js')
+        const samples=Array.from({length:400},(_,k)=>profileAt(row,k/399))
+        const radiusAtHeight=h=>{
+          let best=0,bestD=Infinity
+          for(const [r,y] of samples){const d=Math.abs(y-h);if(d<bestD){bestD=d;best=r}}
+          return best
+        }
+        for(let i=0;i<(glazeTris-bareTris)*3;i++){
+          const p=mv(i)
+          const rad=Math.hypot(p.x,p.z)
+          const outer=radiusAtHeight(p.y),inner=outer-row.wall
+          assert.ok(rad>=inner-.0002,route+' no tube surface inside the pot')
+        }
+        // the root rim seats inside the wall: rim vertices between the surfaces
+        for(let t=2*sideT;t<2*sideT+ringT*2;t++)for(let k=0;k<3;k++){
+          const p=mv(t*3+k)
+          const rad=Math.hypot(p.x,p.z)
+          const outer=radiusAtHeight(p.y),inner=outer-row.wall
+          assert.ok(rad>=inner&&rad<=outer+.0006,route+' root rim seats inside the wall')
+        }
+        // rim winding: cross product agrees with the flat rim normals
+        for(let t=2*sideT;t<2*sideT+ringT*4;t++){
+          const i=t*3
+          const a=new T.Vector3().fromBufferAttribute(pos,i),b=new T.Vector3().fromBufferAttribute(pos,i+1),cc=new T.Vector3().fromBufferAttribute(pos,i+2)
+          const cross=b.clone().sub(a).cross(cc.clone().sub(a))
+          const n=new T.Vector3().fromBufferAttribute(nor,i)
+          assert.ok(cross.dot(n)>0,route+' tube rim winding matches the flat normal')
+        }
+        // the silhouette expands exactly this shard's outline
+        assert.ok(built.fit.outlines[entry.shard-1].length>bare.fit.outlines[entry.shard-1].length,route+' tube silhouette joins the outline')
+        for(const [k,o] of built.fit.outlines.entries()){
+          if(k===entry.shard-1)continue
+          assert.equal(o.length,bare.fit.outlines[k].length,route+' only the tube shard outline grows')
+        }
+        // regression: every emitted tube triangle — both surfaces and both
+        // rims — has strictly positive cross·normal and nonzero area. The
+        // sweep must never fold; a double-sided material only hides a fold.
+        for(let tt=0;tt<totalTris;tt++){
+          const i=tt*3
+          const a=new T.Vector3().fromBufferAttribute(pos,i),b=new T.Vector3().fromBufferAttribute(pos,i+1),cc=new T.Vector3().fromBufferAttribute(pos,i+2)
+          const e1=b.clone().sub(a),e2=cc.clone().sub(a)
+          const cross=e1.cross(e2)
+          assert.ok(cross.length()>1e-12,route+' no degenerate tube triangles')
+          const n=new T.Vector3().fromBufferAttribute(nor,i)
+          assert.ok(cross.dot(n)>0,route+' no inverted tube triangles')
+        }
+        // the join stays clear of both seams: tube azimuths keep a margin from
+        // the shard edge angles
+        const sector=Math.PI*2/row.strips
+        let worst=Infinity
+        for(let i=0;i<(glazeTris-bareTris)*3;i++){
+          const p=mv(i)
+          const az=Math.atan2(p.x,p.z)
+          const a0=(entry.shard-1)*sector,a1=entry.shard*sector
+          const norm=((az%(Math.PI*2))+Math.PI*2)%(Math.PI*2)
+          worst=Math.min(worst,norm-a0,a1-norm)
+        }
+        assert.ok(worst>.12,route+' tube join clear of both seams')
+      }
     }
     console.log('PASS',route,'attachment on shard',attach[0].shard,'adds glaze and stays in bounds')
   }

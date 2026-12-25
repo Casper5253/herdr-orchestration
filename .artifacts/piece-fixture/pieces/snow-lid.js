@@ -1,9 +1,10 @@
-// Plan dimensions are millimetres. The physical knob is deliberately absent pending Q-2831 attachment support.
+// Plan dimensions are millimetres. The mushroom knob is a turned attachment carried by the centre shard.
 const span=150
 const TAU=Math.PI*2
 const ice=[211,229,232]
 const milk=[252,244,227]
 const frost=[103,147,170]
+const clove=[73,54,55]
 const mix=(a,b,t)=>a.map((c,i)=>c+(b[i]-c)*t)
 const clamp01=v=>Math.max(0,Math.min(1,v))
 function smooth(a,b,x){
@@ -66,6 +67,15 @@ function frostStrokes(theta,r,row){
   }
   return {blue:clamp01(blue),mask}
 }
+function knotMark(x,z){
+  // One short curved brush stroke: a loose knot swelling in the middle and tapering to both ends.
+  const u=x/2.35
+  if(Math.abs(u)>=1)return 0
+  const centre=.42*Math.sin(u*Math.PI*.92)+.10*Math.sin(u*Math.PI*2.1)
+  const width=.34+.38*Math.sin(Math.PI*(u+1)/2)
+  const d=Math.abs(z-centre)
+  return (1-smooth(width-.10,width+.10,d))*(.90+.10*Math.cos(u*Math.PI))
+}
 function snowBase(x,z,theta,r,crown){
   const grain=1.25*Math.sin(x*.23+z*.19)+.85*Math.cos((x-z)*.31)+.35*Math.sin(r*1300*.0007)
   const outer=smooth(15,58,r)
@@ -81,6 +91,10 @@ function paintFace(crown){
       const x=((i+.5)/size-.5)*span,z=(.5-(j+.5)/size)*span
       const rmm=Math.hypot(x,z),r=rmm/1000,theta=Math.atan2(x,z)
       let rgb=snowBase(x,z,theta,rmm,crown)
+      if(!crown){
+        const knot=knotMark(x,z)
+        if(knot>0)rgb=mix(rgb,clove,clamp01(knot))
+      }
       if(crown){
         const stroke=frostStrokes(theta,r,row)
         const amount=stroke.blue*(1-stroke.mask)
@@ -101,12 +115,19 @@ function paintFace(crown){
 
 export default {
   route:'snow-lid', order:120, flowers:false,
+  attach:[
+    {shard:7, turn:[
+      [.005,.0162],[.005,.0194],[.0054,.0206],[.0065,.0215],[.008,.0224],
+      [.008,.0238],[.0072,.0252],[.0053,.0266],[.0027,.0276],[.0008,.0282]
+    ], colour:{x:0,y:.024,z:0}}
+  ],
+
   paint:{
     size:1024, inside:paintFace(true), outside:paintFace(false),
     projection:({x,z})=>[.5+x*1000/span,.5+z*1000/span]
   },
   row:{
-    label:'Snow lid', noun:'lid', hand:'Turn the lid to follow each frost pair, then close the breaks around the bare hub.', level:4, pattern:7, patternSeed:0,
+    label:'Snow lid', noun:'lid', hand:'Turn the lid to follow each frost pair, then close the breaks around the seated knob.', level:4, pattern:7, patternSeed:0,
     strips:6, width:14, length:22, baseCut:.1, wall:.0032, baseY:.014,
     stops:stops.map(stop=>[...stop]),
     fracture:{},

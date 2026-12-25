@@ -418,6 +418,68 @@ function emitTurn(part,turn,paint,colour){
   for(let i=0;i<rings.length;i++)for(let j=0;j<seg;j+=2)part.outline.push(rings[i][j].p)
 }
 
+// A hollow tube for a spout: swept along a smooth curve through path, in the
+// vertical plane at angle round the axis. radius [root,mouth] is the outside;
+// wall is the tube thickness. Start the path inside the pot: every line along
+// the tube begins where it leaves the wall, so a spout may stand at a slant.
+function emitTube(part,tube,paint,colour,shape){
+  const uv=paint?.projection?paintUV(paint,new V(colour?.x??0,colour?.y??0,colour?.z??0),false):null
+  const {path,angle=0,radius=[.011,.006],wall:tw=.0016}=tube
+  const ring=28,stations=48
+  const radialD=(x,y)=>new V(Math.sin(angle)*x,y,Math.cos(angle)*x)
+  const o3=new V(Math.cos(angle),0,-Math.sin(angle)) // out-of-plane horizontal
+  const spine=crSpline(path,96),last=spine.length-1
+  const at=f=>{
+    const s=Math.min(last-1e-9,f*last),i=Math.floor(s),t=s-i,a=spine[i],b=spine[i+1]
+    const before=spine[Math.max(0,i-1)],after=spine[Math.min(last,i+2)]
+    const tx=(b[0]-before[0])*(1-t)+(after[0]-a[0])*t,ty=(b[1]-before[1])*(1-t)+(after[1]-a[1])*t,l=Math.hypot(tx,ty)
+    return {center:radialD(a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t),q3:radialD(ty/l,-tx/l),along:radialD(tx/l,ty/l)}
+  }
+  const point=(f,th,inside)=>{
+    const {center,q3}=at(f),out=radius[1]+(radius[0]-radius[1])*(1-f)**1.7
+    const dir=q3.clone().multiplyScalar(Math.cos(th)).addScaledVector(o3,Math.sin(th))
+    return {p:center.clone().addScaledVector(dir,inside?Math.max(out-tw,out*.4):out),n:inside?dir.negate():dir,uv,center}
+  }
+  // positive once the point has passed the middle of the pot wall
+  const clear=q=>{
+    if(!shape)return 1
+    const oval=((shape.ovalX??1)+(shape.ovalZ??1))/2
+    return Math.hypot(q.x,q.z)-(radiusAtHeight(shape,q.y)*oval-shape.wall*.5)
+  }
+  const leaves=(th,inside)=>{
+    if(clear(point(0,th,inside).p)>=0)return 0
+    let hi=0
+    while(hi<1&&clear(point(hi,th,inside).p)<0)hi+=.01
+    if(hi>=1)throw Error('the tube never leaves the pot')
+    let lo=hi-.01
+    for(let i=0;i<24;i++){const mid=(lo+hi)/2;if(clear(point(mid,th,inside).p)<0)lo=mid;else hi=mid}
+    return hi
+  }
+  const surface=inside=>{
+    const starts=Array.from({length:ring},(_,j)=>leaves(j/ring*Math.PI*2,inside))
+    return Array.from({length:stations},(_,i)=>starts.map((start,j)=>point(start+(1-start)*i/(stations-1),j/ring*Math.PI*2,inside)))
+  }
+  const outer=surface(false),inner=surface(true)
+  const quadw=(a,b,c,d)=>{part.triangle(a,b,c);part.triangle(a,c,d)}
+  for(let i=0;i<stations-1;i++)for(let j=0;j<ring;j++){
+    const k=(j+1)%ring
+    quadw(outer[i][j],outer[i][k],outer[i+1][k],outer[i+1][j])
+    quadw(inner[i][k],inner[i][j],inner[i+1][j],inner[i+1][k])
+  }
+  // mouth rim and root rim join outer to inner, so the tube is a closed solid
+  for(const end of [0,stations-1]){
+    const rimN=at(end?1:0).along.multiplyScalar(end?1:-1)
+    const flat=v=>({p:v.p,n:rimN,uv})
+    for(let j=0;j<ring;j++){
+      const k=(j+1)%ring
+      if(end)quadw(flat(outer[end][j]),flat(outer[end][k]),flat(inner[end][k]),flat(inner[end][j]))
+      else quadw(flat(outer[end][k]),flat(outer[end][j]),flat(inner[end][j]),flat(inner[end][k]))
+    }
+  }
+  // the silhouette joins the shard outline, strided
+  for(let i=0;i<stations;i+=3)for(let j=0;j<ring;j+=2)part.outline.push(outer[i][j].p)
+}
+
 function emitAttach(part,shardId,attach,paint,pieceName,strips,shape){
   for(const entry of attach??[]){
     if(!Number.isInteger(entry.shard)||entry.shard<1||entry.shard>strips+1)throw Error(pieceName+' attach shard '+entry.shard+' does not exist')
@@ -429,6 +491,11 @@ function emitAttach(part,shardId,attach,paint,pieceName,strips,shape){
     if(entry.turn){
       if(!Array.isArray(entry.turn)||entry.turn.length<2)throw Error(pieceName+' turn profile needs at least 2 points')
       emitTurn(part,entry.turn,paint,entry.colour)
+    }
+    if(entry.tube){
+      if(!entry.tube.path||entry.tube.path.length<3)throw Error(pieceName+' tube path needs at least 3 points')
+      if(!Array.isArray(entry.tube.radius)||entry.tube.radius.length!==2)throw Error(pieceName+' tube radius needs [root,mouth]')
+      emitTube(part,entry.tube,paint,entry.colour,shape)
     }
   }
 }
