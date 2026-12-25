@@ -1,0 +1,58 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>body{margin:0;background:#2a1c16}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js"}}</script>
+</head><body>
+<script type="module">
+import * as T from 'three'
+import {tallVase,PIECE_ROWS} from './vase.js'
+import piece from './piece-rain-cup.js'
+
+const renderer=new T.WebGLRenderer({antialias:true})
+renderer.setSize(780,780)
+document.body.appendChild(renderer.domElement)
+const scene=new T.Scene()
+scene.background=new T.Color(0x39251e)
+const camera=new T.PerspectiveCamera(40,1,.01,5)
+scene.add(new T.AmbientLight(0xffe8c8,.6))
+const key=new T.DirectionalLight(0xfff2dd,1.5);key.position.set(-.7,.55,.35);scene.add(key)
+const fill=new T.DirectionalLight(0xc8d8ff,.5);fill.position.set(.6,.25,-.3);scene.add(fill)
+
+const row={...PIECE_ROWS.vase,...piece.row}
+const size=piece.paint.size
+const data=piece.paint.inside(row,size)
+const tex=new T.DataTexture(new Uint8Array(data.buffer.slice(0)),size,size,T.RGBAFormat)
+tex.colorSpace=T.SRGBColorSpace
+tex.generateMipmaps=true
+tex.minFilter=T.LinearMipmapLinearFilter
+tex.anisotropy=8
+tex.wrapS=T.RepeatWrapping
+tex.needsUpdate=true
+const glaze=new T.MeshStandardMaterial({map:tex,roughness:.34,side:T.DoubleSide})
+const clay=new T.MeshStandardMaterial({color:0x8a5a3c,roughness:.85,side:T.DoubleSide})
+
+const {bowl,seams,fit}=tallVase({Glaze:glaze,Clay:clay,row})
+
+// project the exported paint on the real surface: rewrite each glaze vertex
+// uv through the piece's own projection, classifying inside/outside by normal
+for(const mesh of bowl.children){
+  const g=mesh.geometry
+  const pos=g.attributes.position,nor=g.attributes.normal,uv=g.attributes.uv
+  const glazeCount=g.groups[0].count
+  for(let i=0;i<glazeCount;i++){
+    const x=pos.getX(i)+mesh.position.x,y=pos.getY(i)+mesh.position.y,z=pos.getZ(i)+mesh.position.z
+    const nx=nor.getX(i),ny=nor.getY(i),nz=nor.getZ(i)
+    const rl=Math.hypot(x,z)||1
+    const radial=(nx*x/rl+nz*z/rl)
+    const inside=(radial<-.12||ny>.3)
+    const [u,v]=piece.paint.projection({x,y,z},inside)
+    uv.setXY(i,u,1-v)
+  }
+  uv.needsUpdate=true
+}
+
+scene.add(bowl)
+camera.position.set(.092,.108,.092)
+camera.lookAt(0,.002,0)
+renderer.render(scene,camera)
+</script>
+</body></html>

@@ -54,11 +54,11 @@ const {bowl,seams,fit}=tallVase({Glaze:glaze,Clay:clay,row})
 
 if(mode==='assembled'||mode==='small'){
   scene.add(bowl)
-  camera.position.set(.13,.20,.13)
+  camera.position.set(.145,.225,.145)
   camera.lookAt(0,0,0)
 }else if(mode==='top'){
   scene.add(bowl)
-  camera.position.set(.001,.30,.001)
+  camera.position.set(.001,.42,.001)
   camera.lookAt(0,0,0)
   camera.up.set(0,0,-1)
 }else{
