@@ -273,6 +273,10 @@ _COMPOSER_PLACEHOLDER_PATTERNS = {
 def _composer_empty(staged: str, kind: str) -> bool:
     if staged == "" or staged in _COMPOSER_PLACEHOLDERS.get(kind, ()):
         return True
+    # A narrow pane cuts the placeholder off with an ellipsis (Cloud 1, 25 Dec).
+    if len(staged) > 20 and staged.endswith("…") and any(
+            p.startswith(staged[:-1].rstrip()) for p in _COMPOSER_PLACEHOLDERS.get(kind, ())):
+        return True
     pattern = _COMPOSER_PLACEHOLDER_PATTERNS.get(kind)
     return bool(pattern and pattern.fullmatch(staged))
 
