@@ -5,6 +5,10 @@
 - Fixture: same intact 57-file fixture in `.artifacts/Q-2841/fixture`, lockfile + `npm ci`, no fixture file edited, all scratch in `.artifacts`
 - Free only. Four deliverables in `cloud-reports/Q-2841/`: ceramic.js, test-ceramic.mjs, contact.png, REPORT.md
 
+## Crackle fix (lead 640809e7, accepts 12a5de8 except crackle)
+
+One small fix on the same branch: crackle now shows a thin visible crack net at sheet scale instead of grains — the network moved to a freq-5 zero-crossing field (~8 mm cells) with sharp narrow grooves, a finer secondary web kept underneath, grain nearly removed, roughness groove contrast raised. The five other families, the camera, the workshop light and the composition are untouched (verified — only the crackle branch of the height/roughness generators changed). contact.png and this report updated in place; tests re-run green. No new gate round, no merge.
+
 ## What changed in correction 2
 
 1. **Stable patch identity at chain time** — correction 1 grew `customProgramCacheKey` on every READ (`ceramic-porcelain+p1`, then `+p2+p3`, then `+p4+p5` on repeated lookups). The suffix is now captured once per `chainPatch` call in a local constant; the key function only concatenates the fixed suffix. Tested: stable across repeated reads before chaining, after one chain, after two chains; distinct across all six families (six unique keys); each chain grows the key exactly once.
@@ -26,7 +30,7 @@
 
 ## Test results
 
-`node test-ceramic.mjs` exit **0** (re-run after the visual-direction changes), nine PASS lines:
+`node test-ceramic.mjs` exit **0** (re-run after the visual-direction changes and again after the crackle fix), nine PASS lines:
 - PASS determinism: same seed same bytes across fresh module caches
 - PASS tiling: wrap-border steps match interior steps (kept)
 - PASS value ranges
@@ -39,7 +43,7 @@
 
 ## Contact sheet — visual direction round (lead 91996afa, same correction-2 round)
 
-`contact.png` — freshly captured after reading brief commit `21e8a7b`; earlier grey pictures do not count and are superseded. Museum-grade presentation: one large bowl and one jar per family in 2 rows of 3, family name and trait under each, lit by the actual workshop room — the verbatim `workshop()` source from the brief copied to scratch only and baked through `PMREMGenerator.fromScene` as the environment light; soft contact-shadow blobs ground the pieces (presentation, not lighting). Each family now carries its own real glaze colour and depth in the module (`FAMILIES` color): porcelain warm white gloss, stoneware warm grey-brown matte with throwing rings, terracotta fired orange with open pores, tenmoku near-black glass thinning to rust at rims, crackle pale celadon-cream gloss with its fine net, clay buff sandy unglazed. The grain reads as glaze at piece scale; triplanar projection still object-space metric so nothing stretches.
+`contact.png` — freshly captured after reading brief commit `21e8a7b`; earlier grey pictures do not count and are superseded. Museum-grade presentation: one large bowl and one jar per family in 2 rows of 3, family name and trait under each, lit by the actual workshop room — the verbatim `workshop()` source from the brief copied to scratch only and baked through `PMREMGenerator.fromScene` as the environment light; soft contact-shadow blobs ground the pieces (presentation, not lighting). Each family now carries its own real glaze colour and depth in the module (`FAMILIES` color): porcelain warm white gloss, stoneware warm grey-brown matte with throwing rings, terracotta fired orange with open pores, tenmoku near-black glass thinning to rust at rims, crackle pale celadon-cream gloss with a thin visible crack net, clay buff sandy unglazed. The grain reads as glaze at piece scale; triplanar projection still object-space metric so nothing stretches.
 
 ## Contact sheet — correction 2 (superseded by the visual-direction capture above)
 
@@ -48,7 +52,7 @@ Earlier grey sheet: six grey balls and tea caddies, pairwise distinct without co
 ## Known limitations
 
 - Stoneware rings read clearly but slightly regular/mechanical at close range; real thrown rings vary in spacing.
-- Crackle highlights still show mild sparkle at grazing angles, though reduced; the net itself is subtle at presentation scale — true to real crackle, but easy to miss in a small thumbnail.
+- Crackle net lines are pale (per spec, not black); at thumbnail scale they soften, but at sheet scale the net reads as thin lines. Lead fix round: cells enlarged to ~8 mm (freq-5 zero-crossing field) plus a finer secondary web so the net reads as lines, not grains.
 - Tenmoku rust thinning is faint on the jar lip; the thin attribute is height-based, so only the upper rim carries it.
 - Ring normal wobble is applied in view space, an approximation — correct for upright pieces, approximate for tilted ones.
 - The pole-basis test replicates the GLSL in JS rather than executing the compiled shader; the formulas are character-identical.

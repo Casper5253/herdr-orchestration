@@ -70,9 +70,12 @@ function heightField(family,seed){
     else if(p==='terracotta')d=n10*.5+n100*.35-(nB>.92?2.0:0) // open pores: sparse deep pits
     else if(p==='tenmoku')d=n2*.12+n10*.08 // thick, almost glassy
     else if(p==='crackle'){
-      // ridged network: two noise fields, the crack runs along their zero crossing
-      const ridge=Math.max(0,1-Math.abs(n10*1.6)*26)+Math.max(0,1-Math.abs(nB-.5)*34)*.5
-      d=-Math.min(1,ridge)*.7+n100*.05 // fine grooves
+      // ridged network: the crack runs along zero crossings — large ~8 mm cells
+      // from a freq-5 field so the net still reads at presentation scale, plus a
+      // finer secondary web; thin sharp grooves, almost no grain
+      const n5=valueNoise(l10,5,u,v)-.5
+      const ridge=Math.max(0,1-Math.abs(n5*1.7)*30)+Math.max(0,1-Math.abs(nB-.5)*52)*.45
+      d=-Math.min(1,ridge)*1.05+n100*.015
     }
     else d=n100*.7+n10*.3+n2*.1 // clay: sandy
     h[i]=d
@@ -107,7 +110,7 @@ function roughField(family,seed,h,fields){
     else if(family==='tenmoku')r=base+n10*.05+n100*.02
     else if(family==='crackle'){
       const groove=Math.max(0,-h[i])
-      r=base+n100*.03+groove*.2 // cracks read in the roughness, not as black lines
+      r=base+n100*.015+groove*.34 // cracks read in the roughness, not as black lines
     }
     else r=base+n100*.05
     r=Math.max(.03,Math.min(1,r))
