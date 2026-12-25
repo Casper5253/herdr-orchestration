@@ -12,12 +12,12 @@
 // already on the material, so the window light and this module both apply.
 
 export const FAMILIES={
-  porcelain:{rough:.14,clearcoat:1,clearcoatRoughness:.08,ior:1.5,sheen:0,desc:'glossy, clearcoat, very faint orange peel'},
-  stoneware:{rough:.62,clearcoat:0,ior:1.5,sheen:.25,desc:'matte, speckled, soft hand-throwing rings'},
-  terracotta:{rough:.85,clearcoat:0,ior:1.5,sheen:.45,desc:'dry, open pores, no coat'},
-  tenmoku:{rough:.16,clearcoat:.9,clearcoatRoughness:.12,ior:1.5,sheen:0,desc:'dark glaze, thick coat, thinning to rust at edges'},
-  crackle:{rough:.2,clearcoat:.7,clearcoatRoughness:.1,ior:1.5,sheen:0,desc:'glossy, fine crack net in the glaze'},
-  clay:{rough:.95,clearcoat:0,ior:1.5,sheen:.35,desc:'unglazed, sandy'},
+  porcelain:{color:0xf2efe9,rough:.14,clearcoat:1,clearcoatRoughness:.08,ior:1.5,sheen:0,desc:'glossy, clearcoat, very faint orange peel'},
+  stoneware:{color:0x8d7c66,rough:.62,clearcoat:0,ior:1.5,sheen:.25,desc:'matte, speckled, soft hand-throwing rings'},
+  terracotta:{color:0xa34e2c,rough:.85,clearcoat:0,ior:1.5,sheen:.45,desc:'dry, open pores, no coat'},
+  tenmoku:{color:0x241611,rough:.16,clearcoat:.9,clearcoatRoughness:.12,ior:1.5,sheen:0,desc:'dark glaze, thick coat, thinning to rust at edges'},
+  crackle:{color:0xcdd3c2,rough:.2,clearcoat:.7,clearcoatRoughness:.1,ior:1.5,sheen:0,desc:'glossy, fine crack net in the glaze'},
+  clay:{color:0xb2956d,rough:.95,clearcoat:0,ior:1.5,sheen:.35,desc:'unglazed, sandy'},
 }
 
 // deterministic integer hash noise — same seed, same lattice, same bytes
@@ -72,7 +72,7 @@ function heightField(family,seed){
     else if(p==='crackle'){
       // ridged network: two noise fields, the crack runs along their zero crossing
       const ridge=Math.max(0,1-Math.abs(n10*1.6)*26)+Math.max(0,1-Math.abs(nB-.5)*34)*.5
-      d=-Math.min(1,ridge)*.55+n100*.05 // fine grooves
+      d=-Math.min(1,ridge)*.7+n100*.05 // fine grooves
     }
     else d=n100*.7+n10*.3+n2*.1 // clay: sandy
     h[i]=d
@@ -218,7 +218,7 @@ function ceramicPatch(family){
         ${TRIPLANAR_FRAG}
         float thinAmt=vThin;
         float ring=${family==='stoneware'?'sin(vObjPos.y*785.4)*.5+.5':'0.'};
-        roughnessFactor=clamp(rT${family==='stoneware'?'+ring*.17':''}${family==='tenmoku'?'+thinAmt*.3':family==='crackle'?'+thinAmt*.06':''},0.03,1.0);`)
+        roughnessFactor=clamp(rT${family==='stoneware'?'+ring*.17':''}${family==='tenmoku'?'+thinAmt*.38':family==='crackle'?'+thinAmt*.06':''},0.03,1.0);`)
         .replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
         {
           vec3 pert=nT*vec3(${family==='tenmoku'?'0.35':family==='porcelain'?'0.5':'1.0'});
@@ -238,7 +238,7 @@ export function ceramicMaterial(family,{map,seed=1,T}={}){
   const def=FAMILIES[family]
   const tex=ceramicTextures(family,seed,T)
   const material=new T.MeshPhysicalMaterial({
-    color:0xffffff,
+    color:def.color,
     roughness:def.rough,
     metalness:0,
     clearcoat:def.clearcoat??0,

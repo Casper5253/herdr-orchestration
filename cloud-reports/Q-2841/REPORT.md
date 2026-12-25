@@ -1,7 +1,7 @@
 # Q-2841 ceramic families — correction 2 report
 
 - Task branch: `cloud/q2841-ceramic`, continuing from correction-1 commit `91c4ac7` (HOLD respected)
-- Brief: commit `9222ea6`, cloud-briefs/Q-2841.md correction 2, read via `git show`
+- Brief: commit `9222ea6` correction 2 plus commit `21e8a7b` correction 2 visual direction (same round, lead `91996afa`), both read via `git show`
 - Fixture: same intact 57-file fixture in `.artifacts/Q-2841/fixture`, lockfile + `npm ci`, no fixture file edited, all scratch in `.artifacts`
 - Free only. Four deliverables in `cloud-reports/Q-2841/`: ceramic.js, test-ceramic.mjs, contact.png, REPORT.md
 
@@ -26,7 +26,7 @@
 
 ## Test results
 
-`node test-ceramic.mjs` exit **0**, nine PASS lines:
+`node test-ceramic.mjs` exit **0** (re-run after the visual-direction changes), nine PASS lines:
 - PASS determinism: same seed same bytes across fresh module caches
 - PASS tiling: wrap-border steps match interior steps (kept)
 - PASS value ranges
@@ -37,22 +37,23 @@
 - PASS timings: cold and warm height+normal / height+rough under 80 ms
 - PASS all ceramic tests
 
-## Contact sheet
+## Contact sheet — visual direction round (lead 91996afa, same correction-2 round)
 
-`contact.png` — six grey balls and six grey tea caddies in one light, all colourless grey:
-1. porcelain — smooth gloss, subtle broad orange peel
-2. stoneware — matte with visible soft throwing rings plus sparse speckle
-3. terracotta — matte, dense fine open-pore grain
-4. tenmoku — glassy coat with rust-brown thinning at the ball crown and caddy neck (thin attribute)
-5. crackle — glossy with fine crack network reading in the roughness
-6. clay — uniform sandy matte
+`contact.png` — freshly captured after reading brief commit `21e8a7b`; earlier grey pictures do not count and are superseded. Museum-grade presentation: one large bowl and one jar per family in 2 rows of 3, family name and trait under each, lit by the actual workshop room — the verbatim `workshop()` source from the brief copied to scratch only and baked through `PMREMGenerator.fromScene` as the environment light; soft contact-shadow blobs ground the pieces (presentation, not lighting). Each family now carries its own real glaze colour and depth in the module (`FAMILIES` color): porcelain warm white gloss, stoneware warm grey-brown matte with throwing rings, terracotta fired orange with open pores, tenmoku near-black glass thinning to rust at rims, crackle pale celadon-cream gloss with its fine net, clay buff sandy unglazed. The grain reads as glaze at piece scale; triplanar projection still object-space metric so nothing stretches.
+
+## Contact sheet — correction 2 (superseded by the visual-direction capture above)
+
+Earlier grey sheet: six grey balls and tea caddies, pairwise distinct without colour. Retained here for the technical record only.
 
 ## Known limitations
 
 - Stoneware rings read clearly but slightly regular/mechanical at close range; real thrown rings vary in spacing.
-- Crackle highlights still show mild sparkle at grazing angles, though reduced.
+- Crackle highlights still show mild sparkle at grazing angles, though reduced; the net itself is subtle at presentation scale — true to real crackle, but easy to miss in a small thumbnail.
+- Tenmoku rust thinning is faint on the jar lip; the thin attribute is height-based, so only the upper rim carries it.
 - Ring normal wobble is applied in view space, an approximation — correct for upright pieces, approximate for tilted ones.
 - The pole-basis test replicates the GLSL in JS rather than executing the compiled shader; the formulas are character-identical.
+- Contact shadows are painted radial blobs, not light transport; environment-only lighting casts no true shadows.
+- lead/joined is not fetchable from this VM (remote ref absent); the workshop source was copied verbatim from the brief text instead, byte-identical content.
 
 ## Cleanup
 
