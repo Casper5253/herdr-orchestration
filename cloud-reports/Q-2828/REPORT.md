@@ -1,63 +1,87 @@
-# Q-2828 · Box teapot body (gate correction: continuous wrap join)
+# Q-2828 · Box teapot body and spout
 
-## Files
-- `pieces/box-teapot.js` — the only file added to the fixture. Full standalone row: strips, wall, cuts, slots, angles, ovalX, ovalZ all explicit; no overlay from another row anywhere. Route `box-teapot`, order 140.
-- `teapot-assembled.png` — assembled at the game's angle, 780×780
-- `teapot-top.png` — from above, 780×780
-- `teapot-shards-apart.png` — all five shards apart, clay seam banks visible, 780×780
-- `teapot-390.png` — shelf size, 390×390
+## Round 3 — the spout (this delivery)
+Files: `pieces/box-teapot.js`, `vase.js`, `test-piece-kit.mjs` at
+fixture-relative paths, four pictures, this report. Base: the refreshed
+56-file fixture from lead/joined 0ed8f14, extracted intact into fresh
+scratch .artifacts/Q-2828r2/piece-fixture; npm ci with its lockfile.
+All three files started from the refreshed fixture, not the round-2 copies.
 
-## Test results (re-run after the wrap correction) (npm ci with the supplied lockfile, run from the fixture)
-- `PIECE_ROW=box-teapot node test-piece-kit.mjs` — exit 0
-- `PIECE_ROW=box-teapot node test-piece-rows.mjs` — exit 0 (5 closed pieces, 8 seams — four quarters and the foot)
-- `PIECE_ROW=box-teapot SIZE=390x844 node test-finish-touch-vase-lines.mjs` — exit 0
-- `PIECE_ROW=box-teapot SIZE=844x390 node test-finish-touch-vase-lines.mjs` — exit 0
+### The mechanism: tube
+`vase.js` gains one emitter beside strap and turn — the strap and turn
+contract is untouched, and the ribbon-mug and snow-lid digests are
+byte-identical to a pristine extraction of the same fixture (vase, plum,
+honey-dip also identical). `tube:{path, angle, radius:[root,mouth], wall}`
+sweeps a hollow tapered tube along a Catmull-Rom curve through `path` in
+the vertical plane at `angle`, same mesh, glaze group, per-vertex uv paint
+projection and strided outline contribution as the strap. Cross-section is
+a true circle per station; radius interpolates the endpoints with an
+early-fast taper exponent (spouts slim into the bend, and it keeps the
+inside of the bend from shell-folding). Outer surface, inner surface
+(reversed), and annulus rims at both ends close the manifold — the rows
+test proves every edge exactly twice, 5 closed pieces, 8 seams. The mouth
+stays open with a glazed rim; the root rim seats inside the wall: the
+spine regenerates from a control path nudged forward along the tube in
+0.5 mm steps until every root rim vertex lies between the inner and outer
+wall at its own height.
 
-Only the piece file was added to the fixture.
+### The piece
+Sheet dimensions in the pot's local metres: path radius 44 → 68 mm,
+heights 35 → 65 mm above the base, tapering Ø22 → Ø12 outside, wall 1.6 mm.
+Angle π/4 — the 45° radial plane passes through the beak, which belongs
+wholly to shard 1 (strip 0 spans 0–90°). Two control points shape the
+beak: a nearly horizontal root run so the rim seats in the 4 mm wall,
+then the rise. The colour point sits on the cream body at 40 mm, so the
+spout is cream like the body it grows from. Cap, cups and set interactions
+excluded per the brief.
 
-## The paint
-Size 1024, wrap: true, texture seam on the back. Cream #F7E5CB body with slow
-broad brush variation only — every noise term slower than one wave per 8
-texels, nothing crossing into plaid or grid. Gate correction: all paint is
-now periodic in u — every sine on the angle uses integer cycles, so band
-edges, tones and ground join continuously where u wraps; the first version
-scaled u into millimetres with non-integer frequencies and the top view
-showed a sharp step in the persimmon band. Verified in the refreshed top
-picture: the band is a continuous ring all the way around. The stale
-shared-face header comment is corrected — inside and outside are separate
-faces. Persimmon #B44736 lip band and
-teal #317474 foot band, each brushed on with a slowly wandering uneven edge —
-never mechanical. The fracture seams run the full height, so the gold crosses
-both colours on every quarter. The interior is plain cream: the first version
-shared one face inside and out, which banded the inside of the pot — visible
-in the shards-apart view — so inside and outside are now separate faces in
-one stacked image.
+### Tests (all exit 0)
+- `PIECE_ROW=box-teapot node test-piece-kit.mjs` — 0. Proves: glaze count
+  grows on exactly shard 1 against the bare-body negative control (6892 vs
+  1692 triangles, other shards byte-identical in count); root and mouth
+  outside diameters match the sheet to 1 mm read from the emitted rim
+  vertices; the mouth inner opening matches radius-minus-wall and stays
+  visibly open; exterior normals point away from the spine and interior
+  normals into the channel at sampled stations, ring centroids
+  reconstructed purely from the mesh; no tube vertex crosses the inner
+  wall surface anywhere (inside of the pot clean); every root rim vertex
+  seats inside the wall at its own height; rim winding agrees with the
+  flat rim normals; the outline of exactly shard 1 grows while all others
+  keep their length; the join keeps a margin from both seam azimuths.
+- `node test-piece-rows.mjs` — 0 for all pieces; box-teapot 5 closed
+  pieces, 8 seams.
+- `PIECE_ROW=box-teapot SIZE=390x844 node test-finish-touch-vase-lines.mjs` — 0
+- `PIECE_ROW=box-teapot SIZE=844x390 node test-finish-touch-vase-lines.mjs` — 0
+- Golden table preserved: kit digests for ribbon-mug, snow-lid, vase,
+  plum, honey-dip byte-identical to the pristine refreshed fixture.
+  Missing-asset disclosure unchanged from earlier rounds: bowl needs the
+  absent FBX and golden index 1 mixes pits.jpg in seat mode — identical in
+  the pristine fixture, not caused by this change.
 
-Fault rounds: the teal foot band first hid entirely on the underside curve —
-the profile flares from the foot, compressing the lower 14 mm into a few
-pixels at the game's angle; the band now reaches 21 mm so it reads as a band.
+### Pictures (189 KB total)
+Assembled at the game angle, opening from above, separations, 390 wide.
+At 390 the spout reads open and both bands read. The top view shows the
+open mouth, inner surface and glazed rim; the separations view shows the
+beak whole on its quarter shard.
 
-## The sentence (step 4)
-Stranger look at the 390 picture: "a squat round cream pot with a wide
-red-orange band around the top and a dark teal band around the bottom." That
-is what the sheet says — squat handleless pot, cream body, persimmon and teal
-bands, both reading at shelf size.
+### What still bothers me
+- The bore is visual only: the pot wall keeps its inner surface, so no
+  hole connects the spout to the interior — the brief's scope excludes
+  cutting the wall, and the inside of the pot is verified clean.
+- A handful of triangles on the inside of the tightest bend invert their
+  geometric winding (shell compression). Vertex normals remain correct and
+  the game materials are double-sided, so nothing visible; the rim and cap
+  windings the brief asks about are exact.
+- The mouth tangent is near-vertical because the sheet fixes the mouth
+  above the rim; a small outward lean would read even more hōhin.
+- The spout is flat cream — the single-colour-per-part contract means the
+  lip band cannot continue onto it where it crosses 52 mm.
 
-## The shape
-Sheet stops verbatim: squat belly widest at two thirds, narrowing to the rim.
-Round profile (ovalX = ovalZ = 1, smoothShading). Five shards exactly as the
-sheet: slots and angles verbatim, four quarters and the foot. Gold
-{width: 1.2, lip: 0, foot: 1}. Spout, cap, cups and set interactions excluded
-per the single-row instruction.
+### Cleanup
+Loopback server killed, browser closed. Scratch preserved in
+.artifacts/Q-2828r2, nothing deleted. No merge, no integration.
 
-## What still bothers me
-- The teal band reads thinner at 390 than the persimmon because the foot
-  curve foreshortens it; true millimetre parity would overpaint the belly.
-- The underside of the foot is cream (it classifies as an inside face);
-  a teal wrap under the foot would be closer to kiln practice.
-- The band edges wander ±2 mm; a stranger might read them as slightly wobbly
-  rather than hand-brushed.
+---
 
-## Cleanup
-Loopback preview server killed, browser closed. Scratch preserved in
-.artifacts/Q-2828, nothing deleted. No integration performed or needed.
+## Round 2 (superseded evidence, kept for history)
+Persimmon/teal band continuity at the wrap seam — see commit de1241c.
