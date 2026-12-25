@@ -25,6 +25,31 @@ shard 2 is plain buttermilk with no red anywhere, and the assembled view
 shows no red tip at the upper root. Loop, roots on shard 2, golden table,
 older-piece geometry, outline and the negative test all unchanged.
 
+## Gate correction (round 3)
+Three fixes in the same scope, handle seating preserved:
+- `turn` accepts the documented bare array — emitTurn iterated `turn.turn`
+  while emitAttach passes `entry.turn`, so every valid turn threw
+  "turn.turn is not iterable". The gate's exact case
+  `attach:[{shard:2,turn:[[.009,.04],[.009,.05]]}]` now builds.
+- Cap winding reversed where needed and flat cap normals on every cap
+  vertex, strap and turn: previously ring vertices kept their sweep normals
+  and the cross product of the emitted triangles opposed the cap normal.
+  Verified numerically from the emitted mesh: 0 of 32 strap cap triangles
+  and 0 of 64 turn cap triangles negative.
+- The kit now reads cap seating from the emitted mesh positions plus the
+  shard offset — never a second sweep — resolving the emission layout
+  (sides then two caps, ring 16) from the triangle counts; checks exterior
+  winding for both types against an ascending turn profile; measures the
+  supplied width/thickness against the generated sweep to 1 mm at a middle
+  station through the emission layout; and the invalid-input throws use the
+  actual piece name (`ribbon-mug piece attach shard 99`), resolved from
+  `route`/`name` on object rows.
+Kit 0, rows 0, touch 390x844 0, touch 844x390 0; negative control, golden
+table, sides, mug shape and older-piece digests unchanged (all five
+buildable pieces byte-identical to pristine). Re-rendered assembled view is
+pixel-identical to the round-2 pictures (max pixel diff 0) — caps hide
+inside the wall — so the four pictures are preserved unchanged.
+
 ## How it works
 `attach` sits beside `row` and `paint` in the piece file. `strap` sweeps one
 closed rounded band (superellipse cross-section, 15 × 4 mm) along a

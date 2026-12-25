@@ -134,16 +134,37 @@ for(const piece of PIECES.filter(piece=>!only||piece.route===only)){
           const inner=wallR-row.wall*1.2
           assert.ok(r<wallR+.0005&&r>inner-.0005,route+' strap end sinks inside the wall')
         }
-        // the actual emitted cap vertices — every vertex of both end rings, each
-        // against the inner and outer wall at its own height — must seat inside
-        // the wall: no tips inside the cup, nothing floating outside the surface
-        const wall=y=>{const o=radiusAtHeight(y);return [o-row.wall,o]}
-        const seated=sweepStrap(entry.strap,null,56,16,wall)
-        for(const end of [0,seated.length-1])for(const v of seated[end]){
-          const rad=Math.hypot(v.p.x,v.p.z)
-          const outer=radiusAtHeight(v.p.y),inner=outer-row.wall
+        // the actual emitted cap vertices, read from the mesh positions plus the
+        // shard offset — never a second sweep. Emission contract: strap sides are
+        // (stations-1)*ring quads, then ring triangles per cap, ring fixed at 16.
+        const ringN=16
+        const totalTris=glazeTris-bareTris
+        const stations=(totalTris-2*ringN)/(ringN*2)+1
+        assert.ok(Number.isInteger(stations),route+' strap emission layout resolves')
+        const sideTris=(stations-1)*ringN*2
+        const capVertex=(k)=>{
+          const p=new T.Vector3().fromBufferAttribute(pos,k).add(target.position)
+          const rad=Math.hypot(p.x,p.z)
+          const outer=radiusAtHeight(p.y),inner=outer-row.wall
           assert.ok(rad>=inner&&rad<=outer,route+' cap vertex seats inside the wall at its own height')
         }
+        for(let t=sideTris;t<sideTris+2*ringN;t++)for(let k=0;k<3;k++)capVertex(t*3+k)
+        // exterior winding: triangle cross product agrees with the flat cap normal
+        for(let t=sideTris;t<sideTris+2*ringN;t++){
+          const i=t*3
+          const a=new T.Vector3().fromBufferAttribute(pos,i),b=new T.Vector3().fromBufferAttribute(pos,i+1),cc=new T.Vector3().fromBufferAttribute(pos,i+2)
+          const cross=b.clone().sub(a).cross(cc.clone().sub(a))
+          const n=new T.Vector3().fromBufferAttribute(nor,i)
+          assert.ok(cross.dot(n)>0,route+' strap cap winding matches the outward flat normal')
+        }
+        // supplied dimensions against the generated sweep to 1 mm, read from the
+        // emitted mesh by the emission layout: quad (i,j) starts at vertex
+        // (i*ring+j)*6, so opposite ring vertices of a middle station measure
+        // the full width and thickness across the section
+        const mid=Math.floor(stations/2)
+        const rv=j=>new T.Vector3().fromBufferAttribute(pos,(mid*ringN+j)*6)
+        assert.ok(Math.abs(rv(0).distanceTo(rv(ringN/2))-entry.strap.width)<.001,route+' strap width matches the sweep to 1 mm')
+        assert.ok(Math.abs(rv(ringN/4).distanceTo(rv(ringN*3/4))-entry.strap.thickness)<.001,route+' strap thickness matches the sweep to 1 mm')
       }
     }
     console.log('PASS',route,'attachment on shard',attach[0].shard,'adds glaze and stays in bounds')
@@ -174,13 +195,38 @@ for(const piece of PIECES.filter(piece=>!only||piece.route===only)){
   console.log('PASS',route,golden[route]?'unchanged':'built',...actual.map(h=>h.slice(0,12)))
   if(route==='pear-saucer')checkPear(built,map)
 }
+// a turn part builds from the documented bare array and winds outward
+{
+  const {tallVase}=await import('./vase.js')
+  const mug=findPiece('ribbon-mug')
+  if(mug){
+    const ascending=tallVase({row:{...mug.row,attach:[{shard:2,turn:[[.009,.04],[.009,.05]]}]}})
+    const bareT=tallVase({row:{...mug.row}})
+    const shardT=ascending.bowl.children[1],bareShardT=bareT.bowl.children[1]
+    const extra=shardT.geometry.groups[0].count/3-bareShardT.geometry.groups[0].count/3
+    assert.ok(extra>0,'turn part adds glaze triangles on its shard')
+    const seg=32,sideT=(2-1)*seg*2
+    assert.equal(extra,sideT+2*seg,'turn emission layout resolves')
+    const posT=shardT.geometry.attributes.position,norT=shardT.geometry.attributes.normal
+    for(let t=sideT;t<sideT+2*seg;t++){
+      const i=t*3
+      const a=new T.Vector3().fromBufferAttribute(posT,i),b=new T.Vector3().fromBufferAttribute(posT,i+1),c=new T.Vector3().fromBufferAttribute(posT,i+2)
+      const cross=b.clone().sub(a).cross(c.clone().sub(a))
+      const n=new T.Vector3().fromBufferAttribute(norT,i)
+      assert.ok(cross.dot(n)>0,'turn cap winding matches the outward flat normal')
+      // flat cap normals: every cap vertex carries the same axis normal
+      const nj=new T.Vector3().fromBufferAttribute(norT,i)
+      assert.ok(Math.abs(Math.abs(nj.y)-1)<1e-6,'turn cap normals are flat')
+    }
+  }
+}
 // invalid attachments throw with the piece name
 {
   const {tallVase}=await import('./vase.js')
   const mug=findPiece('ribbon-mug')
   if(mug){
-    assert.throws(()=>tallVase({row:{...mug.row,attach:[{shard:99,strap:{path:mug.attach[0].strap.path}}]}}),/custom piece attach shard 99/, 'bad shard throws with the piece name')
-    assert.throws(()=>tallVase({row:{...mug.row,attach:[{shard:2,strap:{path:[[.04,.02],[.05,.03]]}}]}}),/custom piece strap path needs at least 3 points/, 'short path throws')
+    assert.throws(()=>tallVase({row:{...mug.row,route:'ribbon-mug',attach:[{shard:99,strap:{path:mug.attach[0].strap.path}}]}}),/ribbon-mug piece attach shard 99/, 'bad shard throws with the piece name')
+    assert.throws(()=>tallVase({row:{...mug.row,route:'ribbon-mug',attach:[{shard:2,strap:{path:[[.04,.02],[.05,.03]]}}]}}),/ribbon-mug piece strap path needs at least 3 points/, 'short path throws')
   }
 }
 assert.ok(!only||findPiece(only),'no piece '+only)

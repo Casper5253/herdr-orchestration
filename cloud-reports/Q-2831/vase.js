@@ -401,13 +401,16 @@ function emitStrap(part,strap,paint,colour,shape){
     const a=rings[i][j],b=rings[i][(j+1)%ring],c=rings[i+1][(j+1)%ring],d=rings[i+1][j]
     part.quad(a,b,c,d)
   }
-  // cap both ends — they sink inside the wall, but the shard stays a closed solid
+  // cap both ends — they sink inside the wall, but the shard stays a closed solid.
+  // flat cap normals on every cap vertex; winding matches the outward cap normal
   for(const [end,tip] of [[0,1],[rings.length-1,rings.length-2]]){
-    const centre={p:rings[end][0].center.clone(),n:rings[end][0].center.clone().sub(rings[tip][0].center).normalize(),uv}
+    const capN=rings[end][0].center.clone().sub(rings[tip][0].center).normalize()
+    const flat=v=>({p:v.p,n:capN,uv})
+    const centre={p:rings[end][0].center.clone(),n:capN,uv}
     for(let j=0;j<ring;j++){
-      const a=rings[end][j],b=rings[end][(j+1)%ring]
-      if(end===0)part.triangle(centre,a,b)
-      else part.triangle(centre,b,a)
+      const a=flat(rings[end][j]),b=flat(rings[end][(j+1)%ring])
+      if(end===0)part.triangle(centre,b,a)
+      else part.triangle(centre,a,b)
     }
   }
   // the silhouette of the part joins the shard outline, strided
@@ -418,7 +421,7 @@ function emitStrap(part,strap,paint,colour,shape){
 function emitTurn(part,turn,paint,colour){
   const uv=paint?.projection?paintUV(paint,new V(colour?.x??0,colour?.y??0,colour?.z??0),false):null
   const seg=32,rings=[]
-  for(const [r,y] of turn.turn){
+  for(const [r,y] of turn){
     const pts=[]
     for(let j=0;j<seg;j++){
       const a=j/seg*Math.PI*2
@@ -441,9 +444,11 @@ function emitTurn(part,turn,paint,colour){
   }
   for(const end of [0,rings.length-1]){
     const y=rings[end][0].p.y
-    const centre={p:new V(0,y,0),n:new V(0,end?1:-1,0),uv}
+    const capN=new V(0,end?1:-1,0)
+    const flat=v=>({p:v.p,n:capN,uv})
+    const centre={p:new V(0,y,0),n:capN,uv}
     for(let j=0;j<seg;j++){
-      const a=rings[end][j],b=rings[end][(j+1)%seg]
+      const a=flat(rings[end][j]),b=flat(rings[end][(j+1)%seg])
       if(end===0)part.triangle(centre,b,a)
       else part.triangle(centre,a,b)
     }
@@ -498,7 +503,7 @@ export function tallVase({Glaze,Clay,row='vase'}={}){
   if(!shape)throw Error('unknown Kintsugi piece row '+row)
   const paint=findPiece(row)?.paint
   const attach=typeof row==='string'?findPiece(row)?.attach:row.attach
-  const attachName=(typeof row==='string'?row:'custom')+' piece' 
+  const attachName=(typeof row==='string'?row:row.route??row.name??'custom')+' piece' 
   const {strips,width,length}=shape
   const sectorAngle=sector(strips)
   const bowl=new T.Group(),outlines=[],lines=[]
