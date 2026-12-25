@@ -1,4 +1,4 @@
-# Q-2823 · Outer nesting bowl
+# Q-2823 · Outer nesting bowl (gate correction: tapered cabin)
 
 ## Files
 - `pieces/nesting-bowl.js` — the only file added to the fixture. Full standalone row: strips, wall, cuts, slots, angles, ovalX, ovalZ all explicit; no overlay from another row anywhere. Route `nesting-bowl`, order 130.
@@ -8,6 +8,7 @@
 - `bowl-390.png` — shelf size, 390×390
 
 ## Test results (npm ci with the supplied lockfile, run from the fixture)
+Re-run after the cabin taper correction:
 - `PIECE_ROW=nesting-bowl node test-piece-kit.mjs` — exit 0
 - `PIECE_ROW=nesting-bowl node test-piece-rows.mjs` — exit 0 (5 closed pieces, 8 seams — four quarters and the foot)
 - `PIECE_ROW=nesting-bowl SIZE=390x844 node test-finish-touch-vase-lines.mjs` — exit 0
@@ -25,9 +26,11 @@ shards-apart view: blue shells outside, mist within.
 
 The cream ferry steams along the rim outside, every part one curved brush
 stroke: the hull a single swept tapering curve with lifted bow and stern, the
-cabin one short stroke amidships, the funnel one thin stroke rising aft.
-Drawn in millimetre space (433 mm around at the rim vs 69 mm tall) so the uv
-aspect does not squash the brushwork.
+cabin one short stroke amidships tapering subtly toward both ends of its
+curved path (gate correction — round 1 used a constant width), the funnel one
+thin stroke rising aft and thinning upward. Drawn in millimetre space
+(433 mm around at the rim vs 69 mm tall) so the uv aspect does not squash
+the brushwork. The ferry stays legible at 390 px.
 
 ## The sentence (step 4)
 Stranger look at the 390 picture: "a dark blue bowl with a pale grey-green

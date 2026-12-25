@@ -40,7 +40,7 @@ function ferry(x,y,cx,cy,sc,flip){
   const hull=strokeMm(x,y,cx-11*sc*f,cy+1.5*sc,cx,cy-2.2*sc,cx+11*sc*f,cy+1.5*sc,3.2*sc,swell)
   a=Math.max(a,smooth(hull.w,hull.w*.55,hull.d))
   // cabin: short low stroke amidships
-  const cabin=strokeMm(x,y,cx-3.5*sc*f,cy+2.6*sc,cx,cy+3.2*sc,cx+3.5*sc*f,cy+2.6*sc,2*sc,t=>.8)
+  const cabin=strokeMm(x,y,cx-3.5*sc*f,cy+2.6*sc,cx,cy+3.2*sc,cx+3.5*sc*f,cy+2.6*sc,2*sc,t=>.95-.45*Math.abs(t-.5))
   a=Math.max(a,smooth(cabin.w,cabin.w*.55,cabin.d))
   // funnel: one thin stroke rising aft of the cabin
   const funnel=strokeMm(x,y,cx-1.5*sc*f,cy+4*sc,cx-1.9*sc*f,cy+5.6*sc,cx-2.3*sc*f,cy+7*sc,1.1*sc,t=>1-.45*t)
