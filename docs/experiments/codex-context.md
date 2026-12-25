@@ -46,3 +46,7 @@ Change one thing at a time and give each setup at least 500 calls on the seat.
 |---|---|---|---|---|---|---|
 | 25 Dec to 13:31 | director | A | 915 | 60 of 235 min | 28K to 56K | none seen |
 | 25 Dec 13:36 | director | B | starts | | 26K | none, open work named correctly |
+| 25 Dec to 18:09 | Sol 2 | A | 2452 | 121 of 510 min | 28K to 68K | none seen |
+| 25 Dec to 18:09 | Sol 1 | A | 1405 | 35 of 508 min | 29K to 55K | none seen |
+| 25 Dec 13:36 to 18:09 | director | B | 859 | 15 of 272 min | 28K to 50K | none seen |
+| 25 Dec 18:10 | Sol 1 and Sol 2 | B | start | | 26K | |
