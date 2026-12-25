@@ -1,4 +1,4 @@
-# Q-2828 · Box teapot body
+# Q-2828 · Box teapot body (gate correction: continuous wrap join)
 
 ## Files
 - `pieces/box-teapot.js` — the only file added to the fixture. Full standalone row: strips, wall, cuts, slots, angles, ovalX, ovalZ all explicit; no overlay from another row anywhere. Route `box-teapot`, order 140.
@@ -7,7 +7,7 @@
 - `teapot-shards-apart.png` — all five shards apart, clay seam banks visible, 780×780
 - `teapot-390.png` — shelf size, 390×390
 
-## Test results (npm ci with the supplied lockfile, run from the fixture)
+## Test results (re-run after the wrap correction) (npm ci with the supplied lockfile, run from the fixture)
 - `PIECE_ROW=box-teapot node test-piece-kit.mjs` — exit 0
 - `PIECE_ROW=box-teapot node test-piece-rows.mjs` — exit 0 (5 closed pieces, 8 seams — four quarters and the foot)
 - `PIECE_ROW=box-teapot SIZE=390x844 node test-finish-touch-vase-lines.mjs` — exit 0
@@ -18,7 +18,14 @@ Only the piece file was added to the fixture.
 ## The paint
 Size 1024, wrap: true, texture seam on the back. Cream #F7E5CB body with slow
 broad brush variation only — every noise term slower than one wave per 8
-texels, nothing crossing into plaid or grid. Persimmon #B44736 lip band and
+texels, nothing crossing into plaid or grid. Gate correction: all paint is
+now periodic in u — every sine on the angle uses integer cycles, so band
+edges, tones and ground join continuously where u wraps; the first version
+scaled u into millimetres with non-integer frequencies and the top view
+showed a sharp step in the persimmon band. Verified in the refreshed top
+picture: the band is a continuous ring all the way around. The stale
+shared-face header comment is corrected — inside and outside are separate
+faces. Persimmon #B44736 lip band and
 teal #317474 foot band, each brushed on with a slowly wandering uneven edge —
 never mechanical. The fracture seams run the full height, so the gold crosses
 both colours on every quarter. The interior is plain cream: the first version

@@ -1,7 +1,7 @@
 // 14 · Box teapot body. Squat handleless pot: cream body with a persimmon
 // lip band and a teal foot band, both reading at shelf size, gold crossing
 // both colours. Five shards: four quarters and the foot.
-// Paint wraps once around the wall; one shared face inside and out.
+// Paint wraps once around the wall; separate inside and outside faces.
 // All variation slower than 8 texels per wave.
 const mix=(a,b,t)=>a.map((c,i)=>c+(b[i]-c)*t)
 function smooth(a,b,x){
@@ -18,24 +18,24 @@ function outside(row,size){
   const data=new Uint8ClampedArray(size*size*4)
   for(let j=0;j<size;j++)for(let i=0;i<size;i++){
     const u=(i+.5)/size,v=1-(j+.5)/size
-    const x=u*310,y=v*HEIGHT*1000 // mm: ~310 mm around the belly, 62 mm tall
+    const a=u*Math.PI*2,y=v*HEIGHT*1000 // angle and height in mm; all sines integer cycles in a so the wrap join is continuous
     // cream ground, slow broad brush variation
-    const stroke=.5+.5*Math.sin(x*.016+y*.029+1.5*Math.sin(y*.017))
-    const patch=.5+.5*Math.sin(x*.010-y*.019+1.2)
+    const stroke=.5+.5*Math.sin(a+y*.029+1.5*Math.sin(y*.017))
+    const patch=.5+.5*Math.sin(2*a-y*.019+1.2)
     let col=CREAM.map(c=>c*(1+(stroke-.5)*.06+(patch-.5)*.05))
     // persimmon lip band: brushed on with a slightly uneven lower edge —
     // the edge wanders slowly around the pot, never mechanical
-    const lipEdge=52+2.2*Math.sin(x*.012+0.7)+1.1*Math.sin(x*.023+2.1)
+    const lipEdge=52+2.2*Math.sin(a+0.7)+1.1*Math.sin(2*a+2.1)
     const lip=smooth(lipEdge,lipEdge+2.5,y)
     // teal foot band: the same hand, rising unevenly from the base
-    const footEdge=21+1.8*Math.sin(x*.014+3.9)+0.9*Math.sin(x*.027+1.3)
+    const footEdge=21+1.8*Math.sin(a+3.9)+0.9*Math.sin(2*a+1.3)
     const foot=smooth(footEdge,footEdge-2.2,y)
     if(lip>0){
-      const tone=.95+.05*Math.sin(x*.019+y*.031)
+      const tone=.95+.05*Math.sin(a+y*.031)
       col=mix(col,PERSIMMON.map(c=>c*tone),lip)
     }
     if(foot>0){
-      const tone=.95+.05*Math.sin(x*.017+y*.027+1.9)
+      const tone=.95+.05*Math.sin(2*a+y*.027+1.9)
       col=mix(col,TEAL.map(c=>c*tone),foot)
     }
     const rgb=col.map(c=>Math.max(0,Math.min(255,Math.round(255*unlin(Math.max(0,c))))))
@@ -49,9 +49,9 @@ function inside(row,size){
   const data=new Uint8ClampedArray(size*size*4)
   for(let j=0;j<size;j++)for(let i=0;i<size;i++){
     const u=(i+.5)/size,v=1-(j+.5)/size
-    const x=u*310,y=v*HEIGHT*1000
-    const stroke=.5+.5*Math.sin(x*.016+y*.029+1.5*Math.sin(y*.017))
-    const patch=.5+.5*Math.sin(x*.010-y*.019+1.2)
+    const a=u*Math.PI*2,y=v*HEIGHT*1000
+    const stroke=.5+.5*Math.sin(a+y*.029+1.5*Math.sin(y*.017))
+    const patch=.5+.5*Math.sin(2*a-y*.019+1.2)
     let col=CREAM.map(c=>c*(1+(stroke-.5)*.06+(patch-.5)*.05))
     const rgb=col.map(c=>Math.max(0,Math.min(255,Math.round(255*unlin(Math.max(0,c))))))
     data.set(rgb,(j*size+i)*4)
