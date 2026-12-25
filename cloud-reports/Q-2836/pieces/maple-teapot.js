@@ -97,7 +97,7 @@ const outside=face(true),inside=face(false)
 const SPOUT=[[30,26],[49,30],[70,43],[83,74]].map(([x,h])=>[x/1000,BASEY+h/1000])
 const SPA=67.5*Math.PI/180
 // tapered side grip at 157.5°, 53 mm long, slight upward slant
-const GRIP=[[39.5,40],[58,41],[74,43.5],[91,46]].map(([x,h])=>[x/1000,BASEY+h/1000])
+const GRIP=[[47,40],[62,41],[80,44],[103,47]].map(([x,h])=>[x/1000,BASEY+h/1000])
 const GRA=157.5*Math.PI/180
 
 export default {
@@ -105,7 +105,7 @@ export default {
   attach:[
     {shard:2, tube:{path:SPOUT, angle:SPA, radius:[.011,.006], wall:.0014},
       colour:{x:Math.sin(SPA)*.052, y:BASEY+.035, z:Math.cos(SPA)*.052}},
-    {shard:4, tube:{path:GRIP, angle:GRA, radius:[.012,.0085], wall:.0028},
+    {shard:4, tube:{path:GRIP, angle:GRA, radius:[.012,.0085], solid:true},
       colour:{x:Math.sin(GRA)*.052, y:BASEY+.038, z:Math.cos(GRA)*.052}},
   ],
   paint:{

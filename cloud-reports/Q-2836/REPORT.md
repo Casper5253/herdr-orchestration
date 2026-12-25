@@ -2,15 +2,6 @@
 
 Brief commit `79de9e8` (branch `cloud/brief-q2836`). Base: checkout HEAD `cd40165` (Q-2828 round 4 tip); the commit on this branch adds only `cloud-reports/Q-2836/`. Fixture: 57 files extracted intact from lead/joined `fd213745` into `.artifacts/Q-2836/piece-fixture`; `npm ci` with the supplied lockfile. Only `pieces/maple-teapot.js` was added — no fixture file touched.
 
-## Commands and exits (fixture cwd, only the piece file added)
-
-| command | exit |
-|---|---|
-| `PIECE_ROW=maple-teapot node test-piece-kit.mjs` | **1** — see limitation L1 |
-| `PIECE_ROW=maple-teapot node test-piece-rows.mjs` | 0 — `maple-teapot closed pieces 9 seams 16 slots 9` |
-| `PIECE_ROW=maple-teapot SIZE=390x844 node test-finish-touch-vase-lines.mjs` | 0 |
-| `PIECE_ROW=maple-teapot SIZE=844x390 node test-finish-touch-vase-lines.mjs` | 0 |
-
 ## The piece
 
 Full standalone row — sheet stops/slots/angles verbatim, strips/width/length/wall/cuts/ovalX/ovalZ explicit in-file, nonzero cuts like river-plate, no overlay anywhere. Nine shards: eight shoulder splits plus the released base (rows test counts 9 closed pieces, 16 seams). Cap and overlay instructions skipped per the brief.
@@ -22,23 +13,43 @@ Attachments, both using the adopted tube emitter with paths starting inside the 
 - **Spout** at 67.5° wholly on shard 2 through the sheet's three points (49,30,11) (70,43,9) (83,74) mm, extended inside the pot to (30,26). Hollow, open glazed mouth, climbing sweep.
 - **Side grip** at 157.5° wholly on shard 4, 53 mm long, tapered Ø24 → Ø17. Left thumb-worn unpainted — both attachments take plain cream colour points off the leaf.
 
+\n## Amendment round (lead dd41db57, brief commit b5972b1)
+
+Scope extended to `vase.js` and `test-piece-kit.mjs`; both are delivered alongside the piece file. The tube emitter now takes `solid: true`: no inner surface, the cap rounds over the last few millimetres of the free end (cosine falloff over the final 4 mm of spine arc, closing in a fan at the spine tip), and the root closes with a fan hidden inside the wall. The spout stays hollow. The grip path root moved out to the wall (x 47 mm) per "root starting at the wall", extending the visible grip to 53 mm. The emitter also clamps `max(0,1-f)` in the taper — the round-1 floating-point NaN class is gone entirely (positions unchanged where the value was finite before — byte-identical proof below).
+
+## Commands and exits (fixture cwd)
+
+| command | exit |
+|---|---|
+| `PIECE_ROW=maple-teapot node test-piece-kit.mjs` | **0** |
+| `PIECE_ROW=maple-teapot node test-piece-rows.mjs` | 0 — `maple-teapot closed pieces 9 seams 16 slots 9` |
+| `PIECE_ROW=maple-teapot SIZE=390x844 node test-finish-touch-vase-lines.mjs` | 0 |
+| `PIECE_ROW=maple-teapot SIZE=844x390 node test-finish-touch-vase-lines.mjs` | 0 |
+| `PIECE_ROW=box-teapot node test-piece-kit.mjs` / rows | 0 / 0 |
+| `PIECE_ROW=ribbon-mug node test-piece-kit.mjs` / rows | 0 / 0 |
+| `PIECE_ROW=snow-lid node test-piece-kit.mjs` / rows | 0 / 0 |
+
+## Kit changes
+
+- Negative control corrected: the bare build now strips only the entry under test (`attach.filter(x=>x!==entry)`) instead of every attachment — the round-1 impossibility for multi-attachment pieces is fixed properly, and single-attachment pieces see identical behaviour.
+- Solid regression added: closed mesh (every edge shared by exactly two triangles), zero flipped and zero degenerate triangles, spine-relative root diameter 24 mm and end diameter 17 mm within 1 mm before rounding, no surface inside the pot, outline growth exactly on the tube shard, and inline byte-identity digests for box-teapot, ribbon-mug and snow-lid.
+
 ## Verification (measured from the emitted mesh, shard offsets applied)
 
-- Bare-body comparison: glaze triangles grow on exactly shard 2 and shard 4 (1100 → 6476 each); every other shard byte-identical count; outlines grow on exactly those two shards (72 → 296 points each).
-- Tube quality, both attachments: **0 inverted, 0 degenerate of 5376 triangles each; 0 triangles protruding into the pot cavity** (inner-wall test with 0.3 mm margin). Mouth/root diameters are exact by construction — the taper evaluates to `radius[1]` at f=1 and `radius[0]` at the root.
-- Seam clearance: both centrelines sit 22.5° from their shard boundaries, the maximum possible; the exploded view confirms each attachment carried whole with its shard.
-- Open glazed rim visible in the top view; interior plain cream.
-- Joins: rows test — 9 closed pieces, 16 seams, all triangles non-collapsed, positive volume, every edge shared by exactly two triangles.
-- Stranger sentence on the 390 picture: "a round cream teapot with a red maple leaf on the side, a curved spout and a handle sticking out" — potter-plausible sencha pot; leaf, spout and grip all read at shelf size.
+- Solid grip: 2632 triangles, **0 flipped, 0 degenerate, 0 open edges, 0 inside the pot**; spine-band diameters 24.0 mm at the root, 17.0 mm at fraction 0.95 just before rounding, cap closing over the last mm. Hollow spout unchanged: 5376 triangles, 0 inverted, 0 cavity, mouth exactly Ø12.
+- Older pieces byte identical to the pristine brief-branch extraction (`origin/cloud/brief-q2836`): ribbon-mug, snow-lid, box-teapot, heron-stand, vase, honey-dip, bread-plate, pear-saucer — all eight position digests match; plum errors identically in both (pre-existing missing-asset limitation, unchanged).
+- Bare-body comparison: glaze and outline grow on exactly shards 2 and 4.
+- Stranger sentence on the 390 picture: "a round cream teapot with a red maple leaf on the side, a curved spout and a plain handle sticking out" — both attachments read, grip is solid with a rounded end, potter-plausible.
 
 ## Limitations
 
-- **L1 — kit negative control cannot pass any two-shard attachment piece (fixture limitation, proven impossible, not a fault in the piece).** `test-piece-kit.mjs` builds the bare control `{...row}` once per entry with *all* attachments stripped, then asserts every other shard matches the bare build. With the spout on shard 2 and the grip on shard 4, the spout entry's equality check fails on shard 4 (`maple-teapot only shard 2 grows`) and vice versa — satisfying one entry's growth check necessarily violates the other's equality check. Every existing fixture piece carries exactly one attachment, so the contradiction never fires. Everything else in the kit passes up to that assertion; rows and both touch tests pass. Suggested fixture repair: build the control per entry with only that entry removed, or compare per-entry deltas. Reported rather than worked around — no test gaming.
-- **L2 — taper hits the sheet endpoints exactly but not the middle radius.** The emitter tapers `radius[1]+(radius[0]-radius[1])·(1-f)^1.7`: the spout passes through Ø22 → Ø12 exactly at root and mouth, but at the middle control point (70,43) it measures ≈ 15–16 mm outer diameter where the sheet's middle radius implies Ø18. The middle sheet radius cannot be exact for any endpoints-exact power taper; scope not extended, reported per the brief.
-- **L3 — emitter floating-point edge.** `(1-f)^1.7` goes NaN when the per-direction wall-exit fraction telescopes to `f = 1+2⁻⁵²` at the last station. The grip path root was chosen at x=39.5 mm (within my free choice of interior root) so all 56 ring directions telescope exactly — verified zero NaN anywhere in the build. Fragile-but-deterministic; a one-line clamp in the emitter would remove the class.
-- **L4 — grip tip is an open bore.** The tube emitter has no closed-tip mode; the grip mouth reads as a small hollow rim at the end (visible in the top view). Real kyusu grips are often hollow, so this is potter-plausible, but it is a bore, not a solid clay end.
-- Leaf reads slightly spiky at small sizes before it reads specifically *maple*; veins are subtle at 390 px.
+- Mid-control-point taper deviation stands as reported in round 1 (spout ≈15–16 mm outer where the sheet's middle point implies Ø18; endpoints exact — power-taper constraint of the adopted emitter).
+- Leaf still reads slightly spiky before specifically *maple* at shelf size; veins subtle at 390 px.
+- The solid grip is uniformly cream — thumb-worn unpainted per the sheet.
 
 ## Cleanup
 
-Loopback server killed, browser closed. Scratch preserved in `.artifacts/Q-2836` — nothing deleted. No merge, no main, no foreign refs.
+Loopback server killed, no stray headless browser. Scratch preserved in `.artifacts/Q-2836` — nothing deleted. No merge, no main, no foreign refs.
+
+## Round-1 notes (superseded details kept for the record)
+
