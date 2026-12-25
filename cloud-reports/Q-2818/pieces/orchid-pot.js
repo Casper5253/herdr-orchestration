@@ -84,41 +84,73 @@ function pot(u,v){
     }
     return {d:Math.sqrt(bestD),w:wa+(wb-wa)*bestT,t:bestT}
   }
-  // broad petal: ellipse centred along its direction, soft edge
-  function petalMm(cx,cy,dirx,diry,len,wid){
-    const dl=Math.hypot(dirx,diry),nx=dirx/dl,ny=diry/dl
-    const px=cx+nx*len*.42,py=cy+ny*len*.42
-    const dx=x-px,dy=y-py
-    const a=dx*nx+dy*ny,b=-dx*ny+dy*nx
-    const e=(a/(len*.52))**2+(b/(wid*.5))**2
-    return smooth(1,.8,e)
+  // deterministic jitter so each petal varies slightly, as a hand brush would
+  function jitter(seed){
+    return Math.sin(seed*12.9898)*43758.5453%1
   }
-  function bloomMm(cx,cy,sc,lean){
-    let p=0
-    const fans=[[-.7,1,.95],[.7,1,.95],[-1.7,.35,.8],[1.7,.35,.8],[.1,-1.3,.72]]
-    for(const [dx,dy,fs] of fans){
-      p=Math.max(p,petalMm(cx,cy,dx+lean*.3,dy,sc*fs,sc*.66*fs))
+  // one petal: a single curved brush stroke, set down narrow at the throat,
+  // swelling to its widest past the middle, lifted to a tapering tip.
+  // lip petals instead flare open at the end — the orchid's landing platform.
+  function petalStroke(cx,cy,ang,len,wid,curv,lip,seed){
+    const dirx=Math.cos(ang),diry=Math.sin(ang)
+    const x1=cx+dirx*len,y1=cy+diry*len
+    // control point pushed sideways for a natural swept curve
+    const xm=cx+dirx*len*.5-diry*curv,ym=cy+diry*len*.5+dirx*curv
+    let bestT=0,bestD=1e9
+    for(let pass=0;pass<2;pass++){
+      const n=pass?8:48,span=pass?1/24:1,base=pass?bestT-1/48:0
+      for(let k=0;k<=n;k++){
+        const t=Math.max(0,Math.min(1,base+span*k/n)),s=1-t
+        const px=s*s*cx+2*s*t*xm+t*t*x1,py=s*s*cy+2*s*t*ym+t*t*y1
+        const d=(x-px)*(x-px)+(y-py)*(y-py)
+        if(d<bestD){bestD=d;bestT=t}
+      }
     }
+    // width along the stroke: brush touches down, swells, lifts — or flares for a lip
+    let w
+    if(lip){
+      w=wid*(bestT<.45?.35+.65*(bestT/.45):1+.55*((bestT-.45)/.55))
+    }else{
+      w=wid*(bestT<.58?.22+.78*(bestT/.58):Math.max(.06,(1-bestT)/.42))
+    }
+    w*=1+jitter(seed)*.12-.06
+    const d=Math.sqrt(bestD)
+    return smooth(w,w*.55,d)
+  }
+  function bloomMm(cx,cy,sc,lean,seed){
+    let p=0,lipA=0
+    // two upright petals, two lateral, one broad lip below — fanning angles
+    // measured so +y is up the wall
+    const fans=[[Math.PI/2-.55,.95,0],[Math.PI/2+.55,.95,0],[Math.PI/2-1.75,.8,0],[Math.PI/2+1.75,.8,0],[-Math.PI/2,.72,1]]
+    fans.forEach(([ang,fs,lip],pi)=>{
+      const len=sc*fs*(1+jitter(seed+pi)*.1-.05)
+      const wid=sc*(lip?.34:.30)*fs
+      const curv=(pi%2?-1:1)*sc*.14*(1+jitter(seed+pi+9)*.5)
+      const a=petalStroke(cx,cy,ang+lean*.12,len,wid,curv,lip,seed+pi*7)
+      if(lip)lipA=Math.max(lipA,a)
+      else p=Math.max(p,a)
+    })
     const dt=((x-cx)/(sc*.20))**2+((y-cy-sc*.10)/(sc*.15))**2
-    return {petal:p,throat:smooth(1,.7,dt)}
+    return {petal:Math.max(p,lipA),lip:lipA,throat:smooth(1,.7,dt)}
   }
 
   // two imperfect leaves rising low, hugging the front
   const st1=strokeMm(148,12,132,40,120,66,8.5,2.4)   // the too-thick one
-  const st2=strokeMm(182,10,196,38,192,60,4.2,1.8) // ending in a little blob
+  const st2=strokeMm(182,10,198,26,203,36,4.2,1.8) // ending in a little blob
   let leaves=smooth(st1.w,st1.w*.5,st1.d)*.9+smooth(st2.w,st2.w*.5,st2.d)*.9
   leaves=Math.min(1,leaves)
-  const blobd=Math.hypot(x-192,y-60)
-  leaves=Math.max(leaves,smooth(4.4,2.2,blobd)*.9)
+  const blobd=Math.hypot(x-203,y-36)
+  leaves=Math.max(leaves,smooth(5.2,2.6,blobd)*.9)
 
   // three blooms fanning around the front, leaning inward
   const blooms=[[126,58,19,.5],[190,62,18,-.4],[158,40,20,.1]]
-  let petalA=0,throatA=0
-  for(const [bx,by,sc,lean] of blooms){
-    const b=bloomMm(bx,by,sc,lean)
+  let petalA=0,throatA=0,lipShade=0
+  blooms.forEach(([bx,by,sc,lean],bi)=>{
+    const b=bloomMm(bx,by,sc,lean,bi*13+3)
     petalA=Math.max(petalA,b.petal)
+    lipShade=Math.max(lipShade,b.lip)
     throatA=Math.max(throatA,b.throat)
-  }
+  })
   // short brown stalks: each aims inward to the front seam at a different height
   let stalkA=0
   const stalks=[[126,58,156,34],[190,62,166,46],[158,40,159,28]]
@@ -131,6 +163,7 @@ function pot(u,v){
   if(petalA>0){
     const tone=.94+.06*Math.sin(x*.021+y*.031)
     col=mix(col,MULBERRY.map(c=>c*tone),petalA)
+    if(lipShade>0)col=mix(col,MULBERRY.map(c=>c*tone*.82),lipShade*.5)
   }
   if(throatA>0)col=mix(col,CHALK,throatA)
   return col

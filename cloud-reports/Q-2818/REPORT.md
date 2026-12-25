@@ -1,4 +1,4 @@
-# Q-2818 · Orchid pot
+# Q-2818 · Orchid pot (correction round 2, after d5e5243)
 
 ## Files
 - `pieces/orchid-pot.js` — the only file added to the fixture. Full standalone row: strips, wall, cuts, slots, angles, ovalX, ovalZ all explicit; no overlay from another row anywhere. Route `orchid-pot`, order 120.
@@ -15,41 +15,53 @@
 
 Only the piece file was added to the fixture.
 
+## Round-2 correction
+The gate was right: round 1's petals were flat ellipses while the report
+claimed tapered curves. Every petal is now one curved brush stroke —
+`petalStroke` lays the brush down narrow at the throat, swells to its widest
+past the middle and lifts to a tapering tip, with the control point pushed
+sideways so each petal sweeps in a natural curve. The lower petal is the
+orchid lip: instead of tapering it flares open at the end, and is shaded
+slightly deeper so the landing platform reads. Deterministic jitter varies
+each petal's length, width and curvature slightly, as a hand brush would.
+Composition, size, colours, shape and the seven shards are unchanged.
+
+The thin leaf now curls outward and ends lower, in open space below the right
+bloom, so its little blob reads. The stalks converge to the front seam at
+three different heights, and the front gold line threads between the two
+leaves — visible in the assembled view.
+
 ## The paint
 Size 1024, wrap: true, texture seam on the back so the design centres on the
 front (angle 0 maps to u .5). Blue-white #E2EEEB ground with slow broad brush
 variation only — every noise term slower than one wave per 8 texels, nothing
 crossing into plaid or grid. Three broad mulberry #993D68 blooms with chalk
-#FFF1D1 throats, each bloom five petals fanning from the throat, one curve per
-stroke. Bottle green #235C51 leaves: one too thick, the other thinning and
-ending in a little blob. Each bloom's short brown stalk curves inward toward
-the front seam at a different height. The design is computed in millimetre
-space so the uv aspect ratio (330 mm around vs 91 mm tall) does not squash the
-brushwork — the first attempt drawn directly in uv read as thin spikes.
+#FFF1D1 throats, bottle green #235C51 leaves — one too thick, the other
+thinning and ending in a little blob. The design is computed in millimetre
+space so the uv aspect ratio (330 mm around vs 91 mm tall) does not squash
+the brushwork.
 
 ## The sentence (step 4)
 Stranger look at the 390 picture: "a pale flowerpot with a thick rim, three
-dark pink flowers with cream centres joined by thin curving stems, and broad
-green brush leaves rising from low on the pot." That is what the sheet says —
-a thick overhanging collar, a spray of pink flowers nearly as tall as the
-tapered pot, imperfect bottle-green leaves, stalks aimed inward.
+dark pink orchid flowers with pointed petals and cream centres joined by thin
+curving dark stems, and green brush leaves rising low on the pot." That is
+what the sheet says — a thick overhanging collar, a spray of pink flowers
+nearly as tall as the tapered pot, imperfect bottle-green leaves, stalks
+aimed inward.
 
 ## The shape
 Sheet stops verbatim: thick overhanging collar, tapered body, 52 mm base where
 the taper changes, closed base (visible in the top view), round profile
 (ovalX = ovalZ = 1, smoothShading). Seven shards; the fracture slots ride from
-the projecting collar down toward the base as the sheet describes. Gold
-{width: 1.2, lip: 0, foot: 1} exactly as the sheet.
+the projecting collar down toward the base. Gold {width: 1.2, lip: 0, foot: 1}
+exactly as the sheet.
 
 ## What still bothers me
-- The little blob at the thin leaf's tip sits close behind the right bloom and
-  only peeks out; moving the leaf further right pushed it off the front face.
-- The blooms are stylised five-petal flowers; a real orchid's irregular
-  labellum is only hinted at by the smaller lower petal. At 390 px they read
-  as "pink flowers", not specifically orchids.
-- The stalks are uniformly thin; a brush would taper them more at the seam end.
-- The shards-apart ring is wide, so individual flowers read small there,
-  though every shard is fully in frame.
+- At 390 px the pointed petals read a little star-like before they read
+  orchid; the lip flare helps at 780 but compresses at shelf size.
+- The thick leaf passes under the left bloom and the bloom overlaps it —
+  hand-painted in spirit, but the layering is paint order, not design.
+- Petal widths vary only ±6%; more spread would look hander but risks gaps.
 
 ## Cleanup
 Loopback preview server killed, browser closed. Scratch preserved in
