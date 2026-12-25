@@ -21,7 +21,7 @@ Texture generation (both 512² maps plus the shared heightfield, per family): 64
 
 ## Test exits
 
-`node test-ceramic.mjs` → exit 0, seven PASS lines: determinism (same seed same bytes, different seed different bytes), tiling across the wrap border, value ranges, all six pairwise different, chaining keeps both patches, generation time, plus the temporary capture code (`buildCapture`) used for contact.png.
+`node test-ceramic.mjs` → exit 0, seven PASS lines (correction round: wrap test now border-distribution, timings now per-texture): determinism (same seed same bytes, different seed different bytes), tiling across the wrap border, value ranges, all six pairwise different, chaining keeps both patches, generation time, plus the temporary capture code (`buildCapture`) used for contact.png.
 
 ## Design notes
 
@@ -39,6 +39,15 @@ Texture generation (both 512² maps plus the shared heightfield, per family): 64
 - Throwing rings are visible on broad curved areas but wash out on the small ball at contact-sheet scale.
 - thin is height-based only in `addThin`; the curvature-based variant is not implemented (the attribute contract supports either).
 - Capture harness (`capture-ceramic.html`, `node-assert-shim.js`) is scratch in `.artifacts/Q-2841/fixture` — not a deliverable; in-browser module loading needed the assert shim.
+
+
+## Correction round 1 (shader cache collision, real wrap tests, timings)
+
+- **Shader cache collision — real bug, fixed.** Three.js keys compiled programs by material type and cache key; the per-family injected shader strings differ at compile time, so all six families shared whichever program compiled first. `customProgramCacheKey` now carries the family, and `chainPatch` extends the key on every chained patch. Proof visible in the new contact.png: tenmoku's thinning-to-rust at rims (ball crown, caddy neck) and the crackle network now render per-family — they were collapsed before.
+- **Real wrap tests.** The round-0 tiling test only compared interior texel steps. Now: wrap-border step distribution (mean within 30% of interior, worst step within a bounded factor) sampled over every row and column, both maps, all six families — passes. The noise fields are exactly periodic by construction (lattice side a multiple of frequency), so border steps are ordinary samples of the interior distribution.
+- **Real per-texture timings** (each must be under 80 ms): normal maps 12–25 ms, roughness maps 13–24 ms, shared heightfield 18–28 ms per family — see test output.
+- **New grey contact sheet** regenerated after the cache fix — base grey identical across all twelve objects; tenmoku's rust rim is the family's glaze-thinning behaviour and still reads as a tonal (lighter) rim in pure greyscale.
+- Note: chainPatch keys are unique per chain rather than deduplicated — correctness-first; identical families build duplicate programs. Flagged for the lead if program count matters at wiring time.
 
 ## Cleanup
 

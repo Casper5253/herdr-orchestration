@@ -125,8 +125,13 @@ export function ceramicTextures(family,seed=1,T){
   if(texCache.has(key))return texCache.get(key)
   const t0=performance.now()
   const h=heightField(family,seed)
+  const heightMs=performance.now()-t0
+  const t1=performance.now()
   const normalBytes=normalFromHeight(h,family==='crackle'?2.2:1.6)
+  const normalMs=performance.now()-t1
+  const t2=performance.now()
   const roughBytes=roughField(family,seed,h)
+  const roughMs=performance.now()-t2
   const normal=new T.DataTexture(new Uint8Array(normalBytes),SIZE,SIZE)
   const roughness=new T.DataTexture(new Uint8Array(roughBytes),SIZE,SIZE)
   for(const t of [normal,roughness]){
@@ -134,7 +139,7 @@ export function ceramicTextures(family,seed=1,T){
     t.needsUpdate=true
   }
   const ms=performance.now()-t0
-  const out={normal,roughness,height:h,ms,normalBytes,roughBytes}
+  const out={normal,roughness,height:h,ms,normalBytes,roughBytes,timings:{heightMs,normalMs,roughMs}}
   texCache.set(key,out)
   return out
 }
@@ -168,6 +173,10 @@ export function chainPatch(material,patch){
     if(prev)prev(shader,renderer)
     patch(shader,renderer)
   }
+  // every chained patch is a different program — the key must grow with the
+  // chain or the shader cache collapses the variants back into one
+  const prevKey=material.customProgramCacheKey?material.customProgramCacheKey.bind(material):()=>''
+  material.customProgramCacheKey=()=>prevKey()+'+p'+(chainPatch._n=(chainPatch._n??0)+1)
   material.needsUpdate=true
   return material
 }
@@ -230,6 +239,10 @@ export function ceramicMaterial(family,{map,seed=1,T}={}){
     map:map??null,
   })
   material.userData.ceramic={family,seed,ms:tex.ms}
+  // without a distinct cache key three reuses the first compiled program for
+  // every MeshPhysicalMaterial — the per-family injected shader strings would
+  // collide and all families would render with one variant
+  material.customProgramCacheKey=()=>'ceramic-'+family
   const patch=ceramicPatch(family)
   chainPatch(material,(shader)=>{
     patch(shader)

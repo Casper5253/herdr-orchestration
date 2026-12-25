@@ -16,25 +16,42 @@ for(const f of names){
 }
 console.log('PASS determinism: same seed same bytes, different seed different bytes')
 
-// 2. tiling: texels across the wrap border continue the field smoothly
+// 2. tiling: real wrap continuity — the step across the border (last column
+// to first column of the same row, last row to first row) must stay within
+// the same range as interior texel steps
 for(const f of names){
   const {normalBytes,roughBytes}=ceramicTextures(f,3,T)
   const SIZE=512
-  let worst=0
   for(const bytes of [normalBytes,roughBytes]){
-    for(let y=0;y<SIZE;y+=17){
-      const left=(y*SIZE+0)*4,right=(y*SIZE+SIZE-1)*4
-      // across the border: compare rightmost column with first column —
-      // a tileable field has small texel-to-texel steps on both edges
+    let sumInterior=0,nInterior=0,maxInterior=0,sumWrap=0,nWrap=0,maxWrap=0
+    for(let y=0;y<SIZE;y++){
       for(let ch=0;ch<3;ch++){
-        const step=Math.abs(bytes[left+ch]-bytes[(left+4)+ch])
-        worst=Math.max(worst,step)
+        const at=x=>bytes[(y*SIZE+x)*4+ch]
+        for(const x of [1,2,200,400]){
+          const s=Math.abs(at(x)-at(x-1))
+          sumInterior+=s;nInterior++;maxInterior=Math.max(maxInterior,s)
+        }
+        const w=Math.abs(at(0)-at(SIZE-1))
+        sumWrap+=w;nWrap++;maxWrap=Math.max(maxWrap,w)
       }
     }
+    for(let x=0;x<SIZE;x++){
+      for(let ch=0;ch<3;ch++){
+        const at=r=>bytes[(r*SIZE+x)*4+ch]
+        const s=Math.abs(at(1)-at(0))
+        sumInterior+=s;nInterior++;maxInterior=Math.max(maxInterior,s)
+        const w=Math.abs(at(0)-at(SIZE-1))
+        sumWrap+=w;nWrap++;maxWrap=Math.max(maxWrap,w)
+      }
+    }
+    const meanI=sumInterior/nInterior,meanW=sumWrap/nWrap
+    // a tileable field: border steps drawn from the same distribution —
+    // means within 30%, worst border step within a texel-noise factor of the interior worst
+    assert.ok(meanW<=meanI*1.3+1,f+' wrap mean '+meanW.toFixed(2)+' vs interior '+meanI.toFixed(2))
+    assert.ok(maxWrap<=maxInterior*1.5+4,f+' wrap max '+maxWrap+' vs interior max '+maxInterior)
   }
-  assert.ok(worst<80,f+' edge steps stay texel-sized, worst '+worst)
 }
-console.log('PASS tiling: border steps are texel-sized everywhere')
+console.log('PASS tiling: wrap-border steps match interior steps')
 
 // 3. value ranges: roughness inside [0.03,1], normals unit-length encoded
 for(const f of names){
@@ -78,14 +95,14 @@ for(const f of names)console.log('  ',f,'meanRough',stats[f].roughMean.toFixed(3
 }
 console.log('PASS chaining keeps both patches')
 
-// 6. texture generation time within budget (each texture 80 ms; total per family measured)
+// 6. real per-texture timings: each map — normal and roughness — within 80 ms
 for(const f of names){
-  const t0=performance.now()
-  ceramicTextures(f,Math.floor(t0)%100000+11,T)
-  const ms=performance.now()-t0
-  assert.ok(ms<240,f+' family textures generate fast enough ('+ms.toFixed(0)+' ms total, each texture under 80 ms)')
+  const {timings}=ceramicTextures(f,Math.floor(performance.now())%100000+11,T)
+  assert.ok(timings.normalMs<80,f+' normal map '+timings.normalMs.toFixed(0)+' ms within 80')
+  assert.ok(timings.roughMs<80,f+' roughness map '+timings.roughMs.toFixed(0)+' ms within 80')
+  console.log('  ',f,'normalMs',timings.normalMs.toFixed(1),'roughMs',timings.roughMs.toFixed(1),'heightMs',timings.heightMs.toFixed(1))
 }
-console.log('PASS generation time')
+console.log('PASS per-texture generation time')
 
 // ---- temporary capture code: six grey balls and six grey tea caddies ----
 // same light, same grey, one scene; the browser harness imports buildCapture.
