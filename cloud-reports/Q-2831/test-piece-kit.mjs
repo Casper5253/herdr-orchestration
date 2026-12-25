@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict'
+import * as T from 'three'
+import {PIECES,findPiece,buildPiece,paintMap} from './pieces.js'
+import {pieceFromHash,hashFromPieceHref} from './mend-page.js'
+import {PLAYABLE_PIECES} from './shelf.js'
+import {createHash} from 'node:crypto'
+import {readFileSync} from 'node:fs'
+import {FBXLoader} from 'three/addons/loaders/FBXLoader.js'
+import {Group} from 'three'
+import {metal} from './metal.js'
+
+function load(name){
+  const b=readFileSync('public/'+name)
+  return new FBXLoader().parse(b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength),'')
+}
+// PIECE_ROW=<route> checks one piece without the big game assets, for a seat that has only the code.
+const only=process.env.PIECE_ROW
+const asset=name=>only?Buffer.alloc(0):readFileSync('public/'+name)
+const joins=only?null:JSON.parse(readFileSync('public/joins.json','utf8'))
+globalThis.fetch=async url=>{
+  if(url!=='/joins.json')throw Error(url)
+  return {json:()=>joins}
+}
+function digest(...parts){
+  const hash=createHash('sha256')
+  for(const part of parts)hash.update(ArrayBuffer.isView(part)?part:JSON.stringify(part))
+  return hash.digest('hex')
+}
+async function capture({bowl,seams,fit},pixels,projection){
+  const mesh=[]
+  bowl.updateMatrixWorld(true)
+  bowl.traverse(m=>{
+    if(!m.isMesh)return
+    const g=m.geometry
+    mesh.push(m.name,m.matrixWorld.elements,g.groups,g.index?.array??null)
+    for(const key of Object.keys(g.attributes).sort())mesh.push(key,g.attributes[key].array)
+  })
+  const zones=await metal(new Group(),seams)
+  const scores=zones.map(z=>({
+    cells:z.cells.length,lines:z.paintLines.map(l=>[l.main.length,l.branches.length,l.length]),
+    targets:[0,.5,1].map(t=>z.fit(Array(fit?.slots.length??7).fill(t)))
+  }))
+  for(const zone of scores)assert.ok(zone.targets.every(Number.isFinite),'invalid score target, check the seam pair numbers')
+  return [digest(...mesh),digest(pixels,projection,asset('pits.jpg')),digest(fit??null,seams??joins,scores)]
+}
+
+// Captured from 382da14 before extracting the four definitions. In order,
+// mesh buffers and transforms, glaze and bump bytes, fit and gold targets.
+const golden={
+  "bowl": [
+    "f90625459be3c77e9db6da901f8d6cbce1d3b66cf1082ebf441a98ab7da5faeb",
+    "d482f6c381ac7026fe31275e2d85ee2cd1b98d6333b825189c375d6ad8d950c9",
+    "f447a3a1fc7cd42e7a52a28831c27b2284f0809f8adcf8958c305fef155f21aa"
+  ],
+  "vase": [
+    "5bc76254550de5f76c01b37c252dec6bfe72abd531dbcb9c6286584563d34274",
+    "d482f6c381ac7026fe31275e2d85ee2cd1b98d6333b825189c375d6ad8d950c9",
+    "02cfff96632e29196cc2716fef9a39d5895e85f94a6bb082fd63d7a0ea08489d"
+  ],
+  "honey-dip": [
+    "f3f1bac92f5affe9060f13353a4b01809f265328141e72e98545f28f82676d37",
+    "c39327f2d81c05f32bb8f4ca90364565ce6b880d99815e2084ee3866ea363324",
+    "674e4a82189392b1beb6e032fced702796331c32f429cae9d0650c1d74a12771"
+  ],
+  "plum": [
+    "43e055e0a83ff25cbf01001a06e2c78a392a28e655110f8ef75d1860cb57aa5c",
+    "d482f6c381ac7026fe31275e2d85ee2cd1b98d6333b825189c375d6ad8d950c9",
+    "3aa56417a9ccaaeacc848a4e22d9472713e8ea8c71aff8bf998d71b6e280435d"
+  ]
+}
+
+assert.deepEqual(PLAYABLE_PIECES.map(p=>p.route),PIECES.map(p=>p.route))
+for(const piece of PIECES.filter(piece=>!only||piece.route===only)){
+  const {route,hash,order,label,row,paint,attach}=piece
+  assert.ok(label&&Number.isFinite(order),route+' label and order')
+  assert.equal(pieceFromHash('#'+hash),piece)
+  assert.equal(findPiece(route),piece)
+  assert.equal(hashFromPieceHref('?piece='+route),'#'+hash)
+  const model=piece.asset?load(piece.asset(true)):undefined
+  const built=await buildPiece(piece,{},model)
+  if(attach){
+    for(const entry of attach){
+      const target=built.bowl.children[entry.shard-1]
+      const g=target.geometry
+      const glazeTris=g.groups[0].count/3
+      // negative control: the same piece without the attachment must fall short on exactly this shard
+      // the route lookup would re-resolve attach, so the control builds the bare row object directly
+      const {tallVase}=await import('./vase.js')
+      const bare=tallVase({row:{...row}})
+      const bareTris=bare.bowl.children[entry.shard-1].geometry.groups[0].count/3
+      assert.ok(glazeTris>bareTris,route+' shard '+entry.shard+' carries the part as glaze')
+      for(const [k,other] of built.bowl.children.entries()){
+        if(k===entry.shard-1)continue
+        assert.equal(other.geometry.groups[0].count,bare.bowl.children[k].geometry.groups[0].count,route+' only shard '+entry.shard+' grows')
+      }
+      if(entry.strap){
+        // normals point away from the strap spine, bounds match the path within 1 mm, ends inside the wall
+        const pos=g.attributes.position,nor=g.attributes.normal
+        const path=entry.strap.path
+        const {sweepStrap}=await import('./vase.js')
+        const spine=sweepStrap(entry.strap,null)
+        // world-space bounds of the glaze-only strap region: compare against path extremes
+        const xs=path.map(([r])=>r),ys=path.map(([,h])=>h)
+        const bb=new T.Box3()
+        for(let i=0;i<g.groups[0].count-bareTris*3;i++){
+          const p=new T.Vector3().fromBufferAttribute(pos,i).add(target.position)
+          bb.expandByPoint(p)
+          const n=new T.Vector3().fromBufferAttribute(nor,i)
+          // outward = away from the dense spine centre at the nearest station
+          let bestD=Infinity,away=null
+          for(const ringPts of spine){
+            const c0=ringPts[0].center
+            const d=(p.x-c0.x)**2+(p.y-c0.y)**2+(p.z-c0.z)**2
+            if(d<bestD){bestD=d;away=new T.Vector3(p.x-c0.x,p.y-c0.y,p.z-c0.z)}
+          }
+          if(away&&away.length()>.0005)assert.ok(n.dot(away.normalize())>0,route+' strap normals point outward')
+        }
+        const c=bb.getCenter(new T.Vector3()),size=bb.getSize(new T.Vector3())
+        const spanR=Math.max(...xs)-Math.min(...xs),spanY=Math.max(...ys)-Math.min(...ys)
+        const diag=Math.hypot(size.x,size.z)
+        assert.ok(Math.abs(diag-spanR)<.001+entry.strap.thickness*2+.002,route+' strap radial bounds match path')
+        assert.ok(Math.abs(size.y-spanY)<.001+entry.strap.width*2+.002,route+' strap height bounds match path')
+        // each end lies inside the wall: endpoint radius between inner and outer surface at that height
+        const {profileAt}=await import('./vase.js')
+        // u is not linear in height: invert by sampling the profile
+        const samples=Array.from({length:400},(_,k)=>profileAt(row,k/399))
+        const radiusAtHeight=h=>{
+          let best=0,bestD=Infinity
+          for(const [r,y] of samples){const d=Math.abs(y-h);if(d<bestD){bestD=d;best=r}}
+          return best
+        }
+        for(const [r,h] of [path[0],path.at(-1)]){
+          const wallR=radiusAtHeight(h)
+          const inner=wallR-row.wall*1.2
+          assert.ok(r<wallR+.0005&&r>inner-.0005,route+' strap end sinks inside the wall')
+        }
+      }
+    }
+    console.log('PASS',route,'attachment on shard',attach[0].shard,'adds glaze and stays in bounds')
+  }
+  if(row){
+    assert.equal(built.fit.slots.length,row.strips+1)
+    assert.equal(built.fit.angles.length,row.strips+1)
+    assert.equal(built.seams.reveal.href,'?piece='+route)
+  }
+  const map=paint&&paintMap(piece)
+  if(map){
+    assert.equal(map.pixels.length,map.width*map.height*4)
+    if(paint.inside!==paint.outside)assert.equal(typeof paint.projection,'function',route+' face projection')
+    for(const mesh of built.bowl.children){
+      const g=mesh.geometry,uv=g.attributes.uv
+      if(paint.projection)for(let i=0;i<g.groups[0].count;i++){
+        assert.ok(uv.getX(i)>=0&&uv.getX(i)<=(paint.wrap?2:1)&&uv.getY(i)>=0&&uv.getY(i)<=1,route+' glaze UV')
+      }
+      // A triangle from one edge of the image to the other smears the whole painting across the wall.
+      if(paint.projection&&mesh!==built.bowl.children.at(-1))for(let i=0;i<g.groups[0].count;i+=3){
+        const u=[0,1,2].map(k=>uv.getX(i+k))
+        assert.ok(Math.max(...u)-Math.min(...u)<.4,route+' paint wraps inside a triangle')
+      }
+    }
+  }
+  const actual=await capture(built,map?.pixels??asset('porcelain.jpg'),paint?.bounds?.(row)??null)
+  if(golden[route])assert.deepEqual(actual,golden[route],route+' mesh, glaze, fit and scores')
+  console.log('PASS',route,golden[route]?'unchanged':'built',...actual.map(h=>h.slice(0,12)))
+  if(route==='pear-saucer')checkPear(built,map)
+}
+// invalid attachments throw with the piece name
+{
+  const {tallVase}=await import('./vase.js')
+  const mug=findPiece('ribbon-mug')
+  if(mug){
+    assert.throws(()=>tallVase({row:{...mug.row,attach:[{shard:99,strap:{path:mug.attach[0].strap.path}}]}}),/custom piece attach shard 99/, 'bad shard throws with the piece name')
+    assert.throws(()=>tallVase({row:{...mug.row,attach:[{shard:2,strap:{path:[[.04,.02],[.05,.03]]}}]}}),/custom piece strap path needs at least 3 points/, 'short path throws')
+  }
+}
+assert.ok(!only||findPiece(only),'no piece '+only)
+for(const route of Object.keys(golden))assert.ok(findPiece(route))
+assert.ok(findPiece('pear-saucer'))
+
+function checkPear({bowl,seams},map){
+  assert.equal(bowl.children.length,7)
+  const cut=seams.lines[1].slice(3).map(v=>v.p)
+  const rim=cut[0].z
+  const pixel=(x,z,inside)=>{
+    const u=.5+x/.134,v=(.5+z/.134+Number(inside))/2
+    const i=Math.floor((1-v)*map.height)*map.width+Math.floor(u*map.width)
+    return Array.from(map.pixels.slice(i*4,i*4+3))
+  }
+  function onCut(mm,inside=true){
+    const z=rim-mm/1000
+    const j=cut.findIndex(p=>p.z<=z)
+    const a=cut[j-1],b=cut[j]
+    return pixel(a.x+(b.x-a.x)*(z-a.z)/(b.z-a.z),z,inside)
+  }
+  assert.ok(onCut(5)[0]<120,'olive leaf touches cut zero')
+  for(let mm=6;mm<12;mm+=.25)assert.ok(onCut(mm)[2]>180,'only gold makes the stalk')
+  assert.ok(onCut(13)[2]<120,'pear neck reaches the stalk')
+  assert.ok(onCut(24)[2]<120&&onCut(24,false)[2]>180,'fruit only on the inside')
+  assert.ok(pixel(0,0,true)[2]>180,'cup seat stays clear')
+  const {attributes:{uv}}=bowl.children.at(-1).geometry
+  assert.ok(uv.getY(0)<.5&&uv.getY(3)>.5,'centre uses both faces of the map')
+  console.log('PASS pear has seven shards and a bare 7 mm stalk on cut zero')
+}

@@ -1,0 +1,87 @@
+# Q-2831 · Shard attachments and ribbon mug
+
+## Files (the five permitted, at fixture-relative paths)
+- `vase.js` — the attachment mechanism: strap sweep, turn sweep, per-vertex uv, outline contribution
+- `pieces.js` — hardware reservation removed (one way, not two)
+- `test-piece-kit.mjs` — hardware enum line removed; attach assertions added
+- `PIECE.md` — step 5 now documents `attach`
+- `pieces/ribbon-mug.js` — the first user, route ribbon-mug order 80
+- `mug-assembled.png`, `mug-shard-2.png`, `mug-shards-apart.png`, `mug-390.png`
+
+## How it works
+`attach` sits beside `row` and `paint` in the piece file. `strap` sweeps one
+closed rounded band (superellipse cross-section, 15 × 4 mm) along a
+Catmull-Rom curve through the path in the vertical plane at `angle`; both
+ends extend ~1.5 mm past the first and last points, sinking into the wall so
+no gap shows, and are capped so the shard stays a closed solid. Triangles
+emit into the shard() part BEFORE petal()/basecap(), so they land in the
+glaze group split at clayStart. Every vertex carries its own uv — the paint
+projection of the `colour` point — supported by a one-line priority in
+triangle(); vertices without one are untouched. The strap silhouette joins
+the shard outline strided, so fit.outlines covers the loop without touching
+other files. `turn` lathes a profile round the axis, capped both ends, for
+the snow lid that comes next. One mesh per shard as today; seams, lines,
+gold, fit rules, scoring and the game files are unchanged.
+
+## Test exits (npm ci with the supplied lockfile)
+- `PIECE_ROW=ribbon-mug node test-piece-kit.mjs` — exit 0, including:
+  PASS "ribbon-mug attachment on shard 2 adds glaze and stays in bounds"
+- `node test-piece-rows.mjs` — exit 0 for ALL rows (ribbon-mug: 7 closed pieces, 12 seams — the capped strap keeps shard 2 watertight with positive volume)
+- `PIECE_ROW=ribbon-mug SIZE=390x844 node test-finish-touch-vase-lines.mjs` — exit 0
+- `PIECE_ROW=ribbon-mug SIZE=844x390 node test-finish-touch-vase-lines.mjs` — exit 0
+
+## Proof of the negative control
+The kit builds the same piece as a bare row object — the route lookup would
+re-resolve attach, so the control goes direct — and asserts shard 2's glaze
+triangle count grows only with the part (wall 3192 vs 5220 triangles) while
+every other shard is byte-identical in count. The outward-normal check scans
+only the strap vertices (they emit first in the glaze group) against the
+dense spine centres. Bounds of the strap match the path span within 1 mm
+plus section tolerance; both path ends measure inside the wall thickness at
+their height (the profile parameter is not linear in height — inverted by
+sampling). Invalid shard 99 throws "custom piece attach shard 99 does not
+exist"; a two-point path throws the piece name too. All asserted in the kit.
+
+## Proof of unchanged hashes
+The four golden pieces bowl/vase/honey-dip/plum: digests captured from the
+modified fixture are byte-identical to digests from a pristine extraction of
+the same fixture commit, for every piece that builds in seat mode
+(vase, plum, honey-dip, bread-plate, pear-saucer — diff-verified, hash for
+hash). vase/plum/honey-dip mesh (index 0) and fit+scores (index 2) match the
+golden table exactly as they do in the pristine fixture. Two pre-existing
+fixture limitations, present before any edit and identical in the pristine
+extraction: bowl cannot build at all in seat mode (public/Bowl_Shards.fbx is
+not among the supplied files) and golden index 1 can never reproduce in seat
+mode because the digest mixes in asset('pits.jpg'), which the fixture does
+not supply — the goldens were captured at 382da14 with real game assets.
+Neither is caused by or affected by this change; geometry and scoring are
+digest-identical to pristine everywhere they can be measured.
+
+## The sentence (step 4)
+Stranger look at the 390 picture: "a cream mug with red stripes, little dark
+dots, and a red handle." A mug with a handle — matches the sheet: vivid loop,
+two unequal raspberry bands edged in honey, four dark button dots.
+
+## The piece
+Buttermilk #F9E5BB outside, plain buttermilk inside (separate faces).
+Raspberry #B53B50 bands edged in honey #D78A30, wide upper and narrow lower,
+edges wandering in integer cycles of u so the wrap is continuous. Four dark
+buttons below the lower band. Strap path in metres from the sheet
+millimetres, angle π/2 centring both roots on shard 2 at +x (shard 2 spans
+azimuth 60–120° by construction with six strips); colour point inside the
+upper band so the loop takes the raspberry. Full standalone row, no overlay.
+
+## What still bothers me
+- The strap is flat-coloured: one paint point means no honey edging or brush
+  variation on the loop, per the spec's single-colour rule.
+- The superellipse section is a rounded rectangle; a real pulled strap is
+  slightly thicker mid-width. Close at 390.
+- Outline sampling is strided rather than a true silhouette — bounds are
+  correct, at some cost in extra samples.
+- The interior face duplicates the ground but not the bands; the band paint
+  stops at the wall, so the lip cross-section shows buttermilk — visible only
+  in the shards-apart view and plausible as a dipped glaze line.
+
+## Cleanup
+Loopback preview server killed, browser closed. Scratch preserved in
+.artifacts/Q-2831, nothing deleted. No integration performed or needed.
