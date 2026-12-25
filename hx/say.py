@@ -1243,6 +1243,16 @@ def _deliver(
         if route_refusal:
             note = f"refused: {route_refusal}"
             return _record_outcome(path, where, "failed", note)
+        if (not work
+                and sender_member.get("role") == str(policy.get("lead_role", "lead"))
+                and destination.get("role") == sender_member.get("role")
+                and destination.get("address") == sender_member.get("address")
+                and str(body).lstrip().startswith("[muse]")):
+            _write_state(path, "uncertain", text=text, note="lead print intent; do not retry")
+            print(body)
+            _write_state(path, "delivered", text=text, note="printed to lead",
+                         receipt="submitted")
+            return "delivered", None, (where, "submitted")
         if retry and current_state == "queued-busy" and action == "keep":
             return held, expiry_reason, (where, held)
         lead_seat = _v1_codex_lead(detected, destination, policy, roster)
