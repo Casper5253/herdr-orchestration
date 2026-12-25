@@ -1,0 +1,368 @@
+﻿import * as T from 'three'
+import {assetPath} from './asset-path.js'
+import {paintLines} from './paint-lines.js'
+
+
+const V=T.Vector3
+// Exterior cuts and the corresponding banks inside the bowl share a repair.
+const views=[
+  {yaw:-42,cuts:[[17,0,1,130],[12,1,187,317]]},
+  {yaw:64,cuts:[[23,11,0,62,7,17],[24,15,0,31],[34,13,0,60,6],[35,10,0,76,8],[25,16,0,16,14]]},
+  {yaw:133,cuts:[[45,2,0,143]]},
+  {yaw:201,cuts:[[67,3,0,76],[56,5,49,102],[57,12,0,60,9]]},
+  {yaw:0,inside:true,cuts:[[15,4,0,108]]}
+]
+
+function samples(line,start,end){
+  const path=[{p:line[start].p}]
+  for(let i=start+1;i<end;i++){
+    if(line[i].p.distanceTo(path.at(-1).p)>.0026)path.push({p:line[i].p})
+  }
+  if(path.length>1&&path.at(-1).p.distanceTo(line[end].p)<.0015)path.pop()
+  path.push({p:line[end].p})
+  return path
+}
+function section(path){
+  const points=path.map(row=>({p:new V().fromArray(row),n:new V().fromArray(row,3),gap:row[6]}))
+  return points.map(({p,n,gap},i)=>{
+    const pos=p.clone(),normal=n.clone()
+    let count=1
+    for(let k=Math.max(0,i-4);k<=Math.min(points.length-1,i+4);k++){
+      const next=points[k]
+      if(k===i||next.n.dot(n)<.72)continue
+      const w=Math.exp(-next.p.distanceToSquared(p)/.000003)
+      pos.addScaledVector(next.p,w)
+      normal.addScaledVector(next.n,w)
+      count+=w
+    }
+    return {p:pos.divideScalar(count),n:normal.normalize(),gap}
+  })
+}
+// Neutral window light and alternating bright and dark vertical reflection cards.
+function reflectionCards(){
+  const width=512,height=256
+  const data=new Float32Array(width*height*4)
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    const u=x/width,v=y/height
+    const band=(center,r)=>Math.exp(-(((u-center)/r)**4))
+    const window=band(.14,.034)+band(.34,.014)+band(.55,.034)+band(.79,.03)+band(.92,.015)
+    const intensity=.23+.24*v+window*(2.+3.5*v)+.20*Math.sin(u*16)**12
+    data.set([intensity,intensity*.98,intensity*.94,1],(y*width+x)*4)
+  }
+  const texture=new T.DataTexture(data,width,height,T.RGBAFormat,T.FloatType)
+  texture.mapping=T.EquirectangularReflectionMapping
+  texture.needsUpdate=true
+  return texture
+}
+export async function metal(pivot,layout){
+  const goldStyle=layout?.gold??{}
+  const lipOf=y=>goldStyle.lip??T.MathUtils.smoothstep(y,.031,.037)
+  const footOf=y=>goldStyle.foot??T.MathUtils.smoothstep(y,-.0292,-.023)
+  const lines=layout?.lines??(await (await fetch(assetPath('joins.json'))).json()).map(section)
+  // Three-way fractures end on separate banks. Extend each to the common centre.
+  const ends=lines.flatMap(line=>[line[0],line.at(-1)])
+  const centres=layout?[]:ends.map(a=>{
+    const group=ends.filter(b=>b.p.distanceTo(a.p)<.0045)
+    if(group.length<2)return null
+    const p=new V(),n=new V()
+    for(const b of group){p.add(b.p);n.add(b.n)}
+    return {p:p.divideScalar(group.length),n:n.normalize(),gap:.0011}
+  })
+  const envMap=reflectionCards()
+  return (layout?.views??views).map(({yaw,inside,cuts})=>{
+    const vertices=[],indices=[],normals=[],edges=[],sections=[],routes=[],alongs=[],seams=[]
+    const infos=cuts.map(([pair,trace,start,end,...back])=>({pair,trace,start,end,back}))
+    for(const info of infos){
+      const route=samples(lines[info.trace],info.start,info.end)
+      let carried=0
+      route.forEach((point,i)=>{
+        if(i)carried+=point.p.distanceTo(route[i-1].p)
+        point.along=carried
+      })
+      routes.push({pair:info.pair,route})
+    }
+    const logical=paintLines(routes)
+    for(const joined of logical){
+      joined.main.forEach((cell,i)=>cell.along=joined.distances[i])
+      for(const branch of joined.branches)branch.cells.forEach((cell,i)=>cell.along=branch.distances[i])
+    }
+    const dense=infos.map(info=>{
+      const trace=lines[info.trace],lo=Math.min(info.start,info.end),hi=Math.max(info.start,info.end)
+      const line=trace.slice(lo,hi+1),shift=centres[2*info.trace]?1:0
+      if(lo===0&&centres[2*info.trace])line.unshift({...centres[2*info.trace],widthPhase:0})
+      if(hi===trace.length-1&&centres[2*info.trace+1])line.push({...centres[2*info.trace+1],widthPhase:trace.length+shift})
+      return line
+    })
+    const widthPhases=new WeakMap()
+    for(const [lineIndex,line] of lines.entries()){
+      const shift=centres[2*lineIndex]?1:0
+      for(const [index,row] of line.entries())if(!widthPhases.has(row))widthPhases.set(row,index+shift)
+    }
+    const naturalWidth=(point,phase)=>(.00088+.00014*Math.sin(phase*.17)+.00011*Math.cos(phase*.097)+(point.gap??0)*.35+.00049*lipOf(point.p.y))*(.28+.72*footOf(point.p.y))*(goldStyle.width??1)
+    function emitRibbon(line,sampleCells,seam,sink=0,measured=false,rowSamples=null){
+      if(line.length<2||!sampleCells.length)return
+      let measuredLength=0
+      for(let i=1;i<line.length;i++)measuredLength+=line[i].p.distanceTo(line[i-1].p)
+      const logicalLength=Math.max(...sampleCells.map(cell=>cell.along??0))
+      const alongScale=measured&&measuredLength?logicalLength/measuredLength:1
+      let prev,along=0
+      for(let i=0;i<line.length;i++){
+        const {p,n,gap=0,lift=1}=line[i]
+        if(i)along+=p.distanceTo(line[i-1].p)
+        let tangent
+        for(let span=3;span;span--){
+          tangent=line[Math.min(i+span,line.length-1)].p.clone().sub(line[Math.max(i-span,0)].p)
+          if(tangent.lengthSq()>1e-12)break
+        }
+        const side=tangent.cross(n)
+        if(side.lengthSq()<1e-12&&prev)side.copy(prev)
+        else side.normalize()
+        const negated=!!prev&&side.dot(prev)<0
+        if(negated)side.negate()
+        prev=side
+        const lip=lipOf(p.y)
+        const foot=footOf(p.y)
+        const phase=line[i].widthPhase??i
+        let widthFloor=0
+        for(let k=Math.max(0,i-4);k<=Math.min(line.length-1,i+4);k++){
+          const weight=1-Math.abs(k-i)/5
+          widthFloor=Math.max(widthFloor,(line[k].widthFloor??0)*weight)
+        }
+        const width=Math.max(naturalWidth(line[i],phase),widthFloor)
+        const base=vertices.length/3
+        const sample=rowSamples?.[i]??sampleCells.reduce((a,b)=>a.p.distanceToSquared(p)<b.p.distanceToSquared(p)?a:b)
+        sections.push({sample,base})
+        for(let j=0;j<=6;j++){
+          const u=j/3-1
+          const v=p.clone().addScaledVector(side,u*width).addScaledVector(n,(.00036*(1-u*u)-.00004)*(goldStyle.relief??1)*lift-sink)
+          vertices.push(...v.toArray())
+          normals.push(...n.clone().addScaledVector(side,u*.39).normalize().toArray())
+          edges.push(u)
+          alongs.push(measured?along*alongScale:(sample.along??0))
+          seams.push(seam)
+          if(i&&j){
+            const a=base+j
+            if(negated)indices.push(a-8,a-1,a,a-8,a,a-7)
+            else indices.push(a-8,a,a-1,a-8,a-7,a)
+          }
+        }
+      }
+    }
+    function joinedRibbon(joined,denseSet=dense){
+      const connectorCache=new Map()
+      const connectorPoint=node=>{
+        if(connectorCache.has(node))return connectorCache.get(node)
+        const connector=joined.graph.connectors.find(item=>item.node===node)
+        if(!connector)return null
+        const center=new V(),normal=new V()
+        let gap=0,lift=0
+        for(const end of connector.ends){
+          const segment=denseSet[end.route]
+          const point=end.end==='start'?segment[0]:segment.at(-1)
+          center.add(point.p)
+          normal.add(point.n)
+          gap+=point.gap??0
+          lift+=point.lift??1
+        }
+        const count=connector.ends.length||1
+        const point={p:center.divideScalar(count),n:normal.normalize(),gap:gap/count,lift:lift/count}
+        point.widthFloor=Math.max(...connector.ends.map(end=>{
+          const segment=denseSet[end.route],endPoint=end.end==='start'?segment[0]:segment.at(-1)
+          return naturalWidth(endPoint,widthPhases.get(endPoint)??endPoint.widthPhase??0)
+        }))
+        connectorCache.set(node,point)
+        return point
+      }
+      const oriented=(step,joinStart=true,joinEnd=true)=>{
+        const source=denseSet[step.route].map(point=>({...point,widthPhase:widthPhases.get(point)??point.widthPhase}))
+        if(step.direction<0)source.reverse()
+        const first=joinStart&&connectorPoint(step.from),last=joinEnd&&connectorPoint(step.to)
+        const firstPhase=source[0].widthPhase,lastPhase=source.at(-1).widthPhase
+        if(first){
+          if(first.p.distanceToSquared(source[0].p)>1e-12)source.unshift({...first,widthPhase:firstPhase})
+          else source[0]={...source[0],widthFloor:Math.max(source[0].widthFloor??0,first.widthFloor??0)}
+        }
+        if(last){
+          if(last.p.distanceToSquared(source[source.length-1].p)>1e-12)source.push({...last,widthPhase:lastPhase})
+          else source[source.length-1]={...source.at(-1),widthFloor:Math.max(source.at(-1).widthFloor??0,last.widthFloor??0)}
+        }
+        return source
+      }
+      const samplesFor=(step,part)=>{
+        const source=routes[step.route].route
+        const cells=step.direction>0?source:source.slice().reverse()
+        return part.map(point=>cells.reduce((a,b)=>a.p.distanceToSquared(point.p)<b.p.distanceToSquared(point.p)?a:b))
+      }
+      const sequence=[],rowSamples=[]
+      for(const step of joined.graphLine.longest.path){
+        const part=oriented(step),partSamples=samplesFor(step,part)
+        if(sequence.length&&part.length&&part[0].p.distanceToSquared(sequence.at(-1).p)<1e-12){part.shift();partSamples.shift()}
+        sequence.push(...part)
+        rowSamples.push(...partSamples)
+      }
+      return {sequence,rowSamples,oriented,samplesFor,connectorPoint}
+    }
+    const unifiedBacks=infos.length>0&&infos.every(info=>info.back.length===1)
+    const backDense=unifiedBacks?infos.map(info=>lines[info.back[0]].slice()):null
+    const backEmissions=[]
+    const branchStep=(joined,branch)=>{
+      const edge=joined.graph.edges[branch.route]
+      const forward=edge.from===branch.junction
+      return branch.junction==null?{route:branch.route,from:edge.from,to:edge.to,direction:1}
+        :{route:branch.route,from:branch.junction,to:forward?edge.to:edge.from,direction:forward?1:-1}
+    }
+    const seamForRoute=new Map()
+    let seamCount=0
+    for(const joined of logical){
+      const mainSeam=seamCount++
+      joined.seam=mainSeam
+      for(const step of joined.graphLine.longest.path)seamForRoute.set(step.route,mainSeam)
+      const ribbon=joinedRibbon(joined)
+      if(unifiedBacks)backEmissions.push({joined,ribbon:joinedRibbon(joined,backDense),mainSeam})
+      if(joined.graphLine.longest.path.length===1&&!joined.branches.length){
+        const step=joined.graphLine.longest.path[0],info=infos[step.route]
+        const line=lines[info.trace].slice()
+        if(centres[2*info.trace])line.unshift(centres[2*info.trace])
+        if(centres[2*info.trace+1])line.push(centres[2*info.trace+1])
+        emitRibbon(line,joined.main,mainSeam)
+      }else emitRibbon(ribbon.sequence,joined.main,mainSeam,0,true,ribbon.rowSamples)
+      for(const branch of joined.branches){
+        const step=branchStep(joined,branch)
+        const part=ribbon.oriented(step,branch.junction!=null,branch.junction!=null)
+        const branchSeam=seamCount++
+        seamForRoute.set(branch.route,branchSeam)
+        emitRibbon(part,branch.cells,branchSeam,0,true,ribbon.samplesFor(step,part))
+      }
+    }
+    for(const {joined,ribbon,mainSeam} of backEmissions){
+      emitRibbon(ribbon.sequence,joined.main,mainSeam,0,true,ribbon.rowSamples)
+      for(const branch of joined.branches){
+        const step=branchStep(joined,branch)
+        const part=ribbon.oriented(step,branch.junction!=null,branch.junction!=null)
+        emitRibbon(part,branch.cells,seamForRoute.get(branch.route),0,true,ribbon.samplesFor(step,part))
+      }
+    }
+    if(!unifiedBacks)infos.forEach((info,routeIndex)=>{
+      const seam=seamForRoute.get(routeIndex)??routeIndex
+      for(const id of info.back){
+        const line=lines[id].slice()
+        if(centres[2*id])line.unshift(centres[2*id])
+        if(centres[2*id+1])line.push(centres[2*id+1])
+        emitRibbon(line,routes[routeIndex].route,seam)
+      }
+    })
+    for(let i=0;i<indices.length;i+=3){
+      const ia=indices[i],ib=indices[i+1],ic=indices[i+2]
+      const ux=vertices[ib*3]-vertices[ia*3],uy=vertices[ib*3+1]-vertices[ia*3+1],uz=vertices[ib*3+2]-vertices[ia*3+2]
+      const vx=vertices[ic*3]-vertices[ia*3],vy=vertices[ic*3+1]-vertices[ia*3+1],vz=vertices[ic*3+2]-vertices[ia*3+2]
+      const fx=uy*vz-uz*vy,fy=uz*vx-ux*vz,fz=ux*vy-uy*vx
+      const nx=normals[ia*3]+normals[ib*3]+normals[ic*3]
+      const ny=normals[ia*3+1]+normals[ib*3+1]+normals[ic*3+1]
+      const nz=normals[ia*3+2]+normals[ib*3+2]+normals[ic*3+2]
+      if(fx*nx+fy*ny+fz*nz<0){indices[i+1]=ic;indices[i+2]=ib}
+    }
+    const g=new T.BufferGeometry()
+    const coat=new T.BufferAttribute(new Float32Array(edges.length),1)
+    g.setAttribute('position',new T.Float32BufferAttribute(vertices,3))
+    g.setAttribute('coat',coat)
+    g.setAttribute('bank',new T.Float32BufferAttribute(edges,1))
+    g.setAttribute('along',new T.Float32BufferAttribute(alongs,1))
+    g.setAttribute('seam',new T.Float32BufferAttribute(seams,1))
+    g.setIndex(indices)
+    g.setAttribute('normal',new T.Float32BufferAttribute(normals,3))
+    const level={value:0},lustre={value:1},warn={value:0}
+    const edgeStart={value:goldStyle.edgeStart??.65},edgeDark={value:goldStyle.edgeDark??.62},rimTint={value:goldStyle.rimTint??0}
+    const rimColor={value:new T.Color(...(goldStyle.rimColor??[.06,.012,.005]))},goldTint={value:new T.Color(...(goldStyle.tint??[1,.69,.185]))}
+    const metalLo={value:goldStyle.metalLo??.55},metalHi={value:goldStyle.metalHi??1},roughLo={value:goldStyle.roughLo??.76},roughHi={value:goldStyle.roughHi??.155},goldGlow={value:goldStyle.glow??0}
+    const glint={on:{value:0},seam:{value:-1},from:{value:0},to:{value:0},t:{value:0},start:0}
+    const material=new T.MeshStandardMaterial({side:T.DoubleSide,envMap,envMapIntensity:.40})
+    material.onBeforeCompile=shader=>{
+      shader.uniforms.level=level
+      shader.uniforms.lustre=lustre
+      shader.uniforms.warn=warn
+      shader.uniforms.edgeStart=edgeStart
+      shader.uniforms.edgeDark=edgeDark
+      shader.uniforms.rimTint=rimTint
+      shader.uniforms.rimColor=rimColor
+      shader.uniforms.goldTint=goldTint
+      shader.uniforms.metalLo=metalLo
+      shader.uniforms.metalHi=metalHi
+      shader.uniforms.roughLo=roughLo
+      shader.uniforms.roughHi=roughHi
+      shader.uniforms.goldGlow=goldGlow
+      shader.uniforms.glintOn=glint.on
+      shader.uniforms.glintSeam=glint.seam
+      shader.uniforms.glintFrom=glint.from
+      shader.uniforms.glintTo=glint.to
+      shader.uniforms.glintT=glint.t
+      shader.vertexShader='attribute float coat,bank,along,seam;uniform float level; varying float edge,state,vAlong,vSeam;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nstate=coat;edge=bank;vAlong=along;vSeam=seam;transformed-=normal*.00012*(1.-bank*bank)*(1.-min(level,1.));')
+      shader.fragmentShader='varying float state,edge,vAlong,vSeam;uniform float level,lustre,warn,edgeStart,edgeDark,rimTint,metalLo,metalHi,roughLo,roughHi,goldGlow,glintOn,glintSeam,glintFrom,glintTo,glintT;uniform vec3 rimColor,goldTint;\n'+shader.fragmentShader.replace('#include <metalnessmap_fragment>',`
+        #include <metalnessmap_fragment>
+        diffuseColor.rgb=vec3(.038,.009,.004);
+        roughnessFactor=.83;
+        if(state>.5){
+          float fill=smoothstep(0.,1.,level);
+          vec3 lacquer=mix(vec3(.11,.004,.002),vec3(.30,.13,.058),fill);
+          float caution=warn*smoothstep(.72,.98,fill);
+          diffuseColor.rgb=mix(lacquer,vec3(.68,.018,.004),caution);
+          roughnessFactor=.22+.14*fill-.08*caution;
+        }
+        if(state>1.5){
+          float shine=lustre*smoothstep(2.,3.,state)*smoothstep(.2,.95,level);
+          vec3 goldBase=mix(vec3(.29,.12,.034),goldTint,shine);
+          float border=smoothstep(edgeStart,1.,abs(edge));
+          diffuseColor.rgb=mix(goldBase*(1.-edgeDark*border),rimColor,border*rimTint);
+          totalEmissiveRadiance+=goldTint*goldGlow*shine*(1.-border);
+          metalnessFactor=mix(metalLo,metalHi,shine);
+          roughnessFactor=mix(roughLo,roughHi,shine);
+        }
+      `).replace('#include <emissivemap_fragment>',`#include <emissivemap_fragment>
+        if(glintOn>.5&&state>1.5&&(glintSeam<-.5||abs(vSeam-glintSeam)<.5)){
+          float head=mix(glintFrom,glintTo,glintT);
+          float d=(vAlong-head)/.0042;
+          float band=exp(-d*d);
+          totalEmissiveRadiance+=vec3(1.,.84,.46)*band*(1.-edge*edge)*1.7;
+        }
+      `)
+    }
+    const mesh=new T.Mesh(g,material)
+    pivot.add(mesh)
+    const cells=routes.flatMap(r=>r.route)
+    function fit(fits){
+      for(const {pair,route} of routes){
+        const error=(fits[Math.floor(pair/10)-1]+fits[pair%10-1])/2
+        for(const cell of route)cell.error=error
+      }
+      const pos=g.attributes.position
+      for(const {sample,base} of sections){
+        const centre=new V().fromBufferAttribute(pos,base+3)
+        for(let j=base;j<base+7;j++){
+          const p=new V().fromBufferAttribute(pos,j).lerp(centre,-.7*sample.error)
+          pos.setXYZ(j,p.x,p.y,p.z)
+        }
+      }
+      pos.needsUpdate=true
+      const error=cells.reduce((sum,c)=>sum+c.error,0)/cells.length
+      return .38+.115*(cells.length/65)+.34*error
+    }
+    function paint(){
+      for(const {sample,base} of sections){
+        // Fresh lacquer flows in, see flow. Everything else shows at once.
+        const state=sample.gold??(sample.wet!=null?Math.max(.01,Math.min(1,coat.array[base])):0)
+        coat.array.fill(state,base,base+7)
+      }
+      coat.needsUpdate=true
+    }
+    function flow(dt){
+      let moved=false
+      for(const {sample,base} of sections){
+        const state=coat.array[base]
+        if(sample.wet==null||sample.gold||state>=1)continue
+        coat.array.fill(Math.min(1,state+dt/.11),base,base+7)
+        moved=true
+      }
+      if(moved)coat.needsUpdate=true
+    }
+    return {mesh,routes,cells,paintLines:logical,level,lustre,warn,glint,fit,paint,flow,yaw,inside}
+  })
+}
