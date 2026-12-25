@@ -112,20 +112,20 @@ function paintFace(crown){
 export default {
   route:'heron-stand', order:130, flowers:false,
   attach:[
-    {shard:9, turn:[[.061,-.102],[.059,-.094],[.020,-.078],[.018,-.041],[.034,-.025]],
-     colour:{x:.080,y:-.030,z:0}}
+    {shard:9, turn:[[.049,-.082],[.047,-.076],[.016,-.063],[.0145,-.033],[.0275,-.02]],
+     colour:{x:.064,y:-.024,z:0}}
   ],
   paint:{
     size:1024, inside:paintFace(true), outside:paintFace(false),
-    projection:({x,z})=>[.5+x*1000/span,.5+z*1000/span]
+    projection:({x,z})=>[.5+x*1250/span,.5+z*1250/span] // the painting is drawn for a 274 mm deck, the deck is 220
   },
   row:{
     label:'Heron stand', noun:'stand', hand:'Turn the wide deck to follow the heron seams, then close the breaks around the pedestal seat.', level:6, pattern:9, patternSeed:0,
-    strips:8, width:10, length:18, baseCut:.1, wall:.004, baseY:-.025,
-    stops:[[0,0,0],[.1,.036,0],[.42,.074,.001],[.82,.123,.004],[.94,.134,.009],[1,.137,.013]],
+    strips:8, width:10, length:18, baseCut:.1, wall:.004, baseY:-.02,
+    stops:[[0,0,0],[.1,.029,0],[.42,.059,.001],[.82,.098,.003],[.94,.107,.007],[1,.11,.01]],
     fracture:{},
     cuts:{base:.03,baseFreq:2,basePhase:1.1,wave:.03,waveFreq:8,wavePhase:2},
-    slots:[[-.161,.076],[-.145,-.005],[-.141,-.09],[-.046,-.114],[.047,-.114],[.138,-.087],[.148,-.004],[.149,.079],[0,.108]],
+    slots:[[-.165,.08],[-.168,-.012],[-.165,-.105],[-.055,-.152],[.055,-.152],[.165,-.105],[.168,-.012],[.165,.08],[0,.138]],
     angles:[-50,35,55,-25,40,-45,30,-35,60], radius:.0019, tolerance:2.5, ovalX:1, ovalZ:1,
     gold:{width:1.2,lip:0,foot:1}
   }
