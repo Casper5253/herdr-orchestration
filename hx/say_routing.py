@@ -259,6 +259,10 @@ def _v1_route_refusal(sender: host.Member, destination: host.Member, message: st
             sender, destination,
             "a pod OpenCode builder (opencode1 or opencode2) or its owning Sol; "
             "the flying dev-opencode seat is retired")
+    if target == lead_role and (
+            source == "muse"
+            or (source == lead_role and str(message).lstrip().startswith("[muse]"))):
+        return None
     known = {lead_role, coordinator_role, "sol1", "sol2", "cloud1", "cloud2", "astra-deep"} | set(specs)
     if source not in known or target not in known:
         return None
