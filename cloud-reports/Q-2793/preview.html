@@ -4,34 +4,50 @@
 </head><body>
 <script type="module">
 import * as T from 'three'
-import {rainCup} from './rain-cup.js'
+import {rainCup,RAIN_CUP_ROW,RAIN_CUP_GLAZE} from './rain-cup.js'
+import {honeyGlazePixels,honeyGlazeTransform} from './honey-glaze.js'
 
 const params=new URLSearchParams(location.search)
 const mode=params.get('mode')??'assembled'
-const W=1280,H=720
+const sizes={assembled:[390,390],top:[390,390],exploded:[980,650]}
+const [W,H]=sizes[mode]??[390,390]
 const renderer=new T.WebGLRenderer({antialias:true})
 renderer.setSize(W,H)
 document.body.appendChild(renderer.domElement)
 const scene=new T.Scene()
 scene.background=new T.Color(0x39251e)
 const camera=new T.PerspectiveCamera(40,W/H,.01,5)
-scene.add(new T.AmbientLight(0xffe8c8,.55))
-const key=new T.DirectionalLight(0xfff2dd,1.6);key.position.set(.4,.8,.6);scene.add(key)
+scene.add(new T.AmbientLight(0xffe8c8,.6))
+const key=new T.DirectionalLight(0xfff2dd,1.5);key.position.set(.4,.8,.6);scene.add(key)
 const fill=new T.DirectionalLight(0xc8d8ff,.5);fill.position.set(-.5,.3,-.4);scene.add(fill)
 
-const glaze=new T.MeshStandardMaterial({color:0x9fc4d8,roughness:.32,side:T.DoubleSide})
-const clay=new T.MeshStandardMaterial({color:0x8a5a3c,roughness:.8,side:T.DoubleSide})
-const goldMat=new T.MeshStandardMaterial({color:0xd4a017,metalness:.9,roughness:.25})
+// real game glaze: bake the spec into a texture exactly as the game does
+const size=1024
+const pixels=honeyGlazePixels(RAIN_CUP_GLAZE,size)
+const tex=new T.DataTexture(pixels,size,size)
+tex.needsUpdate=true
+tex.colorSpace=T.SRGBColorSpace
+tex.flipY=true
+const tr=honeyGlazeTransform(RAIN_CUP_ROW)
+tex.repeat.set(1/(tr.uMax-tr.uMin),1/(tr.vMax-tr.vMin))
+tex.offset.set(-tr.uMin/(tr.uMax-tr.uMin),-tr.vMin/(tr.vMax-tr.vMin))
+const glaze=new T.MeshStandardMaterial({map:tex,roughness:.3,side:T.DoubleSide})
+const clay=new T.MeshStandardMaterial({color:0x8a5a3c,roughness:.85,side:T.DoubleSide})
 
 const {bowl,seams,fit}=rainCup({Glaze:glaze,Clay:clay})
+const top=.047 // rim height above origin (baseY -.047 + .094)
 
 if(mode==='assembled'){
   scene.add(bowl)
-  camera.position.set(.10,.10,.16)
-  camera.lookAt(0,.01,0)
+  // full height plus a sliver of the interior at 390px
+  camera.position.set(.075,.125,.125)
+  camera.lookAt(0,-.005,0)
+}else if(mode==='top'){
+  scene.add(bowl)
+  camera.position.set(.001,.22,.001)
+  camera.lookAt(0,0,0)
+  camera.up.set(0,0,-1)
 }else{
-  // exploded: fan the seven pieces in a ring, base cap in the middle,
-  // each petal tipped outward so the gold-bearing seams stay readable
   const group=new T.Group()
   bowl.children.forEach((mesh,i)=>{
     const clone=mesh.clone()

@@ -1,35 +1,38 @@
-# Q-2793 — Bo's rain cup
+# Q-2793 — Bo's rain cup (correction round 1)
 
-Base revision: orchestration main `11fd0ac9a5be06f801e24f624759b08a23bfcf4a` (transport only). Source fixtures: slices/threejs at accepted chill-game commit `382da14c1c24834d6bd3619533d6f48ba9ac3a6c` (embedded in brief `8d38399ca4c1d909991b48f7e216805b8acf1152`).
+Base revision: orchestration main `11fd0ac9a5be06f801e24f624759b08a23bfcf4a` (transport only). Source fixtures: slices/threejs at accepted chill-game commit `382da14c1c24834d6bd3619533d6f48ba9ac3a6c` (embedded in brief `08f6bfc7ffbde71b5439fd115c717d0c5c0f2a28`). Supersedes round-1 design `7f211a46` (preserved in branch history). Correction round per Astra sheet `060ed5d6` / director `15fbd3a8`.
 
-## The piece
+## The piece — definitive sheet dimensions
 
-`rain-cup.js` exports `rainCup({Glaze,Clay}={}) -> {bowl,seams,fit,row}`, reusing `tallVase` with a custom row object — the vase module contract fully preserved; original vase and game files untouched. The rain cup row:
+`rain-cup.js` exports `rainCup({Glaze,Clay}={}) -> {bowl,seams,fit,row}`, reusing `tallVase` with a custom row that **overlays the sheet JSON on the vase row** — only sheet keys replaced; strips 6, cuts, slots, angles, wall, oval inherited. Sheet verbatim: `width:10, length:24, baseCut:.1, baseY:-.047, stops:[[0,0,0],[.1,.024,0],[.15,.027,.001],[.21,.032,.006],[.3,.034,.016],[.7,.036,.061],[.95,.0365,.089],[1,.038,.094]], smoothShading:true, fracture:{}, radius:.0027, tolerance:4, gold:{width:1.15,lip:0,foot:1}`.
 
-- **Silhouette**: small cup — narrow foot ring (contact circle r .021–.023), a waist above the foot, round belly, and a flared open lip (r .048 at the rim vs .037 belly) — a recognizably cup-like profile with a usable rim and a stable foot.
-- **Decorative detail**: twelve fine vertical flutes down the wall (`flutes:{count:12,depth:.0016,start:.34}`) — rain streaks, suiting the existing fluted pieces (Shell dish row 20 uses the same machinery).
-- Same contract numbers as the vase: 6 strips + base cap = **7 closed solids**, **12 paired joints**, **3 views**; gold spec and fracture seed family follow the existing rows.
+- **Measurements** (geometry units are metres): mouth diameter 2×.038 = **76 mm**, height .047+.094-(−.047 base offset) = **95 mm** total — the 76×95 mm yunomi target. Base disc at baseCut .1: radius 24 mm = **48 mm** disc, matching the sheet narrative. Nearly parallel walls (belly .036 → rim .038), broad heel (.024–.032 foot spread), level rim.
+- **Round rim without corners**: 60 segments around (width 10 × strips 6) + `smoothShading`.
+- **Soft shallow flutes**: `flutes:{count:14, depth:.0009, start:.42}` — sub-millimetre depth, fading in from mid-wall below the lip (machinery ramps toward the rim; exact fade-out-at-lip is not expressible in stock flute machinery — documented limitation).
+- **Glaze** (`RAIN_CUP_GLAZE` exported for the game): storm blue `#365D73` pooled over mist-toned streak ends `#C4D8D5`, cream `#F2E8C9` lip and rain streaks — three long runs down the front (52°, 100°, 148°; len .60–.68) plus one short (118°; len .34), widths .058–.072 normalized ≈ 4–6 mm at the cup's scale; a thumb-wide dry angular patch opposite the front left free of runs. The two-colour-plus-tip machinery cannot hold three independent hue families; the mapping chosen makes the blue dominant, streaks cream, ends mist — see limitations.
 
-## Test results (Node v24.22.3, npm ci with supplied lockfile, scripts/audit/funding disabled)
+Same contract: **7 closed solids** (6 strips + base cap), **12 paired joints**, **3 views**.
 
-- `node test-vase.mjs` (unchanged vase test) → **exit 0** — `Tall vase: 7 closed solids, 12 two-sided gold joints, 3 views, clear guides, bounded pour targets`
-- `node test-rain-cup.mjs` (adapted: imports, piece name, label only) → **exit 0** — `Rain cup: 7 closed solids, 12 two-sided gold joints, 3 views, clear guides, bounded pour targets`
+## Test results (Node v24.22.3, npm ci supplied lockfile, scripts/audit/funding disabled)
 
-All topology, normals, UVs, outlines, paired banks, pour targets, finite geometry, gold coating and guide separation checks and thresholds unchanged and passing.
+- `node test-vase.mjs` (unchanged) → **exit 0**
+- `node test-rain-cup.mjs` (adapted imports/name/label only) → **exit 0**
 
-## Browser check (own cloud browser, loopback only)
+All topology, normals, UVs, outlines, paired banks, pour targets, finite geometry, gold coating and guide separation checks unchanged and passing.
 
-`preview.html` — reproducible: `npm ci --ignore-scripts --no-audit --no-fund` in a copy of the fixture, then `python3 -m http.server 8273 --bind 127.0.0.1` and open `http://127.0.0.1:8273/preview.html?mode=assembled|exploded`. Rendered with headless Chrome (swiftshader WebGL) on this VM:
+## Browser check (loopback only, real game glaze code)
 
-- `cup-assembled.png` — the assembled cup: flared usable rim, belly, waist and foot ring all readable; interior visible through the open rim.
-- `cup-exploded.png` — all seven separated pieces: six petals fanned in a ring plus the base cap centre, clay seam edges (gold-bearing banks) readable along every petal edge.
+`preview.html` bakes `RAIN_CUP_GLAZE` with the actual `honeyGlazePixels`/`honeyGlazeTransform` from `honey-glaze.js` (382da14, copy included for reproducibility) into the texture the game uses — no stand-in material. Reproduce: `npm ci --ignore-scripts --no-audit --no-fund` in a fixture copy, `python3 -m http.server 8273 --bind 127.0.0.1`, open `preview.html?mode=assembled|top|exploded`.
 
-**Browser errors**: none beyond benign swiftshader performance warnings (`GPU stall due to ReadPixels` — headless screenshot artifact, not a render failure). No console errors; both modes rendered.
+- `cup-assembled.png` (390×390) — full height plus the interior sliver inside the blue lip: level rim, parallel walls, cream lip, long cream rain streaks down the front, broad heel.
+- `cup-top.png` (390×390) — from above: blue lip, tea-white mist centre floor, streak fan and the dry patch spacing readable.
+- `cup-exploded.png` (980×650) — all seven separated pieces: six petals ringed around the base disc, clay seam banks readable on every edge, rain streak clues distributed across strips and the disc.
 
-**Cleanup**: loopback server stopped (pid killed), headless Chrome exits after each screenshot, no profile or cache committed; fixture, node_modules and generated caches are in `.artifacts/` (gitignored) and out of the commit.
+**Browser errors**: none beyond benign headless swiftshader `GPU stall due to ReadPixels` performance notices. **Cleanup**: loopback server killed, headless Chrome self-exits per shot, no profile/caches committed; fixture and node_modules stay in gitignored `.artifacts/`.
 
 ## Limitations
 
-- No story wiring, catalogue changes or deployment — the lead handles adoption.
-- The glaze in the preview is a plain blue-grey stand-in; in-game appearance uses the real glaze machinery.
-- The cup reads slightly trumpet-like at the lip due to the rim flare; judged acceptable as a small rain cup, but the flare is one line in the row (`stops` last two entries) if the lead wants it tighter.
+- The polar-projected glaze texture necessarily appears on interior walls too, so streaks read inside as well as outside — inherent to the supplied honey mapping, visible in the images.
+- Bare-clay-foot in game comes from the clay material channel; the flat glaze map cannot exclude the foot by height.
+- Flute fade direction: stock machinery fades flutes in toward the rim, not out below the lip.
+- No story wiring, catalogue changes or deployment; lead handles adoption and closure.
