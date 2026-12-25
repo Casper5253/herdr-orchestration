@@ -1,0 +1,85 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>body{margin:0;background:#2a1c16}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js"}}</script>
+</head><body>
+<script type="module">
+import * as T from 'three'
+import {tallVase,PIECE_ROWS} from './vase.js'
+import piece from './piece-river-plate.js'
+
+const params=new URLSearchParams(location.search)
+const mode=params.get('mode')??'assembled'
+const sizes={assembled:[780,780],top:[780,780],exploded:[780,780],small:[390,390]}
+const [W,H]=sizes[mode]??[780,780]
+const renderer=new T.WebGLRenderer({antialias:true})
+renderer.setSize(W,H)
+document.body.appendChild(renderer.domElement)
+const scene=new T.Scene()
+scene.background=new T.Color(0x39251e)
+const camera=new T.PerspectiveCamera(40,W/H,.01,5)
+scene.add(new T.AmbientLight(0xffe8c8,.85))
+const key=new T.DirectionalLight(0xfff2dd,.95);key.position.set(-.7,.55,.35);scene.add(key)
+const fill=new T.DirectionalLight(0xc8d8ff,.5);fill.position.set(.6,.25,-.3);scene.add(fill)
+
+const row={...PIECE_ROWS.vase,...piece.row}
+// bake the exported paint on the real projection
+const size=piece.paint.size??512
+const data=piece.paint.inside(row,size)
+const tex=new T.DataTexture(new Uint8Array(data.buffer.slice(0)),size,size,T.RGBAFormat)
+tex.colorSpace=T.SRGBColorSpace
+tex.needsUpdate=true
+tex.generateMipmaps=true
+tex.minFilter=T.LinearMipmapLinearFilter
+tex.anisotropy=8
+// geometry uv is (.9+x*2.35,.35+z*2.32); paint space is (.5+x*1000/span, .5+z*1000/span)
+const span=240
+const ru=1000/(2.35*span),ou=.5-.9*ru
+const rv=-1000/(2.32*span),ov=1-(.5-.35*1000/(2.32*span))
+tex.repeat?0:0
+const glaze=new T.MeshStandardMaterial({map:tex,roughness:.34,side:T.DoubleSide})
+glaze.onBeforeCompile=sh=>{
+  sh.uniforms.uvScale={value:new T.Vector2(ru,rv)}
+  sh.uniforms.uvOff={value:new T.Vector2(ou,ov)}
+  sh.fragmentShader=sh.fragmentShader.replace('#include <map_fragment>',
+    `#ifdef USE_MAP
+      vec2 paintUv=vMapUv*uvScale+uvOff;
+      vec4 sampledDiffuseColor=texture2D(map,paintUv);
+      diffuseColor*=sampledDiffuseColor;
+    #endif`)
+  sh.fragmentShader='uniform vec2 uvScale;\nuniform vec2 uvOff;\n'+sh.fragmentShader
+}
+const clay=new T.MeshStandardMaterial({color:0x8a5a3c,roughness:.85,side:T.DoubleSide})
+
+const {bowl,seams,fit}=tallVase({Glaze:glaze,Clay:clay,row})
+
+if(mode==='assembled'||mode==='small'){
+  scene.add(bowl)
+  camera.position.set(.13,.20,.13)
+  camera.lookAt(0,0,0)
+}else if(mode==='top'){
+  scene.add(bowl)
+  camera.position.set(.001,.30,.001)
+  camera.lookAt(0,0,0)
+  camera.up.set(0,0,-1)
+}else{
+  const group=new T.Group()
+  bowl.children.forEach((mesh,i)=>{
+    const clone=mesh.clone()
+    if(i===6){
+      clone.position.copy(mesh.position).add(new T.Vector3(0,-.055,0))
+    }else{
+      const a=(i/6)*Math.PI*2+.4
+      const ringR=.088
+      clone.position.copy(mesh.position).add(new T.Vector3(Math.sin(a)*ringR,.006+(i%2)*.02,Math.cos(a)*ringR*.82))
+      clone.rotation.z=Math.sin(a)*.22
+      clone.rotation.x=-Math.cos(a)*.22
+    }
+    group.add(clone)
+  })
+  scene.add(group)
+  camera.position.set(.015,.48,.40)
+  camera.lookAt(0,0,0)
+}
+renderer.render(scene,camera)
+</script>
+</body></html>
