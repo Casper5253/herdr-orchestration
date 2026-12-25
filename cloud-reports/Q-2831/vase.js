@@ -298,15 +298,51 @@ function planeToWorld(x,y,angle){
 
 // sweep one closed rounded band along a smooth curve through path, in the
 // vertical plane at angle round the axis. Returns vertices as {p,n,uv} rings.
-function sweepStrap({path,angle=0,width=.015,thickness=.004},uv,stations=56,ring=16){
-  const spine=crSpline(path,stations)
-  // sink both ends about 1.5 mm further along the end tangents, into the wall
-  const ext=(tip,next,sign)=>{
-    const dx=tip[0]-next[0],dy=tip[1]-next[1],len=Math.hypot(dx,dy)
-    return [tip[0]+sign*dx/len*.0015,tip[1]+sign*dy/len*.0015]
+function sweepStrap({path,angle=0,width=.015,thickness=.004},uv,stations=56,ring=16,wall){
+  const build=extLen=>{
+    const spine=crSpline(path,stations)
+    // sink both ends along the end tangents, into the wall — adaptively when
+    // wall radii are known, so no cap vertex crosses the inner surface
+    const ext=(tip,next)=>{
+      const dx=tip[0]-next[0],dy=tip[1]-next[1],len=Math.hypot(dx,dy)
+      return [tip[0]+dx/len*extLen,tip[1]+dy/len*extLen]
+    }
+    spine.unshift(ext(spine[0],spine[1]))
+    spine.push(ext(spine.at(-1),spine.at(-2)))
+    return spine
   }
-  spine.unshift(ext(spine[0],spine[1],1))
-  spine.push(ext(spine.at(-1),spine.at(-2),1))
+  // pick the deepest extension whose end rings still clear the inner wall
+  let extLen=.0015
+  if(wall){
+    const radial=(x,y)=>planeToWorld(x,y,angle)
+    const outX=Math.cos(angle),outZ=-Math.sin(angle)
+    const capClear=(spine,end)=>{
+      const i=end===0?0:spine.length-1
+      const [sx,sy]=spine[i]
+      const [nx,ny]=spine[end===0?1:spine.length-2]
+      let tx=sx-nx,ty=sy-ny
+      const tl=Math.hypot(tx,ty);tx/=tl;ty/=tl
+      const qx=ty,qy=-tx
+      const center=radial(sx,sy)
+      for(let j=0;j<ring;j++){
+        const th=j/ring*Math.PI*2
+        const w=width/2*sq(Math.cos(th),.5),t=thickness/2*sq(Math.sin(th),.5)
+        const p=center.clone().add(radial(sx+qx*w,sy+qy*w).sub(center)).add(new V(outX*t,0,outZ*t))
+        const r=Math.hypot(p.x,p.z)
+        const [inner,outer]=wall(p.y)
+        if(r<inner+.0002||r>outer+.0004)return false
+      }
+      const rc=Math.hypot(center.x,center.z)
+      const [ci,co]=wall(center.y)
+      return rc>=ci+.0002&&rc<=co+.0004
+    }
+    extLen=0
+    for(const tryLen of [.0015,.0012,.0009,.0006,.0003,0]){
+      const spine=build(tryLen)
+      if(capClear(spine,0)&&capClear(spine,1)){extLen=tryLen;break}
+    }
+  }
+  const spine=build(extLen)
   const radial=(x,y)=>planeToWorld(x,y,angle)
   const outX=Math.cos(angle),outZ=-Math.sin(angle) // out-of-plane horizontal
   const rings=[]
@@ -318,10 +354,13 @@ function sweepStrap({path,angle=0,width=.015,thickness=.004},uv,stations=56,ring
     const tl=Math.hypot(tx,ty);tx/=tl;ty/=tl
     const qx=ty,qy=-tx // in-plane perpendicular — the strap width lies in the vertical plane
     const center=radial(sx,sy)
+    // roots taper slightly into the wall, like a pulled clay strap
+    const endD=Math.min(i,spine.length-1-i)/spine.length
+    const taper=1-.18*Math.max(0,1-endD*18)
     const pts=[]
     for(let j=0;j<ring;j++){
       const th=j/ring*Math.PI*2
-      const w=width/2*sq(Math.cos(th),.5),t=thickness/2*sq(Math.sin(th),.5)
+      const w=width/2*taper*sq(Math.cos(th),.5),t=thickness/2*taper*sq(Math.sin(th),.5)
       const inplane=radial(sx+qx*w,sy+qy*w).sub(center)
       const p=center.clone().add(inplane).add(new V(outX*t,0,outZ*t))
       pts.push({p,center})
@@ -341,9 +380,22 @@ function sweepStrap({path,angle=0,width=.015,thickness=.004},uv,stations=56,ring
   return rings
 }
 
-function emitStrap(part,strap,paint,colour){
+function radiusAtHeight(shape,y){
+  let best=0,bd=1e9
+  for(let i=0;i<=400;i++){
+    const [r,py]=profile(shape,i/400)
+    const d=Math.abs(py-y)
+    if(d<bd){bd=d;best=r}
+  }
+  return best
+}
+function emitStrap(part,strap,paint,colour,shape){
   const uv=paint?.projection?paintUV(paint,new V(colour?.x??0,colour?.y??0,colour?.z??0),false):null
-  const rings=sweepStrap(strap,uv)
+  const wall=shape?y=>{
+    const outer=radiusAtHeight(shape,y)*((shape.ovalX??1)+(shape.ovalZ??1))/2
+    return [outer-shape.wall,outer]
+  }:null
+  const rings=sweepStrap(strap,uv,56,16,wall)
   const ring=rings[0].length
   for(let i=0;i<rings.length-1;i++)for(let j=0;j<ring;j++){
     const a=rings[i][j],b=rings[i][(j+1)%ring],c=rings[i+1][(j+1)%ring],d=rings[i+1][j]
@@ -399,13 +451,13 @@ function emitTurn(part,turn,paint,colour){
   for(let i=0;i<rings.length;i++)for(let j=0;j<seg;j+=2)part.outline.push(rings[i][j].p)
 }
 
-function emitAttach(part,shardId,attach,paint,pieceName,strips){
+function emitAttach(part,shardId,attach,paint,pieceName,strips,shape){
   for(const entry of attach??[]){
     if(!Number.isInteger(entry.shard)||entry.shard<1||entry.shard>strips+1)throw Error(pieceName+' attach shard '+entry.shard+' does not exist')
     if(entry.shard!==shardId)continue
     if(entry.strap){
       if(!entry.strap.path||entry.strap.path.length<3)throw Error(pieceName+' strap path needs at least 3 points')
-      emitStrap(part,entry.strap,paint,entry.colour)
+      emitStrap(part,entry.strap,paint,entry.colour,shape)
     }
     if(entry.turn){
       if(!Array.isArray(entry.turn)||entry.turn.length<2)throw Error(pieceName+' turn profile needs at least 2 points')
@@ -474,7 +526,7 @@ export function tallVase({Glaze,Clay,row='vase'}={}){
   for(let i=0;i<strips;i++){
     const rows=grid.map(row=>Array.from({length:width+1},(_,j)=>row[(i*width+j)%row.length]))
     const part=shard(i+1,[Glaze,Clay],paint)
-    emitAttach(part,i+1,attach,paint,attachName,strips)
+    emitAttach(part,i+1,attach,paint,attachName,strips,shape)
     petal(part,rows,width,length)
     bowl.add(part.build())
     outlines.push(part.outline)
@@ -482,7 +534,7 @@ export function tallVase({Glaze,Clay,row='vase'}={}){
     seam(i,(i+1)*10+strips+1,rows[0].slice().reverse())
   }
   const centre=shard(strips+1,[Glaze,Clay],paint)
-  emitAttach(centre,strips+1,attach,paint,attachName,strips)
+  emitAttach(centre,strips+1,attach,paint,attachName,strips,shape)
   basecap(centre,grid[0],shape.baseY,shape.wall)
   bowl.add(centre.build())
   outlines.push(centre.outline)
@@ -490,4 +542,4 @@ export function tallVase({Glaze,Clay,row='vase'}={}){
   const reveal={pitch:-.2,href:'?piece='+rowId,label:'Mend the '+(shape.noun??'piece')+' again'}
   return {bowl,seams:{lines,views,reveal,gold:shape.gold},fit:{label:shape.label,slots:shape.slots,angles:shape.angles,outlines,radius:shape.radius,tolerance:shape.tolerance},row:shape}
 }
-export {PIECE_ROWS,profile as profileAt,surface as surfacePoint,sweepStrap}
+export {PIECE_ROWS,profile as profileAt,surface as surfacePoint,sweepStrap,radiusAtHeight}

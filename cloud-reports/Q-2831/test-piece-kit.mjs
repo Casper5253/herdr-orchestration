@@ -134,6 +134,16 @@ for(const piece of PIECES.filter(piece=>!only||piece.route===only)){
           const inner=wallR-row.wall*1.2
           assert.ok(r<wallR+.0005&&r>inner-.0005,route+' strap end sinks inside the wall')
         }
+        // the actual emitted cap vertices — every vertex of both end rings, each
+        // against the inner and outer wall at its own height — must seat inside
+        // the wall: no tips inside the cup, nothing floating outside the surface
+        const wall=y=>{const o=radiusAtHeight(y);return [o-row.wall,o]}
+        const seated=sweepStrap(entry.strap,null,56,16,wall)
+        for(const end of [0,seated.length-1])for(const v of seated[end]){
+          const rad=Math.hypot(v.p.x,v.p.z)
+          const outer=radiusAtHeight(v.p.y),inner=outer-row.wall
+          assert.ok(rad>=inner&&rad<=outer,route+' cap vertex seats inside the wall at its own height')
+        }
       }
     }
     console.log('PASS',route,'attachment on shard',attach[0].shard,'adds glaze and stays in bounds')

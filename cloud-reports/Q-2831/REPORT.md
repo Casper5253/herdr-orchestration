@@ -8,6 +8,23 @@
 - `pieces/ribbon-mug.js` — the first user, route ribbon-mug order 80
 - `mug-assembled.png`, `mug-shard-2.png`, `mug-shards-apart.png`, `mug-390.png`
 
+## Gate correction (round 2)
+The first sweep extended both spine ends a fixed 1.5 mm along the end
+tangents. The authored roots already sit inside the wall, so the extension
+punched the caps through the 4 mm wall — red tips inside the cup. Now
+sweepStrap takes an optional wall callback (inner/outer radius at height,
+inverted from the profile by sampling) and picks the deepest extension —
+1.5 mm down to 0 in steps — whose complete end rings clear the inner wall.
+The cross-section also tapers slightly over the first and last stations,
+the way a pulled clay strap narrows into its roots, which seats the cap
+vertices that the vertical width spread pushes toward the narrowing base.
+The kit now tests the actual emitted cap vertices — every vertex of both
+end rings — against the inner and outer wall at each vertex's own height,
+not just the input path endpoints. Verified visually: the interior face of
+shard 2 is plain buttermilk with no red anywhere, and the assembled view
+shows no red tip at the upper root. Loop, roots on shard 2, golden table,
+older-piece geometry, outline and the negative test all unchanged.
+
 ## How it works
 `attach` sits beside `row` and `paint` in the piece file. `strap` sweeps one
 closed rounded band (superellipse cross-section, 15 × 4 mm) along a
