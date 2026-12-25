@@ -7,14 +7,18 @@ import {FAMILIES,ceramicMaterial,ceramicTextures,chainPatch,textureStats,normalE
 const names=Object.keys(FAMILIES)
 assert.equal(names.length,6,'six families')
 
-// 1. determinism: same seed, same bytes; different seed, different bytes
+// 1. determinism: same seed, same bytes — across INDEPENDENT module instances
+// with their own texture caches, not same-object comparisons
 for(const f of names){
-  const a=ceramicTextures(f,7,T),b=ceramicTextures(f,7,T),c=ceramicTextures(f,8,T)
-  assert.deepEqual(a.normalBytes,b.normalBytes,f+' normal bytes deterministic')
-  assert.deepEqual(a.roughBytes,b.roughBytes,f+' roughness bytes deterministic')
+  const fresh1=await import('./ceramic.js?fresh1-'+f)
+  const fresh2=await import('./ceramic.js?fresh2-'+f)
+  const a=fresh1.ceramicTextures(f,7,T),b=fresh2.ceramicTextures(f,7,T),c=ceramicTextures(f,8,T)
+  assert.notEqual(a,b,f+' instances independent')
+  assert.deepEqual(a.normalBytes,b.normalBytes,f+' normal bytes deterministic across fresh caches')
+  assert.deepEqual(a.roughBytes,b.roughBytes,f+' roughness bytes deterministic across fresh caches')
   assert.notDeepEqual(a.roughBytes,c.roughBytes,f+' seed changes the bytes')
 }
-console.log('PASS determinism: same seed same bytes, different seed different bytes')
+console.log('PASS determinism: same seed same bytes across fresh module caches')
 
 // 2. tiling: real wrap continuity — the step across the border (last column
 // to first column of the same row, last row to first row) must stay within
@@ -95,14 +99,77 @@ for(const f of names)console.log('  ',f,'meanRough',stats[f].roughMean.toFixed(3
 }
 console.log('PASS chaining keeps both patches')
 
-// 6. real per-texture timings: each map — normal and roughness — within 80 ms
-for(const f of names){
-  const {timings}=ceramicTextures(f,Math.floor(performance.now())%100000+11,T)
-  assert.ok(timings.normalMs<80,f+' normal map '+timings.normalMs.toFixed(0)+' ms within 80')
-  assert.ok(timings.roughMs<80,f+' roughness map '+timings.roughMs.toFixed(0)+' ms within 80')
-  console.log('  ',f,'normalMs',timings.normalMs.toFixed(1),'roughMs',timings.roughMs.toFixed(1),'heightMs',timings.heightMs.toFixed(1))
+// 5b. real Three r180 program keys: stable on repeated reads, distinct across
+// families, growing when chained — and both ceramic uniforms passed
+{
+  const keys={}
+  for(const f of names){
+    const m=ceramicMaterial(f,{seed:3,T})
+    const k1=m.customProgramCacheKey()
+    const k2=m.customProgramCacheKey()
+    assert.equal(k1,k2,f+' key stable across repeated reads')
+    keys[f]=k1
+  }
+  const uniq=new Set(Object.values(keys))
+  assert.equal(uniq.size,6,'six distinct program keys, got '+uniq.size)
+  const m=ceramicMaterial('porcelain',{seed:3,T})
+  const before=m.customProgramCacheKey()
+  chainPatch(m,()=>{})
+  const after1=m.customProgramCacheKey()
+  const after2=m.customProgramCacheKey()
+  assert.equal(after1,after2,'chained key stable across reads')
+  assert.notEqual(before,after1,'chain grows the key')
+  chainPatch(m,()=>{})
+  assert.notEqual(m.customProgramCacheKey(),after1,'second chain grows again')
+  assert.equal(m.customProgramCacheKey(),m.customProgramCacheKey(),'still stable')
+  // both uniforms passed with live texture values
+  const shader={uniforms:{},vertexShader:'#include <project_vertex>',fragmentShader:'#include <roughnessmap_fragment>\n#include <normal_fragment_maps>'}
+  m.onBeforeCompile(shader,null)
+  assert.ok(shader.uniforms.ceramicNormal.value?.isDataTexture,'ceramicNormal uniform is a live DataTexture')
+  assert.ok(shader.uniforms.ceramicRough.value?.isDataTexture,'ceramicRough uniform is a live DataTexture')
 }
-console.log('PASS per-texture generation time')
+console.log('PASS program keys distinct, stable, chaining; both uniforms live')
+
+// 5c. verify poles: the safe orthonormal basis never degenerates — replicate
+// the exact shader math in JS across the pole normals and a grid of directions
+{
+  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]
+  const len=v=>Math.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2])
+  const norm=v=>{const l=len(v);return v.map(x=>x/l)}
+  let worst=0,tested=0
+  const check=n=>{
+    // GLSL: abs(normal.y)>.9 ? cross(normal,(1,0,0)) : cross(normal,(0,1,0))
+    const t1raw=Math.abs(n[1])>.9?cross(n,[1,0,0]):cross(n,[0,1,0])
+    const l1=len(t1raw)
+    assert.ok(l1>.1,'basis nonzero at normal '+n+' len '+l1)
+    const t1=norm(t1raw)
+    const t2=norm(cross(n,t1))
+    assert.ok(Math.abs(len(t2)-1)<1e-9,'t2 unit')
+    tested++
+  }
+  check([0,1,0]);check([0,-1,0]);check([1,0,0]);check([-1,0,0]);check([0,0,1]);check([0,0,-1])
+  check([0,.99999,.0044].map((x,i,a)=>x/len([0,.99999,.0044])))
+  for(let i=0;i<200;i++){
+    const th=Math.PI*2*(i/200),ph=Math.PI*((i*7)%199)/199
+    check([Math.sin(ph)*Math.cos(th),Math.cos(ph),Math.sin(ph)*Math.sin(th)])
+  }
+  assert.ok(tested>200,'pole grid tested')
+}
+console.log('PASS pole verification: safe basis nonzero at poles and across sphere')
+
+// 6. real timings, shared heightfield included in each measurement: fresh
+// cold (first touches in a fresh module instance) and warm misses, each under 80
+for(const f of names){
+  const fresh=await import('./ceramic.js?cold-'+f)
+  const cold=fresh.ceramicTextures(f,7,T) // fresh module, own cache — genuine cold miss
+  assert.ok(cold.timings.heightMs+cold.timings.normalMs<80,f+' cold height+normal '+(cold.timings.heightMs+cold.timings.normalMs).toFixed(1)+' ms')
+  assert.ok(cold.timings.heightMs+cold.timings.roughMs<80,f+' cold height+rough '+(cold.timings.heightMs+cold.timings.roughMs).toFixed(1)+' ms')
+  const warm=ceramicTextures(f,Math.floor(performance.now())%100000+11,T)
+  assert.ok(warm.timings.heightMs+warm.timings.normalMs<80,f+' warm height+normal '+(warm.timings.heightMs+warm.timings.normalMs).toFixed(1))
+  assert.ok(warm.timings.heightMs+warm.timings.roughMs<80,f+' warm height+rough '+(warm.timings.heightMs+warm.timings.roughMs).toFixed(1))
+  console.log('  ',f,'cold h+n',(cold.timings.heightMs+cold.timings.normalMs).toFixed(1),'h+r',(cold.timings.heightMs+cold.timings.roughMs).toFixed(1),'| warm h+n',(warm.timings.heightMs+warm.timings.normalMs).toFixed(1),'h+r',(warm.timings.heightMs+warm.timings.roughMs).toFixed(1))
+}
+console.log('PASS timings: cold and warm height+normal / height+rough under 80 ms')
 
 // ---- temporary capture code: six grey balls and six grey tea caddies ----
 // same light, same grey, one scene; the browser harness imports buildCapture.

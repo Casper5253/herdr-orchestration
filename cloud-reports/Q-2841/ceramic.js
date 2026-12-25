@@ -55,28 +55,29 @@ const SIZE=512
 function heightField(family,seed){
   const l2=lattice(seed*7+1,4),l10=lattice(seed*7+2,20),l100=lattice(seed*7+3,100),lBig=lattice(seed*7+4,96)
   const h=new Float32Array(SIZE*SIZE)
+  const f2=new Float32Array(SIZE*SIZE),f10=new Float32Array(SIZE*SIZE),f100=new Float32Array(SIZE*SIZE),fB=new Float32Array(SIZE*SIZE)
   const p=FAMILIES[family]?family:'clay'
   for(let y=0;y<SIZE;y++)for(let x=0;x<SIZE;x++){
-    const u=x/SIZE,v=y/SIZE
+    const u=x/SIZE,v=y/SIZE,i=y*SIZE+x
     const n2=valueNoise(l2,2,u,v)-.5
     const n10=valueNoise(l10,10,u,v)-.5
     const n100=valueNoise(l100,100,u,v)-.5
     const nB=valueNoise(lBig,24,u,v)
+    f2[i]=n2;f10[i]=n10;f100[i]=n100;fB[i]=nB
     let d=0
-    if(p==='porcelain')d=n100*.55+n10*.3+n2*.12 // very faint orange peel
+    if(p==='porcelain')d=n10*.5+n2*.3+n100*.3 // very faint orange peel
     else if(p==='stoneware')d=n10*.45+n100*.3+(nB>.93?.6:0)+n2*.15 // speckle dots on grain
-    else if(p==='terracotta')d=n10*.5+n100*.35-(nB>.94?1.6:0) // open pores: sparse deep pits
+    else if(p==='terracotta')d=n10*.5+n100*.35-(nB>.92?2.0:0) // open pores: sparse deep pits
     else if(p==='tenmoku')d=n2*.12+n10*.08 // thick, almost glassy
     else if(p==='crackle'){
       // ridged network: two noise fields, the crack runs along their zero crossing
-      const a=valueNoise(l10,8,u,v)-.5,b=valueNoise(lBig,16,u,v)-.5
-      const ridge=Math.max(0,1-Math.abs(a)*26)+Math.max(0,1-Math.abs(b)*34)*.5
+      const ridge=Math.max(0,1-Math.abs(n10*1.6)*26)+Math.max(0,1-Math.abs(nB-.5)*34)*.5
       d=-Math.min(1,ridge)*.55+n100*.05 // fine grooves
     }
-    else d=n100*.55+n10*.35+n2*.1 // clay: sandy
-    h[y*SIZE+x]=d
+    else d=n100*.7+n10*.3+n2*.1 // clay: sandy
+    h[i]=d
   }
-  return h
+  return {h,f2,f10,f100,fB}
 }
 function normalFromHeight(h,strength){
   const out=new Uint8Array(SIZE*SIZE*4)
@@ -84,37 +85,36 @@ function normalFromHeight(h,strength){
   for(let y=0;y<SIZE;y++)for(let x=0;x<SIZE;x++){
     const dx=(at(x+1,y)-at(x-1,y))*strength
     const dy=(at(x,y+1)-at(x,y-1))*strength
-    const inv=1/Math.hypot(dx,dy,1)
+    const inv=1/Math.sqrt(dx*dx+dy*dy+1)
     const i=(y*SIZE+x)*4
-    out[i]=Math.round(((-dx*inv)*.5+.5)*255)
-    out[i+1]=Math.round(((-dy*inv)*.5+.5)*255)
-    out[i+2]=Math.round((inv*.5+.5)*255)
+    out[i]=(((-dx*inv)*.5+.5)*255+.5)|0
+    out[i+1]=(((-dy*inv)*.5+.5)*255+.5)|0
+    out[i+2]=((inv*.5+.5)*255+.5)|0
     out[i+3]=255
   }
   return out
 }
-function roughField(family,seed,h){
+function roughField(family,seed,h,fields){
   const base=FAMILIES[family].rough
-  const l10=lattice(seed*13+5,20),l100=lattice(seed*13+6,100),lB=lattice(seed*13+7,72)
+  const {f10,f100,fB}=fields
   const out=new Uint8Array(SIZE*SIZE*4)
-  for(let y=0;y<SIZE;y++)for(let x=0;x<SIZE;x++){
-    const u=x/SIZE,v=y/SIZE
-    const n10=valueNoise(l10,10,u,v)-.5,n100=valueNoise(l100,100,u,v)-.5,nB=valueNoise(lB,24,u,v)
+  for(let i=0;i<SIZE*SIZE;i++){
+    const n10=f10[i],n100=f100[i],nB=fB[i]
     let r=base
     if(family==='porcelain')r=base+n100*.04+n10*.03
     else if(family==='stoneware')r=base+n10*.08+n100*.05+(nB>.9?.1:0)
-    else if(family==='terracotta')r=Math.min(1,base+n100*.06+(h[y*SIZE+x]<-.5?.05:0))
+    else if(family==='terracotta')r=Math.min(1,base+n100*.06+(h[i]<-.5?.05:0))
     else if(family==='tenmoku')r=base+n10*.05+n100*.02
     else if(family==='crackle'){
-      const groove=Math.max(0,-h[y*SIZE+x])
-      r=base+n100*.03+groove*.28 // cracks read in the roughness, not as black lines
+      const groove=Math.max(0,-h[i])
+      r=base+n100*.03+groove*.2 // cracks read in the roughness, not as black lines
     }
     else r=base+n100*.05
     r=Math.max(.03,Math.min(1,r))
-    const i=(y*SIZE+x)*4
-    const byte=Math.round(r*255)
-    out[i]=out[i+1]=out[i+2]=byte
-    out[i+3]=255
+    const byte=(r*255+.5)|0
+    const j=i*4
+    out[j]=out[j+1]=out[j+2]=byte
+    out[j+3]=255
   }
   return out
 }
@@ -124,13 +124,14 @@ export function ceramicTextures(family,seed=1,T){
   const key=family+':'+seed
   if(texCache.has(key))return texCache.get(key)
   const t0=performance.now()
-  const h=heightField(family,seed)
+  const fields=heightField(family,seed)
+  const h=fields.h
   const heightMs=performance.now()-t0
   const t1=performance.now()
   const normalBytes=normalFromHeight(h,family==='crackle'?2.2:1.6)
   const normalMs=performance.now()-t1
   const t2=performance.now()
-  const roughBytes=roughField(family,seed,h)
+  const roughBytes=roughField(family,seed,h,fields)
   const roughMs=performance.now()-t2
   const normal=new T.DataTexture(new Uint8Array(normalBytes),SIZE,SIZE)
   const roughness=new T.DataTexture(new Uint8Array(roughBytes),SIZE,SIZE)
@@ -174,9 +175,13 @@ export function chainPatch(material,patch){
     patch(shader,renderer)
   }
   // every chained patch is a different program — the key must grow with the
-  // chain or the shader cache collapses the variants back into one
+  // chain or the shader cache collapses the variants back into one. The
+  // identity is fixed once here at chain time: reading the key must never
+  // change it, or repeated lookups mint fresh programs.
   const prevKey=material.customProgramCacheKey?material.customProgramCacheKey.bind(material):()=>''
-  material.customProgramCacheKey=()=>prevKey()+'+p'+(chainPatch._n=(chainPatch._n??0)+1)
+  chainPatch._n=(chainPatch._n??0)+1
+  const suffix='+p'+chainPatch._n
+  material.customProgramCacheKey=()=>prevKey()+suffix
   material.needsUpdate=true
   return material
 }
@@ -213,11 +218,15 @@ function ceramicPatch(family){
         ${TRIPLANAR_FRAG}
         float thinAmt=vThin;
         float ring=${family==='stoneware'?'sin(vObjPos.y*785.4)*.5+.5':'0.'};
-        roughnessFactor=clamp(rT${family==='stoneware'?'+ring*.09':''}${family==='tenmoku'?'+thinAmt*.3':family==='crackle'?'+thinAmt*.06':''},0.03,1.0);`)
+        roughnessFactor=clamp(rT${family==='stoneware'?'+ring*.17':''}${family==='tenmoku'?'+thinAmt*.3':family==='crackle'?'+thinAmt*.06':''},0.03,1.0);`)
         .replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
         {
           vec3 pert=nT*vec3(${family==='tenmoku'?'0.35':family==='porcelain'?'0.5':'1.0'});
-          normal=normalize(normal+pert.x*normalize(cross(normal,vec3(0.,1.,0.)))+pert.y*normalize(cross(normal,vec3(1.,0.,0.))));
+          // safe orthonormal basis — never degenerate, even at the poles
+          vec3 t1=normalize(abs(normal.y)>.9?cross(normal,vec3(1.,0.,0.)):cross(normal,vec3(0.,1.,0.)));
+          vec3 t2=normalize(cross(normal,t1));
+          normal=normalize(normal+pert.x*t1+pert.y*t2);
+          ${family==='stoneware'?'normal=normalize(normal+vec3(0.,cos(vObjPos.y*785.4)*.13,0.));':''}
           ${family==='tenmoku'?'diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(1.6,.9,.6),thinAmt);':''}
         }`)
   }
