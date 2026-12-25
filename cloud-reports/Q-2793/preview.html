@@ -1,0 +1,56 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>body{margin:0;background:#2a1c16}canvas{display:block}</style>
+<script type="importmap">{"imports":{"three":"./node_modules/three/build/three.module.js"}}</script>
+</head><body>
+<script type="module">
+import * as T from 'three'
+import {rainCup} from './rain-cup.js'
+
+const params=new URLSearchParams(location.search)
+const mode=params.get('mode')??'assembled'
+const W=1280,H=720
+const renderer=new T.WebGLRenderer({antialias:true})
+renderer.setSize(W,H)
+document.body.appendChild(renderer.domElement)
+const scene=new T.Scene()
+scene.background=new T.Color(0x39251e)
+const camera=new T.PerspectiveCamera(40,W/H,.01,5)
+scene.add(new T.AmbientLight(0xffe8c8,.55))
+const key=new T.DirectionalLight(0xfff2dd,1.6);key.position.set(.4,.8,.6);scene.add(key)
+const fill=new T.DirectionalLight(0xc8d8ff,.5);fill.position.set(-.5,.3,-.4);scene.add(fill)
+
+const glaze=new T.MeshStandardMaterial({color:0x9fc4d8,roughness:.32,side:T.DoubleSide})
+const clay=new T.MeshStandardMaterial({color:0x8a5a3c,roughness:.8,side:T.DoubleSide})
+const goldMat=new T.MeshStandardMaterial({color:0xd4a017,metalness:.9,roughness:.25})
+
+const {bowl,seams,fit}=rainCup({Glaze:glaze,Clay:clay})
+
+if(mode==='assembled'){
+  scene.add(bowl)
+  camera.position.set(.10,.10,.16)
+  camera.lookAt(0,.01,0)
+}else{
+  // exploded: fan the seven pieces in a ring, base cap in the middle,
+  // each petal tipped outward so the gold-bearing seams stay readable
+  const group=new T.Group()
+  bowl.children.forEach((mesh,i)=>{
+    const clone=mesh.clone()
+    if(i===6){
+      clone.position.copy(mesh.position).add(new T.Vector3(0,-.045,0))
+    }else{
+      const a=(i/6)*Math.PI*2+.4
+      const ringR=.064
+      clone.position.copy(mesh.position).add(new T.Vector3(Math.sin(a)*ringR,.008+(i%2)*.018,Math.cos(a)*ringR))
+      clone.rotation.z=Math.sin(a)*.35
+      clone.rotation.x=-Math.cos(a)*.35
+    }
+    group.add(clone)
+  })
+  scene.add(group)
+  camera.position.set(.02,.23,.24)
+  camera.lookAt(0,.01,0)
+}
+renderer.render(scene,camera)
+window.__done=true
+document.title='rendered-'+mode
+</script></body></html>
