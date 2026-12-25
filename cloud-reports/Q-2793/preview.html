@@ -4,13 +4,12 @@
 </head><body>
 <script type="module">
 import * as T from 'three'
-import {rainCup,RAIN_CUP_ROW,RAIN_CUP_GLAZE} from './rain-cup.js'
-import {honeyGlazePixels,honeyGlazeTransform} from './honey-glaze.js'
+import {rainCup,RAIN_CUP_ROW} from './rain-cup.js'
 
 const params=new URLSearchParams(location.search)
 const mode=params.get('mode')??'assembled'
-const sizes={assembled:[390,390],top:[390,390],exploded:[980,650]}
-const [W,H]=sizes[mode]??[390,390]
+const sizes={assembled:[780,780],top:[780,780],exploded:[780,780]}
+const [W,H]=sizes[mode]??[780,780]
 const renderer=new T.WebGLRenderer({antialias:true})
 renderer.setSize(W,H)
 document.body.appendChild(renderer.domElement)
@@ -18,20 +17,11 @@ const scene=new T.Scene()
 scene.background=new T.Color(0x39251e)
 const camera=new T.PerspectiveCamera(40,W/H,.01,5)
 scene.add(new T.AmbientLight(0xffe8c8,.6))
-const key=new T.DirectionalLight(0xfff2dd,1.5);key.position.set(.4,.8,.6);scene.add(key)
-const fill=new T.DirectionalLight(0xc8d8ff,.5);fill.position.set(-.5,.3,-.4);scene.add(fill)
+const key=new T.DirectionalLight(0xfff2dd,1.5);key.position.set(-.7,.55,.35);scene.add(key)
+const fill=new T.DirectionalLight(0xc8d8ff,.5);fill.position.set(.6,.25,-.3);scene.add(fill)
 
-// real game glaze: bake the spec into a texture exactly as the game does
-const size=1024
-const pixels=honeyGlazePixels(RAIN_CUP_GLAZE,size)
-const tex=new T.DataTexture(pixels,size,size)
-tex.needsUpdate=true
-tex.colorSpace=T.SRGBColorSpace
-tex.flipY=true
-const tr=honeyGlazeTransform(RAIN_CUP_ROW)
-tex.repeat.set(1/(tr.uMax-tr.uMin),1/(tr.vMax-tr.vMin))
-tex.offset.set(-tr.uMin/(tr.uMax-tr.uMin),-tr.vMin/(tr.vMax-tr.vMin))
-const glaze=new T.MeshStandardMaterial({map:tex,roughness:.3,side:T.DoubleSide})
+// round-2 paint: vertex colours computed by rainPaint inside rain-cup.js
+const glaze=new T.MeshStandardMaterial({vertexColors:true,roughness:.34,side:T.DoubleSide})
 const clay=new T.MeshStandardMaterial({color:0x8a5a3c,roughness:.85,side:T.DoubleSide})
 
 const {bowl,seams,fit}=rainCup({Glaze:glaze,Clay:clay})
@@ -40,8 +30,8 @@ const top=.047 // rim height above origin (baseY -.047 + .094)
 if(mode==='assembled'){
   scene.add(bowl)
   // full height plus a sliver of the interior at 390px
-  camera.position.set(.075,.125,.125)
-  camera.lookAt(0,-.005,0)
+  camera.position.set(.092,.108,.092)
+  camera.lookAt(0,.002,0)
 }else if(mode==='top'){
   scene.add(bowl)
   camera.position.set(.001,.22,.001)
@@ -55,7 +45,7 @@ if(mode==='assembled'){
       clone.position.copy(mesh.position).add(new T.Vector3(0,-.045,0))
     }else{
       const a=(i/6)*Math.PI*2+.4
-      const ringR=.064
+      const ringR=.058
       clone.position.copy(mesh.position).add(new T.Vector3(Math.sin(a)*ringR,.008+(i%2)*.018,Math.cos(a)*ringR))
       clone.rotation.z=Math.sin(a)*.35
       clone.rotation.x=-Math.cos(a)*.35
@@ -63,7 +53,7 @@ if(mode==='assembled'){
     group.add(clone)
   })
   scene.add(group)
-  camera.position.set(.02,.23,.24)
+  camera.position.set(.02,.21,.22)
   camera.lookAt(0,.01,0)
 }
 renderer.render(scene,camera)
