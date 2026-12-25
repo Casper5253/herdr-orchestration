@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
 import subprocess
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from hx import ledger, spawn, usage
@@ -21,9 +22,16 @@ TOKEN_ENVS = (
 )
 TIMEOUT_SECONDS = 10.0
 MAX_PAGES = 100
+DETAIL_WORKERS = 8
 SEND_BACK_ACTION = "Create a follow-up item for the creator's send-back, or open a new card."
+CREATOR_COMMENT_ACTION = "Answer the creator's comment, create a follow-up item, or open a new card."
 LANDED_ACTION = "Work for this item landed; close it or say what is left"
+STALE_OPEN_ACTION = "Touch this open item with a current next step, close it, or park it deliberately."
+CREATOR_COMMENT_FLAG_MINUTES = 30
+STALE_OPEN_DAYS = 14
 LANDED_STATUSES = frozenset({"todo", "in_progress", "blocked"})
+OPEN_STATUSES = frozenset({"backlog", "todo", "in_progress", "blocked"})
+CREATOR_TOUCH_COMMANDS = frozenset({"addComment", "editComment", "resolveRequest", "resolveBlocker"})
 LANDED_KINDS = frozenset({"task", "subtask"})
 ACCEPT_ACTIONS = frozenset({"accept", "choose", "confirm"})
 _REF_TEXT = re.compile(r"\b([PFQ])[-\s]?(\d+)\b", re.IGNORECASE)
@@ -118,7 +126,7 @@ def _item_detail(
     query: Callable[[str, dict[str, Any]], dict[str, Any]],
     ref: str,
 ) -> dict[str, Any]:
-    data = query("getItem", {"ref": ref})
+    data = query("getItem", {"ref": ref, "include": ["comments", "activity"]})
     item = data.get("item")
     if not isinstance(item, dict):
         raise JotariumError(f"Jotarium getItem {ref} returned no item")
@@ -257,6 +265,32 @@ def _new_card_after(item: dict[str, Any], at: datetime) -> str | None:
     return "Needs-you card opened after the send-back"
 
 
+def latest_creator_comment(item: dict[str, Any]) -> dict[str, Any] | None:
+    events: list[dict[str, Any]] = []
+    comments = item.get("comments")
+    for comment in comments if isinstance(comments, list) else []:
+        if not isinstance(comment, dict) or comment.get("author") != "human":
+            continue
+        instant = _instant(comment.get("createdAt"))
+        if instant is not None:
+            events.append({"at": comment.get("createdAt"), "instant": instant, "comment": comment})
+    if not events:
+        return None
+    return max(events, key=lambda event: event["instant"])
+
+
+def _agent_comment_after(item: dict[str, Any], at: datetime) -> str | None:
+    comments = item.get("comments")
+    for comment in comments if isinstance(comments, list) else []:
+        if not isinstance(comment, dict):
+            continue
+        author = comment.get("author")
+        instant = _instant(comment.get("createdAt"))
+        if isinstance(author, str) and author.startswith("agent:") and instant is not None and instant >= at:
+            return "agent comment after the creator comment"
+    return None
+
+
 def send_back_coverage(
     item: dict[str, Any],
     review: dict[str, Any],
@@ -273,8 +307,57 @@ def send_back_coverage(
     card = _new_card_after(item, at)
     if card is not None:
         return card
-    worker = live_worker(item.get("assignee"), live)
-    return f"live worker {worker}" if worker is not None else None
+    return _agent_comment_after(item, at)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _touch_instant(item: dict[str, Any]) -> tuple[datetime, str] | None:
+    touches: list[tuple[datetime, str]] = []
+
+    def add(value: object) -> None:
+        instant = _instant(value)
+        if instant is not None and isinstance(value, str):
+            touches.append((instant, value))
+
+    add(item.get("updatedAt"))
+    add(item.get("createdAt"))
+    for row in item.get("comments") if isinstance(item.get("comments"), list) else []:
+        if isinstance(row, dict):
+            add(row.get("createdAt"))
+    for row in item.get("activity") if isinstance(item.get("activity"), list) else []:
+        if isinstance(row, dict):
+            add(row.get("createdAt"))
+    acceptance = item.get("acceptance")
+    if isinstance(acceptance, dict):
+        add(acceptance.get("decidedAt"))
+    blockers = item.get("blockers")
+    if isinstance(blockers, dict):
+        open_card = blockers.get("open")
+        if isinstance(open_card, dict):
+            add(open_card.get("openedAt"))
+        resolved = blockers.get("resolved")
+        for card in resolved if isinstance(resolved, list) else []:
+            if isinstance(card, dict):
+                add(card.get("resolvedAt"))
+    if not touches:
+        return None
+    return max(touches, key=lambda touch: touch[0])
+
+
+def _stale_open_touch(item: dict[str, Any], now: datetime) -> tuple[int, str] | None:
+    if item.get("kind") == "project" and item.get("status") == "backlog":
+        return None
+    touch = _touch_instant(item)
+    if touch is None:
+        return None
+    instant, at = touch
+    age_seconds = (now - instant).total_seconds()
+    if age_seconds < STALE_OPEN_DAYS * 24 * 60 * 60:
+        return None
+    return int(age_seconds // (24 * 60 * 60)), at
 
 
 def canonical_ref(value: object) -> str | None:
@@ -341,7 +424,9 @@ def find_unattended(
     tasks: list[dict[str, Any]],
     live: list[dict[str, Any]],
     landed: list[dict[str, Any]] | None = None,
+    now: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    now = now or _utcnow()
     open_tasks: dict[str, list[str]] = {}
     for task in tasks:
         if task.get("status") not in ledger.Ledger.OPEN_STATUSES:
@@ -364,20 +449,29 @@ def find_unattended(
     for item in items:
         ref = _item_ref(item)
         review = latest_send_back(item)
-        if review is not None:
-            answer = send_back_coverage(item, review, items, live)
+        comment = latest_creator_comment(item)
+        event = review
+        event_kind = "send_back"
+        if comment is not None and (review is None or comment["instant"] > review["instant"]):
+            event = comment
+            event_kind = "comment"
+        if event is not None:
+            answer = send_back_coverage(item, event, items, live)
             if answer is not None:
                 covered.append({"ref": ref, "by": answer})
             else:
-                flagged.append(
-                    {
+                age_seconds = (now - event["instant"]).total_seconds()
+                if age_seconds >= CREATOR_COMMENT_FLAG_MINUTES * 60:
+                    row = {
                         "ref": ref,
                         "title": str(item.get("title") or ""),
                         "assignee": item.get("assignee"),
-                        "action": SEND_BACK_ACTION,
-                        "sendBackAt": review["at"],
+                        "action": SEND_BACK_ACTION if event_kind == "send_back" else CREATOR_COMMENT_ACTION,
+                        "class": "stale_creator_comment",
+                        "untouchedMin": int(age_seconds // 60),
                     }
-                )
+                    row["sendBackAt" if event_kind == "send_back" else "commentAt"] = event["at"]
+                    flagged.append(row)
             continue
         if (item.get("kind") in LANDED_KINDS
                 and item.get("status") in LANDED_STATUSES and ref in landed_by_ref):
@@ -392,25 +486,47 @@ def find_unattended(
                 }
             )
             continue
-        if item.get("status") != "in_progress":
+        status = item.get("status")
+        if status not in OPEN_STATUSES:
             continue
-        if open_tasks.get(ref):
-            covered.append({"ref": ref, "by": "hx task " + ", ".join(open_tasks[ref])})
+        coverage = None
+        if status == "in_progress":
+            if open_tasks.get(ref):
+                coverage = "hx task " + ", ".join(open_tasks[ref])
+            else:
+                children = item.get("children")
+                open_children = children.get("open") if isinstance(children, dict) else 0
+                if (isinstance(open_children, int) and not isinstance(open_children, bool)
+                        and open_children > 0):
+                    coverage = f"{open_children} open children"
+                else:
+                    worker = live_worker(item.get("assignee"), live)
+                    if worker is not None:
+                        coverage = f"live worker {worker}"
+                    else:
+                        blockers = item.get("blockers")
+                        open_card = blockers.get("open") if isinstance(blockers, dict) else None
+                        if open_card is not None:
+                            coverage = "open Needs-you card"
+        if coverage is not None:
+            covered.append({"ref": ref, "by": coverage})
             continue
-        children = item.get("children")
-        open_children = children.get("open") if isinstance(children, dict) else 0
-        if (isinstance(open_children, int) and not isinstance(open_children, bool)
-                and open_children > 0):
-            covered.append({"ref": ref, "by": f"{open_children} open children"})
+        stale = _stale_open_touch(item, now)
+        if stale is not None:
+            untouched_days, last_touched = stale
+            flagged.append(
+                {
+                    "ref": ref,
+                    "title": str(item.get("title") or ""),
+                    "assignee": item.get("assignee"),
+                    "action": STALE_OPEN_ACTION,
+                    "class": "stale_open",
+                    "untouchedDays": untouched_days,
+                    "lastTouchedAt": last_touched,
+                }
+            )
             continue
-        worker = live_worker(item.get("assignee"), live)
-        if worker is not None:
-            covered.append({"ref": ref, "by": f"live worker {worker}"})
-            continue
-        blockers = item.get("blockers")
-        open_card = blockers.get("open") if isinstance(blockers, dict) else None
-        if open_card is not None:
-            covered.append({"ref": ref, "by": "open Needs-you card"})
+        if status != "in_progress":
             continue
         flagged.append(
             {
@@ -475,16 +591,99 @@ def send_back_scope(
     return list(items.values())
 
 
+def _creator_touched_refs(
+    query: Callable[[str, dict[str, Any]], dict[str, Any]],
+    now: datetime,
+) -> dict[str, datetime] | None:
+    since = now - timedelta(days=7)
+    before: datetime | None = None
+    refs: dict[str, datetime] = {}
+    try:
+        for _ in range(MAX_PAGES):
+            payload: dict[str, Any] = {"limit": 50, "since": since.isoformat()}
+            if before is not None:
+                payload["before"] = before.isoformat()
+            data = query("recentActivity", payload)
+            entries = data.get("entries")
+            if not isinstance(entries, list):
+                return None
+            if not entries:
+                return refs
+            oldest: datetime | None = None
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                activity = entry.get("activity")
+                item = entry.get("item")
+                if not isinstance(activity, dict) or not isinstance(item, dict):
+                    continue
+                instant = _instant(activity.get("createdAt"))
+                if instant is not None and (oldest is None or instant < oldest):
+                    oldest = instant
+                if (activity.get("actor") == "human" and activity.get("command") in CREATOR_TOUCH_COMMANDS
+                        and isinstance(item.get("ref"), str) and instant is not None):
+                    ref = str(item["ref"])
+                    if instant > refs.get(ref, datetime.min.replace(tzinfo=timezone.utc)):
+                        refs[ref] = instant
+            if len(entries) < 50 or oldest is None or oldest <= since:
+                return refs
+            before = oldest - timedelta(milliseconds=1)
+    except Exception:
+        return None
+    return refs
+
+
+def _item_details_parallel(
+    query: Callable[[str, dict[str, Any]], dict[str, Any]],
+    refs: list[str],
+) -> dict[str, dict[str, Any]]:
+    def one(ref: str) -> tuple[str, dict[str, Any]]:
+        return ref, _item_detail(query, ref)
+
+    if not refs:
+        return {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=DETAIL_WORKERS) as pool:
+        return dict(pool.map(one, refs))
+
+
 def audited_items(query: Callable[[str, dict[str, Any]], dict[str, Any]]) -> list[dict[str, Any]]:
+    summaries = list(_pages(query, "listItems", {}, "items"))
+    now = _utcnow()
+    creator_refs = _creator_touched_refs(query, now)
+    detail_refs: list[str] = []
+    seen: set[str] = set()
+    for summary in summaries:
+        ref = _item_ref(summary)
+        status = summary.get("status")
+        if status in OPEN_STATUSES:
+            needed = True
+        elif status == "done":
+            if creator_refs is None:
+                needed = True
+            else:
+                touched = creator_refs.get(ref)
+                completed = _instant(summary.get("completedAt"))
+                needed = touched is not None and completed is not None and touched > completed
+        else:
+            needed = False
+        if needed and ref not in seen:
+            seen.add(ref)
+            detail_refs.append(ref)
+    details = _item_details_parallel(query, detail_refs)
     items: dict[str, dict[str, Any]] = {}
-    for item in in_progress_items(query):
-        items[_item_ref(item)] = item
-    for item in send_back_scope(query, skip=set(items)):
-        items[_item_ref(item)] = item
+    for summary in summaries:
+        ref = _item_ref(summary)
+        item = details.get(ref)
+        if item is None:
+            continue
+        children = summary.get("children")
+        if isinstance(children, dict):
+            item["children"] = children
+        items[ref] = item
     cache = dict(items)
     for item in items.values():
         ref = _item_ref(item)
-        if "childItems" in item or latest_send_back(item) is None:
+        if "childItems" in item or (latest_send_back(item) is None and latest_creator_comment(item) is None):
             continue
         item["childItems"] = _newest_child(query, ref, cache)
     return list(items.values())
