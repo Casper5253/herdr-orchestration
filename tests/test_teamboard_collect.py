@@ -1054,6 +1054,34 @@ class Q1889WorkerStatusFixtures(unittest.TestCase):
 
 
 class CollectorCliAndReadOnly(PickupCase):
+    def test_one_executable_search_per_roster_without_skipping_terminal_checks(self) -> None:
+        listing = {"terminals": [{"address": "t1"}, {"address": "t2"}]}
+        with mock.patch.object(collect_mod, "_hc_exe", return_value="hc-test") as find, mock.patch.object(
+            collect_mod.subprocess, "run",
+            side_effect=[subprocess.CompletedProcess([], 0, json.dumps(row))
+                         for row in (listing, {"name": "dev-a"}, {"name": "dev-b"})],
+        ) as run:
+            workers = collect_mod.read_hc_workers()
+        self.assertEqual([w["name"] for w in workers], ["dev-a", "dev-b"])
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            ["hc-test", "ls", "--json"], ["hc-test", "get", "t1", "--json"],
+            ["hc-test", "get", "t2", "--json"],
+        ])
+        find.assert_called_once_with()
+
+    def test_outbox_uses_directory_times_in_path_order_and_keeps_cutoff(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw) / ".hx"
+            for name in ("b/1", "a/2", "a/1", "a/old"):
+                path = root / "outbox" / (name + ".json")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"id": name}), encoding="utf-8")
+                stamp = (at(1) if name.endswith("old") else NOW).timestamp()
+                os.utime(path, (stamp, stamp))
+            with mock.patch.object(Path, "stat", side_effect=AssertionError("per-file stat")):
+                rows = list(collect_mod.iter_outbox_records([root], not_before=NOW))
+            self.assertEqual([item["id"] for _, _, item in rows], ["a/1", "a/2", "b/1"])
+
     def _snapshot(self, root: Path) -> dict[str, bytes]:
         return {
             str(path.relative_to(root)): path.read_bytes()

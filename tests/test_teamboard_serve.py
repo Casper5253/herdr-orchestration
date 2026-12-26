@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -26,7 +27,7 @@ class ServePlaceholder(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode("utf-8"), dict(exc.headers)
 
-    def test_board_json_recollects_each_request_and_placeholder_refreshes(self) -> None:
+    def test_board_json_reuses_startup_snapshot_and_page_shows_its_age(self) -> None:
         calls = 0
         board = {
             "generated_at": "2026-12-15T02:00:00+00:00",
@@ -52,6 +53,7 @@ class ServePlaceholder(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
+            self.assertEqual(calls, 1)
             port = server.server_address[1]
             status, body, headers = self._request(port, "/board.json")
             self.assertEqual(status, 200)
@@ -60,7 +62,7 @@ class ServePlaceholder(unittest.TestCase):
             status2, body2, _ = self._request(port, "/board.json")
             self.assertEqual(status2, 200)
             self.assertEqual(json.loads(body2), board)
-            self.assertEqual(calls, 2, "each board request must re-collect")
+            self.assertEqual(calls, 1)
 
             status3, html, headers3 = self._request(port, "/")
             self.assertEqual(status3, 200)
@@ -76,8 +78,11 @@ class ServePlaceholder(unittest.TestCase):
             self.assertIn("(failed)", html)
             self.assertIn("title=\"' + esc(full)", html)
             self.assertIn("REFRESH_MS = 15000", html)
-            self.assertIn("setInterval(refresh, REFRESH_MS)", html)
+            self.assertIn("setTimeout(refresh, delay)", html)
             self.assertIn("fetch('/board.json'", html)
+            self.assertIn("Date.parse(board.generated_at)", html)
+            self.assertIn("document.hidden", html)
+            self.assertIn("Q-1", html)
             self.assertIn("stale", html)
 
             status_agent, agent_html, headers_agent = self._request(port, "/agent/dev-a")
@@ -96,7 +101,62 @@ class ServePlaceholder(unittest.TestCase):
             server.server_close()
             thread.join(timeout=5)
 
-    def test_collector_failure_serves_last_good_data_with_stale_flag(self) -> None:
+    def test_cold_and_expired_reads_do_not_wait_for_or_duplicate_a_refresh(self) -> None:
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+        first = {"workers": [{"task": None, "task_unknown_reason": "No matching message."}],
+                 "generated_at": "2026-12-15T02:00:00+00:00"}
+        second = {**first, "generated_at": "2026-12-15T02:00:15+00:00"}
+
+        def collect():
+            calls.append(1)
+            if len(calls) == 1:
+                return first
+            started.set()
+            release.wait(5)
+            return second
+
+        with mock.patch.object(serve_mod, "monotonic", return_value=0) as clock:
+            server = ThreadingHTTPServer(("127.0.0.1", 0), serve_mod.make_handler(collect))
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                port = server.server_port
+                self.assertEqual(json.loads(self._request(port, "/board.json")[1]), first)
+                clock.return_value = 600
+                self._request(port, "/health")
+                self.assertEqual(len(calls), 1)
+                for _ in range(3):
+                    status, payload, _ = self._request(port, "/board.json")
+                    self.assertEqual(status, 200)
+                    board = json.loads(payload)
+                    self.assertTrue(board["stale"])
+                    self.assertTrue(board["refreshing"])
+                    self.assertEqual(board["workers"], first["workers"])
+                    self.assertEqual(board["last_good_at"], first["generated_at"])
+                self.assertTrue(started.wait(1))
+                self.assertEqual(len(calls), 2)
+                self.assertIn("No matching message.", self._request(port, "/")[1])
+                release.set()
+                self.assertEqual(self._settled(port), second)
+                self.assertEqual(len(calls), 2)
+            finally:
+                release.set()
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+
+    def _settled(self, port: int) -> dict:
+        for _ in range(100):
+            board = json.loads(self._request(port, "/board.json")[1])
+            if not board.get("refreshing"):
+                return board
+            time.sleep(0.01)
+        self.fail("refresh did not settle")
+
+    @mock.patch.object(serve_mod, "monotonic", return_value=0)
+    def test_collector_failure_serves_last_good_data_with_stale_flag(self, clock) -> None:
         board = {
             "generated_at": "2026-12-15T02:00:00+00:00",
             "workers": [{"name": "dev-a", "project": "projA", "task": {"ref": "Q-1", "title": "A task"}}],
@@ -120,13 +180,13 @@ class ServePlaceholder(unittest.TestCase):
             status, body, _ = self._request(port, "/board.json")
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(body), board)
-            status2, body2, _ = self._request(port, "/board.json")
-            self.assertEqual(status2, 200)
-            stale = json.loads(body2)
+            clock.return_value = serve_mod.REFRESH_SECONDS
+            stale = self._settled(port)
             self.assertTrue(stale["stale"])
             self.assertEqual(stale["last_good_at"], board["generated_at"])
             self.assertEqual(stale["workers"], board["workers"])
             self.assertIn("collector broke", stale["stale_reason"])
+            self.assertEqual(calls, 2)
         finally:
             server.shutdown()
             server.server_close()

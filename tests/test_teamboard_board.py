@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 import io
 import sys
 import unittest
@@ -55,9 +56,13 @@ class TuiRendering(unittest.TestCase):
             self.assertNotIn("50%", known)
 
     def test_render_tui_shows_strip_task_tree_and_stale_badge(self) -> None:
-        frame = board_mod.render_tui(BOARD, width=120)
+        now = datetime.datetime(2026, 12, 15, 2, 0, 42, tzinfo=datetime.timezone.utc)
+        with mock.patch.object(board_mod.datetime, "datetime", wraps=datetime.datetime) as clock:
+            clock.now.return_value = now
+            frame = board_mod.render_tui(BOARD, width=120)
         plain = frame.replace("\x1b[0m", "")
         self.assertIn("TEAM BOARD", plain)
+        self.assertIn("snapshot 02:00:00 (42s old)", plain)
         self.assertIn("dev-a", plain)
         self.assertIn("Q-1", plain)
         self.assertIn("Build the board page", plain)
@@ -97,6 +102,29 @@ class TuiRendering(unittest.TestCase):
         self.assertIn("STALE", text)
         self.assertIn("collector down", text)
         self.assertIn("dev-a", text)
+
+    def test_tui_checks_for_a_refresh_before_the_next_full_interval(self) -> None:
+        sleeps = []
+        boards = iter([{**BOARD, "stale": True, "refreshing": True}, BOARD, BOARD])
+        board_mod.run_tui(lambda: next(boards), max_frames=3, out=io.StringIO(), sleep=sleeps.append)
+        self.assertEqual(sleeps, [1.0, 15.0])
+
+    def test_launch_allows_one_slow_initial_collection(self) -> None:
+        elapsed = 0.0
+        starts = []
+
+        def sleep(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        with mock.patch.object(board_mod, "verified_launch_team", return_value=None), mock.patch.object(
+            board_mod.time, "monotonic", side_effect=lambda: elapsed
+        ):
+            _, started = board_mod.ensure_server(
+                4191, start=starts.append, probe=lambda url: elapsed >= 64, sleep=sleep, spar_root="fixture"
+            )
+        self.assertTrue(started)
+        self.assertEqual(len(starts), 1)
 
     def test_ensure_server_is_idempotent_and_starts_hidden_once(self) -> None:
         starts: list[list[str]] = []

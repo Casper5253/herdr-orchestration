@@ -77,7 +77,7 @@ def ensure_server(
     start: Callable[[list[str]], Any] | None = None,
     probe: Callable[[str], bool] = server_running,
     sleep: Callable[[float], None] = time.sleep,
-    wait_seconds: float = 10.0,
+    wait_seconds: float = 120.0,
     spar_root: str | os.PathLike[str] | None = None,
     opinions_root: str | os.PathLike[str] | None = None,
 ) -> tuple[str, bool]:
@@ -104,6 +104,7 @@ def ensure_server(
         command.extend(["--opinions-root", str(opinions_root)])
     with contextlib.redirect_stdout(io.StringIO()):
         launcher(command)
+    # The server builds its first complete snapshot before opening the port.
     deadline = time.monotonic() + wait_seconds
     while time.monotonic() < deadline:
         if probe(url):
@@ -171,9 +172,9 @@ def _minutes_between(now_iso: Any, then_iso: Any) -> float | None:
     try:
         now = datetime.datetime.fromisoformat(now_iso.replace("Z", "+00:00"))
         then = datetime.datetime.fromisoformat(then_iso.replace("Z", "+00:00"))
-    except ValueError:
+        return max(0.0, (now - then).total_seconds() / 60.0)
+    except (ValueError, TypeError):
         return None
-    return max(0.0, (now - then).total_seconds() / 60.0)
 
 
 def _items(board: dict[str, Any]) -> list[dict[str, Any]]:
@@ -295,15 +296,20 @@ def render_tui(
     width = max(60, min(160, int(width)))
     lines: list[str] = []
     generated = board.get("generated_at") if isinstance(board.get("generated_at"), str) else ""
-    stamp = generated[11:16] if len(generated) >= 16 else ""
+    captured = last_good_at if stale and last_good_at else generated
+    stamp = captured[11:19] if len(captured) >= 19 else "time unknown"
+    age = _minutes_between(datetime.datetime.now(datetime.timezone.utc).isoformat(), captured)
+    if age is not None:
+        elapsed = f"{int(age * 60)}s" if age < 1 else _age(int(age))
+        stamp += f" ({elapsed} old)"
     if stale:
         head = f"{YELLOW}{BOLD}TEAM BOARD STALE{RESET}"
-        if last_good_at:
-            head += f" {DIM}last good {last_good_at[11:19]}{RESET}"
+        if captured:
+            head += f" {DIM}last good {stamp}{RESET}"
         if message:
             head += f" {DIM}{_cut(message, max(20, width - 45))}{RESET}"
     else:
-        head = f"{GREEN}{BOLD}TEAM BOARD{RESET} {DIM}live {stamp}{RESET}"
+        head = f"{GREEN}{BOLD}TEAM BOARD{RESET} {DIM}snapshot {stamp}{RESET}"
     lines.append(head)
     lines.append(
         f"{DIM}Status:{RESET} {GREEN}Working{RESET} doing a task now | "
@@ -374,11 +380,14 @@ def run_tui(
     message = ""
     frames = 0
     while True:
+        delay = interval
         try:
             board = fetch()
             if not isinstance(board, dict):
                 raise RuntimeError("board returned no data")
             last_board = board
+            if board.get("refreshing"):
+                delay = min(interval, 1.0)
             if board.get("stale") is True:
                 stale = True
                 message = str(board.get("stale_reason") or "")
@@ -403,7 +412,7 @@ def run_tui(
         frames += 1
         if once or (max_frames is not None and frames >= max_frames):
             return 0
-        sleep(interval)
+        sleep(delay)
 
 
 def main(argv: list[str] | None = None) -> int:
