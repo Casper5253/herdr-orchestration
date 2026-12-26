@@ -392,7 +392,6 @@
         "pattern": [
           "git",
           [
-            "push",
             "reset",
             "clean",
             "rebase",
@@ -402,6 +401,53 @@
             "gc",
             "prune",
             "update-ref"
+          ]
+        ]
+      },
+      {
+        "comments": [
+          "# Creator 20 Dec: Team Structure v1 default, Astra and Sol (Codex seats) may push. Force pushes and deletes still ask."
+        ],
+        "decision": "allow",
+        "pattern": [
+          "git",
+          "push"
+        ]
+      },
+      {
+        "comments": [],
+        "decision": "prompt",
+        "pattern": [
+          "git",
+          "push",
+          [
+            "--force",
+            "-f",
+            "--force-with-lease",
+            "--delete",
+            "-d",
+            "--mirror",
+            "--all",
+            "--prune"
+          ]
+        ]
+      },
+      {
+        "comments": [],
+        "decision": "prompt",
+        "pattern": [
+          "git",
+          "push",
+          "origin",
+          [
+            "--force",
+            "-f",
+            "--force-with-lease",
+            "--delete",
+            "-d",
+            "--mirror",
+            "--all",
+            "--prune"
           ]
         ]
       },
@@ -500,20 +546,6 @@
       },
       {
         "comments": [
-          "# Creator 22 Dec: Codex seats press the three routine keys (keep model, submit, compact) without asking. Raw hc keys still asks."
-        ],
-        "decision": "allow",
-        "pattern": [
-          "python",
-          "-I",
-          [
-            "C:/Users/caspe/.herdr-team/seat_key.py",
-            "C:\\Users\\caspe\\.herdr-team\\seat_key.py"
-          ]
-        ]
-      },
-      {
-        "comments": [
           "# Lead compaction by Codex (15 Nov): only these exact commands against the lead terminal t2x."
         ],
         "decision": "allow",
@@ -586,6 +618,54 @@
           "hc",
           "send",
           "t2x"
+        ]
+      },
+      {
+        "comments": [
+          "# Creator 20 Dec (Muse, Q-2240): Astra may push the pods' task branches. The script only pushes cloud/brief-<task> after hash and brief validation."
+        ],
+        "decision": "allow",
+        "pattern": [
+          "powershell",
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          [
+            "C:/Users/caspe/.herdr-team/publish-brief.ps1",
+            "~/.herdr-team/publish-brief.ps1"
+          ]
+        ]
+      },
+      {
+        "comments": [
+          "# Creator 22 Dec: Codex seats press the three routine keys (keep model, submit, compact) without asking. Raw hc keys still asks."
+        ],
+        "decision": "allow",
+        "pattern": [
+          "python",
+          "-I",
+          [
+            "C:/Users/caspe/.herdr-team/seat_key.py",
+            "C:\\Users\\caspe\\.herdr-team\\seat_key.py"
+          ]
+        ]
+      },
+      {
+        "comments": [
+          "# Creator 26 Dec (Q-2943): Codex seats may get and give back their own scratch folder. The tool takes no paths and deletes only what it handed out to the same live terminal."
+        ],
+        "decision": "allow",
+        "pattern": [
+          "C:/Users/caspe/AppData/Local/Microsoft/WindowsApps/PythonSoftwareFoundation.Python.3.11_qbz5n2kfra8p0/python.exe",
+          "-I",
+          "-S",
+          "-B",
+          "C:/Users/caspe/.herdr-team/own_scratch.py",
+          [
+            "new",
+            "clean"
+          ]
         ]
       }
     ]

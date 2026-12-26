@@ -28,7 +28,11 @@ prefix_rule(pattern=["npm", "run", ["build", "lint", "test"]], decision="allow")
 prefix_rule(pattern=["npm.cmd", "run", ["build", "lint", "test"]], decision="allow")
 # Team Codex runs without a sandbox (owner decision 2026-10-18), so these are the hard stop for destructive git.
 # The stricter decision wins over the plain git allow above.
-prefix_rule(pattern=["git", ["push", "reset", "clean", "rebase", "filter-branch", "filter-repo", "reflog", "gc", "prune", "update-ref"]], decision="prompt")
+prefix_rule(pattern=["git", ["reset", "clean", "rebase", "filter-branch", "filter-repo", "reflog", "gc", "prune", "update-ref"]], decision="prompt")
+# Creator 20 Dec: Team Structure v1 default, Astra and Sol (Codex seats) may push. Force pushes and deletes still ask.
+prefix_rule(pattern=["git", "push"], decision="allow")
+prefix_rule(pattern=["git", "push", ["--force", "-f", "--force-with-lease", "--delete", "-d", "--mirror", "--all", "--prune"]], decision="prompt")
+prefix_rule(pattern=["git", "push", "origin", ["--force", "-f", "--force-with-lease", "--delete", "-d", "--mirror", "--all", "--prune"]], decision="prompt")
 prefix_rule(pattern=["git", "branch", ["-D", "-d", "--delete", "-f", "--force"]], decision="prompt")
 prefix_rule(pattern=["git", "checkout", ["-f", "--force", "--", "."]], decision="prompt")
 prefix_rule(pattern=["git", "restore"], decision="prompt")
@@ -39,8 +43,6 @@ prefix_rule(pattern=["python", "-m", "pytest"], decision="allow")
 prefix_rule(pattern=["hx"], decision="allow")
 # Installed Edge, for headless render checks and screenshots (added 2026-10-17, owner request).
 prefix_rule(pattern=[["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "msedge", "msedge.exe"]], decision="allow")
-# Creator 22 Dec: Codex seats press the three routine keys (keep model, submit, compact) without asking. Raw hc keys still asks.
-prefix_rule(pattern=["python", "-I", ["C:/Users/caspe/.herdr-team/seat_key.py", "C:\\Users\\caspe\\.herdr-team\\seat_key.py"]], decision="allow")
 # Lead compaction by Codex (15 Nov): only these exact commands against the lead terminal t2x.
 prefix_rule(pattern=["C:\\windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-Command", "hc keys t2x enter"], decision="allow")
 prefix_rule(pattern=["hc", "keys", "t2x", "enter"], decision="allow")
@@ -49,5 +51,9 @@ prefix_rule(pattern=["hc", "keys", "t2x", "/", "c", "o", "m", "p", "a", "c", "t"
 prefix_rule(pattern=["C:\\windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-Command", "hc wait t2x --timeout 900"], decision="allow")
 prefix_rule(pattern=["hc", "wait", "t2x", "--timeout", "900"], decision="allow")
 prefix_rule(pattern=["hc", "send", "t2x"], decision="allow")
+# Creator 20 Dec (Muse, Q-2240): Astra may push the pods' task branches. The script only pushes cloud/brief-<task> after hash and brief validation.
+prefix_rule(pattern=["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ["C:/Users/caspe/.herdr-team/publish-brief.ps1", "~/.herdr-team/publish-brief.ps1"]], decision="allow")
+# Creator 22 Dec: Codex seats press the three routine keys (keep model, submit, compact) without asking. Raw hc keys still asks.
+prefix_rule(pattern=["python", "-I", ["C:/Users/caspe/.herdr-team/seat_key.py", "C:\\Users\\caspe\\.herdr-team\\seat_key.py"]], decision="allow")
 # Creator 26 Dec (Q-2943): Codex seats may get and give back their own scratch folder. The tool takes no paths and deletes only what it handed out to the same live terminal.
-prefix_rule(pattern=["C:/Users/caspe/AppData/Local/Microsoft/WindowsApps/PythonSoftwareFoundation.Python.3.11_qbz5n2kfra8p0/python.exe","-I","-S","-B","C:/Users/caspe/.herdr-team/own_scratch.py",["new","clean"]], decision="allow")
+prefix_rule(pattern=["C:/Users/caspe/AppData/Local/Microsoft/WindowsApps/PythonSoftwareFoundation.Python.3.11_qbz5n2kfra8p0/python.exe", "-I", "-S", "-B", "C:/Users/caspe/.herdr-team/own_scratch.py", ["new", "clean"]], decision="allow")
