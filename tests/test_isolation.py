@@ -15,7 +15,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def test_basetemp_is_per_process(request):
     basetemp = Path(request.config.option.basetemp).resolve()
-    assert basetemp == (PYTEST_TEMP_ROOT / f"run-{os.getpid()}").resolve()
+    assert basetemp.name == f"run-{os.getpid()}"
+    assert basetemp.parent.parent == Path(os.environ["GIT_CEILING_DIRECTORIES"]).resolve()
+    assert (basetemp.parent / ".owner").is_file()
 
 
 def test_git_cannot_escape_into_the_real_repo(tmp_path):

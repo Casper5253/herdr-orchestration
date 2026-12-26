@@ -2,59 +2,30 @@
 permission issues with the system temp root."""
 
 import os
-import shutil
-import threading
-import time
 from pathlib import Path
 
 import pytest
 
 from hx import host as _host
+from tools.run_scratch import RunScratch
 
 
 _REAL_MSYS_PROCESS_PARENTS = _host._msys_process_parents
 PYTEST_TEMP_ROOT = Path(__file__).resolve().parent.parent / ".hx" / "pytest-temp"
 
 collect_ignore_glob = ["fixtures/concept_audit/**/*.py"]
-TEMP_RETENTION_SECONDS = 24 * 60 * 60
-
-
-def _clean_stale_runs(current: Path) -> None:
-    # A full-suite temp tree can be very large, and a synchronous rmtree of an
-    # old one blocks pytest_configure for minutes. Prune off the critical path;
-    # the janitor is a daemon and only touches run-* roots older than the cutoff.
-    def prune() -> None:
-        cutoff = time.time() - TEMP_RETENTION_SECONDS
-        try:
-            entries = list(PYTEST_TEMP_ROOT.iterdir())
-        except OSError:
-            return
-        keep = current.resolve()
-        for entry in entries:
-            if not entry.is_dir() or not entry.name.startswith("run-"):
-                continue
-            try:
-                if entry.resolve() == keep:
-                    continue
-                if entry.stat().st_mtime < cutoff:
-                    shutil.rmtree(entry, ignore_errors=True)
-            except OSError:
-                continue
-
-    threading.Thread(target=prune, name="pytest-temp-janitor", daemon=True).start()
 
 
 def pytest_configure(config):
-    # One basetemp per run: pytest wipes basetemp at start, and a shared one let a
-    if hasattr(config, "workerinput") or not config.option.basetemp:
-        base = PYTEST_TEMP_ROOT / f"run-{os.getpid()}"
-        _clean_stale_runs(base)
-        base.mkdir(parents=True, exist_ok=True)
-        config.option.basetemp = base
-    else:
-        _clean_stale_runs(Path(config.option.basetemp))
-    # git may never walk up from a temp dir into this repo. Without this, a test
-    os.environ["GIT_CEILING_DIRECTORIES"] = str(PYTEST_TEMP_ROOT)
+    # pytest clears an existing basetemp before use. Give each run a fresh
+    # child, even for an explicit parent, so that no peer can be cleared.
+    parent = PYTEST_TEMP_ROOT
+    if config.option.basetemp and not hasattr(config, "workerinput"):
+        parent = Path(config.option.basetemp).absolute()
+    scratch = RunScratch(parent)
+    config.add_cleanup(scratch.close)
+    config.option.basetemp = scratch.root / f"run-{os.getpid()}"
+    os.environ["GIT_CEILING_DIRECTORIES"] = str(parent)
 
 
 @pytest.fixture(autouse=True)
