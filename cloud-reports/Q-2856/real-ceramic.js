@@ -27,7 +27,7 @@
 //   ceramic.js so both patches survive (today a direct assignment would win
 //   over the ceramic patch).
 
-import {ceramicMaterial,ceramicTextures} from './ceramic.js'
+import {ceramicMaterial,ceramicTextures,chainPatch} from './ceramic.js'
 
 export function applyCeramic(glaze,family,T,{seed=7}={}){
   if(!glaze||!glaze.isMaterial)throw Error('applyCeramic needs the existing glaze material')
@@ -52,5 +52,30 @@ export function applyCeramic(glaze,family,T,{seed=7}={}){
   // the shared bump picture and the uniform roughness of the old substrate
   // are intentionally not carried over.
   ceramic.metalness=glaze.metalness??0
+
+  // Q-2871 tuning pass — local to the tuned material only. The ceramic shader
+  // assigns roughnessFactor from rT; this chained patch rescales rT per family
+  // after the ceramic patch has run, without touching ceramic.js, the shared
+  // cached textures or any other material.
+  // tenmoku: raise effective roughness (mean .16 -> .30) and cut the coat, so
+  //   the caddy reads as deep tenmoku glass rather than a mirror, paint clear.
+  // porcelain: compress variation toward the same mean (sd .011 -> .003) so
+  //   the dish glaze stops mottling while staying glossy porcelain.
+  // stoneware and the rest pass through unchanged.
+  const tune={
+    tenmoku:{scale:.5,lift:.22,clearcoat:.5,clearcoatRoughness:.3},
+    porcelain:{scale:.25,lift:.105},
+  }[family]
+  if(tune){
+    chainPatch(ceramic,shader=>{
+      shader.fragmentShader=shader.fragmentShader.replace(
+        'float rT=(rX*tw.x+rY*tw.y+rZ*tw.z).r;',
+        'float rT=((rX*tw.x+rY*tw.y+rZ*tw.z).r*'+tune.scale+'+'+tune.lift+');')
+    })
+    if(tune.clearcoat!==undefined){
+      ceramic.clearcoat=tune.clearcoat
+      ceramic.clearcoatRoughness=tune.clearcoatRoughness
+    }
+  }
   return ceramic
 }
