@@ -193,11 +193,9 @@ function deriveAgents(board){
    const name = String(w.name || 'agent');
    const role = name.startsWith('dev-') ? name.slice(4) : name;
    const key = statusKey(w.status);
-   const task = w.task || null;
+   const current = w.task || null;
    const last = w.last_task || null;
-   let current = task;
-   if (key === 'working' && !current && w.title) current = {ref: null, title: w.title, parent_chain: [], blockers_waiting_on_creator: []};
-   out.push({id: name, name: name, label: role, role: role, kind: 'agent', agent_type: w.agent || '', status: key, status_word: statusWord(key), task: current, last_task: last, project: w.project || null, progress: w.progress || null, started_at: (current && (current.brief_at || current.started_at)) || (w.last_signal && w.last_signal.at) || null, last_signal: w.last_signal || {}, aliases: [name, role]});
+   out.push({id: name, name: name, label: role, role: role, kind: 'agent', agent_type: w.agent || '', status: key, status_word: statusWord(key), task: current, task_unknown_reason: w.task_unknown_reason, last_task: last, project: w.project || null, progress: w.progress || null, started_at: (current && (current.brief_at || current.started_at)) || (w.last_signal && w.last_signal.at) || null, last_signal: w.last_signal || {}, aliases: [name, role]});
  });
  (board.headless_runs || []).forEach(r => {
    const run = String(r.run || '');
@@ -213,7 +211,7 @@ function normAgents(board){ const list = Array.isArray(board.agents) && board.ag
 function featureOf(task){ const pc = (task && task.parent_chain) || []; const feats = pc.filter(p => p.kind === 'feature').map(p => p.title); if(feats.length) return feats.join(' · '); return pc.map(p => p.title).join(' · '); }
 function blockersOf(task){ return (task && task.blockers_waiting_on_creator) || []; }
 function progressHtml(progress){
- if(!progress || progress.percent == null) return '<span class="muted">unknown</span>';
+ if(!progress || progress.source === 'inferred' || progress.percent == null) return '<span class="muted">unknown</span>';
  const pct = Math.max(0, Math.min(100, Math.round(progress.percent)));
  return '<div class="pwrap"><div class="bar"><i style="width:' + pct + '%"></i></div><div class="prow"><span class="pct">' + pct + '%</span>' + (progress.note ? '<span class="pnote">' + esc(progress.note) + '</span>' : '') + '</div></div>';
 }
@@ -224,16 +222,19 @@ function taskBlock(task, opts){
  const waits = blockersOf(t).map(b => '<span class="waiting">waiting on creator: ' + esc(b.kind || 'card') + '</span>').join('');
  return '<div class="tmain">' + ref + '<span class="ttitle" title="' + esc(t.title || '') + '">' + title + '</span>' + waits + '</div>';
 }
+function unknownTask(a){
+ return '<span class="muted">Task unknown. ' + esc(a.task_unknown_reason || 'No confirmed brief.') + '</span>';
+}
 function nowCell(a){
  if (a.kind === 'cloud') {
-   if (a.current_task) return '<span class="ttitle">' + esc(a.current_task) + '</span>';
-   if (a.status === 'working') return '<span class="muted">No task named</span>';
+   if (a.status === 'working') return unknownTask(a);
    if (a.status === 'offline') return '<span class="muted">Session unusable, needs replacing</span>';
    return '<span class="muted">No task right now</span>';
  }
  if (a.task && (a.task.title || a.task.ref)) {
    return taskBlock(a.task);
  }
+ if (a.status === 'working') return unknownTask(a);
   if (a.last_task && (a.last_task.title || a.last_task.ref)) {
     const ref = a.last_task.ref ? '<span class="tref">' + esc(a.last_task.ref) + '</span>' : '';
     const failed = a.last_task.failed === true || a.last_task.state === 'failed' || a.last_task.ok === false;
@@ -332,9 +333,8 @@ function renderAgentPage(agentId, board, agents){
  const nowMs = Date.parse(board.generated_at || '') || Date.now();
  let current = '';
  if (isCloud) {
-   if (s === 'working' && agent.current_task) {
-     current = '<div class="current-task"><div class="current-title"><span class="ttitle">' + esc(agent.current_task) + '</span></div>'
-       + '<div class="current-sub">' + esc(agent.project || '—') + (agent.last_activity ? ' · last activity ' + esc(elapsedText(agent.last_activity, nowMs) || agent.last_activity) : '') + '</div></div>';
+   if (s === 'working') {
+     current = '<div class="current-task">' + unknownTask(agent) + '</div>';
    } else if (s === 'offline') {
      current = '<div class="current-task"><span class="muted">' + esc(agent.status_word || 'Unavailable') + '</span></div>';
    } else {
@@ -348,6 +348,8 @@ function renderAgentPage(agentId, board, agents){
    current = '<div class="current-task"><div class="current-title">' + (t.ref ? '<span class="tref">' + esc(t.ref) + '</span>' : '') + '<span class="ttitle">' + esc(t.title || 'Title unavailable') + '</span>' + blockers + '</div>'
     + '<div class="current-sub">' + esc(agent.project || '—') + (feature ? ' · feature: ' + esc(feature) : '') + (time ? ' · on it ' + esc(time) : '') + '</div>'
     + '<div class="current-progress">' + progressHtml(agent.progress) + '</div></div>';
+ } else if (s === 'working') {
+   current = '<div class="current-task">' + unknownTask(agent) + '</div>';
  } else if (agent.last_task && (agent.last_task.title || agent.last_task.ref)) {
    const lt = agent.last_task;
    const failed = lt.failed === true || lt.state === 'failed' || lt.ok === false;

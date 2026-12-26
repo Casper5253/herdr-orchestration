@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,7 +23,7 @@ from typing import Any, Iterable, Sequence
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from hx import busy_minutes, host, ledger, seat_memory, team_structure, usage
+from hx import busy_minutes, host, ledger, say_proof, seat_memory, team_structure, usage
 
 from jotarium_adapter import JotariumAdapter, JotariumAdapterError
 
@@ -34,9 +35,10 @@ HEADLESS_ACTIVE_SECONDS = 900
 WORKING_STATES = frozenset({"working", "busy", "running", "active"})
 EXPECTED_ROLES = ("lead", "opencode", "devin", "codex")
 REPORT_STATUS = re.compile(r"(?i)\bSTATUS\s*:\s*(done|blocked|discarded|failed|cancelled)\b")
-REPORT_WHY = re.compile(
-    r"(?is)\bWHY\s*:\s*(.*?)(?=\s+(?:CHANGED|TESTS|NOTES|STATUS|GOAL|PLAYBOOK|PRINCIPLES|NOTES|NEXT)\s*:|\r?\n\r?\n|$)"
-)
+TOPIC = re.compile(r"\b[PFQ]-[1-9]\d{0,6}\b", re.IGNORECASE | re.ASCII)
+HC_INPUT = re.compile(r'<hc from="t[a-z0-9]+(?: [\w.-]+)?">(.*)</hc>', re.DOTALL)
+# Bound reads even on multi-day sessions. Without the start in the tail we cannot prove a turn.
+TURN_TAIL_BYTES = 4 * 1024 * 1024
 
 BRIEF_POINTER = re.compile(r"([^\s`\"']*?\.hx[\\/]briefs[\\/]([A-Za-z0-9._-]+)\.md)")
 REF_TEXT = re.compile(r"\b([PFQ])[-\s]?(\d+)\b", re.IGNORECASE)
@@ -55,21 +57,19 @@ MAX_RUN_PROMPT_CHARS = 20000
 
 
 @dataclass(frozen=True)
-class BriefDelivery:
+class TaskEvidence:
     ref: str
     root: Path
     brief_path: Path | None
     title: str | None
-    delivered_at: datetime
-    progress_declared: str | None
-    record_id: str
+    at: datetime
+    progress_declared: str | None = None
 
 
 @dataclass(frozen=True)
 class ReportEvent:
     at: datetime
-    sender: str
-    body: str = ""
+    body: str
 
 
 @dataclass(frozen=True)
@@ -115,11 +115,6 @@ def one_line(value: object) -> str:
     return re.sub(r"\s+", " ", value).strip()
 
 
-def extract_report_why(body: str) -> str:
-    match = REPORT_WHY.search(body or "")
-    return one_line(match.group(1)) if match else ""
-
-
 def extract_report_status(body: str) -> str:
     match = REPORT_STATUS.search(body or "")
     return match.group(1).strip().lower() if match else "done"
@@ -159,11 +154,7 @@ def load_ledger_titles(roots: Sequence[Path]) -> dict[str, dict[str, Any]]:
                 continue
             entry = {
                 "title": one_line(task.get("title")),
-                "owner": one_line(task.get("owner")),
                 "status": one_line(task.get("status")).lower(),
-                "updated": str(task.get("updated") or ""),
-                "created": str(task.get("created") or ""),
-                "root": str(root),
             }
             existing = titles.get(ref)
             if existing is None or (
@@ -194,6 +185,7 @@ def agent_status_key(raw_status: object, *, present: bool = True) -> str:
 
 
 STATUS_WORD = {"working": "Working", "idle": "Idle", "offline": "Offline"}
+UNSUPPORTED_TASK = "We can't check this agent yet."
 DEVIN_CLOUD_WORKERS_ENV = "HX_DEVIN_CLOUD_WORKERS"
 DEFAULT_DEVIN_CLOUD_WORKERS = Path.home() / ".herdr-team" / "devin-cloud-workers.json"
 
@@ -279,7 +271,7 @@ def read_devin_cloud_slots(path: Path) -> tuple[list[dict[str, Any]], str | None
                 "holder_name": _safe_label(raw.get("holder_name")) if raw_status == "attached" else "",
                 "holder_terminal": _safe_label(raw.get("holder_terminal")) if raw_status == "attached" else "",
                 "session_id": session_id,
-                "current_task": current_task,
+                "current_task": None,
                 "last_activity": last_activity,
                 "last_activity_at": last_activity_at,
                 "repo": repo,
@@ -714,6 +706,104 @@ def _hc_time(worker: dict[str, Any]) -> datetime | None:
     return None
 
 
+def _codex_turn(worker: dict[str, Any], now: datetime) -> tuple[datetime, list[str]] | None:
+    """Only user inputs since the latest still-open start in this bound session."""
+    session = worker["session_id"]
+    try:
+        path = say_proof._log("codex", session)
+        if path is None:
+            return None
+        with path.open("rb") as stream:
+            meta = json.loads(stream.readline(TURN_TAIL_BYTES))
+            if meta.get("type") != "session_meta" or meta["payload"].get("id") != session:
+                return None
+            first = stream.tell()
+            offset = stream.seek(0, os.SEEK_END) - TURN_TAIL_BYTES
+            stream.seek(max(first, offset))
+            tail = stream.read(TURN_TAIL_BYTES + 1)
+            if len(tail) > TURN_TAIL_BYTES:
+                return None  # log grew while being read
+            tail = tail.splitlines()
+        if offset > first:
+            tail = tail[1:]  # possibly partial
+        inputs = []
+        pane_at = _hc_time(worker)
+        for line in reversed(tail):
+            row = json.loads(line)
+            if pane_at:
+                # Even an unclosed log cannot prove a newer pane transition.
+                newest = parse_time(row.get("timestamp"))
+                if not newest or newest < pane_at:
+                    return None
+                pane_at = None
+            if row.get("type") == "session_meta":
+                return None
+            if row.get("type") == "event_msg":
+                event = row["payload"].get("type")
+                if event in ("task_complete", "turn_aborted"):
+                    return None
+                if event == "task_started":
+                    start = parse_time(row.get("timestamp"))
+                    return (start, inputs) if inputs and start and start <= now else None
+            kind, text = say_proof._input(row, "codex", session)
+            if kind:
+                match = HC_INPUT.fullmatch(text.strip()) if isinstance(text, str) else None
+                if not match:
+                    return None
+                if match[1] not in inputs:  # Codex records two aliases of one input.
+                    inputs.append(match[1])
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
+        return None
+    return None
+
+
+def _picked_task(
+    worker: dict[str, Any], now: datetime, messages: list[tuple[Path, Path, dict[str, Any]]]
+) -> TaskEvidence | None:
+    """Require one exact envelope for every input and one subject across the turn."""
+    if not messages:
+        return None
+    turn = _codex_turn(worker, now)
+    if not turn:
+        return None
+    start, inputs = turn
+    chosen = None
+    for text in inputs:
+        matches = [(root, path, r) for root, path, r in messages if r.get("text") == text]
+        if len(matches) != 1:
+            return None
+        root, path, record = matches[0]
+        rid = record.get("id")
+        if (
+            not isinstance(rid, str) or not re.fullmatch("[a-f0-9]{32}", rid) or path.stem != rid
+            or record.get("unverified_sender") or record.get("batch_messages")
+            or _record_state(record) not in REPORT_STATES | {"uncertain"}
+            or (record.get("pointer") and not text.rstrip(".").endswith(str(path)))
+        ):
+            return None
+        body = record.get("body")
+        if not isinstance(body, str) or (not record.get("pointer") and body not in text):
+            return None
+        refs = {ref.upper() for ref in TOPIC.findall(body)}
+        task_id = record.get("task_id")
+        if task_id:
+            if not isinstance(task_id, str) or not TOPIC.fullmatch(task_id):
+                return None
+            refs.add(task_id.upper())
+        if len(refs) != 1:
+            return None
+        ref = refs.pop()
+        if chosen and (chosen.ref != ref or chosen.root != root):
+            return None
+        brief = _brief_from_record(root, body) if not body.lstrip().lower().startswith("[team report") else None
+        if brief and brief[0] != ref:
+            return None
+        if not chosen or (brief and not chosen.brief_path):
+            path, title, declared = brief[1:] if brief else (None, None, None)
+            chosen = TaskEvidence(ref, root, path, title, start, declared)
+    return chosen
+
+
 def read_routing(root: Path) -> list[dict[str, Any]]:
     path = root / "routing.jsonl"
     if not path.is_file():
@@ -862,58 +952,18 @@ def collect(
         card_cache[ref] = meta
         return meta
 
-    def ledger_touched_at(entry: dict[str, Any]) -> datetime | None:
-        return parse_time(entry.get("updated")) or parse_time(entry.get("created"))
+    # Only the trusted host binding supplies the session. A duplicated session is ambiguous.
+    sessions = Counter(w["session_id"] for w in workers_raw if isinstance(w.get("session_id"), str))
+    seat_names = Counter(str(w.get("name")) for w in workers_raw)
+    bound = {
+        w["name"]: w["session_id"] for w in workers_raw
+        if w.get("agent") == "codex" and agent_status_key(w.get("status")) == "working"
+        and isinstance(w.get("name"), str) and seat_names[w["name"]] == 1
+        and isinstance(w.get("session_id"), str) and w["session_id"] and sessions[w["session_id"]] == 1
+    }
+    inbox: dict[str, list[tuple[Path, Path, dict[str, Any]]]] = {name: [] for name in bound}
 
-    def ledger_item_not_finished(ref: str) -> bool:
-        meta = lookup_meta(ref)
-        if isinstance(meta, dict):
-            status = str(meta.get("status") or "").lower()
-            if status in {"done", "cancelled", "canceled", "completed", "closed"}:
-                return False
-        return True
-
-    def ledger_task_is_current(ref: str, entry: dict[str, Any]) -> bool:
-        if entry.get("status") not in LEDGER_OPEN_STATUSES:
-            return False
-        touched = ledger_touched_at(entry)
-        if touched is None or touched < current - timedelta(hours=24) or touched > current + timedelta(minutes=5):
-            return False
-        return ledger_item_not_finished(ref)
-
-    def resolve_ledger_owner(ref: str) -> str | None:
-        entry = ledger_titles.get(ref)
-        if not isinstance(entry, dict) or not ledger_task_is_current(ref, entry):
-            return None
-        owner = entry.get("owner") or ""
-        if not owner:
-            return None
-        resolved = resolve_person(owner, names, roles)
-        if resolved:
-            return resolved
-        return resolve_person(owner.split("-", 1)[0], names, roles)
-
-    def current_ledger_task(worker_name: str) -> tuple[str, dict[str, Any], datetime] | None:
-        best: tuple[str, dict[str, Any], datetime] | None = None
-        for ref, entry in ledger_titles.items():
-            if not isinstance(entry, dict):
-                continue
-            owner = entry.get("owner") or ""
-            if not owner:
-                continue
-            owner_name = resolve_person(owner, names, roles) or resolve_person(owner.split("-", 1)[0], names, roles)
-            if owner_name != worker_name:
-                continue
-            if not ledger_task_is_current(ref, entry):
-                continue
-            touched = ledger_touched_at(entry)
-            if touched is None:
-                continue
-            if best is None or touched > best[2]:
-                best = (ref, entry, touched)
-        return best
-
-    briefs: dict[str, list[BriefDelivery]] = {name: [] for name in names}
+    briefs: dict[str, list[TaskEvidence]] = {name: [] for name in names}
     reports: dict[str, list[ReportEvent]] = {name: [] for name in names}
     outbox_signals: dict[str, list[tuple[datetime, str]]] = {name: [] for name in names}
     brief_log: list[tuple[str, str, str | None, Path, datetime]] = []
@@ -927,6 +977,8 @@ def collect(
         target = resolve_person(record.get("target"), names, roles)
         raw_sender = str(record.get("sender") or "")
         raw_target = str(record.get("target") or "")
+        if raw_target in inbox and record.get("session_id") == bound[raw_target]:
+            inbox[raw_target].append((root, path, record))
         for raw_person in (raw_sender, raw_target):
             if _safe_label(raw_person):
                 seen_people.add(raw_person)
@@ -940,45 +992,16 @@ def collect(
         found = _brief_from_record(root, body) if (not is_report and _BRIEF_POINTER_MARK.search(body)) else None
         if found is not None:
             ref, brief_path, title, declared = found
-            recipient = resolve_ledger_owner(ref) or target
-            delivered = _delivery_time(record)
-            brief_record_id = str(record.get("id") or path.stem)
-            if state in ACTIVE_STATES and delivered is not None and (
-                recipient is not None or target is not None or raw_target
-            ):
-                brief_log.append((recipient or target or raw_target, ref, title, root, delivered))
-                if recipient is not None:
-                    briefs[recipient].append(
-                        BriefDelivery(
-                            ref=ref,
-                            root=root,
-                            brief_path=brief_path,
-                            title=title,
-                            delivered_at=delivered,
-                            progress_declared=declared,
-                            record_id=brief_record_id,
-                        )
-                    )
-            elif state not in POINTER_SKIP_STATES and recipient is not None:
-                sent_at = activity or delivered
-                if sent_at is not None:
-                    brief_log.append((recipient, ref, title, root, sent_at))
-                    briefs[recipient].append(
-                        BriefDelivery(
-                            ref=ref,
-                            root=root,
-                            brief_path=brief_path,
-                            title=title,
-                            delivered_at=sent_at,
-                            progress_declared=declared,
-                            record_id=brief_record_id,
-                        )
-                    )
-        if state in REPORT_STATES and body.lstrip().lower().startswith("[team report"):
+            sent_at = _delivery_time(record) if state in ACTIVE_STATES else activity
+            if state not in POINTER_SKIP_STATES and sent_at and (target or raw_target):
+                brief_log.append((target or raw_target, ref, title, root, sent_at))
+                if target:
+                    briefs[target].append(TaskEvidence(ref, root, brief_path, title, sent_at, declared))
+        if state in REPORT_STATES and is_report:
             reported_at = _report_time(record)
             if reported_at is not None:
                 if sender is not None:
-                    reports[sender].append(ReportEvent(at=reported_at, sender=sender, body=body))
+                    reports[sender].append(ReportEvent(at=reported_at, body=body))
                 if raw_sender or sender:
                     report_log.append((reported_at, sender or raw_sender, root, body))
 
@@ -1048,53 +1071,6 @@ def collect(
             task["brief_at"] = iso(brief_at)
         return task
 
-    def infer_progress(
-        brief: BriefDelivery,
-        *,
-        active: bool,
-        ended_by: str | None,
-        progress_file: Path | None,
-        hc_at: datetime | None,
-        extra_signals: Sequence[tuple[datetime, str]],
-    ) -> dict[str, Any]:
-        reported = read_reported_progress(progress_file)
-        if not active and ended_by is not None:
-            return {
-                "percent": 100,
-                "source": "inferred",
-                "stage": "reported",
-                "note": f"ended by {ended_by}",
-            }
-        if reported is not None:
-            return reported
-        if progress_file is not None:
-            return {
-                "percent": 50,
-                "source": "inferred",
-                "stage": "started",
-                "note": "started (no Progress line)",
-            }
-        if hc_at is not None and hc_at > brief.delivered_at:
-            return {
-                "percent": 50,
-                "source": "inferred",
-                "stage": "started",
-                "note": "started (no Progress line)",
-            }
-        if any(at > brief.delivered_at for at, source in extra_signals if source != "outbox"):
-            return {
-                "percent": 50,
-                "source": "inferred",
-                "stage": "started",
-                "note": "started (no Progress line)",
-            }
-        return {
-            "percent": 10,
-            "source": "inferred",
-            "stage": "briefed",
-            "note": "brief delivered",
-        }
-
     def outcomes_for(
         ref: str, project_path: str, worker_name: str, agent: str
     ) -> list[tuple[datetime, str]]:
@@ -1130,9 +1106,7 @@ def collect(
             continue
         agent = str(worker.get("agent") or "")
         hc_at = _hc_time(worker)
-        worker_briefs = sorted(briefs.get(name, []), key=lambda item: item.delivered_at)
-        active_brief: BriefDelivery | None = None
-        last_task_payload: dict[str, Any] | None = None
+        picked = _picked_task(worker, current, inbox.get(name, []))
         worker_out: dict[str, Any] = {
             "name": name,
             "agent": agent,
@@ -1140,7 +1114,7 @@ def collect(
             "cwd": worker.get("cwd"),
             "status": worker.get("status"),
             "turn": worker.get("turn"),
-            "title": worker.get("title") or "",
+            "title": "",
             "project": None,
             "project_path": None,
             "project_source": None,
@@ -1149,134 +1123,65 @@ def collect(
             "last_signal": _signal_payload([], current),
             "last_task": None,
         }
-        if worker_briefs:
-            latest = worker_briefs[-1]
-            end_events: list[tuple[datetime, str]] = []
-            for report in reports.get(name, []):
-                if report.at < latest.delivered_at:
-                    continue
-                named_refs = {
-                    f"{match.group(1).upper()}-{int(match.group(2))}"
-                    for match in REF_TEXT.finditer(report.body or "")
-                }
-                if named_refs and latest.ref not in named_refs:
-                    continue
-                end_events.append((report.at, "report"))
-            checkpoint_at = checkpoint_time(latest.root, latest.ref)
-            if checkpoint_at is not None and checkpoint_at >= latest.delivered_at:
-                end_events.append((checkpoint_at, "checkpoint"))
-            end_events.sort(key=lambda item: item[0])
-            project_root = latest.root.parent
-            project_name, project_path = project_from_path(project_root)
+        signals = list(outbox_signals.get(name, []))
+        if hc_at is not None:
+            signals.append((hc_at, "hc"))
+        if picked:
+            project_name, project_path = project_from_path(picked.root.parent)
+            worker_out["project_source"] = "brief" if picked.brief_path else "outbox"
+            worker_out["task"] = enrich_task(picked.ref, picked.title, picked.brief_path)
+            worker_out["task"]["started_at"] = iso(picked.at)
             progress_file = find_progress_file(
-                project_root, latest.ref, latest.progress_declared, artifact_cache
+                picked.root.parent, picked.ref, picked.progress_declared, artifact_cache
             )
+            worker_out["progress"] = read_reported_progress(progress_file)
             progress_at = _mtime(progress_file)
-            signals: list[tuple[datetime, str]] = [(latest.delivered_at, "outbox")]
-            signals.extend(outbox_signals.get(name, []))
-            if progress_at is not None:
+            if progress_at:
                 signals.append((progress_at, "progress"))
-            if checkpoint_at is not None:
-                signals.append((checkpoint_at, "checkpoint"))
-            if hc_at is not None:
-                signals.append((hc_at, "hc"))
-            outcome_signals = outcomes_for(latest.ref, project_path, name, agent)
-            signals.extend(outcome_signals)
-            if end_events:
-                ended_at, ended_by = end_events[0]
-                last_progress = infer_progress(
-                    latest,
-                    active=False,
-                    ended_by=ended_by,
-                    progress_file=progress_file,
-                    hc_at=hc_at,
-                    extra_signals=signals,
-                )
-                task = enrich_task(latest.ref, latest.title, latest.brief_path, latest.delivered_at)
-                task_signal_times = [latest.delivered_at, ended_at]
-                if progress_at is not None:
-                    task_signal_times.append(progress_at)
-                if checkpoint_at is not None:
-                    task_signal_times.append(checkpoint_at)
-                task_signal_times.extend(item[0] for item in outcome_signals)
-                newest = max(task_signal_times)
-                if newest >= cutoff:
-                    last_task_payload = {
-                        **task,
-                        "brief_at": iso(latest.delivered_at),
-                        "ended_at": iso(ended_at),
-                        "ended_by": ended_by,
-                        "progress": last_progress,
-                    }
-            else:
-                active_brief = latest
-                progress = infer_progress(
-                    latest,
-                    active=True,
-                    ended_by=None,
-                    progress_file=progress_file,
-                    hc_at=hc_at,
-                    extra_signals=signals,
-                )
-                worker_out["project"] = project_name
-                worker_out["project_path"] = project_path
-                worker_out["project_source"] = "brief"
-                worker_out["task"] = enrich_task(latest.ref, latest.title, latest.brief_path, latest.delivered_at)
-                worker_out["progress"] = progress
-                worker_out["last_signal"] = _signal_payload(signals, current)
-                worker_out["last_task"] = None
-        if active_brief is None and last_task_payload is None:
+            signals.extend(outcomes_for(picked.ref, project_path, name, agent))
+        else:
+            if agent_status_key(worker.get("status")) == "working":
+                if agent != "codex":
+                    reason = UNSUPPORTED_TASK
+                elif name not in bound:
+                    reason = "We can't verify this session."
+                elif not inbox[name]:
+                    reason = "No matching message."
+                else:
+                    reason = "We can't confirm a single brief."
+                worker_out["task_unknown_reason"] = reason
             project_name, project_path = project_from_path(str(worker.get("cwd") or ""))
-            worker_out["project"] = project_name or None
-            worker_out["project_path"] = project_path or None
             worker_out["project_source"] = "cwd" if project_name else None
-            signals = list(outbox_signals.get(name, []))
-            if hc_at is not None:
-                signals.append((hc_at, "hc"))
             if project_path:
                 for outcome, _root in routing_outcomes:
                     if outcome.cwd and os.path.normcase(os.path.normpath(outcome.cwd)) == os.path.normcase(os.path.normpath(project_path)):
                         if not outcome.worker or outcome.worker.lower() == agent.lower():
                             signals.append((outcome.at, "routing"))
-            worker_out["last_signal"] = _signal_payload(signals, current)
-        if active_brief is None and last_task_payload is not None:
-            worker_out["last_task"] = last_task_payload
-            worker_out["project"] = project_from_path(last_task_payload.get("brief_path") or "")[0] or None
-            last_brief = worker_briefs[-1]
-            project_name, project_path = project_from_path(last_brief.root.parent)
-            worker_out["project"] = project_name
-            worker_out["project_path"] = project_path
-            worker_out["project_source"] = "brief"
-            signals = list(outbox_signals.get(name, []))
-            if hc_at is not None:
-                signals.append((hc_at, "hc"))
-            progress_file = find_progress_file(
-                last_brief.root.parent, last_brief.ref, last_brief.progress_declared, artifact_cache
-            )
-            progress_at = _mtime(progress_file)
-            if progress_at is not None:
-                signals.append((progress_at, "progress"))
-            checkpoint_at = checkpoint_time(last_brief.root, last_brief.ref)
-            if checkpoint_at is not None:
-                signals.append((checkpoint_at, "checkpoint"))
-            signals.extend(outcomes_for(last_brief.ref, project_path, name, agent))
-            worker_out["last_signal"] = _signal_payload(signals, current)
-        if active_brief is None and worker_out.get("task") is None:
-            ledger_task = current_ledger_task(name)
-            if ledger_task is not None:
-                ledger_ref, ledger_entry, ledger_touched = ledger_task
-                ledger_root = Path(str(ledger_entry.get("root") or ""))
-                project_name, project_path = project_from_path(ledger_root.parent if ledger_root.name == ".hx" else ledger_root)
-                worker_out["project"] = project_name or None
-                worker_out["project_path"] = project_path or None
-                worker_out["project_source"] = "ledger"
-                worker_out["task"] = enrich_task(ledger_ref, ledger_entry.get("title") or None, None, ledger_touched)
-                worker_out["progress"] = None
-                signals = list(outbox_signals.get(name, []))
-                if hc_at is not None:
-                    signals.append((hc_at, "hc"))
-                signals.append((ledger_touched, "ledger"))
-                worker_out["last_signal"] = _signal_payload(signals, current)
+
+        # Completed briefs are history only. Never promote a delivery to current work.
+        if not picked and briefs.get(name):
+            latest = max(briefs[name], key=lambda item: item.at)
+            end_events = []
+            for report in reports.get(name, []):
+                refs = {ref.upper() for ref in TOPIC.findall(report.body)}
+                if report.at >= latest.at and (not refs or latest.ref in refs):
+                    end_events.append((report.at, "report"))
+            checkpoint = checkpoint_time(latest.root, latest.ref)
+            if checkpoint and checkpoint >= latest.at:
+                end_events.append((checkpoint, "checkpoint"))
+                signals.append((checkpoint, "checkpoint"))
+            if end_events:
+                ended_at, ended_by = min(end_events)
+                if ended_at >= cutoff:
+                    worker_out["last_task"] = {
+                        **enrich_task(latest.ref, latest.title, latest.brief_path, latest.at),
+                        "ended_at": iso(ended_at),
+                        "ended_by": ended_by,
+                        "progress": None,
+                    }
+        worker_out["project"] = project_name or None
+        worker_out["project_path"] = project_path or None
+        worker_out["last_signal"] = _signal_payload(signals, current)
         workers_out.append(worker_out)
 
     run_task_keys: set[tuple[str, str]] = set()
@@ -1352,7 +1257,7 @@ def collect(
                 if failed_outcome is not None:
                     reason = (failure or {}).get("reason", "failed")
                     progress = {
-                        "percent": 100,
+                        "percent": None,
                         "source": "inferred",
                         "stage": "failed",
                         "note": f"failed: {reason}",
@@ -1361,7 +1266,7 @@ def collect(
                     ok = False
                 else:
                     progress = {
-                        "percent": 100,
+                        "percent": None,
                         "source": "inferred",
                         "stage": "reported",
                         "note": "run finished",
@@ -1395,16 +1300,7 @@ def collect(
                 run_task_keys.add((str(root), ref))
                 run_entries.append(entry)
                 continue
-            reported = read_reported_progress(progress_file)
-            if reported is not None:
-                progress = reported
-            else:
-                progress = {
-                    "percent": 50,
-                    "source": "inferred",
-                    "stage": "started",
-                    "note": "headless run active (no Progress line)",
-                }
+            progress = read_reported_progress(progress_file)
             run_task_keys.add((str(root), ref))
             run_entries.append(
                 {
@@ -1454,7 +1350,6 @@ def collect(
         source: str,
         ok: bool | None = True,
         event: str | None = None,
-        why: str | None = None,
         detail: str | None = None,
     ) -> None:
         if at < history_cutoff or at > current + timedelta(minutes=5):
@@ -1471,7 +1366,7 @@ def collect(
                 "source": source,
                 "ok": ok,
                 "event": event or source,
-                "why": why,
+                "why": None,
             }
         )
 
@@ -1538,9 +1433,9 @@ def collect(
         else:
             project_name, _ = project_from_path(root.parent)
         title, _title_source = title_for(ref, fallback_title, card=True)
-        why = extract_report_why(body)
-        detail_text = why
-        if not detail_text and ref:
+        # Outbox prose is private, including the WHY field in a report.
+        detail_text = ""
+        if ref:
             jmeta = lookup_meta(ref)
             closing = jmeta.get("closing_comment") if isinstance(jmeta, dict) else None
             if isinstance(closing, dict):
@@ -1573,7 +1468,6 @@ def collect(
             source="report",
             ok=status_word_raw not in {"blocked", "failed", "discarded", "cancelled"},
             event=f"reported {status_word_raw}",
-            why=why or None,
         )
 
     for outcome, root in routing_outcomes:
@@ -1730,18 +1624,6 @@ def collect(
                 worker.get("progress") if task is not None and isinstance(worker.get("progress"), dict) else None
             )
             started_at = (task.get("brief_at") or task.get("started_at")) if task is not None else None
-            if status_key == "working" and task is None:
-                hc_title = one_line(worker.get("title"))
-                if hc_title:
-                    task = {
-                        "ref": None,
-                        "title": hc_title,
-                        "title_source": "terminal",
-                        "parent_chain": [],
-                        "blockers_waiting_on_creator": [],
-                    }
-                    progress = None
-                    started_at = (worker.get("last_signal") or {}).get("at")
             agents.append(
                 agent_row(
                     key=name,
@@ -1761,6 +1643,8 @@ def collect(
                 )
             )
             agents[-1]["status_source"] = "pane"
+            if worker.get("task_unknown_reason"):
+                agents[-1]["task_unknown_reason"] = worker["task_unknown_reason"]
         else:
             previous = last_history_for(aliases)
             last_task = None
@@ -1845,24 +1729,6 @@ def collect(
     for slot in cloud_slots:
         slot_name = slot["slot"]
         status_key = slot["status_key"]
-        current_task = slot["current_task"]
-        if status_key == "offline":
-            display_title = slot["status_word"]
-            if current_task:
-                display_title = f"{display_title} · {current_task}"
-        elif current_task:
-            display_title = current_task
-        elif status_key == "working":
-            display_title = "No task named"
-        else:
-            display_title = "No task right now"
-        task = {
-            "ref": None,
-            "title": display_title,
-            "title_source": "registry",
-            "parent_chain": [],
-            "blockers_waiting_on_creator": [],
-        }
         label_parts = [slot_name]
         if slot["billing_mode"]:
             label_parts.append(slot["billing_mode"])
@@ -1879,7 +1745,7 @@ def collect(
             role="devin-cloud",
             kind="cloud",
             status_key=status_key,
-            task=task,
+            task=None,
             last_task=None,
             project=slot["repo"],
             progress=None,
@@ -1889,13 +1755,15 @@ def collect(
             aliases=[slot_name, "devin-cloud"],
         )
         cloud_row["status_word"] = slot["status_word"]
+        if status_key == "working":
+            cloud_row["task_unknown_reason"] = UNSUPPORTED_TASK
         cloud_row.update(
             {
                 "slot": slot_name,
                 "billing_mode": slot["billing_mode"] or None,
                 "session_id": slot["session_id"],
                 "last_activity": slot["last_activity"],
-                "current_task": current_task,
+                "current_task": None,
                 "unavailable_reason": slot["unavailable_reason"],
             }
         )

@@ -184,13 +184,14 @@ def _items(board: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         task = worker.get("task") if isinstance(worker.get("task"), dict) else None
         last = worker.get("last_task") if isinstance(worker.get("last_task"), dict) else None
-        if task is not None:
+        if task is not None or _status_key(worker.get("status")) == "working":
             rows.append(
                 {
                     "who": str(worker.get("name") or "?"),
                     "status": str(worker.get("status") or "idle"),
                     "project": str(worker.get("project") or "unassigned"),
                     "task": task,
+                    "task_unknown_reason": worker.get("task_unknown_reason"),
                     "progress": worker.get("progress") if isinstance(worker.get("progress"), dict) else {},
                     "age": (worker.get("last_signal") or {}).get("age_minutes"),
                 }
@@ -252,7 +253,10 @@ def _agent_rows(board: dict[str, Any]) -> list[dict[str, Any]]:
                 continue
             task = agent.get("task") if isinstance(agent.get("task"), dict) else None
             last = agent.get("last_task") if isinstance(agent.get("last_task"), dict) else None
-            shown = task or last or {}
+            status = _status_key(agent.get("status"))
+            shown = task or (last if status != "working" else None) or {}
+            if agent.get("kind") == "cloud" and status == "offline":
+                shown = {"title": agent.get("status_word")}
             progress = agent.get("progress") if isinstance(agent.get("progress"), dict) else (shown.get("progress") if isinstance(shown.get("progress"), dict) else {})
             age = _minutes_between(generated, agent.get("started_at")) if agent.get("status") == "working" else None
             if age is None and isinstance(agent.get("last_signal"), dict):
@@ -260,9 +264,10 @@ def _agent_rows(board: dict[str, Any]) -> list[dict[str, Any]]:
             rows.append(
                 {
                     "who": str(agent.get("label") or agent.get("name") or "?"),
-                    "status": _status_key(agent.get("status")),
+                    "status": status,
                     "project": str(agent.get("project") or "unassigned"),
                     "task": shown,
+                    "task_unknown_reason": agent.get("task_unknown_reason"),
                     "progress": progress,
                     "age": age,
                 }
@@ -323,8 +328,13 @@ def render_tui(
         task = row.get("task") if isinstance(row.get("task"), dict) else {}
         ref = str(task.get("ref") or "")
         title = str(task.get("title") or task.get("summary") or "")
+        unknown = key == "working" and not (title or ref)
+        if unknown:
+            title = "Task unknown. " + (row.get("task_unknown_reason") or "No confirmed brief.")
         project = str(row.get("project") or "unassigned")
         progress = row.get("progress") if isinstance(row.get("progress"), dict) else {}
+        if progress.get("source") == "inferred" or not task:
+            progress = {}
         pct = progress.get("percent")
         source = str(progress.get("source") or "")
         bar = _bar(pct) if isinstance(pct, (int, float)) else " " * 12
@@ -332,6 +342,8 @@ def render_tui(
         age_text = _age(row.get("age"))
         prefix = f"{colour}{word:<8}{RESET} {BOLD}{row['who']:<24}{RESET} {project:<16} {CYAN}{ref:<8}{RESET} "
         suffix = f" {bar} {pct_text} {DIM}{source} {age_text}{RESET}"
+        if unknown:
+            suffix = f" {DIM}{age_text}{RESET}"
         visible_prefix = re.sub(r"\x1b\[[0-9;]*m", "", prefix)
         visible_suffix = re.sub(r"\x1b\[[0-9;]*m", "", suffix)
         room = max(10, width - len(visible_prefix) - len(visible_suffix))

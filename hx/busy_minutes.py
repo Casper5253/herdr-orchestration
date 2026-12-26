@@ -23,6 +23,12 @@ from hx import ledger, reconcile, team_structure
 
 TIER_ORDER = ("leads", "pod_leads", "workers")
 TIER_TARGETS = {"leads": 20, "pod_leads": 20, "workers": 60}
+# Exact names for live terminal checks. These extra seats are outside
+# the fixed v1 daily coverage roster in roster_from_workers.
+ASTRA_WORKERS = (
+    "astra-trade", "astra-world", "astra-couple", "astra-lego",
+    "astra-fence", "astra-team", "astra-news",
+)
 ROLE_TIERS = {
     "lead": "leads",
     "sol-orch": "leads",
@@ -32,6 +38,7 @@ ROLE_TIERS = {
     "cloud1": "workers",
     "cloud2": "workers",
     "ocrun": "workers",
+    **dict.fromkeys(ASTRA_WORKERS, "workers"),
 }
 ROLE_KINDS = {
     "lead": "claude",
@@ -42,6 +49,7 @@ ROLE_KINDS = {
     "cloud1": "devin-cloud",
     "cloud2": "devin-cloud",
     "ocrun": "ocrun",
+    **dict.fromkeys(ASTRA_WORKERS, "codex"),
 }
 def _configured_builder_kinds(policy: dict[str, Any] | None = None) -> dict[str, str]:
     if policy is None:
