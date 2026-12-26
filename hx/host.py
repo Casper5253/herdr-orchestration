@@ -29,6 +29,7 @@ _DEVIN_FOOTER_RULE = re.compile(r"[─—\-=\s]*[─—\-=][─—\-=\s]*")
 _DEVIN_COMPOSER_TOP = re.compile(r"─{3,}(?: \S.* ─+)?")
 _DEVIN_STATUS_LINE = re.compile(r"\S.* · \S.*")
 _CODEX_STATUS_LINE = re.compile(r"context left|^\s*gpt-", re.IGNORECASE)
+_CODEX_SCROLL_HINT = re.compile(r"^[ \t]*(?:↓[ \t]*Back to bottom\b|(?:enter/)?esc latest\b)", re.I | re.M)
 
 
 _COMPOSER_KINDS = frozenset({"codex", "devin", "opencode"})
@@ -77,6 +78,8 @@ def _composer_text(text: str, kind: str, *, allow_full_devin: bool = False) -> s
             return None
         return "".join(reversed(rows))
     if kind == "codex":
+        if _CODEX_SCROLL_HINT.search(text or ""):
+            return None
         status = next((index for index in range(len(lines) - 1, -1, -1)
                        if _CODEX_STATUS_LINE.search(lines[index])), None)
         if status is None:
@@ -1633,10 +1636,9 @@ class HcHost:
         # Custom hosts may enrich their members through all_members().
         if type(self) is not HcHost:
             return self.all_members()
-        # A joined name with more than one separator can describe multiple
-        # team/role pairs. No one label filter covers those identities.
-        team, _, role = name.partition("-")
-        if not _label(team) or not _label(role) or "-" in role:
+        # A compound name can describe several team/role pairs. Check every
+        # valid split, bounding the number of subprocesses for arbitrary input.
+        if not _label(name) or not 1 <= name.count("-") <= 3:
             return self.all_members()
         terminals = self._terminals()
         by_address = {}
@@ -1651,10 +1653,17 @@ class HcHost:
                 raw_matches.append(address)
         # Even an unlabelled terminal can contribute its raw name. Keep the
         # full scan when that name points anywhere other than the label match.
-        labelled = self._terminals("--label", f"team={team}", "--label", f"role={role}")
+        labelled = []
+        for i, char in enumerate(name):
+            if char != "-":
+                continue
+            team, role = name[:i], name[i + 1:]
+            if _label(role):
+                rows = self._terminals("--label", f"team={team}", "--label", f"role={role}")
+                labelled.extend((row, team, role) for row in rows)
         if len(labelled) != 1:
             return self._members_for(terminals)
-        row = labelled[0]
+        row, team, role = labelled[0]
         address = row.get("address")
         if (not isinstance(address, str) or address not in by_address
                 or row.get("state") != "live" or row.get("name") != by_address[address].get("name")
@@ -1663,7 +1672,7 @@ class HcHost:
         member = self._member_at(address)
         # A matching raw name alone cannot stand in for the labels that
         # selected this address if the terminal changed after the listing.
-        return [member] if member["team"] else []
+        return [member] if (member["team"], member["role"]) == (team, role) else []
 
     def info(self, name: str) -> Member:
         return self._member_named(name)
@@ -1835,7 +1844,7 @@ class HcHost:
         time.sleep(CODEX_ENTER_PAUSE)
         for _ in range(CODEX_ENTER_LOOKS):
             try:
-                screen = self.read_address(address, 60)
+                screen = self.read_address(address, 0)
                 live = self._member_at(address)
                 if (time.monotonic() > deadline or live["status"] in ("blocked", "error")
                         or not live.get("pid") or not live.get("created_ms")

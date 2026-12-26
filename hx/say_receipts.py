@@ -97,10 +97,12 @@ def _read_composer(detected: host.Host, name: str, kind: str, *, require_complet
                    bound: host.Member | None = None) -> tuple[str, str | None]:
     try:
         address = _bound_address(detected, name, bound)
+        # A history request can scroll an idle Codex away from its composer.
+        lines = 0 if kind == "codex" else 60
         if address and isinstance(detected, host.HcHost):
-            screen = detected.read_address(address, 60)
+            screen = detected.read_address(address, lines)
         else:
-            screen = detected.read(name, 60)
+            screen = detected.read(name, lines)
     except Exception:
         return "", None
     # hc marks a live screen read incomplete (no full history), but the

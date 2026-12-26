@@ -24,9 +24,13 @@ def windows(monkeypatch, tmp_path):
     current = host.Member(name=NAME, team="dev", role="devin1", kind="devin",
                           address="t121", created_ms=1798022394739, status="idle",
                           session_id=None, turn=8)
-    hc = host.HcHost("t24")
+
+    class WindowHost(host.HcHost):
+        def all_members(self):
+            return [current.copy()]
+
+    hc = WindowHost("t24")
     hc.own = lambda: host.Member(name="dev-lead", team="dev", role="lead")
-    hc.all_members = lambda: [current.copy()]
     monkeypatch.setattr(host, "detect", lambda: hc)
     monkeypatch.setattr(context, "telemetry", lambda *args: {
         "session_id": LIVE, "utilisation": .80, "sampled_at": context._now().isoformat()})

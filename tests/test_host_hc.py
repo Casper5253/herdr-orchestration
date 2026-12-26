@@ -445,6 +445,42 @@ def test_named_lookup_only_gets_the_selected_terminal(fake, name, address):
     assert [args[2] for args in fake.runs if args[1] == "get"] == [address]
 
 
+@pytest.mark.parametrize("team,role", [("dev", "sol-orch"), ("dev-sol", "orch")])
+def test_compound_name_looks_up_only_one_terminal(fake, team, role):
+    fake.add(_terminal("t23", name="alias", team=team, role=role))
+    assert host.HcHost().info("dev-sol-orch")["address"] == "t23"
+    assert [args[2] for args in fake.runs if args[1] == "get"] == ["t23"]
+    assert len(fake.runs) <= 4
+
+
+@pytest.mark.parametrize("collision", [
+    {"name": "dev-sol-orch"},
+    {"team": "dev", "role": "sol-orch"},
+    {"team": "dev-sol", "role": "orch"},
+])
+def test_compound_name_does_not_send_on_collision(fake, collision):
+    fake.add(_terminal("t23", team="dev", role="sol-orch"))
+    fake.add(_terminal("t24", **collision))
+    with pytest.raises(host.SendNotAttempted, match="ambiguous"):
+        host.HcHost().send("dev-sol-orch", "ping")
+    assert not fake.sent
+
+
+def test_compound_name_refuses_label_split_changed_after_listing(fake, monkeypatch):
+    fake.add(_terminal("t23", name="alias", team="dev", role="sol-orch"))
+    detected = host.HcHost()
+    detail = detected._detail
+
+    def changed(address):
+        fake.terminals["t23"]["labels"] = {"team": "dev-sol", "role": "orch"}
+        return detail(address)
+
+    monkeypatch.setattr(detected, "_detail", changed)
+    with pytest.raises(host.SendNotAttempted):
+        detected.send("dev-sol-orch", "ping")
+    assert not fake.sent
+
+
 def test_named_lookup_refuses_hidden_raw_collision(fake):
     fake.add(_terminal("t23", name="dev-codex"))
     with pytest.raises(host.SendNotAttempted, match="logical identity dev-codex is ambiguous"):
