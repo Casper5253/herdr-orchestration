@@ -65,6 +65,9 @@ wrong.
 Herdr's Files mod tracks which expanded folders changed and shares Git status
 with Changes. To undo, set the Files block's `content.mod` back to `files`.
 
+Triage's activity bar picks its icon by mod name. In `mods/triage-activity/main.js`,
+add `"hx-files": "mods/triage-activity/code.svg",` to `ICONS`, or the bar shows an F.
+
 The `status` node is a `row` of two blocks —
 `triage-status` (fills) and `hx-usage` (420 px, min 140, max 900, resizable).
 Triage's own status bar is one `block` mod; it has no mod slot, so the row is
