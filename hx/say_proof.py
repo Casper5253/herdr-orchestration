@@ -192,7 +192,7 @@ def _enter_once(detected, path, record, sender, member, deadline):
     if not saved or saved != dict(record, enter_used=True, updated_at=saved["updated_at"]):
         return
     record.update(saved)
-    screen = detected.read_address(member["address"], 200)
+    screen = detected.read_address(member["address"], 0)
     live = detected._member_at(member["address"])
     text = record["text"]
     if (same_seat(member, live) and live.get("status") in {"working", "idle", "done"}

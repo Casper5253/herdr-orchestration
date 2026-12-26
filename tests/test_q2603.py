@@ -254,6 +254,51 @@ def test_pasted_enter_needs_one_separate_key_and_exact_log_input(scenario):
     assert code == 0 and record(path)["delivered"] and hc.calls == [TEXT]
 
 
+@pytest.mark.parametrize("case", ["wrapped", "other title", "dialog", "slow history", "slow roster"])
+def test_idle_codex_checks_the_bound_visible_composer(scenario, case):
+    hc = scenario(case)
+    hc.sol_orch.update(status="idle", title="Generate transport echo test | herdr-orchestration")
+    path = say_outbox._write_outbox("dev__lead", "dev-lead", "dev-sol-orch", BODY, TEXT, session_id=SID)
+    proof = say_proof.capture(path, hc.sol_orch, hc.lead, TEXT)
+    say_outbox._write_state(path, "uncertain", proof=proof)
+    hc.draft = ENVELOPE + "\n"
+    # Q-2927, 80 columns. Page Up leaves the composer visible and the
+    # separator that introduces the title can wrap with the title itself.
+    footer = ("  GPT-6.1 Terra low · ~\\Documents\\Projects\\herdr-orchestration\\.artifacts\\Q-2927\n"
+              "  · Generate transport echo test\n"
+              "  esc latest                                          ⚠ 3 warnings · f2 to view")
+    if case == "other title":
+        hc.sol_orch["title"] = "Another title | herdr-orchestration"
+    elif case == "dialog":
+        footer += "\n  Allow this command?"
+    elif case.startswith("slow"):
+        footer = "  GPT-6.1 Terra low · ~\\repo\n  esc latest"
+
+    def lookup(name):
+        if case == "slow roster" and hc.now < host.CODEX_ENTER_DEADLINE:
+            hc.sleep(15)
+        return hc.info(name)
+
+    def read(address, lines):
+        if lines and case == "slow history":
+            hc.sleep(11)
+        return host.ReadText(f"  ↓ Back to bottom · esc\n\n› {hc.draft}\n\n{footer}", how="screen")
+
+    def press(member, key):
+        hc.press(member, key)
+        hc.accept(hc.entered[-1].rstrip())
+
+    detected = host.HcHost("t24")
+    detected.info, detected._member_at = lookup, hc._member_at
+    detected.read_address, detected.press = read, press
+    result, _ = say._wait_bound_codex(detected, path, record(path), hc.lead, "› Ask Codex to do anything", False)
+    if case in {"other title", "dialog"}:
+        assert result == "uncertain" and not hc.keys
+    else:
+        assert (result, hc.keys) == ("submitted", ["enter"])
+        assert hc.now < host.CODEX_ENTER_DEADLINE
+
+
 def test_separate_enter_still_staged_is_named_and_never_retried(scenario, capsys):
     hc = scenario("staged")
 
