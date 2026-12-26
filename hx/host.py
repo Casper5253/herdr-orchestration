@@ -180,6 +180,9 @@ def _codex_title_continues(status_line: str, rows: list[str], title: str | None)
         return False
     indent = status_line[:len(status_line) - len(status_line.lstrip())]
     rest = [row[len(indent):] if indent and row.startswith(indent) else row for row in rows]
+    # On a narrow screen Codex can wrap the separator with the entire title.
+    if indent and rows[0].startswith(indent + "· ") and _wraps_to(rest, "· " + name):
+        return True
     return _wraps_to([status_line.rsplit(" · ", 1)[-1].strip(), *rest], name)
 
 
