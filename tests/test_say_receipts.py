@@ -1622,7 +1622,7 @@ def test_cloud_finish_checks_the_idle_parent_without_a_second_cloud_send(
         path, check, detected=hc, clock=lambda: now, sleep=sleep,
         notify=lambda target, message, claim_enter: alerts.append((now, target, message)),
     )
-    elapsed = 60 if finished_on_first_poll else 62
+    elapsed = 60 if finished_on_first_poll else 70  # one 10 s poll later
     assert [(round(when - check["sent_at"]), target) for when, target, _ in alerts] == [(elapsed, "lead")]
     assert path.stem in alerts[0][2]
     assert len(hc.sent) == 1
