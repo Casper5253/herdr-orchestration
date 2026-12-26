@@ -320,6 +320,7 @@ def _run_hc(args: Sequence[str], exe: str | None = None) -> Any:
 def read_hc_workers(exe: str | None = None, *, trusted_team: str | None = None) -> list[dict[str, Any]]:
     if not busy_minutes.valid_team_label(trusted_team):
         trusted_team = None
+    exe = exe or _hc_exe()
     listing = _run_hc(["ls", "--json"], exe)
     if not isinstance(listing, dict):
         return []
@@ -468,33 +469,34 @@ def _activity_time(record: dict[str, Any]) -> datetime | None:
     return max(times) if times else None
 
 
+def _entries(directory: Path | str) -> list[os.DirEntry[str]]:
+    # Keep Path's ordering for equal timestamps. Windows already returns mtimes
+    # in the directory listing, so a separate stat per envelope is unnecessary.
+    try:
+        with os.scandir(directory) as entries:
+            return sorted(entries, key=lambda entry: os.path.normcase(entry.name))
+    except OSError:
+        return []
+
+
 def iter_outbox_records(
     roots: Sequence[Path], *, not_before: datetime | None = None
 ) -> Iterable[tuple[Path, Path, dict[str, Any]]]:
     cutoff = not_before.timestamp() if not_before is not None else None
     for root in roots:
-        outbox = root / "outbox"
-        if not outbox.is_dir():
-            continue
-        try:
-            sender_dirs = sorted(outbox.iterdir())
-        except OSError:
-            continue
-        for sender_dir in sender_dirs:
-            if not sender_dir.is_dir():
-                continue
+        for sender in _entries(root / "outbox"):
             try:
-                files = sorted(sender_dir.glob("*.json"))
+                if not sender.is_dir():
+                    continue
             except OSError:
                 continue
-            for path in files:
-                if cutoff is not None:
-                    try:
-                        if path.stat().st_mtime < cutoff:
-                            continue
-                    except OSError:
-                        continue
+            for entry in _entries(sender.path):
+                if not os.path.normcase(entry.name).endswith(".json"):
+                    continue
                 try:
+                    if cutoff is not None and entry.stat().st_mtime < cutoff:
+                        continue
+                    path = Path(entry.path)
                     record = json.loads(path.read_bytes().decode("utf-8"))
                 except (OSError, UnicodeDecodeError, ValueError):
                     continue

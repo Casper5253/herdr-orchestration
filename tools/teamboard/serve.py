@@ -1,8 +1,7 @@
 """Team board server: serves the live board page and board.json on 127.0.0.1.
 
-Each /board.json request runs the collector. When collection fails the last
-good snapshot is served with stale=true so the page keeps its data and shows a
-stale badge. The page refreshes every 15 seconds without reloading.
+Prepare a snapshot before listening. The first reader after expiry starts a
+single refresh. Readers keep the last good data during collection or failure.
 """
 
 from __future__ import annotations
@@ -14,6 +13,7 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from time import monotonic
 from typing import Any, Callable
 from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlsplit
 
@@ -178,7 +178,8 @@ const INITIAL_BOARD = __INITIAL_BOARD__;
 const REFRESH_MS = 15000;
 let lastBoard = null;
 let lastGoodAt = null;
-let staleSince = null;
+let fetching = false;
+let refreshTimer;
 let activeTab = 'agents';
 const $ = (id) => document.getElementById(id);
 function esc(v){return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
@@ -429,30 +430,36 @@ function renderCurrent(){
    renderHistory(board, agents);
  }
 }
-function renderStatus(stale, message){
+function renderStatus(){
  const el = $('statusline');
- const fetchAge = lastGoodAt ? Math.max(0, Math.round((Date.now() - lastGoodAt) / 1000)) : null;
- const staleBadge = stale ? '<span class="badge stale"><i class="dot stale"></i>STALE' + (lastGoodAt ? ' · last good ' + new Date(lastGoodAt).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '') + '</span>' : '';
- const live = '<span class="badge"><i class="dot live"></i>live</span><span>' + (fetchAge == null ? 'loading' : 'updated ' + (fetchAge < 2 ? 'now' : fetchAge + 's ago')) + '</span>';
- el.innerHTML = live + staleBadge + (message ? '<span title="' + esc(message) + '"></span>' : '');
+ const age = Number.isFinite(lastGoodAt) ? Math.max(0, Math.floor((Date.now() - lastGoodAt) / 1000)) : null;
+ const stale = lastBoard && lastBoard.stale;
+ const label = stale ? (lastBoard.refreshing ? 'Refreshing' : 'STALE') : (age == null ? 'Loading' : 'Snapshot');
+ const when = age == null ? '' : ' · ' + (age < 60 ? age + 's ago' : ageText(age / 60));
+ el.innerHTML = '<span class="badge' + (stale ? ' stale' : '') + '" title="' + esc(lastBoard?.stale_reason || '') + '">' + label + when + '</span>';
 }
-function render(board, stale, message){
+function render(board){
  lastBoard = board;
- renderStatus(stale, message);
+ lastGoodAt = Date.parse(board.generated_at);
+ renderStatus();
  renderCurrent();
 }
 async function refresh(){
+ if (document.hidden || fetching) return;
+ fetching = true;
+ clearTimeout(refreshTimer);
+ let delay = REFRESH_MS;
  try {
    const response = await fetch('/board.json', {cache:'no-store'});
    const body = await response.json();
+   if (body.refreshing) delay = 1000;
    if (!response.ok) throw new Error(body && body.error ? body.error : 'HTTP ' + response.status);
-   const stale = body.stale === true;
-   if (!stale) { lastGoodAt = Date.now(); staleSince = null; }
-   render(body, stale, body.stale_reason || '');
+   render(body);
  } catch (error) {
-   staleSince = staleSince || Date.now();
-   if (lastBoard) render(lastBoard, true, error && error.message ? error.message : 'collector unavailable');
-   else $('statusline').innerHTML = '<span class="badge stale"><i class="dot stale"></i>STALE ? collector unavailable</span>';
+   render({...lastBoard, stale:true, refreshing:false, stale_reason:error.message});
+ } finally {
+   fetching = false;
+   if (!document.hidden) refreshTimer = setTimeout(refresh, delay);
  }
 }
 document.addEventListener('click', (ev) => {
@@ -470,16 +477,14 @@ document.addEventListener('click', (ev) => {
 window.addEventListener('popstate', () => { syncFromLocation(); renderCurrent(); });
 syncFromLocation();
 if (INITIAL_BOARD && (INITIAL_BOARD.workers || INITIAL_BOARD.agents)) {
- lastBoard = INITIAL_BOARD;
- lastGoodAt = Date.now();
- render(INITIAL_BOARD, INITIAL_BOARD.stale === true, INITIAL_BOARD.stale_reason || '');
+ render(INITIAL_BOARD);
 } else {
  lastBoard = {generated_at: '', agents: [], workers: [], headless_runs: [], history: []};
- render(lastBoard, false, '');
+ render(lastBoard);
 }
 refresh();
-setInterval(refresh, REFRESH_MS);
-setInterval(() => renderStatus(staleSince != null, ''), 5000);
+document.addEventListener('visibilitychange', refresh);
+setInterval(renderStatus, 5000);
 </script>
 </body></html>
 """
@@ -491,6 +496,57 @@ def default_adapter() -> JotariumAdapter:
         return JotariumAdapter.live()
     except JotariumAdapterError:
         return JotariumAdapter.off()
+
+
+class BoardSnapshots:
+    """One complete result per server. No timer or collection on reader threads."""
+
+    def __init__(self, collector: Callable[[], dict[str, Any]]) -> None:
+        self._collector = collector
+        self._lock = threading.Lock()
+        self._last: dict[str, Any] | None = None
+        self._due: float | None = None
+        self._collect()
+
+    def _fallback(self, reason: str, *, refreshing: bool = False) -> tuple[int, bytes]:
+        if self._last is None:
+            status, data = 503, {"ok": False, "stale": True, "error": reason}
+        else:
+            status, data = 200, dict(self._last, stale=True, stale_reason=reason,
+                                     last_good_at=self._last.get("generated_at"))
+        if refreshing:
+            data["refreshing"] = True
+        return status, json.dumps(data, ensure_ascii=False).encode("utf-8", errors="backslashreplace")
+
+    def _failed(self, exc: Exception) -> None:
+        self._response = self._fallback(str(exc))
+        self._due = monotonic() + REFRESH_SECONDS
+
+    def _collect(self) -> None:
+        try:
+            board = self._collector()
+            if not isinstance(board, dict):
+                raise ValueError("collector returned no board")
+            payload = json.dumps(board, ensure_ascii=False).encode("utf-8")
+        except Exception as exc:
+            with self._lock:
+                self._failed(exc)
+            return
+        with self._lock:
+            self._last = board
+            self._response = 200, payload
+            self._due = monotonic() + REFRESH_SECONDS
+
+    def read(self) -> tuple[int, bytes]:
+        with self._lock:
+            if self._due is not None and monotonic() >= self._due:
+                self._due = None  # The worker sets the next deadline on completion.
+                self._response = self._fallback("Refreshing", refreshing=True)
+                try:
+                    threading.Thread(target=self._collect, name="board-refresh", daemon=True).start()
+                except RuntimeError as exc:
+                    self._failed(exc)
+            return self._response
 
 
 def make_handler(
@@ -517,9 +573,7 @@ def make_handler(
         spar_root = spars_root
     registered_spar_root = Path(spar_root).expanduser().resolve() if spar_root is not None else None
     store = opinion_store
-    collect_board = collect_fn
-    lock = threading.Lock()
-    cache: dict[str, Any] = {"board": None}
+    snapshots = BoardSnapshots(collect_fn)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -825,41 +879,17 @@ def make_handler(
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html") or path.startswith("/agent/"):
-                with lock:
-                    initial = cache["board"]
-                initial_json = (
-                    json.dumps(initial, ensure_ascii=False).replace("</", "<\\/")
-                    if isinstance(initial, dict)
-                    else "null"
-                )
-                html = BOARD_HTML.replace("__INITIAL_BOARD__", initial_json)
-                self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
+                status, payload = snapshots.read()
+                initial_json = payload.replace(b"</", b"<\\/") if status == 200 else b"null"
+                html = BOARD_HTML.encode("utf-8").replace(b"__INITIAL_BOARD__", initial_json)
+                self._send(200, html, "text/html; charset=utf-8")
                 return
             if path == "/health":
                 self._send(200, b'{"ok":true}', "application/json; charset=utf-8")
                 return
             if path == "/board.json":
-                try:
-                    board = collect_board()
-                    with lock:
-                        cache["board"] = board
-                    payload = json.dumps(board, ensure_ascii=False).encode("utf-8")
-                    self._send(200, payload, "application/json; charset=utf-8")
-                except Exception as exc:
-                    with lock:
-                        last = cache["board"]
-                    if isinstance(last, dict):
-                        stale = dict(last)
-                        stale["stale"] = True
-                        stale["stale_reason"] = str(exc)
-                        stale["last_good_at"] = last.get("generated_at")
-                        payload = json.dumps(stale, ensure_ascii=False).encode("utf-8")
-                        self._send(200, payload, "application/json; charset=utf-8")
-                    else:
-                        payload = json.dumps(
-                            {"ok": False, "stale": True, "error": str(exc)}, ensure_ascii=False
-                        ).encode("utf-8")
-                        self._send(503, payload, "application/json; charset=utf-8")
+                status, payload = snapshots.read()
+                self._send(status, payload, "application/json; charset=utf-8")
                 return
             if path == "/opinions" or path.startswith("/opinions/"):
                 self._handle_get_opinion()
