@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
+from contextlib import chdir
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -87,6 +89,7 @@ def write_outbox(
     created_at: datetime,
     delivered_at: datetime | None = None,
     record_id: str | None = None,
+    session_id: str | None = None,
 ) -> Path:
     sender_dir = sender.replace("-", "__")
     folder = hx / "outbox" / sender_dir
@@ -95,6 +98,7 @@ def write_outbox(
     path = folder / f"{rid}.json"
     record = {
         "id": rid,
+        "session_id": session_id,
         "sender": sender,
         "target": target,
         "body": body,
@@ -120,18 +124,36 @@ def deliver_brief(
     title: str = "A useful task",
     progress_line: str | None = None,
     sender: str = "dev-lead",
+    pickup: dict | None = None,
 ) -> Path:
     brief = write_brief(base, hx, ref, title, progress_line=progress_line)
     when = at(minutes_ago)
+    body = f"New brief: read {brief.relative_to(base)} and do exactly that."
+    if pickup is not None:
+        pickup.update(agent="codex", session_id=str(uuid.uuid4()), status_ms=int(when.timestamp() * 1000))
+        body = f"[team from {sender}] {body}"
+        sessions = base / "sessions"
+        sessions.mkdir(exist_ok=True)
+        path = sessions / f"rollout-{pickup['session_id']}.jsonl"
+        events = [
+            ("session_meta", {"id": pickup["session_id"]}),
+            ("event_msg", {"type": "task_started", "turn_id": "current"}),
+            ("response_item", {"type": "message", "role": "user", "content": [
+                {"type": "input_text", "text": f'<hc from="t1">{body}</hc>'}
+            ]}),
+        ]
+        path.write_text("".join(json.dumps(dict(timestamp=iso(when), type=t, payload=data)) + "\n"
+                                for t, data in events), encoding="utf-8")
     write_outbox(
         hx,
         sender,
         worker,
-        f"New brief: read {brief} and do exactly that.",
+        body,
         state=state,
         created_at=when - timedelta(seconds=5),
         delivered_at=when if state == "delivered" else None,
-        record_id=f"brief-{ref}-{state}",
+        record_id=uuid.uuid4().hex,
+        session_id=pickup["session_id"] if pickup is not None else None,
     )
     return brief
 
@@ -157,39 +179,46 @@ def report(
     )
 
 
-class BindingRules(unittest.TestCase):
+class PickupCase(unittest.TestCase):
+    def bind(self, base: Path) -> dict:
+        env = mock.patch.dict(os.environ, {"HX_CODEX_SESSIONS_DIR": str(base / "sessions")})
+        env.start()
+        self.addCleanup(env.stop)
+        return make_worker("dev-a", agent="codex")
+
+
+class BindingRules(PickupCase):
     def test_brief_then_report_then_new_brief(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             base, hx = make_root(tmp)
-            workers = [make_worker("dev-a")]
-            deliver_brief(base, hx, "Q-101", minutes_ago=20)
+            workers = [self.bind(base)]
+            deliver_brief(base, hx, "Q-101", minutes_ago=20, pickup=workers[0])
 
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=workers)
             worker = board["workers"][0]
             self.assertEqual(worker["task"]["ref"], "Q-101")
-            self.assertEqual(worker["progress"]["source"], "inferred")
-            self.assertEqual(worker["progress"]["stage"], "briefed")
-            self.assertEqual(worker["progress"]["percent"], 10)
+            self.assertIsNone(worker["progress"])
             self.assertIsNone(worker["last_task"])
             self.assertEqual(worker["last_signal"]["source"], "outbox")
 
             report(hx, "dev-a", minutes_ago=10)
+            workers[0]["status"] = "idle"
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=workers)
             worker = board["workers"][0]
             self.assertIsNone(worker["task"])
             self.assertIsNone(worker["progress"])
             self.assertEqual(worker["last_task"]["ref"], "Q-101")
             self.assertEqual(worker["last_task"]["ended_by"], "report")
-            self.assertEqual(worker["last_task"]["progress"]["stage"], "reported")
-            self.assertEqual(worker["last_task"]["progress"]["percent"], 100)
+            self.assertIsNone(worker["last_task"]["progress"])
 
-            deliver_brief(base, hx, "Q-102", minutes_ago=4)
+            workers[0]["status"] = "working"
+            deliver_brief(base, hx, "Q-102", minutes_ago=4, pickup=workers[0])
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=workers)
             worker = board["workers"][0]
             self.assertEqual(worker["task"]["ref"], "Q-102")
             self.assertIsNone(worker["last_task"])
-            self.assertEqual(worker["progress"]["stage"], "briefed")
+            self.assertIsNone(worker["progress"])
 
             deliver_brief(base, hx, "Q-103", minutes_ago=1, state="queued-busy")
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=workers)
@@ -214,14 +243,14 @@ class BindingRules(unittest.TestCase):
             self.assertIsNone(worker["task"])
             self.assertEqual(worker["last_task"]["ref"], "Q-201")
             self.assertEqual(worker["last_task"]["ended_by"], "checkpoint")
-            self.assertEqual(worker["last_task"]["progress"]["stage"], "reported")
+            self.assertIsNone(worker["last_task"]["progress"])
 
     def test_report_before_brief_does_not_end_it(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             base, hx = make_root(tmp)
-            workers = [make_worker("dev-a")]
-            deliver_brief(base, hx, "Q-211", minutes_ago=10)
+            workers = [self.bind(base)]
+            deliver_brief(base, hx, "Q-211", minutes_ago=10, pickup=workers[0])
             report(hx, "dev-a", minutes_ago=20, record_id="old")
 
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=workers)
@@ -230,13 +259,13 @@ class BindingRules(unittest.TestCase):
             self.assertIsNone(worker["last_task"])
 
 
-class ProgressRules(unittest.TestCase):
+class ProgressRules(PickupCase):
     def test_progress_line_newest_valid_wins(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             base, hx = make_root(tmp)
-            workers = [make_worker("dev-a")]
-            deliver_brief(base, hx, "Q-301", minutes_ago=20)
+            workers = [self.bind(base)]
+            deliver_brief(base, hx, "Q-301", minutes_ago=20, pickup=workers[0])
             progress = base / ".artifacts" / "Q-301" / "PROGRESS.md"
             progress.parent.mkdir(parents=True)
             progress.write_text(
@@ -255,15 +284,16 @@ class ProgressRules(unittest.TestCase):
             self.assertEqual(worker["last_signal"]["source"], "progress")
             self.assertEqual(worker["last_signal"]["age_minutes"], 4)
 
-    def test_progress_file_without_line_is_inferred_started(self) -> None:
+    def test_progress_file_without_line_is_unknown(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             base, hx = make_root(tmp)
-            workers = [make_worker("dev-a")]
+            workers = [self.bind(base)]
             deliver_brief(
                 base,
                 hx,
                 "Q-401",
+                pickup=workers[0],
                 minutes_ago=20,
                 progress_line="Progress: .artifacts/Q-401/PROGRESS.md",
             )
@@ -275,9 +305,8 @@ class ProgressRules(unittest.TestCase):
 
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=workers)
             worker = board["workers"][0]
-            self.assertEqual(worker["progress"]["source"], "inferred")
-            self.assertEqual(worker["progress"]["stage"], "started")
-            self.assertEqual(worker["progress"]["percent"], 50)
+            self.assertEqual(worker["task"]["ref"], "Q-401")
+            self.assertIsNone(worker["progress"])
 
     def test_hc_turn_change_is_a_heartbeat_signal(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
@@ -362,7 +391,7 @@ class HeadlessAndStaleRules(unittest.TestCase):
             self.assertEqual(refs["Q-506"]["last_signal"]["source"], "outcome")
             self.assertEqual(refs["Q-506"]["last_signal"]["age_minutes"], 5)
 
-    def test_stale_rows_hidden_except_live_hold(self) -> None:
+    def test_working_pane_does_not_revive_stale_brief(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             base_a, hx_a = make_root(tmp, "projA")
@@ -380,7 +409,7 @@ class HeadlessAndStaleRules(unittest.TestCase):
             ]
             board = collect_mod.collect(now=NOW, roots=[hx_a, hx_b, hx_c], hc_workers=workers)
             by_name = {row["name"]: row for row in board["workers"]}
-            self.assertEqual(by_name["dev-a"]["task"]["ref"], "Q-601", "a live worker holds it")
+            self.assertIsNone(by_name["dev-a"]["task"])
             self.assertEqual(by_name["dev-a"]["last_signal"]["source"], "hc")
             self.assertIsNone(by_name["dev-b"]["task"])
             self.assertIsNone(by_name["dev-b"]["last_task"], "ended task older than 24h is dropped")
@@ -444,11 +473,9 @@ class AgentRowsAndPlainHistory(unittest.TestCase):
             self.assertEqual(opencode["status"], "working")
             self.assertEqual(opencode["status_word"], "Working")
             self.assertEqual(opencode["project"], "projA")
-            self.assertEqual(opencode["task"]["ref"], "Q-1843")
-            self.assertEqual(opencode["task"]["title"], "Team board, unit 1: the live data layer (layout-independent)")
-            self.assertEqual(opencode["task"]["title_source"], "jotarium")
-            self.assertEqual(opencode["started_at"], iso(at(30)))
-            self.assertEqual(opencode["progress"]["percent"], 40)
+            self.assertIsNone(opencode["task"])
+            self.assertIsNone(opencode["started_at"])
+            self.assertIsNone(opencode["progress"])
             self.assertIn("dev-opencode", opencode["aliases"])
 
             codex = by_id["dev-codex"]
@@ -470,7 +497,7 @@ class AgentRowsAndPlainHistory(unittest.TestCase):
             self.assertEqual(finished["last_task"]["ref"], "Q-1836")
             self.assertTrue(finished["label"].endswith("(headless)"))
 
-    def test_report_sentence_uses_jotarium_title_and_why_line(self) -> None:
+    def test_report_sentence_uses_jotarium_title_without_message_prose(self) -> None:
         def query(name: str, payload: dict) -> dict:
             if name == "listItems":
                 return {
@@ -521,12 +548,9 @@ class AgentRowsAndPlainHistory(unittest.TestCase):
             entry = next(item for item in board["history"] if item["source"] == "report")
             self.assertEqual(entry["ref"], "Q-910")
             self.assertEqual(entry["title"], "Fixed hx holding briefs for idle workers")
-            self.assertEqual(entry["why"], "hx now reads the screen before queueing.")
-            self.assertTrue(
-                entry["summary"].startswith(
-                    "Fixed hx holding briefs for idle workers: hx now reads the screen before queueing. Done, "
-                )
-            )
+            self.assertIsNone(entry["why"])
+            self.assertNotIn("hx now reads the screen", json.dumps(board))
+            self.assertTrue(entry["summary"].startswith("Fixed hx holding briefs for idle workers. Done, "))
             self.assertNotIn("reported done", entry["summary"])
 
     def test_report_matches_latest_brief_even_when_body_mentions_older_ref(self) -> None:
@@ -549,7 +573,8 @@ class AgentRowsAndPlainHistory(unittest.TestCase):
             entry = next(item for item in board["history"] if item["source"] == "report")
             self.assertEqual(entry["ref"], "Q-921")
             self.assertEqual(entry["title"], "Newer task")
-            self.assertTrue(entry["summary"].startswith("Newer task: mentions Q-920 as history. Done, "))
+            self.assertTrue(entry["summary"].startswith("Newer task. Done, "))
+            self.assertNotIn("mentions Q-920", json.dumps(board))
 
     def test_report_without_why_uses_jotarium_closing_comment(self) -> None:
         calls: list[tuple[str, dict]] = []
@@ -608,7 +633,7 @@ class AgentRowsAndPlainHistory(unittest.TestCase):
 
 
 class Q1880ReplayAndHistoryDetail(unittest.TestCase):
-    def test_replay_failed_devin_then_forced_opencode_pointer_shows_opencode_on_q1871(self) -> None:
+    def test_failed_devin_keeps_history_and_forced_opencode_delivery_is_not_pickup(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             base, hx = make_root(tmp)
@@ -691,9 +716,8 @@ class Q1880ReplayAndHistoryDetail(unittest.TestCase):
             opencode = by_id["dev-opencode"]
             self.assertEqual(opencode["status"], "working")
             self.assertEqual(opencode["status_word"], "Working")
-            self.assertEqual(opencode["task"]["ref"], "Q-1871")
-            self.assertEqual(opencode["task"]["title"], q1871_title)
-            self.assertEqual(opencode["started_at"], iso(at(4)))
+            self.assertIsNone(opencode["task"])
+            self.assertIsNone(opencode["started_at"])
 
             failed = [
                 agent for agent in board["agents"]
@@ -711,7 +735,7 @@ class Q1880ReplayAndHistoryDetail(unittest.TestCase):
             self.assertEqual(row["last_task"]["failure"]["reason"], "idle-timeout")
             self.assertIn("failed: idle-timeout", row["last_task"]["progress"]["note"])
 
-    def test_open_ledger_owner_wins_over_pointer_sent_to_another_agent(self) -> None:
+    def test_ledger_owner_and_pointer_recipient_both_need_pickup(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             base, hx = make_root(tmp)
@@ -749,7 +773,7 @@ class Q1880ReplayAndHistoryDetail(unittest.TestCase):
             ]
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=workers)
             by_id = {agent["id"]: agent for agent in board["agents"]}
-            self.assertEqual(by_id["dev-opencode"]["task"]["ref"], "Q-1888")
+            self.assertIsNone(by_id["dev-opencode"]["task"])
             self.assertIsNone(by_id["dev-codex"]["task"])
 
     def test_failed_routing_outcome_without_run_dir_is_not_a_headless_row(self) -> None:
@@ -804,14 +828,9 @@ class Q1880ReplayAndHistoryDetail(unittest.TestCase):
             )
             entry = next(item for item in board["history"] if item["source"] == "report")
             self.assertEqual(entry["title"], "Short history task")
-            self.assertTrue(
-                entry["summary"].startswith(
-                    "Short history task: hx reads the screen before queueing. Done, "
-                )
-            )
-            self.assertTrue(
-                entry["detail"].startswith("hx reads the screen before queueing. Done, ")
-            )
+            self.assertTrue(entry["summary"].startswith("Short history task. Done, "))
+            self.assertTrue(entry["detail"].startswith("Work on Q-1891. Done, "))
+            self.assertNotIn("reads the screen before queueing", json.dumps(board))
 
 
 class Q1884RowFixtures(unittest.TestCase):
@@ -897,12 +916,11 @@ class Q1884RowFixtures(unittest.TestCase):
             agents = {row["id"]: row for row in board["agents"]}
             lead_row = agents["dev-lead"]
             self.assertEqual(lead_row["status_word"], "Working")
-            self.assertIsNone(lead_row["task"]["ref"])
-            self.assertEqual(lead_row["task"]["title"], "Kickoff session: live run and team dashboard")
-            self.assertEqual(lead_row["task"]["title_source"], "terminal")
+            self.assertIsNone(lead_row["task"])
+            self.assertNotIn(lead["title"], json.dumps(board))
             self.assertFalse(any((row.get("task") or {}).get("ref") in {"Q-1591", "Q-1592"} for row in board["agents"]))
 
-    def test_recent_open_ledger_task_with_unfinished_item_can_be_current_lead_work(self) -> None:
+    def test_recent_open_ledger_task_cannot_establish_current_lead_work(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             base, hx = make_root(tmp)
@@ -934,12 +952,10 @@ class Q1884RowFixtures(unittest.TestCase):
                 now=NOW, roots=[hx], hc_workers=[lead], adapter=adapter
             )
             worker = next(row for row in board["workers"] if row["name"] == "dev-lead")
-            self.assertEqual(worker["task"]["ref"], "Q-1884")
-            self.assertEqual(worker["task"]["title"], "Board fix 2: ledger task current")
-            self.assertEqual(worker["task"]["brief_at"], iso(at(2)))
-            self.assertEqual(worker["project_source"], "ledger")
+            self.assertIsNone(worker["task"])
+            self.assertEqual(worker["project_source"], "cwd")
             lead_row = next(row for row in board["agents"] if row["id"] == "dev-lead")
-            self.assertEqual(lead_row["task"]["ref"], "Q-1884")
+            self.assertIsNone(lead_row["task"])
             self.assertEqual(lead_row["project"], "projA")
 
     def test_route_decision_alone_is_not_a_headless_row_but_run_dir_is(self) -> None:
@@ -1003,8 +1019,7 @@ class Q1889WorkerStatusFixtures(unittest.TestCase):
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[worker])
             row = next(a for a in board["agents"] if a["id"] == "dev-opencode")
             self.assertEqual(row["status_word"], "Working")
-            self.assertEqual(row["task"]["ref"], "Q-1901")
-            self.assertEqual(row["task"]["title"], "First task")
+            self.assertIsNone(row["task"])
             self.assertIsNone(row["last_task"])
 
             worker["status"] = "idle"
@@ -1012,7 +1027,7 @@ class Q1889WorkerStatusFixtures(unittest.TestCase):
             row = next(a for a in board["agents"] if a["id"] == "dev-opencode")
             self.assertEqual(row["status"], "idle")
             self.assertEqual(row["status_source"], "pane")
-            self.assertEqual(row["task"]["ref"], "Q-1901")
+            self.assertIsNone(row["task"])
 
             report(hx, "dev-opencode", minutes_ago=20, record_id="q1901-report")
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[worker])
@@ -1034,12 +1049,11 @@ class Q1889WorkerStatusFixtures(unittest.TestCase):
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[worker])
             row = next(a for a in board["agents"] if a["id"] == "dev-opencode")
             self.assertEqual(row["status_word"], "Working")
-            self.assertEqual(row["task"]["ref"], "Q-1902")
-            self.assertEqual(row["task"]["title"], "New task")
+            self.assertIsNone(row["task"])
             self.assertIsNone(row["last_task"])
 
 
-class CollectorCliAndReadOnly(unittest.TestCase):
+class CollectorCliAndReadOnly(PickupCase):
     def _snapshot(self, root: Path) -> dict[str, bytes]:
         return {
             str(path.relative_to(root)): path.read_bytes()
@@ -1054,8 +1068,8 @@ class CollectorCliAndReadOnly(unittest.TestCase):
             base, hx = make_root(tmp, "projA")
             worktrees = tmp / "Worktrees"
             worktrees.mkdir()
-            deliver_brief(base, hx, "Q-701", minutes_ago=7)
-            workers = [make_worker("dev-a", status_at=at(30))]
+            workers = [self.bind(base)]
+            deliver_brief(base, hx, "Q-701", minutes_ago=7, pickup=workers[0])
             hc_json = tmp / "hc.json"
             hc_json.write_text(json.dumps({"workers": workers}), encoding="utf-8")
             before = self._snapshot(hx)
@@ -1149,17 +1163,19 @@ class CollectorCliAndReadOnly(unittest.TestCase):
 
             board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[make_worker("dev-a")])
             self.assertEqual([entry["ref"] for entry in board["history"]], [None])
-            self.assertIn("recent work", board["history"][0]["summary"])
+            self.assertEqual(board["history"][0]["at"], iso(at(60)))
+            self.assertNotIn("recent work", json.dumps(board))
             self.assertNotIn("old history", json.dumps(board))
 
     def test_fixture_adapter_enriches_title_parent_chain_and_blockers(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             base, hx = make_root(tmp)
-            deliver_brief(base, hx, "Q-1838", minutes_ago=6, title="Brief title")
+            worker = self.bind(base)
+            deliver_brief(base, hx, "Q-1838", minutes_ago=6, title="Brief title", pickup=worker)
             adapter = JotariumAdapter.fixture(FIXTURE_JOTARIUM)
             board = collect_mod.collect(
-                now=NOW, roots=[hx], hc_workers=[make_worker("dev-a")], adapter=adapter
+                now=NOW, roots=[hx], hc_workers=[worker], adapter=adapter
             )
             task = board["workers"][0]["task"]
             self.assertEqual(task["title"], "Rename the Gilded rarity slot everywhere")
@@ -1195,7 +1211,9 @@ class CollectorCliAndReadOnly(unittest.TestCase):
             (hx / "routing.jsonl").write_text(
                 "\n".join(json.dumps(row) for row in routing) + "\n", encoding="utf-8"
             )
-            board = collect_mod.collect(now=NOW, roots=[hx], hc_workers=[make_worker("dev-a")])
+            # Keep the fixture's Projects directory independent of the test runner's parent path.
+            with chdir(tmp):
+                board = collect_mod.collect(now=NOW, roots=[hx.relative_to(tmp)], hc_workers=[make_worker("dev-a")])
             self.assertEqual(board["history_days"], 7)
             entries = board["history"]
             self.assertEqual(len(entries), 3)
@@ -1205,7 +1223,7 @@ class CollectorCliAndReadOnly(unittest.TestCase):
             self.assertEqual(by_source["report"]["worker"], "dev-a")
             self.assertEqual(by_source["report"]["ref"], "Q-801")
             self.assertEqual(by_source["report"]["title"], "Finished task")
-            self.assertIn("Finished task: test.", by_source["report"]["summary"])
+            self.assertIn("Finished task. Done,", by_source["report"]["summary"])
             self.assertIn("Done,", by_source["report"]["summary"])
             self.assertEqual(by_source["report"]["event"], "reported done")
             self.assertEqual(by_source["checkpoint"]["worker"], "dev-a")
@@ -1225,10 +1243,11 @@ class CollectorCliAndReadOnly(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             tmp = Path(raw)
             base, hx = make_root(tmp)
-            deliver_brief(base, hx, "Q-702", minutes_ago=6, title="Brief title")
+            worker = self.bind(base)
+            deliver_brief(base, hx, "Q-702", minutes_ago=6, title="Brief title", pickup=worker)
             adapter = JotariumAdapter(broken, "live")
             board = collect_mod.collect(
-                now=NOW, roots=[hx], hc_workers=[make_worker("dev-a")], adapter=adapter
+                now=NOW, roots=[hx], hc_workers=[worker], adapter=adapter
             )
             task = board["workers"][0]["task"]
             self.assertEqual(task["title"], "Brief title")
@@ -1293,8 +1312,8 @@ class DevinCloudSlotRows(unittest.TestCase):
             busy = rows["DEVIN-CLOUD-01"]
             self.assertEqual(busy["status"], "working")
             self.assertEqual(busy["status_word"], "Working")
-            self.assertEqual(busy["task"]["title"], "Q-1929 board rows")
-            self.assertEqual(busy["current_task"], "Q-1929 board rows")
+            self.assertIsNone(busy["task"])
+            self.assertIsNone(busy["current_task"])
             self.assertEqual(busy["project"], "projA")
             self.assertEqual(busy["billing_mode"], "free")
             self.assertEqual(busy["session_id"], "sess-1")
@@ -1305,7 +1324,7 @@ class DevinCloudSlotRows(unittest.TestCase):
             self.assertEqual(available["status"], "idle")
             self.assertEqual(available["status_word"], "Idle")
             self.assertIsNone(available["current_task"])
-            self.assertEqual(available["task"]["title"], "No task right now")
+            self.assertIsNone(available["task"])
             self.assertEqual(available["session_id"], "sess-2")
             self.assertEqual(available["last_signal"]["age_minutes"], 120)
 
@@ -1323,7 +1342,8 @@ class DevinCloudSlotRows(unittest.TestCase):
             self.assertIn("DEVIN-CLOUD-01", plain)
             self.assertIn("free", plain)
             self.assertIn("session sess-1", plain)
-            self.assertIn("Q-1929 board rows", plain)
+            self.assertNotIn("Q-1929 board rows", plain)
+            self.assertIn("check this agent", plain)
             self.assertIn("Unavailable: quota exhausted", plain)
 
     def test_attached_slot_links_only_to_the_matching_live_cloud_seat(self) -> None:

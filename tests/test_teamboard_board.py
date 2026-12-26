@@ -40,6 +40,20 @@ BOARD = {
 
 
 class TuiRendering(unittest.TestCase):
+    def test_working_rows_do_not_borrow_task_or_progress(self) -> None:
+        row = {"name": "dev-codex", "status": "working", "title": "Q-900 old title",
+               "last_task": {"ref": "Q-901", "title": "Previous"},
+               "task_unknown_reason": "No matching message.",
+               "progress": {"percent": 50, "source": "inferred"}}
+        for key in ("agents", "workers"):
+            plain = board_mod.render_tui({key: [row]}, width=120)
+            self.assertIn("Task unknown. No matching message.", plain)
+            self.assertNotIn("Q-90", plain)
+            known = board_mod.render_tui({key: [{**row, "task": {"ref": "Q-902"}}]}, width=160)
+            self.assertIn("Q-902", known)
+            self.assertNotIn("No matching message", known)
+            self.assertNotIn("50%", known)
+
     def test_render_tui_shows_strip_task_tree_and_stale_badge(self) -> None:
         frame = board_mod.render_tui(BOARD, width=120)
         plain = frame.replace("\x1b[0m", "")
