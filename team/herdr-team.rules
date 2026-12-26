@@ -49,3 +49,5 @@ prefix_rule(pattern=["hc", "keys", "t2x", "/", "c", "o", "m", "p", "a", "c", "t"
 prefix_rule(pattern=["C:\\windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-Command", "hc wait t2x --timeout 900"], decision="allow")
 prefix_rule(pattern=["hc", "wait", "t2x", "--timeout", "900"], decision="allow")
 prefix_rule(pattern=["hc", "send", "t2x"], decision="allow")
+# Creator 26 Dec (Q-2943): Codex seats may get and give back their own scratch folder. The tool takes no paths and deletes only what it handed out to the same live terminal.
+prefix_rule(pattern=["C:/Users/caspe/AppData/Local/Microsoft/WindowsApps/PythonSoftwareFoundation.Python.3.11_qbz5n2kfra8p0/python.exe","-I","-S","-B","C:/Users/caspe/.herdr-team/own_scratch.py",["new","clean"]], decision="allow")
