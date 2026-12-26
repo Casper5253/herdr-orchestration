@@ -15,6 +15,7 @@ from hx import spawn
 DEADLINE_SECONDS = 60
 POLL_SECONDS = 2
 CLOUD_WATCH_SECONDS = 3600
+CLOUD_POLL_SECONDS = 10  # each look launches several programs, and a cloud unit takes minutes
 AUTH_TIMEOUT_SECONDS = 8
 
 
@@ -147,4 +148,4 @@ def observe_cloud_finish(path: Path, check: dict, *, detected=None, clock=time.t
                 )
             return
         previous_parent = parent
-        sleep(min(POLL_SECONDS, max(0.0, deadline - clock())))
+        sleep(min(CLOUD_POLL_SECONDS, max(0.0, deadline - clock())))

@@ -163,6 +163,33 @@ def test_finished_turn_ownership_requires_the_exact_parent_seat(tmp_path: Path, 
         assert receipt["notification"] == "uncertain"
 
 
+def test_a_long_cloud_unit_is_watched_without_flooding_the_laptop(tmp_path: Path):
+    """Each look starts several programs; two per second-pair for an hour filled the processor (26 Dec)."""
+    child = _member("dev-cloud2", "t84", 7, created_ms=22)
+    child["status"] = "working"
+    parent = _member("dev-sol2", "t80", 4, created_ms=11)
+
+    class Counting(FakeHost):
+        looks = 0
+
+        def info(self, name):
+            Counting.looks += 1
+            return super().info(name)
+
+    now = 100.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    handoff_check.observe_cloud_finish(
+        tmp_path / ("d" * 32 + ".json"), _cloud_check(), detected=Counting(child, parent),
+        clock=lambda: now, sleep=sleep, notify=lambda *args, **kwargs: ("uncertain", None),
+    )
+    assert now >= 3600
+    assert 2 < Counting.looks <= 2 * 3600 / 10 + 2
+
+
 _AGENTS = {"result": {"agents": [
     {"name": "dev-claude", "pane_id": "w8:p1", "agent_status": "idle"},
     {"name": "dev-codex", "pane_id": "w8:p2", "agent_status": "idle"},
