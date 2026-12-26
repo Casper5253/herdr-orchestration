@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/hx-usage.test.mjs"
+    "test": "node --test --test-concurrency=1 tests/hx-usage.test.mjs tests/files.test.mjs"
   }
 }

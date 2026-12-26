@@ -7,7 +7,7 @@ import os
 import re
 from pathlib import Path
 
-from hx import paths
+from hx import paths, vocabulary
 
 # --- shared delivery-aware Report contract (Q-2014) --------------------------
 #
@@ -308,6 +308,7 @@ _SCRIPTLESS_NPM = frozenset(
 )
 OUTSIDE_CHECK_CUTOVER = dt.datetime(2026, 11, 30, 5, 30, tzinfo=dt.timezone.utc).timestamp()
 BRIEF_LINES_CUTOVER = dt.datetime(2026, 12, 5, 10, 6, tzinfo=dt.timezone.utc).timestamp()
+TERMS_CUTOVER = dt.datetime(2026, 12, 26, 16, 0, tzinfo=dt.timezone.utc).timestamp()
 
 
 class BriefError(ValueError):
@@ -473,6 +474,13 @@ def outside_check_required(path: Path) -> bool:
 def brief_lines_required(path: Path) -> bool:
     try:
         return path.stat().st_mtime > BRIEF_LINES_CUTOVER
+    except OSError as exc:
+        raise BriefError(f"cannot stat brief {path}: {exc}") from exc
+
+
+def terms_required(path: Path) -> bool:
+    try:
+        return path.stat().st_mtime > TERMS_CUTOVER
     except OSError as exc:
         raise BriefError(f"cannot stat brief {path}: {exc}") from exc
 
@@ -731,6 +739,10 @@ def validate_message(
                     "To fix it, add `Golden first: <commands that prove the current behaviour before the cut>` "
                     "to the brief."
                 )
+        if terms_required(path):
+            terms_error = vocabulary.terms_error(path, text)
+            if terms_error is not None:
+                errors.append(terms_error)
         scope_error = write_scope_error(path, text, receiver)
         if scope_error is not None:
             errors.append(scope_error)
