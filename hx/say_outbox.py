@@ -36,9 +36,9 @@ _HISTORY_WORDS = {
     "swept": "submitted",
     "delivered": "submitted",
     "uncertain": "uncertain",
-    "failed": "cancelled",
+    "failed": "failed",
     "cancelled": "cancelled",
-    "expired": "cancelled",
+    "expired": "expired",
 }
 
 def _now() -> str:
@@ -255,6 +255,10 @@ def _write_state(path: Path, state: str, *, history_extra: str | None = None,
                 "state": prior,
                 "at": record.get("created_at") or record.get("updated_at") or _now(),
             })
+    # The transport intent and the first inconclusive receipt share a state.
+    # Record that outcome once, even when the state word does not change.
+    first_uncertain_receipt = (state == "uncertain" and fields.get("receipt") == "uncertain"
+                               and record.get("receipt") != "uncertain")
     record.update(fields)
     record["state"] = state
     record["delivered"] = state == "delivered"
@@ -263,7 +267,8 @@ def _write_state(path: Path, state: str, *, history_extra: str | None = None,
         record["delivered_at"] = record["updated_at"]
     mapped = (fields["receipt"] if state == "uncertain" and fields.get("receipt") in ("queued", "staged")
               else _HISTORY_WORDS.get(state))
-    if mapped is not None and (not history or history[-1].get("state") != mapped):
+    if mapped is not None and (
+            not history or history[-1].get("state") != mapped or first_uncertain_receipt):
         entry = {"state": mapped, "at": record["updated_at"]}
         if fields.get("note") is not None:
             entry["note"] = fields["note"]
