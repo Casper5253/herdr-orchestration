@@ -7,6 +7,12 @@ param(
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
+# A linked worktree has a .git file, not a folder. It is often behind main, and on 26 Dec one put old rules live.
+$sideCopy = Test-Path -LiteralPath (Join-Path $PSScriptRoot '.git') -PathType Leaf
+$realHome = [IO.Path]::GetFullPath($HomeDir).TrimEnd('\') -eq [IO.Path]::GetFullPath([Environment]::GetFolderPath('UserProfile')).TrimEnd('\')
+if ($sideCopy -and $realHome -and -not $DryRun) {
+    throw 'refusing: this is a linked worktree. Install from the main checkout, or pass -HomeDir with a scratch folder.'
+}
 $src = Join-Path $PSScriptRoot 'team'
 $home_ = $HomeDir
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'

@@ -98,3 +98,21 @@ def test_dry_run_prints_and_changes_nothing(home: Path) -> None:
                for line in result.stdout.splitlines())
     assert not any(line.startswith("installed") for line in result.stdout.splitlines())
     assert list(home.rglob("*")) == []
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_linked_worktree_never_installs_into_the_real_home(tmp_path: Path, linked: bool) -> None:
+    # No team/ folder here, so even a broken guard stops before touching the real home.
+    root = tmp_path / "copy"
+    root.mkdir()
+    script = Path(__file__).resolve().parents[1] / "install.ps1"
+    (root / "install.ps1").write_bytes(script.read_bytes())
+    if linked:
+        (root / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    else:
+        (root / ".git").mkdir()
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(root / "install.ps1")],
+        capture_output=True, text=True)
+    assert result.returncode != 0
+    assert ("linked worktree" in result.stderr) is linked
