@@ -29,6 +29,7 @@ _DEVIN_FOOTER_RULE = re.compile(r"[─—\-=\s]*[─—\-=][─—\-=\s]*")
 _DEVIN_COMPOSER_TOP = re.compile(r"─{3,}(?: \S.* ─+)?")
 _DEVIN_STATUS_LINE = re.compile(r"\S.* · \S.*")
 _CODEX_STATUS_LINE = re.compile(r"context left|^\s*gpt-", re.IGNORECASE)
+_CODEX_SCROLL_HINT = re.compile(r"^[ \t]*(?:↓[ \t]*Back to bottom\b|(?:enter/)?esc latest\b)", re.I | re.M)
 
 
 _COMPOSER_KINDS = frozenset({"codex", "devin", "opencode"})
@@ -77,6 +78,8 @@ def _composer_text(text: str, kind: str, *, allow_full_devin: bool = False) -> s
             return None
         return "".join(reversed(rows))
     if kind == "codex":
+        if _CODEX_SCROLL_HINT.search(text or ""):
+            return None
         status = next((index for index in range(len(lines) - 1, -1, -1)
                        if _CODEX_STATUS_LINE.search(lines[index])), None)
         if status is None:
@@ -1835,7 +1838,7 @@ class HcHost:
         time.sleep(CODEX_ENTER_PAUSE)
         for _ in range(CODEX_ENTER_LOOKS):
             try:
-                screen = self.read_address(address, 60)
+                screen = self.read_address(address, 0)
                 live = self._member_at(address)
                 if (time.monotonic() > deadline or live["status"] in ("blocked", "error")
                         or not live.get("pid") or not live.get("created_ms")

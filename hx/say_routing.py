@@ -104,7 +104,7 @@ def _observed_receiver_model(detected: host.Host, destination: host.Member, poli
             if isinstance(model, str) and model.strip():
                 return model.strip()
         try:
-            screen = detected.read(name, lines=30)
+            screen = detected.read(name, lines=0)
         except Exception:
             return None
         return _codex_footer_model(str(screen))

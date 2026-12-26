@@ -254,6 +254,43 @@ def test_pasted_enter_needs_one_separate_key_and_exact_log_input(scenario):
     assert code == 0 and record(path)["delivered"] and hc.calls == [TEXT]
 
 
+@pytest.mark.parametrize("scroll", [
+    "",
+    "  ↓ Back to bottom · esc\n  enter/esc latest",
+    "  ↓ Back to bottom · esc\n\n› \n\n  GPT-6.1 Terra low · ~\\repo",
+    "› \n\n  GPT-6.1 Terra low · ~\\repo\n  enter/esc latest",
+])
+def test_now_reads_only_live_idle_codex_and_never_keys_out_of_scrollback(scenario, capsys, scroll):
+    hc = scenario("idle")
+    hc.sol_orch["status"] = "idle"
+    live = hc.read
+
+    def read(name, lines):
+        if scroll:
+            # Even an old prompt that looks empty cannot authorize a send.
+            return host.ReadText(scroll, how="screen")
+        if lines:
+            return host.ReadText("  ↓ Back to bottom · esc\n  enter/esc latest", how="screen")
+        return live(name, lines)
+
+    def send(name, text, **kwargs):
+        hc.calls.append(text)
+        hc.accept()
+        return host.SendResult(started=True, status="working", turn=8, ended=False, reason=None)
+
+    hc.read, hc.send_checked = read, send
+    code = say.say("sol-orch", BODY, now=True)
+    path, = hc.outbox.glob("*.json")
+    assert not hc.keys
+    if scroll:
+        assert code == 1 and not hc.calls
+        assert "scrolled" in capsys.readouterr().out
+        assert record(path)["state"] == "failed" and record(path)["no_send"]
+        assert say.retry_pending() == 0 and not hc.calls and not hc.keys
+    else:
+        assert code == 0 and record(path)["delivered"] and hc.calls == [TEXT]
+
+
 @pytest.mark.parametrize("case", ["wrapped", "other title", "dialog", "slow history", "slow roster"])
 def test_idle_codex_checks_the_bound_visible_composer(scenario, case):
     hc = scenario(case)

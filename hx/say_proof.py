@@ -233,7 +233,7 @@ def wait(detected, path, record, sender, before, steering):
         if (not queued and codex and before
                 and not say_receipts._codex_last_queued_is_ours(before, text, sender)):
             try:
-                screen = detected.read_address(member["address"], 200)
+                screen = detected.read_address(member["address"], 0)
                 if screen.complete or screen.how == "screen":
                     queued = say_receipts._codex_last_queued_is_ours(screen, text, sender)
                     staged = not queued and host._codex_holds_message(

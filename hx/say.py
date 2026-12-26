@@ -904,6 +904,10 @@ OPENCODE_WARNING_REFUSAL_KIND = "opencode-warning-hides-composer"
 
 def _composer_refusal(path: Path, where: str, kind: str, screen: str, staged: str | None,
                       current_state: str) -> tuple[str, str | None, tuple[str, str]] | None:
+    if kind == "codex" and host._CODEX_SCROLL_HINT.search(screen):
+        reason = "Codex is scrolled up. No message was sent. Return to the bottom before sending again."
+        _write_state(path, "failed", note=reason, no_send=True)
+        return "failed", reason, (where, "refused")
     if (kind == "opencode" and host.opencode_max_listeners_warning(screen)
             and (staged is None or host.opencode_warning_hides_composer(screen))):
         reason = (
@@ -913,7 +917,7 @@ def _composer_refusal(path: Path, where: str, kind: str, screen: str, staged: st
             "then retry or send a new message; do not force."
         )
         _write_state(path, "failed", note=f"refused: {reason}", refusal_kind=OPENCODE_WARNING_REFUSAL_KIND,
-                     refusal_reason=reason, no_send=True)
+                     refusal_reason=reason, no_send=True, history_extra="cancelled")
         return "failed", reason, (where, "refused")
     if staged is None:
         return _record_outcome(path, where, "uncertain", "no composer identified")

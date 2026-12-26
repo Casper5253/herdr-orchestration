@@ -426,7 +426,7 @@ def release_idle_hold(agent: host.Member, led: ledger.Ledger, *, detected=None,
     before = _reset_identity_state(agent)
     try:
         hc = detected or _detect()
-        screen = hc.read_address(agent["address"], lines=24)
+        screen = hc.read_address(agent["address"], lines=0 if agent["kind"] == "codex" else 24)
         if not empty_composer(screen, agent["kind"]):
             return False
         if agent["kind"] == "devin":
