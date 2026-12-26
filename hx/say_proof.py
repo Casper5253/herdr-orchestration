@@ -71,7 +71,7 @@ def _instant(value):
     return stamp
 
 
-def _scan(path, member, matches, cursor=None, window=None, *, before_key=False):
+def _scan(path, member, matches, cursor=None, window=None, *, before_key=False, verify_prefix=True):
     """Bind the byte boundary and count both aliases of each Codex input once."""
     kind, sid = member["kind"], member["session_id"]
     counts = dict(event=0, user=0, queue=0)
@@ -91,14 +91,17 @@ def _scan(path, member, matches, cursor=None, window=None, *, before_key=False):
             remaining = cursor["offset"]
             if type(remaining) is not int or remaining < 0:
                 return None
-            while remaining:
-                chunk = stream.read(min(remaining, 1024 * 1024))
-                if not chunk:
+            if verify_prefix:
+                while remaining:
+                    chunk = stream.read(min(remaining, 1024 * 1024))
+                    if not chunk:
+                        return None
+                    prefix.update(chunk)
+                    remaining -= len(chunk)
+                if prefix.hexdigest() != cursor["prefix"]:
                     return None
-                prefix.update(chunk)
-                remaining -= len(chunk)
-            if prefix.hexdigest() != cursor["prefix"]:
-                return None
+            else:
+                stream.seek(remaining)
             previous = cursor["counts"]
             if any(type(previous[k]) is not int or previous[k] < 0 for k in counts):
                 return None
@@ -128,7 +131,8 @@ def _scan(path, member, matches, cursor=None, window=None, *, before_key=False):
                         return None
                 counts[rep] += 1
         if bound:
-            return dict(file=identity, offset=stream.tell(), prefix=prefix.hexdigest(), counts=counts)
+            digest = cursor["prefix"] if cursor else prefix.hexdigest()
+            return dict(file=identity, offset=stream.tell(), prefix=digest, counts=counts)
     return None
 
 
@@ -156,7 +160,7 @@ def _submitted(scan):
     return max(counts["event"], counts["user"])
 
 
-def observe(record, live, log=None, *, before_key=False):
+def observe(record, live, log=None, *, before_key=False, verify_prefix=True):
     proof = record.get("proof")
     try:
         if (not proof or not proof["cursor"] or proof["id"] != record["id"]
@@ -170,7 +174,8 @@ def observe(record, live, log=None, *, before_key=False):
             record["text"], dict(address=proof["address"], name=proof.get("carried_by") or proof["sender"]))
         cursor = proof["cursor"]
         log = log or _log(live["kind"], live["session_id"])
-        after = log and _scan(log, live, envelopes.__contains__, cursor, before_key=before_key)
+        after = log and _scan(log, live, envelopes.__contains__, cursor,
+                              before_key=before_key, verify_prefix=verify_prefix)
         if after and _submitted(after) > _submitted(cursor):
             return "submitted"
         if after and after["counts"]["queue"] > cursor["counts"]["queue"]:

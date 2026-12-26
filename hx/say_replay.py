@@ -393,6 +393,15 @@ def _list_inbound_reports_for_lead(
     return len(reports)
 
 
+def _sweepable_report_state(record: dict) -> bool:
+    state = say_outbox._record_state(record)
+    if state == "accepted":
+        return True
+    return (state == "uncertain" and record.get("receipt") == "queued"
+            and any(entry.get("state") == "accepted"
+                    for entry in say_outbox._history_entries(record)))
+
+
 def _drain_reports_for_lead(detected: host.Host, lead_member: host.Member) -> int:
     """Print each accepted inbound report once, then resolve it.
 
@@ -415,7 +424,7 @@ def _drain_reports_for_lead(detected: host.Host, lead_member: host.Member) -> in
             continue
         try:
             record = say_outbox._read_record(path)
-            if record is None or say_outbox._record_state(record) != "accepted":
+            if record is None or not _sweepable_report_state(record):
                 continue
             message_id = str(record.get("id") or path.stem)
             sender = str(record.get("sender") or "")
@@ -454,7 +463,7 @@ def _lead_inbound_reports(lead_member: host.Member) -> list[tuple[Path, dict]]:
         if not (name.startswith(f"{lead_team}__") or name.startswith(f"{lead_team}-")):
             continue
         for path, record in sorted(say_outbox.directory_entries(directory)):
-            if record is None or say_outbox._record_state(record) != "accepted":
+            if record is None or not _sweepable_report_state(record):
                 continue
             sender = str(record.get("sender") or "")
             target = str(record.get("target") or "")

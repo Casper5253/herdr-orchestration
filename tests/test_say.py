@@ -742,6 +742,43 @@ def test_the_lead_sweep_flushes_before_marking_the_report(monkeypatch, sent, tmp
     assert say._record_state(say._read_record(second)) == "accepted"
 
 
+def test_a_queued_report_after_accepted_intent_is_swept_once_and_plain_queue_stays(
+    monkeypatch, sent, tmp_path, capsys,
+):
+    monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "claude"})
+    outbox = tmp_path / ".hx" / "outbox" / "dev__codex"
+    outbox.mkdir(parents=True)
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    base = {
+        "sender": "dev-codex", "sender_key": "dev__codex", "target": "claude",
+        "created_at": now, "updated_at": now, "state": "uncertain",
+        "receipt": "queued", "delivered": False,
+        "note": "held by receiver; do not retry",
+        "history": [
+            {"state": "held", "at": now},
+            {"state": "accepted", "at": now, "note": "transport intent; do not retry"},
+            {"state": "queued", "at": now, "note": "held by receiver; do not retry"},
+        ],
+    }
+    report = dict(base, id="queued-report", body="[team report from dev-codex] STATUS: done. WHY: queued once",
+                  text="[team report from dev-codex] STATUS: done. WHY: queued once")
+    plain = dict(base, id="queued-plain", body="[team from dev-codex] ordinary queued input",
+                 text="[team from dev-codex] ordinary queued input")
+    for row in (report, plain):
+        (outbox / f"{row['id']}.json").write_text(json.dumps(row), encoding="utf-8")
+
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
+    assert main(["say", "--pending"]) == 0
+    output = capsys.readouterr().out
+    assert output.count("WHY: queued once") == 1
+    assert "ordinary queued input" not in output
+    assert say._record_state(say._read_record(outbox / "queued-report.json")) == "swept"
+    assert say._record_state(say._read_record(outbox / "queued-plain.json")) == "uncertain"
+
+    assert main(["say", "--pending"]) == 0
+    assert "WHY: queued once" not in capsys.readouterr().out
+
+
 def test_a_plain_lead_message_is_not_kept_for_lead(monkeypatch, sent, tmp_path, capsys):
     monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
     monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "claude"})

@@ -42,6 +42,7 @@ from hx.say_receipts import (
 )
 
 DELIVERY_WAIT_SECONDS = 2.0
+BOUND_RECEIPT_WAIT_SECONDS = 12.0
 # Live probe on 9 Nov: a 103-char message arrived automatically; 1120-1312 char
 UNCONFIRMED_LONG_CHARS = 1000
 # The pointer must stay inside the transport bound that the probe showed works.
@@ -1050,13 +1051,21 @@ def _wait_bound_codex(
     sender: host.Member,
     before: str,
     steering: bool,
+    receipt_deadline: float | None = None,
 ) -> tuple[str, str | None]:
     member = record["proof"]["recipient"]
     text = record["text"]
     message_id = path.stem
     start = time.monotonic()
+    deadline = receipt_deadline if receipt_deadline is not None else start + BOUND_RECEIPT_WAIT_SECONDS
+    transport_start = deadline - BOUND_RECEIPT_WAIT_SECONDS
+    enter_deadline = transport_start + host.CODEX_ENTER_DEADLINE
     queued = False
     staged = False
+    saw_live = False
+    fresh_queue_seen = False
+    queue_readings = 0
+    screen_read_margin = POLL_INTERVAL_SECONDS
     preview_before = host._codex_queued_preview_count(
         before, text, sender, message_id=message_id)
     try:
@@ -1064,27 +1073,52 @@ def _wait_bound_codex(
     except say_proof._READ_ERRORS:
         log = None
     codex = member["kind"] == "codex"
-    for attempt in range(9):
+    attempt = 0
+    live = None
+    while True:
+        now = time.monotonic()
+        if now >= deadline:
+            break
         if attempt:
-            time.sleep(host.CODEX_ENTER_PAUSE if codex else 0.5)
+            fast = now < transport_start + SUBMIT_POLL_SECONDS
+            pause = (POLL_INTERVAL_SECONDS if fast else 1.0) if codex else 0.5
+            time.sleep(min(pause, deadline - now))
+            if time.monotonic() >= deadline:
+                break
         staged = False
         live = say_receipts._host_member(detected, member["name"], bound=member)
         if live is None:
+            if time.monotonic() >= deadline:
+                break
+            attempt += 1
             continue
+        saw_live = True
         if not say_proof.same_seat(member, live):
             return "uncertain", "receiver changed during steer"
-        can_enter = codex and 0 < attempt < 8 and not record.get("enter_used")
-        result = say_proof.observe(record, live, log, before_key=can_enter) if log else None
-        if result == "submitted":
-            return ("steered" if steering else "submitted"), None
+        can_enter = (codex and time.monotonic() >= start + host.CODEX_ENTER_PAUSE
+                     and not record.get("enter_used") and time.monotonic() <= enter_deadline)
+        result = (say_proof.observe(record, live, log, before_key=can_enter,
+                                    verify_prefix=False) if log else None)
+        if result in {"submitted", "queued"}:
+            verified = say_proof.observe(record, live, log, before_key=can_enter)
+            if verified == result:
+                if result == "submitted":
+                    return ("steered" if steering else "submitted"), None
+            result = verified
         queued = result == "queued"
+        fresh_queue_seen = fresh_queue_seen or queued
         if (not queued and codex and before
                 and not say_receipts._codex_last_queued_is_ours(before, text, sender)):
             try:
                 # Requesting history scrolls idle Codex and can consume the
                 # Enter window. The queue and composer are on the live screen.
-                screen = detected.read_address(member["address"], 0)
-                if screen.complete or screen.how == "screen":
+                if time.monotonic() + screen_read_margin > deadline:
+                    screen = None
+                else:
+                    read_started = time.monotonic()
+                    screen = detected.read_address(member["address"], 0)
+                    screen_read_margin = max(screen_read_margin, time.monotonic() - read_started)
+                if screen and (screen.complete or screen.how == "screen"):
                     preview = str(screen)
                     preview_after = host._codex_queued_preview_count(
                         preview, text, sender, message_id=message_id)
@@ -1096,17 +1130,25 @@ def _wait_bound_codex(
                             if _preview_shared_with_pending(
                                     path, record, preview, text, sender, message_id):
                                 return "uncertain", "preview matches another pending message; do not retry"
-                        return ("steered" if steering else "submitted"), None
-                    queued = say_receipts._codex_last_queued_is_ours(preview, text, sender)
-                    staged = not queued and host._codex_holds_message(
+                        queued = True
+                    queued = queued or say_receipts._codex_last_queued_is_ours(preview, text, sender)
+                    fresh_queue_seen = fresh_queue_seen or queued
+                    staged = not queued and not fresh_queue_seen and host._codex_holds_message(
                         preview, text, sender, title=live.get("title"))
-                    if staged and result == "absent":
-                        say_proof._enter_once(
-                            detected, path, record, sender, member,
-                            start + host.CODEX_ENTER_DEADLINE)
+                    if staged and result == "absent" and can_enter:
+                        say_proof._enter_once(detected, path, record, sender, member, enter_deadline)
             except say_proof._READ_ERRORS:
                 pass
-    if live is None:
+        if queued:
+            queue_readings += 1
+            if queue_readings >= 2:
+                return "queued", "held by receiver; do not retry"
+        else:
+            queue_readings = 0
+        if time.monotonic() >= deadline:
+            break
+        attempt += 1
+    if live is None or not saw_live:
         return "uncertain", "receiver observation missing during steer"
     if queued:
         return "queued", "held by receiver; do not retry"
@@ -1578,6 +1620,7 @@ def _deliver(
             if not intent or intent.get("proof") != proof:
                 return "uncertain", "intent lost; do not retry", (where, "uncertain")
         sent_ms = int(time.time() * 1000)
+        transport_started_at = time.monotonic()
         transport_started = True
         try:
             options = {"if_status": "working"} if steer_busy else {}
@@ -1620,7 +1663,8 @@ def _deliver(
         if bound and state != "pending":
             if destination.get("kind") == "codex":
                 outcome, reason = _wait_bound_codex(
-                    detected, path, intent, transport_sender, before_screen, steer_busy)
+                    detected, path, intent, transport_sender, before_screen, steer_busy,
+                    receipt_deadline=transport_started_at + BOUND_RECEIPT_WAIT_SECONDS)
             else:
                 outcome, reason = say_proof.wait(
                     detected, path, intent, transport_sender, before_screen, steer_busy)
@@ -1690,11 +1734,12 @@ def _deliver(
         # text is accepted once; only the lead print sweep may surface it. It
         # is never sent again. A plain lead message keeps the prior uncertain
         # behaviour because the sweep does not read plain messages.
-        if state == "uncertain" and outcome not in {"queued", "staged"} and lead_report_intent:
+        if state == "uncertain" and outcome != "staged" and lead_report_intent:
             state = "accepted"
-            note = KEPT_FOR_LEAD
             reason = KEPT_FOR_LEAD
-            outcome = "kept"
+            if outcome != "queued":
+                note = KEPT_FOR_LEAD
+                outcome = "kept"
         if published_cloud and state == "delivered" and initial_cloud_binding:
             cloud_binding = cloud_brief.pane_binding(_host_member(detected, name))
             sent_turn = result.get("turn")

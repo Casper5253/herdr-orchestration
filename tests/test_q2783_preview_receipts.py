@@ -1,4 +1,4 @@
-"""Q-2783: a queued Codex preview that carries our message is a delivery receipt."""
+"""Q-2783/Q-2961: a queued Codex preview is queue evidence, not delivery proof."""
 from __future__ import annotations
 
 import json
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import host, say
+from hx import host, say, usage
 from test_q2018_busy_codex import SID, record, scenario  # noqa: F401
 
 _FIXTURES = Path(__file__).parent / "fixtures" / "q2783"
@@ -126,14 +126,32 @@ def test_preview_count_must_rise_by_exactly_one(scenario, monkeypatch, capsys):
     "codex-working-preview.txt",
     "codex-compacting-preview.txt",
 ])
-def test_say_receipts_our_codex_preview_while_busy(scenario, monkeypatch, capsys, fixture):
+def test_say_marks_our_codex_preview_queued_until_exact_input(scenario, monkeypatch, capsys, fixture):
     hc = _preview_host(scenario, monkeypatch, "preview", fixture)
-    assert say.say("sol2", _MESSAGE["body"]) == 0
-    assert capsys.readouterr().out.split()[-1] in {"submitted", "steered"}
-    assert hc.now < 10.0
+    assert say.say("sol2", _MESSAGE["body"]) == 1
+    assert capsys.readouterr().out.split()[-1] == "retry)"
     row = _outbox_record(hc)
-    assert row["delivered"] is True and row["state"] == "delivered"
-    assert row["receipt"] in {"submitted", "steered"}
+    assert row["delivered"] is False and row["state"] == "uncertain"
+    assert row["receipt"] == "queued"
+    assert hc.calls == [_TEXT]
+    assert hc.keys == []
+
+
+def test_preview_queued_lead_report_remains_accepted_for_the_sweep(scenario, monkeypatch, capsys):
+    monkeypatch.setattr(usage, "load_policy", lambda: {"lead_role": "sol2"})
+    hc = _preview_host(scenario, monkeypatch, "lead-preview", "codex-working-preview.txt")
+
+    def send_checked(name, text, **kwargs):
+        hc.calls.append(text)
+        hc.on_transport()
+        return {"started": True, "status": "working", "turn": 7, "reason": None, "ended": False}
+
+    hc.send_checked = send_checked
+    assert say.say("sol2", _MESSAGE["body"]) == 0
+
+    row = _outbox_record(hc)
+    assert row["state"] == "accepted" and row["receipt"] == "queued"
+    assert row["delivered"] is False
     assert hc.calls == [_TEXT]
     assert hc.keys == []
 
