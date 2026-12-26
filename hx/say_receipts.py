@@ -12,8 +12,19 @@ SUBMIT_POLL_SECONDS = 10.0  # a busy receiver's turn advances at its next provid
 KEY_SETTLE_SECONDS = 0.75
 POLL_INTERVAL_SECONDS = 0.25
 
-def _host_member(detected: host.Host, name: str) -> host.Member | None:
+def _bound_address(detected: host.Host, name: str, member: host.Member | None) -> str | None:
+    # Custom hosts may supply their own info and read implementations.
+    if (type(detected) is host.HcHost and member is not None
+            and member["name"] == name and host._same_bound_member(member, member)):
+        return member["address"]
+    return None
+
+
+def _host_member(detected: host.Host, name: str, *, bound: host.Member | None = None) -> host.Member | None:
     try:
+        address = _bound_address(detected, name, bound)
+        if address and isinstance(detected, host.HcHost):
+            return detected._member_at(address)
         return detected.info(name)
     except Exception:
         return None
@@ -38,23 +49,29 @@ def _turn_advanced(member: host.Member, sent_turn: int | None) -> bool:
             and isinstance(turn, int) and not isinstance(turn, bool) and turn > sent_turn)
 
 
-def _await_advance(detected: host.Host, name: str, sent_turn: int | None, seconds: float) -> bool:
+def _await_advance(detected: host.Host, name: str, sent_turn: int | None, seconds: float,
+                   *, bound: host.Member | None = None) -> bool:
     """Only a turn advance proves submission. A busy pane may be doing unrelated work."""
-    return _poll_turn(detected, name, sent_turn, seconds, stop_on_working=False) == "turn"
+    return _poll_turn(detected, name, sent_turn, seconds, stop_on_working=False, bound=bound) == "turn"
 
 
-def _wait_started(detected: host.Host, name: str, sent_turn: int | None, seconds: float) -> str:
+def _wait_started(detected: host.Host, name: str, sent_turn: int | None, seconds: float,
+                  *, bound: host.Member | None = None) -> str:
     """A working pane must not take another submit key, even without a new turn."""
-    return _poll_turn(detected, name, sent_turn, seconds, stop_on_working=True)
+    return _poll_turn(detected, name, sent_turn, seconds, stop_on_working=True, bound=bound)
 
 
 def _poll_turn(detected: host.Host, name: str, sent_turn: int | None, seconds: float,
-               *, stop_on_working: bool) -> str:
+               *, stop_on_working: bool, bound: host.Member | None = None) -> str:
     deadline = time.monotonic() + seconds
     while True:
-        member = _host_member(detected, name)
+        member = _host_member(detected, name, bound=bound)
         if member is None:
             return ""
+        if bound is not None and not host._same_terminal(bound, member):
+            return "changed"
+        if bound is None and _bound_address(detected, name, member):
+            bound = member.copy()
         if _turn_advanced(member, sent_turn):
             return "turn"
         if stop_on_working and member["status"] == "working":
@@ -76,9 +93,14 @@ def _queue_visible(screen: str, kind: str) -> bool:
     return "Queued follow-up inputs" in (screen or "")
 
 
-def _read_composer(detected: host.Host, name: str, kind: str, *, require_complete: bool = False) -> tuple[str, str | None]:
+def _read_composer(detected: host.Host, name: str, kind: str, *, require_complete: bool = False,
+                   bound: host.Member | None = None) -> tuple[str, str | None]:
     try:
-        screen = detected.read(name, 60)
+        address = _bound_address(detected, name, bound)
+        if address and isinstance(detected, host.HcHost):
+            screen = detected.read_address(address, 60)
+        else:
+            screen = detected.read(name, 60)
     except Exception:
         return "", None
     # hc marks a live screen read incomplete (no full history), but the
@@ -311,9 +333,9 @@ def _exact_draft_same_terminal(
     deadline: float,
 ) -> tuple[str, host.Member | None]:
     while True:
-        screen, _ = _read_composer(detected, name, "codex")
+        screen, _ = _read_composer(detected, name, "codex", bound=member)
         exact = host._codex_holds_message(screen, text, sender)
-        live = _host_member(detected, name)
+        live = _host_member(detected, name, bound=member)
         if live is not None and not host._same_terminal(member, live):
             return "changed", live
         if not exact:
@@ -338,8 +360,8 @@ def _steering_receipt(detected: host.Host, member: host.Member, name: str,
     deadline = time.monotonic() + SUBMIT_POLL_SECONDS
     entered = False
     while True:
-        screen, staged = _read_composer(detected, name, "codex")
-        live = _host_member(detected, name)
+        screen, staged = _read_composer(detected, name, "codex", bound=member)
+        live = _host_member(detected, name, bound=member)
         if live is not None and not host._same_terminal(member, live):
             return "uncertain", "receiver changed during steer"
         if live is not None and host._codex_own_inputs(screen, text, sender) > previous:
@@ -444,8 +466,8 @@ def _idle_codex_receipt(
 
     deadline = time.monotonic() + SUBMIT_POLL_SECONDS
     while True:
-        screen, staged = _read_composer(detected, name, "codex")
-        observed = _host_member(detected, name)
+        screen, staged = _read_composer(detected, name, "codex", bound=before)
+        observed = _host_member(detected, name, bound=before)
         if observed is not None and not _same_codex_terminal(before, observed):
             break
         if (observed is not None and staged is not None and host._composer_empty(staged, "codex")
@@ -470,8 +492,8 @@ def _codex_receipt(detected: host.HcHost, name: str, receiver: host.Member, send
     previous = host._codex_own_inputs(before_screen, text, sender)
     deadline = time.monotonic() + SUBMIT_POLL_SECONDS
     while True:
-        screen, staged = _read_composer(detected, name, "codex")
-        observed = _host_member(detected, name)
+        screen, staged = _read_composer(detected, name, "codex", bound=receiver)
+        observed = _host_member(detected, name, bound=receiver)
         evidence["samples"].append({
             "at_ms": int(time.time() * 1000), "session_id": observed.get("session_id") if observed else None,
             "turn": observed.get("turn") if observed else None,
@@ -511,11 +533,11 @@ def _submission_evidence(
             return "uncertain", "no composer identified"
         member = receiver
     # Judge the seat we sent to before looking at what runs there now.
-    elif receiver is not None and receiver["kind"] == "codex" and not host._same_terminal(receiver, member):
+    elif receiver is not None and not host._same_terminal(receiver, member):
         return "uncertain", "receiver changed during submission check"
     kind = str(member["kind"])
     if kind not in host._COMPOSER_KINDS:
-        if not _await_advance(detected, name, result["turn"], SUBMIT_POLL_SECONDS):
+        if not _await_advance(detected, name, result["turn"], SUBMIT_POLL_SECONDS, bound=member):
             return "uncertain", "no submission evidence"
         return ("queued" if result["status"] == "working" else "submitted"), None
     same_turn = kind in _SAME_TURN_COMPOSERS
@@ -643,7 +665,7 @@ def _resume_uncertain(
     kind = str(member["kind"])
     if kind not in host._COMPOSER_KINDS:
         return None
-    started = _wait_started(detected, name, sent_turn, seconds)
+    started = _wait_started(detected, name, sent_turn, seconds, bound=member)
     if started == "turn":
         evidence["resume"] = {"started": "turn", "keys": 0}
         return "delivered", None, "submitted"
@@ -660,21 +682,22 @@ def _resume_uncertain(
     if _queue_visible(screen, kind):
         evidence["resume"] = {"started": "", "keys": 0, "queued": True}
         return None
-    member = _host_member(detected, name)
-    if (member is None or str(member["address"]) != address
-            or member["status"] not in ("idle", "done")):
+    live = _host_member(detected, name, bound=member)
+    if live is None or not host._same_terminal(member, live) or live["status"] not in ("idle", "done"):
         return None
     key, _ = host._submit_key(screen, kind)
     try:
-        pressed = detected.press(member, key)
+        pressed = detected.press(live, key)
     except Exception:
         pressed = False
     evidence["resume"] = {"started": "", "keys": int(bool(pressed)), "key": key}
     if not pressed:
         return None
     time.sleep(KEY_SETTLE_SECONDS)
-    started = _wait_started(detected, name, sent_turn, seconds)
+    started = _wait_started(detected, name, sent_turn, seconds, bound=member)
     evidence["resume"]["started"] = started
+    if started == "changed":
+        return "uncertain", "receiver changed during submission check", "uncertain"
     if started:
         return "delivered", "resubmitted once", "submitted"
     return "uncertain", "lost-unstarted", "lost-unstarted"
