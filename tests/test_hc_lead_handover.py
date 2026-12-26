@@ -1,10 +1,11 @@
 
 import json
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests.launcher_host import launcher_host as launcher_host
 
 REPO = Path(__file__).resolve().parents[1]
 RUNNER = r"""
@@ -36,7 +37,7 @@ function hc {
         return
     }
 }
-try { & $Script -To $To -Team $Team -DryRun:$Dry } catch { Write-Output $_.Exception.Message; exit 1 }
+try { & $Script -To $To -Team $Team -DryRun:$Dry } catch { Write-Output $_.Exception.Message; $global:__HC_RUNNER_CODE = 1; return }
 """
 
 
@@ -57,7 +58,8 @@ def _member(address, role=None, app="codex", name=None, state="live", team="dev"
 
 
 class Stage:
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path, invoke):
+        self.invoke = invoke
         self.roster = tmp_path / "hc-ls.json"
         self.recording = tmp_path / "calls.jsonl"
         policy = tmp_path / "policy.json"
@@ -73,10 +75,10 @@ class Stage:
         self.roster.write_text(json.dumps({"terminals": terminals}), encoding="utf-8")
         if self.recording.exists():
             self.recording.unlink()
-        args = list(self._args) + ["-To", to, "-Team", team]
+        options = {"To": to, "Team": team}
         if dry:
-            args.append("-Dry")
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
+            options["Dry"] = True
+        proc = self.invoke(self._args, options)
         calls = (
             [json.loads(line) for line in self.recording.read_text().splitlines()]
             if self.recording.exists() else [])
@@ -86,8 +88,8 @@ class Stage:
 
 
 @pytest.fixture
-def stage(tmp_path):
-    return Stage(tmp_path)
+def stage(tmp_path, launcher_host):
+    return Stage(tmp_path, launcher_host)
 
 
 def test_handover_to_a_worker_demotes_by_status_app(stage):

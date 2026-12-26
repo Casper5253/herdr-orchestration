@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -26,9 +27,9 @@ def _git(repo: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True)
 
 
-@pytest.fixture
-def cli_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    repo = tmp_path / "proj"
+@pytest.fixture(scope="module")
+def cli_seed(tmp_path_factory) -> Path:
+    repo = tmp_path_factory.mktemp("cli-seed") / "proj"
     repo.mkdir()
     _git(repo, "init")
     _git(repo, "config", "user.email", "cli@example.com")
@@ -37,6 +38,12 @@ def cli_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (repo / "other.py").write_text("original\n", encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "seed")
+    return repo
+
+
+@pytest.fixture
+def cli_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli_seed: Path) -> Path:
+    repo = shutil.copytree(cli_seed, tmp_path / "proj")
 
     monkeypatch.setenv("HX_PROJECT_ROOT", str(repo))
     monkeypatch.setenv("HX_LEDGER_PATH", str(repo / ".hx" / "ledger.json"))

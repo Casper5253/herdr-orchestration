@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.launcher_host import launcher_host as launcher_host
+
 REPO = Path(__file__).resolve().parents[1]
 POLICY = {
     "persistent_opencode_model": "deepseek-v4.1-flash",
@@ -121,7 +123,7 @@ try {
     if ($Structure) { $launchParams.Structure = $Structure }
     if ($Pod1Project) { $launchParams.Pod1Project = $Pod1Project }
     & $Launcher @launchParams
-} catch { Write-Output $_.Exception.Message; exit 1 }
+} catch { Write-Output $_.Exception.Message; $global:__HC_RUNNER_CODE = 1; return }
 """
 
 
@@ -165,7 +167,8 @@ def _app_ls(*addresses):
 
 
 class Stage:
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path, invoke=None):
+        self.invoke = invoke
         project = self.project = tmp_path / "project"
         (project / ".git").mkdir(parents=True)
         self.pod1 = tmp_path / "todo-rpg"
@@ -242,23 +245,25 @@ class Stage:
         self._hc_ls.write_text(json.dumps(hc_roster), encoding="utf-8")
         if self._recording.exists():
             self._recording.unlink()
-        args = list(self._args)
-        args.extend(["-Team", team])
+        options = {"Team": team}
         if structure is not None:
-            args.extend(["-Structure", structure])
+            options["Structure"] = structure
         if pod1_project:
-            args.extend(["-Pod1Project", str(pod1_project)])
+            options["Pod1Project"] = str(pod1_project)
         if lead:
-            args.extend(["-Lead", lead])
-        if in_hc:
-            args.append("-InHc")
-        if dry:
-            args.append("-Dry")
-        if muse:
-            args.append("-Muse")
-        if deep_astra:
-            args.append("-DeepAstra")
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
+            options["Lead"] = lead
+        for key, enabled in (("InHc", in_hc), ("Dry", dry), ("Muse", muse), ("DeepAstra", deep_astra)):
+            if enabled:
+                options[key] = True
+        if self.invoke:
+            proc = self.invoke(self._args, options)
+        else:
+            args = list(self._args)
+            for key, value in options.items():
+                args.append("-" + key)
+                if value is not True:
+                    args.append(value)
+            proc = subprocess.run(args, capture_output=True, text=True, timeout=60)
         calls = (
             [json.loads(line) for line in self._recording.read_text().splitlines()]
             if self._recording.exists()
@@ -268,8 +273,8 @@ class Stage:
 
 
 @pytest.fixture
-def stage(tmp_path):
-    return Stage(tmp_path)
+def stage(tmp_path, launcher_host):
+    return Stage(tmp_path, launcher_host)
 
 
 def test_refuses_outside_hc(stage):
@@ -727,7 +732,9 @@ def test_current_unknown_provider_never_falls_back_to_startup_argv(stage, status
     assert not [c for c in calls if c[0] in {"run", "label", "do"}]
 
 
-def test_dry_run_resolves_installed_tools_without_path(stage):
+def test_dry_run_resolves_installed_tools_without_path(tmp_path):
+    # This case changes PATH and compiles executables. Keep its process isolated.
+    stage = Stage(tmp_path)
     local = stage.home / "local"
     core = local / "Programs" / "herdr-core"
     app = local / "Programs" / "herdr-app"
@@ -1738,10 +1745,10 @@ def test_q2406_confirmed_lead_with_old_astra_name_can_start_watcher(tmp_path):
     assert not [c for c in calls if c[0] in {"label", "do"}]
 
 
-def test_q2406_stale_unconfirmed_lead_name_still_refused_before_mutation(tmp_path):
+def test_q2406_stale_unconfirmed_lead_name_still_refused_before_mutation(tmp_path, launcher_host):
     """A stale v1-shaped name on a lead without confirmed team/role labels remains
     incomplete evidence and must fail closed before any mutation."""
-    stage = Stage(tmp_path)
+    stage = Stage(tmp_path, launcher_host)
     roster = _v1_full_roster(stage)
     lead = roster["terminals"][0]
     lead.update(name="dev-astra", agent="codex", status={"app": "codex", "state": "done"}, argv=["powershell"])

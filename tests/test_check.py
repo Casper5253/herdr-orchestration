@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -34,7 +35,22 @@ def git(root, *args):
         creationflags=_NO_WINDOW)
 
 
-def repo(tmp_path, *, ignore_hx=True):
+@pytest.fixture(scope="module")
+def repo(tmp_path_factory):
+    # Each worker owns two possible seeds. Never give a test a mutable seed
+    # or a linked worktree sharing an index, refs or object files.
+    seeds = {}
+
+    def copy_repo(tmp_path, *, ignore_hx=True):
+        if ignore_hx not in seeds:
+            parent = tmp_path_factory.mktemp("check-seed")
+            seeds[ignore_hx] = _seed_repo(parent, ignore_hx=ignore_hx)
+        return shutil.copytree(seeds[ignore_hx], tmp_path / "repo")
+
+    return copy_repo
+
+
+def _seed_repo(tmp_path, *, ignore_hx):
     root = tmp_path / "repo"
     root.mkdir()
     # An empty template skips copying Git's sample hooks, and the commit identity
@@ -66,7 +82,7 @@ def write_untracked_state(root):
         path.write_text("{}\n", encoding="utf-8")
 
 
-def test_untracked_state_does_not_make_a_clean_checkout_dirty(tmp_path):
+def test_untracked_state_does_not_make_a_clean_checkout_dirty(tmp_path, repo):
     root = repo(tmp_path, ignore_hx=False)
     write_untracked_state(root)
     command = [sys.executable, "-c", "print('clean receipt')"]
@@ -80,7 +96,7 @@ def test_untracked_state_does_not_make_a_clean_checkout_dirty(tmp_path):
     assert data["tree"] == tree(root)
 
 
-def test_dirty_tree_receipt_verifies_after_committing_code_only(tmp_path):
+def test_dirty_tree_receipt_verifies_after_committing_code_only(tmp_path, repo):
     root = repo(tmp_path, ignore_hx=False)
     write_untracked_state(root)
     (root / "a.txt").write_text("changed\n", encoding="utf-8")
@@ -96,7 +112,7 @@ def test_dirty_tree_receipt_verifies_after_committing_code_only(tmp_path):
     assert json.loads(path.read_text(encoding="utf-8"))["dirty"] is True
 
 
-def test_dirty_tree_receipt_includes_changed_tracked_brief(tmp_path):
+def test_dirty_tree_receipt_includes_changed_tracked_brief(tmp_path, repo):
     root = repo(tmp_path, ignore_hx=False)
     brief = root / ".hx" / "briefs" / "a.md"
     brief.parent.mkdir(parents=True)
@@ -116,7 +132,7 @@ def test_dirty_tree_receipt_includes_changed_tracked_brief(tmp_path):
     assert json.loads(path.read_text(encoding="utf-8"))["dirty"] is True
 
 
-def test_dirty_tree_receipt_verifies_after_committing_exact_files(tmp_path):
+def test_dirty_tree_receipt_verifies_after_committing_exact_files(tmp_path, repo):
     root = repo(tmp_path)
     original = head(root)
     command = [sys.executable, "-c", "print('dirty receipt')"]
@@ -139,7 +155,7 @@ def test_dirty_tree_receipt_verifies_after_committing_exact_files(tmp_path):
     assert check.verify("HEAD", " ".join(command), cwd=root) == 0
 
 
-def test_a_subset_commit_does_not_verify_and_says_the_trees_differ(tmp_path, capsys):
+def test_a_subset_commit_does_not_verify_and_says_the_trees_differ(tmp_path, repo, capsys):
     root = repo(tmp_path)
     command = [sys.executable, "-c", "print('dirty receipt')"]
     (root / "a.txt").write_text("changed\n", encoding="utf-8")
@@ -153,7 +169,7 @@ def test_a_subset_commit_does_not_verify_and_says_the_trees_differ(tmp_path, cap
     assert "trees differ" in capsys.readouterr().err
 
 
-def test_an_untracked_file_is_part_of_the_dirty_tree(tmp_path):
+def test_an_untracked_file_is_part_of_the_dirty_tree(tmp_path, repo):
     root = repo(tmp_path)
     command = [sys.executable, "-c", "print('new file')"]
     (root / "new.txt").write_text("new\n", encoding="utf-8")
@@ -168,7 +184,7 @@ def test_an_untracked_file_is_part_of_the_dirty_tree(tmp_path):
     assert check.verify("HEAD", " ".join(command), cwd=root) == 0
 
 
-def test_a_dirty_run_leaves_the_real_index_unchanged(tmp_path):
+def test_a_dirty_run_leaves_the_real_index_unchanged(tmp_path, repo):
     root = repo(tmp_path)
     command = [sys.executable, "-c", "print('dirty receipt')"]
     (root / "a.txt").write_text("changed\n", encoding="utf-8")
@@ -182,7 +198,7 @@ def test_a_dirty_run_leaves_the_real_index_unchanged(tmp_path):
     assert "new.txt" in git(root, "status", "--porcelain").stdout
 
 
-def test_receipt_fields_and_exit_code_passthrough(tmp_path):
+def test_receipt_fields_and_exit_code_passthrough(tmp_path, repo):
     root = repo(tmp_path)
     passing = [sys.executable, "-c", "print('hello receipt')"]
     assert check.run(passing, cwd=root) == 0
@@ -213,7 +229,7 @@ def test_receipt_fields_and_exit_code_passthrough(tmp_path):
     assert failed["passed"] is False
 
 
-def test_check_cli_writes_unicode_receipt_with_cp1252_stdout(tmp_path):
+def test_check_cli_writes_unicode_receipt_with_cp1252_stdout(tmp_path, repo):
     root = repo(tmp_path)
     policy = tmp_path / "policy-zero.json"
     policy.write_text('{"check_min_free_memory_gb": 0}', encoding="utf-8")
@@ -241,7 +257,7 @@ def test_check_cli_writes_unicode_receipt_with_cp1252_stdout(tmp_path):
     assert receipt["output_tail"] == [line]
 
 
-def test_receipt_keeps_the_last_forty_output_lines(tmp_path):
+def test_receipt_keeps_the_last_forty_output_lines(tmp_path, repo):
     root = repo(tmp_path)
     command = [sys.executable, "-c", "for i in range(50): print(i)"]
     assert check.run(command, cwd=root) == 0
@@ -252,7 +268,7 @@ def test_receipt_keeps_the_last_forty_output_lines(tmp_path):
     assert data["output_tail"][-1] == "49"
 
 
-def test_verify_matches_commit_and_command(tmp_path, capsys):
+def test_verify_matches_commit_and_command(tmp_path, repo, capsys):
     root = repo(tmp_path)
     command = [sys.executable, "-c", "print('verified')"]
     check.run(command, cwd=root)
@@ -264,19 +280,19 @@ def test_verify_matches_commit_and_command(tmp_path, capsys):
     assert printed["command"] == command
 
 
-def test_verify_without_a_command_accepts_any_passing_receipt(tmp_path):
+def test_verify_without_a_command_accepts_any_passing_receipt(tmp_path, repo):
     root = repo(tmp_path)
     check.run([sys.executable, "-c", "print('ok')"], cwd=root)
     assert check.verify("HEAD", cwd=root) == 0
 
 
-def test_verify_requires_the_exact_command(tmp_path):
+def test_verify_requires_the_exact_command(tmp_path, repo):
     root = repo(tmp_path)
     check.run([sys.executable, "-c", "print('ok')"], cwd=root)
     assert check.verify("HEAD", "a different command", cwd=root) == 1
 
 
-def test_stale_commit_fails_verify(tmp_path):
+def test_stale_commit_fails_verify(tmp_path, repo):
     root = repo(tmp_path)
     old = head(root)
     command = [sys.executable, "-c", "print('ok')"]
@@ -289,7 +305,7 @@ def test_stale_commit_fails_verify(tmp_path):
     assert check.verify(old, " ".join(command), cwd=root) == 0
 
 
-def test_failed_run_fails_verify(tmp_path, capsys):
+def test_failed_run_fails_verify(tmp_path, repo, capsys):
     root = repo(tmp_path)
     command = [sys.executable, "-c", "import sys; sys.exit(3)"]
     assert check.run(command, cwd=root) == 3
@@ -300,14 +316,14 @@ def test_failed_run_fails_verify(tmp_path, capsys):
     assert printed["exit_code"] == 3
 
 
-def test_no_receipt_says_what_is_missing(tmp_path, capsys):
+def test_no_receipt_says_what_is_missing(tmp_path, repo, capsys):
     root = repo(tmp_path)
 
     assert check.verify("HEAD", "npm run check", cwd=root) == 1
     assert "no receipt" in capsys.readouterr().err
 
 
-def test_a_rerun_replaces_the_receipt(tmp_path):
+def test_a_rerun_replaces_the_receipt(tmp_path, repo):
     root = repo(tmp_path)
     command = [sys.executable, "-c", "print('ok')"]
     assert check.run(command, cwd=root) == 0
@@ -316,7 +332,7 @@ def test_a_rerun_replaces_the_receipt(tmp_path):
     assert len(receipts(root)) == 1
     assert check.verify("HEAD", " ".join(command), cwd=root) == 0
 
-def test_windows_command_shim_is_resolved(tmp_path, monkeypatch):
+def test_windows_command_shim_is_resolved(tmp_path, repo, monkeypatch):
     if os.name != "nt":
         return
     root = repo(tmp_path)
@@ -334,7 +350,7 @@ def test_windows_command_shim_is_resolved(tmp_path, monkeypatch):
     assert check.verify("HEAD", "tool", cwd=root) == 0
 
 
-def test_untracked_brief_counts_so_committing_it_with_the_code_verifies(tmp_path):
+def test_untracked_brief_counts_so_committing_it_with_the_code_verifies(tmp_path, repo):
     root = repo(tmp_path, ignore_hx=False)
     write_untracked_state(root)
     brief = root / ".hx" / "briefs" / "Q-1.md"
@@ -350,7 +366,7 @@ def test_untracked_brief_counts_so_committing_it_with_the_code_verifies(tmp_path
     assert check.verify("HEAD", " ".join(command), cwd=root) == 0
 
 
-def test_a_second_check_waits_while_the_first_holds_the_lock(tmp_path, capsys):
+def test_a_second_check_waits_while_the_first_holds_the_lock(tmp_path, repo, capsys, monkeypatch):
     root = repo(tmp_path)
     lock = tmp_path / "heavy.lock"
     first = check.acquire_heavy_lock(lock, command=["first", "check"], repo=root)
@@ -363,13 +379,24 @@ def test_a_second_check_waits_while_the_first_holds_the_lock(tmp_path, capsys):
             stream=io.StringIO(), lock_path=lock, memory_reader=lambda: 8.0)
         finished.set()
 
+    # The second check resolves its Git root before it even attempts the lock.
+    waiting = threading.Event()
+    announce = check._announce_holder
+
+    def observe_wait(info, label):
+        announce(info, label)
+        waiting.set()
+
+    monkeypatch.setattr(check, "_announce_holder", observe_wait)
     thread = threading.Thread(target=second)
     thread.start()
-    time.sleep(0.3)
-    assert not finished.is_set(), "the second check did not wait for the lock"
-    assert receipts(root) == [], "the second check ran while the lock was held"
-    first.release()
-    thread.join(10)
+    try:
+        assert waiting.wait(10), "the second check never reported contention"
+        assert not finished.is_set(), "the second check did not wait for the lock"
+        assert receipts(root) == [], "the second check ran while the lock was held"
+    finally:
+        first.release()
+        thread.join(10)
     assert finished.is_set()
     assert result["rc"] == 0
     assert len(receipts(root)) == 1
@@ -670,7 +697,7 @@ def test_cli_status_reports_free_when_no_check_is_running(tmp_path, monkeypatch,
     assert "free" in capsys.readouterr().out
 
 
-def test_run_locked_releases_the_lock_and_keeps_the_receipt(tmp_path):
+def test_run_locked_releases_the_lock_and_keeps_the_receipt(tmp_path, repo):
     root = repo(tmp_path)
     lock = tmp_path / "heavy.lock"
     command = [sys.executable, "-c", "print('locked receipt')"]
@@ -682,7 +709,7 @@ def test_run_locked_releases_the_lock_and_keeps_the_receipt(tmp_path):
     assert "locked receipt" in data["output_tail"]
 
 
-def test_run_locked_releases_the_lock_when_the_command_fails(tmp_path):
+def test_run_locked_releases_the_lock_when_the_command_fails(tmp_path, repo):
     root = repo(tmp_path)
     lock = tmp_path / "heavy.lock"
     assert check.run_locked([sys.executable, "-c", "import sys; sys.exit(4)"],
@@ -697,7 +724,7 @@ def test_heavy_lock_path_honours_the_override(tmp_path, monkeypatch):
     assert check.heavy_lock_path() == target
 
 
-def test_run_locked_records_wait_fields(tmp_path):
+def test_run_locked_records_wait_fields(tmp_path, repo):
     root = repo(tmp_path)
     lock = tmp_path / "heavy.lock"
     clock = [0.0]
@@ -720,7 +747,7 @@ def test_run_locked_records_wait_fields(tmp_path):
     assert data["memory_disposition"] == "admitted"
 
 
-def test_run_locked_refuses_a_memory_timeout_without_creating_a_receipt(tmp_path, capsys):
+def test_run_locked_refuses_a_memory_timeout_without_creating_a_receipt(tmp_path, repo, capsys):
     root = repo(tmp_path)
     lock = tmp_path / "heavy.lock"
     clock = [0.0]
@@ -739,7 +766,7 @@ def test_run_locked_refuses_a_memory_timeout_without_creating_a_receipt(tmp_path
     assert check.lock_holder(lock) is None
 
 
-def test_heavy_runs_without_a_receipt_and_passes_the_exit_code(tmp_path, monkeypatch):
+def test_heavy_runs_without_a_receipt_and_passes_the_exit_code(tmp_path, repo, monkeypatch):
     root = repo(tmp_path)
     monkeypatch.chdir(root)
     monkeypatch.setattr(check, "heavy_lock_path", lambda: tmp_path / "heavy.lock")
@@ -824,7 +851,7 @@ finally:
     assert (tmp_path / "a-owned").exists()
 
 
-def test_output_failure_keeps_other_process_out_until_child_exits(tmp_path):
+def test_output_failure_keeps_other_process_out_until_child_exits(tmp_path, repo):
     root = repo(tmp_path)
     workload = """
 from pathlib import Path
@@ -929,7 +956,7 @@ def test_publish_failure_releases_lock_with_current_pid(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows reader denies file deletion")
-def test_open_reader_does_not_mask_child_exit_or_prevent_next_holder(tmp_path, monkeypatch):
+def test_open_reader_does_not_mask_child_exit_or_prevent_next_holder(tmp_path, repo, monkeypatch):
     lock = tmp_path / "heavy.lock"
     original_acquire = check.acquire_heavy_lock
 

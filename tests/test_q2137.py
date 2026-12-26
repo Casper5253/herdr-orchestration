@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 import subprocess
 from types import SimpleNamespace
 
@@ -87,6 +88,19 @@ def test_prepare_rejects_non_exact_or_indirect_lock(tmp_path, bad_lock):
         cloud_brief.prepare(root / "source.md", "Q-2014")
 
 
+@pytest.fixture(scope="module")
+def published_brief(tmp_path_factory):
+    root = repo(tmp_path_factory.mktemp("published"))
+    cloud_brief.prepare(root / "source.md", "Q-2014")
+    return root, commit(root)
+
+
+@pytest.fixture
+def proof_repo(tmp_path, published_brief):
+    seed, revision = published_brief
+    return shutil.copytree(seed, tmp_path / "repo"), revision
+
+
 def invoke_gate(root, proof_path, brief_commit, result_commit, capsys, monkeypatch):
     monkeypatch.chdir(root)
     try:
@@ -109,10 +123,8 @@ def invoke_gate(root, proof_path, brief_commit, result_commit, capsys, monkeypat
     ({"isolated": False}, "isolated"),
     ({"commit": "0" * 40}, "commit"),
 ])
-def test_python_result_gate_refuses_bad_proof(tmp_path, capsys, monkeypatch, change, expected):
-    root = repo(tmp_path)
-    cloud_brief.prepare(root / "source.md", "Q-2014")
-    brief_commit = commit(root)
+def test_python_result_gate_refuses_bad_proof(proof_repo, capsys, monkeypatch, change, expected):
+    root, brief_commit = proof_repo
     proof = {"version": 1, "task": "Q-2014", "commit": brief_commit,
              "python": "3.11.9", "platform": "linux", "isolated": True,
              "lock_sha256": hashlib.sha256(LOCK.encode()).hexdigest(), "packages": PACKAGES}
@@ -123,10 +135,8 @@ def test_python_result_gate_refuses_bad_proof(tmp_path, capsys, monkeypatch, cha
     assert rc == 1 and expected.lower() in output.err.lower()
 
 
-def test_python_result_gate_accepts_exact_lock_and_refuses_missing_proof(tmp_path, capsys, monkeypatch):
-    root = repo(tmp_path)
-    cloud_brief.prepare(root / "source.md", "Q-2014")
-    brief_commit = commit(root)
+def test_python_result_gate_accepts_exact_lock_and_refuses_missing_proof(proof_repo, capsys, monkeypatch):
+    root, brief_commit = proof_repo
     path = root / "proof.json"
     rc, output = invoke_gate(root, path, brief_commit, brief_commit, capsys, monkeypatch)
     assert rc == 1 and "proof" in output.err.lower()
@@ -225,10 +235,8 @@ def invoke_result_gate(root, brief_commit, result_commit, kind, capsys, monkeypa
     return rc, capsys.readouterr()
 
 
-def test_python_result_acceptance_requires_proof_and_rejects_transport_waiver(tmp_path, capsys, monkeypatch):
-    root = repo(tmp_path)
-    cloud_brief.prepare(root / "source.md", "Q-2014")
-    revision = commit(root)
+def test_python_result_acceptance_requires_proof_and_rejects_transport_waiver(proof_repo, capsys, monkeypatch):
+    root, revision = proof_repo
     rc, output = invoke_result_gate(root, revision, revision, "python", capsys, monkeypatch)
     assert rc == 1 and "proof" in output.err
     rc, output = invoke_result_gate(root, revision, revision, "transport-only", capsys, monkeypatch)

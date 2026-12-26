@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import context, host, ledger, say, say_receipts, usage
+from hx import context, host, ledger, say, say_receipts, say_replay, usage
 
 
 POLICY = {
@@ -255,6 +255,7 @@ def test_control_retry_waits_for_delivery_and_compaction(
     monkeypatch: pytest.MonkeyPatch, mode: str,
 ) -> None:
     monkeypatch.setattr(say, "DELIVERY_WAIT_SECONDS", 0)
+    monkeypatch.setattr(say_replay, "_WAIT_SECONDS", 0)
     target = "dev-lead" if mode == "lead" else "dev-opencode"
     sid = fake.members[target]["session_id"]
     admitted, _ = led.admit_delivery(target, "other-send", session_id=sid)
