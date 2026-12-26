@@ -1,4 +1,4 @@
-# Install: Triage layout + hx usage bar
+# Install Triage with the hx usage bar and Files panel
 
 Everything installs into `~/.config/herdr-app`. The app rewrites its own files
 (AGENTS.md, `*.d.ts`, `frame/`, shipped mods and the `main`/`terminals`/`win98`
@@ -13,10 +13,11 @@ New-Item -ItemType Directory -Force "$dst\mods", "$dst\layouts" | Out-Null
 # 1. Triage mods (vendored for review in vendor/herdr-triage)
 Copy-Item -Recurse -Force "vendor\herdr-triage\mods\*" "$dst\mods\"
 
-# 2. The usage bar
+# 2. Personal usage bar and Files panel
 Copy-Item -Recurse -Force "mods\hx-usage" "$dst\mods\"
+Copy-Item -Recurse -Force "mods\hx-files" "$dst\mods\"
 
-# 3. The Triage layout with the hx-usage slot (this file, NOT the vendor's copy)
+# 3. The Triage layout with hx-usage and hx-files
 Copy-Item -Force "layouts\triage.json" "$dst\layouts\triage.json"
 Copy-Item -Force "vendor\herdr-triage\layouts\triage.svg" "$dst\layouts\triage.svg"
 
@@ -46,6 +47,7 @@ taking ours.)
 
 ```powershell
 herdr-app check "$dst\mods\hx-usage"
+herdr-app check "$dst\mods\hx-files"
 Get-ChildItem "$dst\mods\triage*" -Directory | ForEach-Object { herdr-app check $_.FullName }
 herdr-app do layout.switch:triage
 ```
@@ -59,7 +61,11 @@ wrong.
 
 ## What changed vs the vendored Triage
 
-Only `layouts/triage.json`: the `status` node is now a `row` of two blocks —
+`layouts/triage.json` uses `hx-files` for the Files panel. This personal copy of
+Herdr's Files mod tracks which expanded folders changed and shares Git status
+with Changes. To undo, set the Files block's `content.mod` back to `files`.
+
+The `status` node is a `row` of two blocks —
 `triage-status` (fills) and `hx-usage` (420 px, min 140, max 900, resizable).
 Triage's own status bar is one `block` mod; it has no mod slot, so the row is
 the slot. Every other Triage file installs unchanged.
