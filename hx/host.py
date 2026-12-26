@@ -1580,7 +1580,9 @@ class HcHost:
                 and detail.get("created_ms") == created_ms)
 
     def all_members(self) -> list[Member]:
-        terminals = self._terminals()
+        return self._members_for(self._terminals())
+
+    def _members_for(self, terminals: list[dict[str, Any]]) -> list[Member]:
         parents = _process_parents()
         msys = _MsysParents()
         members = []
@@ -1588,7 +1590,10 @@ class HcHost:
             address = row.get("address")
             if not isinstance(address, str) or not address:
                 raise ValueError("hc returned a terminal without an address")
-            members.append(hc_member(self._detail(address), parents=parents, msys=msys))
+            detail = self._detail(address)
+            if detail.get("address") != address:
+                raise ValueError(f"hc could not read terminal {address}")
+            members.append(hc_member(detail, parents=parents, msys=msys))
         return members
 
     def team(self, prefix: str) -> dict[str, Member]:
@@ -1614,12 +1619,48 @@ class HcHost:
         A global `hc get <name>` is never used: an unnamed lead has no hc name,
         and another team's terminal can carry the same raw name.
         """
-        matches = [member for member in self.all_members() if member["name"] == name]
+        matches = [member for member in self._named_candidates(name) if member["name"] == name]
         if not matches:
             raise ValueError(f"no live terminal has the logical identity {name}")
         if len(matches) > 1:
             raise ValueError(f"logical identity {name} is ambiguous")
         return matches[0]
+
+    def _named_candidates(self, name: str) -> list[Member]:
+        # Custom hosts may enrich their members through all_members().
+        if type(self) is not HcHost:
+            return self.all_members()
+        # A joined name with more than one separator can describe multiple
+        # team/role pairs. No one label filter covers those identities.
+        team, _, role = name.partition("-")
+        if not _label(team) or not _label(role) or "-" in role:
+            return self.all_members()
+        terminals = self._terminals()
+        by_address = {}
+        raw_matches = []
+        for row in terminals:
+            address = row.get("address")
+            if (not isinstance(address, str) or not HC_ADDRESS.fullmatch(address) or address in by_address
+                    or row.get("state") != "live" or not isinstance(row.get("name", ""), str)):
+                return self._members_for(terminals)
+            by_address[address] = row
+            if row.get("name") == name:
+                raw_matches.append(address)
+        # Even an unlabelled terminal can contribute its raw name. Keep the
+        # full scan when that name points anywhere other than the label match.
+        labelled = self._terminals("--label", f"team={team}", "--label", f"role={role}")
+        if len(labelled) != 1:
+            return self._members_for(terminals)
+        row = labelled[0]
+        address = row.get("address")
+        if (not isinstance(address, str) or address not in by_address
+                or row.get("state") != "live" or row.get("name") != by_address[address].get("name")
+                or (raw_matches and raw_matches != [address])):
+            return self._members_for(terminals)
+        member = self._member_at(address)
+        # A matching raw name alone cannot stand in for the labels that
+        # selected this address if the terminal changed after the listing.
+        return [member] if member["team"] else []
 
     def info(self, name: str) -> Member:
         return self._member_named(name)
@@ -1771,7 +1812,10 @@ class HcHost:
         return staged == command
 
     def _member_at(self, address: str) -> Member:
-        return hc_member(self._detail(address))
+        detail = self._detail(address)
+        if detail.get("address") != address or detail.get("state") == "finished":
+            raise ValueError(f"hc could not read terminal {address}")
+        return hc_member(detail)
 
     def submit_staged(self, before: Member, sender: Member, text: str, before_screen: str = "") -> None:
         """Submit a message Codex still holds: a pause, then one Enter on its own.
