@@ -37,32 +37,6 @@ def _git(repo: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
-def _scratch_repo(base: Path) -> Path:
-    repo = base / "src"
-    # The runtime exports only hx/, hooks/, policy.json and team/. Copying the
-    shutil.copytree(
-        REPO, repo,
-        ignore=shutil.ignore_patterns(
-            ".git", ".hx", ".pytest_cache", "__pycache__", "*.pyc",
-            "NUL", "nul",
-            "node_modules", "vendor", "runs", ".artifacts", "tests", "docs",
-            "bench", "evals", "research", "herdr-app", "skills", "scripts"))
-    _git(repo, "init")
-    # A copied worktree .git file would make git operate on the real checkout.
-    assert Path(_git(repo, "rev-parse", "--show-toplevel")).resolve() == repo.resolve()
-    _git(repo, "config", "user.email", "scratch@example.com")
-    _git(repo, "config", "user.name", "scratch")
-    _git(repo, "checkout", "-b", "main")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", "seed")
-    origin = base / "origin.git"
-    origin.mkdir()
-    subprocess.run(["git", "init", "--bare"], cwd=str(origin), check=True, capture_output=True)
-    _git(repo, "remote", "add", "origin", str(origin))
-    _git(repo, "push", "-u", "origin", "main")
-    return repo
-
-
 def _commit(repo: Path, message: str) -> str:
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", message)
@@ -272,8 +246,8 @@ def test_runtime_refuses_an_unknown_state_format(reviewed_export, operation) -> 
     assert runtime.current_install(root) == Path(active["activated"])
 
 
-def test_activate_refuses_a_commit_off_the_release_ref(tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_activate_refuses_a_commit_off_the_release_ref(runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     _git(repo, "checkout", "-b", "side")
     (repo / "hx" / "_side.py").write_text("VALUE = 1\n", encoding="utf-8")
     side = _commit(repo, "side work")
@@ -283,8 +257,8 @@ def test_activate_refuses_a_commit_off_the_release_ref(tmp_path: Path) -> None:
     assert runtime.current_install(tmp_path / "rt") is None
 
 
-def test_activate_exports_the_commit_not_dirty_tracked_hx_changes(tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_activate_exports_the_commit_not_dirty_tracked_hx_changes(runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     with open(repo / "hx" / "__init__.py", "a", encoding="utf-8") as fh:
         fh.write("\n# unreviewed edit\n")
     result = runtime.activate(root=tmp_path / "rt", repo=repo)
@@ -292,8 +266,8 @@ def test_activate_exports_the_commit_not_dirty_tracked_hx_changes(tmp_path: Path
     assert "unreviewed edit" not in exported
 
 
-def test_activate_switches_pointer_and_keeps_the_previous_build(tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_activate_switches_pointer_and_keeps_the_previous_build(runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     first = _git(repo, "rev-parse", "HEAD")
     result = runtime.activate(root=root, repo=repo)
@@ -323,8 +297,8 @@ def test_activate_switches_pointer_and_keeps_the_previous_build(tmp_path: Path) 
     assert runtime.previous_install(root) == install
 
 
-def test_rollback_refuses_a_pre_lock_first_build(tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_rollback_refuses_a_pre_lock_first_build(runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     first = runtime.activate(root=root, repo=repo)
     (repo / "hx" / "_marker.txt").write_text("second\n", encoding="utf-8")
@@ -337,8 +311,8 @@ def test_rollback_refuses_a_pre_lock_first_build(tmp_path: Path) -> None:
         runtime.rollback(root)
 
 
-def test_export_contains_only_the_tracked_runtime_manifest(tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_export_contains_only_the_tracked_runtime_manifest(runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     (repo / "hx" / "_untracked.py").write_text("UNREVIEWED = True\n", encoding="utf-8")
     (repo / "hx" / "__pycache__").mkdir()
@@ -360,8 +334,8 @@ def test_export_contains_only_the_tracked_runtime_manifest(tmp_path: Path) -> No
     assert not list((install / "hx").rglob("ignored*"))
 
 
-def test_activate_refuses_a_state_format_change_unless_allowed(tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_activate_refuses_a_state_format_change_unless_allowed(runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     runtime.activate(root=root, repo=repo)
     init = repo / "hx" / "__init__.py"
@@ -379,8 +353,8 @@ def test_activate_refuses_a_state_format_change_unless_allowed(tmp_path: Path) -
     assert "state format changes 2->1" in back["warning"]
 
 
-def test_doctor_reports_runtime_drift_informationally(tmp_path, monkeypatch) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_doctor_reports_runtime_drift_informationally(runtime_repo, tmp_path, monkeypatch) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     result = runtime.activate(root=root, repo=repo)
     install = Path(result["activated"])
@@ -454,8 +428,8 @@ def test_migrates_legacy_pointer_files_with_one_replacement(reviewed_export) -> 
     assert runtime.previous_install(root) == Path(second["activated"])
 
 
-def test_new_shim_loads_the_activated_commit_not_a_dirty_checkout(tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_new_shim_loads_the_activated_commit_not_a_dirty_checkout(runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     home = tmp_path / "home"
     home.mkdir()
     root = home / ".hx-runtime"
@@ -503,8 +477,8 @@ def test_new_shim_loads_the_activated_commit_not_a_dirty_checkout(tmp_path: Path
 
 
 def test_both_shims_follow_the_current_build_after_activation_and_rollback(
-        tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+        runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     home = tmp_path / "home"
     home.mkdir()
     root = home / ".hx-runtime"

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import context, host, ledger, say, usage
+from hx import context, host, ledger, say, say_replay, usage
 
 
 POLICY = {
@@ -96,6 +96,11 @@ def led(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ledger.Ledger:
         lock_path=tmp_path / ".hx" / "ledger.lock",
         leases_path=tmp_path / "leases.json",
     )
+
+
+@pytest.fixture(autouse=True)
+def _fast_replay_wait(monkeypatch):
+    monkeypatch.setattr(say_replay, "_WAIT_SECONDS", 0)
 
 
 @pytest.fixture

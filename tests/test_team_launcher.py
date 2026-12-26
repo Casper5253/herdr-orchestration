@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.launcher_host import launcher_host as launcher_host
+
 
 def test_team_launchers_use_the_shared_runtime_policy_resolver() -> None:
     repo = Path(__file__).resolve().parents[1]
@@ -44,7 +46,7 @@ def test_runtime_policy_resolver_prefers_the_activated_export(tmp_path):
 
 
 @pytest.mark.parametrize("model", ["deepseek-v4.1-flash", "another-policy-model", None, "opencode-go/wrong"])
-def test_opencode_launch_uses_policy_over_stale_overlay(tmp_path, model):
+def test_opencode_launch_uses_policy_over_stale_overlay(tmp_path, model, launcher_host):
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
         pytest.skip("PowerShell is required for the team launcher")
@@ -75,12 +77,12 @@ function herdr {
     ConvertTo-Json -Compress -InputObject @($args) | Add-Content -LiteralPath $Recording
     '{"result":{"root_pane":{"pane_id":"fake-lead"},"pane":{"pane_id":"fake-worker"}}}'
 }
-try { & $Launcher -Project $Project } catch { Write-Output $_.Exception.Message; exit 1 }
+try { & $Launcher -Project $Project } catch { Write-Output $_.Exception.Message; $global:__HC_RUNNER_CODE = 1; return }
 ''', encoding="utf-8")
-    result = subprocess.run([
+    result = launcher_host([
         powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(runner),
         str(project), str(home), str(policy), str(launcher), str(recording),
-    ], capture_output=True, text=True, timeout=30)
+    ], {})
     calls = [json.loads(line) for line in recording.read_text().splitlines()] if recording.exists() else []
     if model is None or "/" in model:
         assert result.returncode == 1
@@ -93,7 +95,7 @@ try { & $Launcher -Project $Project } catch { Write-Output $_.Exception.Message;
         assert start[-2:] == ["-m", "opencode-go/" + model]
 
 
-def test_devin_launch_refuses_a_model_outside_allowed_models(tmp_path):
+def test_devin_launch_refuses_a_model_outside_allowed_models(tmp_path, launcher_host):
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
         pytest.skip("PowerShell is required for the team launcher")
@@ -131,19 +133,19 @@ function herdr {
     ConvertTo-Json -Compress -InputObject @($args) | Add-Content -LiteralPath $Recording
     '{"result":{"root_pane":{"pane_id":"fake-lead"},"pane":{"pane_id":"fake-worker"}}}'
 }
-try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.Message; exit 1 }
+try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.Message; $global:__HC_RUNNER_CODE = 1; return }
 ''', encoding="utf-8")
-    result = subprocess.run([
+    result = launcher_host([
         powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(runner),
         str(project), str(home), str(policy), str(launcher), str(recording),
-    ], capture_output=True, text=True, timeout=30)
+    ], {})
     calls = [json.loads(line) for line in recording.read_text().splitlines()] if recording.exists() else []
     assert result.returncode == 1
     assert "allowed_models" in result.stdout
     assert calls == []
 
 
-def test_devin_launch_skips_the_pane_after_the_promo(tmp_path):
+def test_devin_launch_skips_the_pane_after_the_promo(tmp_path, launcher_host):
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
         pytest.skip("PowerShell is required for the team launcher")
@@ -183,12 +185,12 @@ function herdr {
     ConvertTo-Json -Compress -InputObject @($args) | Add-Content -LiteralPath $Recording
     '{"result":{"root_pane":{"pane_id":"fake-lead"},"pane":{"pane_id":"fake-worker"}}}'
 }
-try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.Message; exit 1 }
+try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.Message; $global:__HC_RUNNER_CODE = 1; return }
 """, encoding="utf-8")
-    result = subprocess.run([
+    result = launcher_host([
         powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(runner),
         str(project), str(home), str(policy), str(launcher), str(recording),
-    ], capture_output=True, text=True, timeout=30)
+    ], {})
     calls = [json.loads(line) for line in recording.read_text().splitlines()] if recording.exists() else []
     assert result.returncode == 0, result.stdout + result.stderr
     assert "skipping devin pane" in result.stdout
@@ -198,7 +200,7 @@ try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.M
     assert any(call[:3] == ["agent", "start", "dev-opencode"] for call in calls)
 
 
-def test_devin_launch_refuses_an_allowlisted_model_the_live_list_tags_paid(tmp_path):
+def test_devin_launch_refuses_an_allowlisted_model_the_live_list_tags_paid(tmp_path, launcher_host):
     """Allowlisted is not enough: the live `devin models list` must tag it Free."""
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
@@ -243,19 +245,19 @@ function devin {
     '{"families":[{"variants":[{"model_uid":"swe-2-1-xhigh","cost_tier":"Paid"}]}]}'
     $global:LASTEXITCODE = 0
 }
-try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.Message; exit 1 }
+try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.Message; $global:__HC_RUNNER_CODE = 1; return }
 ''', encoding="utf-8")
-    result = subprocess.run([
+    result = launcher_host([
         powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(runner),
         str(project), str(home), str(policy), str(launcher), str(recording),
-    ], capture_output=True, text=True, timeout=30)
+    ], {})
     calls = [json.loads(line) for line in recording.read_text().splitlines()] if recording.exists() else []
     assert result.returncode == 1
     assert "not Free" in result.stdout
     assert calls == []
 
 
-def _run_legacy_devin_launch(tmp_path, policy):
+def _run_legacy_devin_launch(tmp_path, policy, launcher_host):
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if not powershell:
         pytest.skip("PowerShell is required for the team launcher")
@@ -305,12 +307,12 @@ function hx {
     }
     throw "unexpected hx invocation: $($args -join ' ')"
 }
-try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.Message; exit 1 }
+try { & $Launcher -Project $Project -Devin } catch { Write-Output $_.Exception.Message; $global:__HC_RUNNER_CODE = 1; return }
 ''', encoding="utf-8")
-    result = subprocess.run([
+    result = launcher_host([
         powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(runner),
         str(project), str(home), str(policy_path), str(launcher), str(recording),
-    ], capture_output=True, text=True, timeout=30)
+    ], {})
     calls = [json.loads(line) for line in recording.read_text().splitlines()] if recording.exists() else []
     return result, calls
 
@@ -335,17 +337,17 @@ def _legacy_policy(devin_policy):
         ("timezone_missing", {"promo": {"ends_at": "2099-11-30T10:00:00"}}, "policy.devin.promo.ends_at"),
     ],
 )
-def test_legacy_devin_launch_refuses_an_unusable_policy(tmp_path, case, devin_policy, message):
-    result, calls = _run_legacy_devin_launch(tmp_path, _legacy_policy(devin_policy))
+def test_legacy_devin_launch_refuses_an_unusable_policy(tmp_path, case, devin_policy, message, launcher_host):
+    result, calls = _run_legacy_devin_launch(tmp_path, _legacy_policy(devin_policy), launcher_host)
 
     assert result.returncode == 1, case + result.stdout + result.stderr
     assert message in result.stdout
     assert calls == []
 
 
-def test_legacy_devin_launch_initializes_config_and_rules(tmp_path):
+def test_legacy_devin_launch_initializes_config_and_rules(tmp_path, launcher_host):
     policy = _legacy_policy({})
-    result, calls = _run_legacy_devin_launch(tmp_path, policy)
+    result, calls = _run_legacy_devin_launch(tmp_path, policy, launcher_host)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert any(call[:3] == ["agent", "start", "dev-devin"] for call in calls)

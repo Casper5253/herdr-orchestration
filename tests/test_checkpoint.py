@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -23,19 +24,27 @@ def _git_commit_all(repo: Path, message: str) -> None:
     subprocess.run(["git", "commit", "-m", message], cwd=str(repo), check=True, capture_output=True)
 
 
+@pytest.fixture(scope="module")
+def checkpoint_seed(tmp_path_factory) -> Path:
+    repo = tmp_path_factory.mktemp("checkpoint-seed") / "proj"
+    repo.mkdir()
+    _git_init(repo)
+    (repo / "owned.py").write_text("original\n", encoding="utf-8")
+    (repo / "other.py").write_text("original\n", encoding="utf-8")
+    _git_commit_all(repo, "initial")
+    return repo
+
+
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    _git_init(tmp_path)
-    (tmp_path / "owned.py").write_text("original\n", encoding="utf-8")
-    (tmp_path / "other.py").write_text("original\n", encoding="utf-8")
-    _git_commit_all(tmp_path, "initial")
-    monkeypatch.setenv("HX_LEDGER_PATH", str(tmp_path / ".hx" / "ledger.json"))
-    monkeypatch.setenv("HX_LEASES_PATH", str(tmp_path / ".herdr-team" / "state" / "leases.json"))
-    monkeypatch.setenv("HX_LOCK_PATH", str(tmp_path / ".hx" / "ledger.lock"))
-    monkeypatch.setenv("HX_LEASES_LOCK_PATH", str(tmp_path / ".herdr-team" / "state" / "leases.lock"))
-    monkeypatch.setenv("HX_CHECKPOINTS_DIR", str(tmp_path / ".hx" / "checkpoints"))
-    monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
-    return tmp_path
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, checkpoint_seed: Path) -> Path:
+    repo = shutil.copytree(checkpoint_seed, tmp_path / "proj")
+    monkeypatch.setenv("HX_LEDGER_PATH", str(repo / ".hx" / "ledger.json"))
+    monkeypatch.setenv("HX_LEASES_PATH", str(repo / ".herdr-team" / "state" / "leases.json"))
+    monkeypatch.setenv("HX_LOCK_PATH", str(repo / ".hx" / "ledger.lock"))
+    monkeypatch.setenv("HX_LEASES_LOCK_PATH", str(repo / ".herdr-team" / "state" / "leases.lock"))
+    monkeypatch.setenv("HX_CHECKPOINTS_DIR", str(repo / ".hx" / "checkpoints"))
+    monkeypatch.setenv("HX_PROJECT_ROOT", str(repo))
+    return repo
 
 
 @pytest.fixture

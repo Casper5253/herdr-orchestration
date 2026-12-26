@@ -41,31 +41,6 @@ def _git(repo: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
-def _scratch_repo(base: Path) -> Path:
-    import shutil
-    repo = base / "src"
-    shutil.copytree(
-        REPO, repo,
-        ignore=shutil.ignore_patterns(
-            ".git", ".hx", ".pytest_cache", "__pycache__", "*.pyc",
-            "NUL", "nul",
-            "node_modules", "vendor", "runs", ".artifacts", "tests", "docs",
-            "bench", "evals", "research", "herdr-app", "skills", "scripts"))
-    _git(repo, "init")
-    assert Path(_git(repo, "rev-parse", "--show-toplevel")).resolve() == repo.resolve()
-    _git(repo, "config", "user.email", "scratch@example.com")
-    _git(repo, "config", "user.name", "scratch")
-    _git(repo, "checkout", "-b", "main")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-m", "seed")
-    origin = base / "origin.git"
-    origin.mkdir()
-    subprocess.run(["git", "init", "--bare"], cwd=str(origin), check=True, capture_output=True)
-    _git(repo, "remote", "add", "origin", str(origin))
-    _git(repo, "push", "-u", "origin", "main")
-    return repo
-
-
 def _pyc_header(path: Path) -> tuple[bytes, int, int, int]:
     data = path.read_bytes()[:16]
     magic, flags = data[:4], struct.unpack("<I", data[4:8])[0]
@@ -93,8 +68,8 @@ def _valid_caches(install: Path) -> list[Path]:
     return valid
 
 
-def test_first_activation_produces_valid_usable_caches(tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_first_activation_produces_valid_usable_caches(runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     result = runtime.activate(root=root, repo=repo)
     install = Path(result["activated"])
@@ -105,8 +80,8 @@ def test_first_activation_produces_valid_usable_caches(tmp_path: Path) -> None:
     assert {"__main__", "__init__", "doctor", "usage"} <= cached_modules
 
 
-def test_cache_embedded_source_paths_match_the_final_install_location(tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_cache_embedded_source_paths_match_the_final_install_location(runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     result = runtime.activate(root=root, repo=repo)
     install = Path(result["activated"])
@@ -120,8 +95,8 @@ def test_cache_embedded_source_paths_match_the_final_install_location(tmp_path: 
     assert b".staging-" not in payload
 
 
-def test_reactivation_regenerates_caches_after_stale_bytecode_is_purged(tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_reactivation_regenerates_caches_after_stale_bytecode_is_purged(runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     first = runtime.activate(root=root, repo=repo)
     install = Path(first["activated"])
@@ -149,8 +124,8 @@ def test_reactivation_regenerates_caches_after_stale_bytecode_is_purged(tmp_path
     assert _valid_caches(install), "reactivation must regenerate usable caches"
 
 
-def test_compile_failure_refuses_activation_and_preserves_pointers(tmp_path: Path, monkeypatch) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_compile_failure_refuses_activation_and_preserves_pointers(runtime_repo, tmp_path: Path, monkeypatch) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     first = runtime.activate(root=root, repo=repo)
     (repo / "hx" / "_second.txt").write_text("second\n", encoding="utf-8")
@@ -167,8 +142,8 @@ def test_compile_failure_refuses_activation_and_preserves_pointers(tmp_path: Pat
     assert runtime.previous_install(root) == before_previous
 
 
-def test_compile_failure_on_first_activation_leaves_no_live_pointer(tmp_path: Path, monkeypatch) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_compile_failure_on_first_activation_leaves_no_live_pointer(runtime_repo, tmp_path: Path, monkeypatch) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     monkeypatch.setattr(compileall, "compile_dir", lambda *a, **k: False)
     with pytest.raises(RuntimeError, match="compile"):
@@ -176,8 +151,8 @@ def test_compile_failure_on_first_activation_leaves_no_live_pointer(tmp_path: Pa
     assert runtime.current_install(root) is None
 
 
-def test_rollback_recompiles_the_previous_build(tmp_path: Path, monkeypatch) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_rollback_recompiles_the_previous_build(runtime_repo, tmp_path: Path, monkeypatch) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     first = runtime.activate(root=root, repo=repo)
     install = Path(first["activated"])
@@ -197,8 +172,8 @@ def test_rollback_recompiles_the_previous_build(tmp_path: Path, monkeypatch) -> 
     assert _valid_caches(install), "rollback must recompile the reactivated build"
 
 
-def test_rollback_compile_failure_preserves_pointers(tmp_path: Path, monkeypatch) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_rollback_compile_failure_preserves_pointers(runtime_repo, tmp_path: Path, monkeypatch) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     runtime.activate(root=root, repo=repo)
     (repo / "hx" / "_second.txt").write_text("second\n", encoding="utf-8")
@@ -217,8 +192,8 @@ def test_rollback_compile_failure_preserves_pointers(tmp_path: Path, monkeypatch
     assert str(before_current) == second["activated"]
 
 
-def test_noop_reactivation_keeps_caches_without_switching(tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_noop_reactivation_keeps_caches_without_switching(runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     first = runtime.activate(root=root, repo=repo)
     install = Path(first["activated"])
@@ -230,8 +205,8 @@ def test_noop_reactivation_keeps_caches_without_switching(tmp_path: Path) -> Non
     assert _valid_caches(install), "a no-op reactivation must still leave usable caches"
 
 
-def test_caches_are_actually_read_by_a_launcher_shaped_interpreter(tmp_path: Path) -> None:
-    repo = _scratch_repo(tmp_path)
+def test_caches_are_actually_read_by_a_launcher_shaped_interpreter(runtime_repo, tmp_path: Path) -> None:
+    repo = runtime_repo
     root = tmp_path / "rt"
     result = runtime.activate(root=root, repo=repo)
     install = Path(result["activated"])

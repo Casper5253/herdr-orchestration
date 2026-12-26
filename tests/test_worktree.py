@@ -21,8 +21,9 @@ def _git(repo: Path, *args: str) -> str:
     return completed.stdout.strip()
 
 
-def _repo(root: Path, name: str = "proj") -> Path:
-    repo = root / name
+@pytest.fixture(scope="module")
+def make_repo(tmp_path_factory):
+    repo = tmp_path_factory.mktemp("worktree-seed") / "proj"
     repo.mkdir(parents=True)
     _git(repo, "init")
     _git(repo, "config", "user.email", "worktree@example.com")
@@ -30,7 +31,12 @@ def _repo(root: Path, name: str = "proj") -> Path:
     (repo / "tracked.txt").write_text("original\n", encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "seed")
-    return repo
+
+    def copy_repo(root: Path) -> Path:
+        # Keep each worktree registry and its files private to one test.
+        return shutil.copytree(repo, root / "proj")
+
+    return copy_repo
 
 
 def _is_hc_ls(argv: object) -> bool:
@@ -55,8 +61,8 @@ def _isolated_worktrees(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(worktree.spawn, "run", run)
 
 
-def test_add_computes_the_only_allowed_path_and_links_dependencies(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_add_computes_the_only_allowed_path_and_links_dependencies(make_repo, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
     (repo / "node_modules").mkdir()
     (repo / "node_modules" / "pkg.txt").write_text("packages\n", encoding="utf-8")
 
@@ -69,23 +75,23 @@ def test_add_computes_the_only_allowed_path_and_links_dependencies(tmp_path: Pat
     assert (repo / "node_modules" / "through-link.txt").is_file()
 
 
-def test_add_rejects_a_task_that_escapes_the_computed_folder(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_add_rejects_a_task_that_escapes_the_computed_folder(make_repo, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
     with pytest.raises(worktree.WorktreeError):
         worktree.add(str(repo), "../q1")
     with pytest.raises(worktree.WorktreeError):
         worktree.add(str(repo), "q/1")
 
 
-def test_add_refuses_an_existing_worktree(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_add_refuses_an_existing_worktree(make_repo, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
     worktree.add(str(repo), "q1")
     with pytest.raises(worktree.WorktreeError):
         worktree.add(str(repo), "q1")
 
 
-def test_add_uses_the_requested_branch_and_start_point(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_add_uses_the_requested_branch_and_start_point(make_repo, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
     _git(repo, "tag", "base")
     (repo / "tracked.txt").write_text("second\n", encoding="utf-8")
     _git(repo, "commit", "-am", "second")
@@ -97,11 +103,11 @@ def test_add_uses_the_requested_branch_and_start_point(tmp_path: Path) -> None:
 
 
 def test_add_accepts_a_repo_name_from_the_projects_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     projects = tmp_path / "Projects"
     projects.mkdir()
-    repo = _repo(projects)
+    repo = make_repo(projects)
     monkeypatch.setattr(worktree, "projects_root", lambda: projects)
 
     path = worktree.add("proj", "q1")
@@ -110,8 +116,8 @@ def test_add_accepts_a_repo_name_from_the_projects_root(
     assert repo.is_dir()
 
 
-def test_remove_unlinks_links_without_touching_their_targets(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_remove_unlinks_links_without_touching_their_targets(make_repo, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
     (repo / "node_modules").mkdir()
     (repo / "node_modules" / "pkg.txt").write_text("packages\n", encoding="utf-8")
     path = worktree.add(str(repo), "q1", links=["node_modules"])
@@ -132,8 +138,8 @@ def test_remove_unlinks_links_without_touching_their_targets(tmp_path: Path) -> 
     assert str(path) not in _git(repo, "worktree", "list")
 
 
-def test_remove_commits_tracked_edits_on_the_branch(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_remove_commits_tracked_edits_on_the_branch(make_repo, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
     (path / "tracked.txt").write_text("edited\n", encoding="utf-8")
     (path / "untracked.txt").write_text("not saved\n", encoding="utf-8")
@@ -146,8 +152,8 @@ def test_remove_commits_tracked_edits_on_the_branch(tmp_path: Path) -> None:
     assert str(path) not in _git(repo, "worktree", "list")
 
 
-def test_remove_creates_a_wip_branch_when_detached(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_remove_creates_a_wip_branch_when_detached(make_repo, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q2")
     _git(path, "checkout", "--detach")
     (path / "tracked.txt").write_text("detached edit\n", encoding="utf-8")
@@ -158,8 +164,8 @@ def test_remove_creates_a_wip_branch_when_detached(tmp_path: Path) -> None:
     assert _git(repo, "show", "wip/q2:tracked.txt") == "detached edit"
 
 
-def test_remove_resolves_a_task_with_a_repo(tmp_path: Path) -> None:
-    repo = _repo(tmp_path)
+def test_remove_resolves_a_task_with_a_repo(make_repo, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
 
     worktree.remove("q1", repo=str(repo))
@@ -167,8 +173,8 @@ def test_remove_resolves_a_task_with_a_repo(tmp_path: Path) -> None:
     assert not path.exists()
 
 
-def test_cli_add_prints_the_computed_path(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
-    repo = _repo(tmp_path)
+def test_cli_add_prints_the_computed_path(make_repo, tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    repo = make_repo(tmp_path)
     expected = tmp_path / "worktrees" / "proj" / "q1"
 
     assert cli.main(["worktree", "add", str(repo), "q1"]) == 0
@@ -180,9 +186,9 @@ def test_cli_add_prints_the_computed_path(tmp_path: Path, capsys: pytest.Capture
 
 
 def test_remove_refuses_a_worktree_a_live_terminal_is_using(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
     monkeypatch.setattr(worktree, "_hc_terminals", lambda: [
         {"address": "t9", "name": "dev-codex", "state": "live", "cwd": str(path / "sub")},
@@ -202,9 +208,9 @@ def test_remove_refuses_a_worktree_a_live_terminal_is_using(
 
 
 def test_remove_leaves_the_worktree_registered_when_the_delete_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
 
     def refuse(_source: object, _target: object) -> None:
@@ -224,9 +230,9 @@ def test_remove_leaves_the_worktree_registered_when_the_delete_is_refused(
 
 
 def test_remove_refuses_when_it_cannot_list_terminals(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
     real_run = worktree.spawn.run
 
@@ -258,9 +264,9 @@ def test_remove_refuses_when_it_cannot_list_terminals(
 
 
 def test_remove_counts_a_terminal_cwd_below_a_junction_inside_the_worktree(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -278,9 +284,9 @@ def test_remove_counts_a_terminal_cwd_below_a_junction_inside_the_worktree(
 
 
 def test_remove_reports_partial_cleanup_without_rolling_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
     staging = path.parent / f".{path.name}.removing"
 
@@ -306,9 +312,9 @@ def test_remove_reports_partial_cleanup_without_rolling_back(
 
 
 def test_remove_restores_the_worktree_when_unregister_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -338,9 +344,9 @@ def test_remove_restores_the_worktree_when_unregister_fails(
 
 
 def test_remove_restores_a_locked_worktree_prune_cannot_unregister(
-    tmp_path: Path,
+    make_repo, tmp_path: Path,
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
     _git(repo, "worktree", "lock", str(path))
 
@@ -357,9 +363,9 @@ def test_remove_restores_a_locked_worktree_prune_cannot_unregister(
 
 
 def test_remove_reports_junction_restore_failure_when_unregister_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -394,9 +400,9 @@ def test_remove_reports_junction_restore_failure_when_unregister_fails(
 
 
 def test_remove_reports_restore_collision_when_unregister_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
     staging = path.parent / f".{path.name}.removing"
     real_run = worktree.spawn.run
@@ -424,9 +430,9 @@ def test_remove_reports_restore_collision_when_unregister_fails(
 
 
 def test_remove_refuses_a_malformed_terminal_row(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
     real_run = worktree.spawn.run
 
@@ -449,9 +455,9 @@ def test_remove_refuses_a_malformed_terminal_row(
 
 
 def test_remove_reports_damaged_git_metadata_without_restoring(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     real_run = worktree.spawn.run
 
     def remove_admin(git_dir: Path) -> None:
@@ -494,9 +500,9 @@ def test_remove_reports_damaged_git_metadata_without_restoring(
 
 
 def test_remove_restores_the_exact_link_target_text(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
     if os.name == "nt":
         real_target = tmp_path / "real-target"
@@ -531,9 +537,9 @@ def test_remove_restores_the_exact_link_target_text(
 
 
 def test_remove_restores_dangling_directory_symlink(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    make_repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    repo = _repo(tmp_path)
+    repo = make_repo(tmp_path)
     path = worktree.add(str(repo), "q1")
     linked = path / "linked"
     try:
