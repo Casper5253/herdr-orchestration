@@ -1064,7 +1064,7 @@ def _wait_bound_codex(
         if attempt:
             time.sleep(host.CODEX_ENTER_PAUSE if codex else 0.5)
         staged = False
-        live = say_receipts._host_member(detected, member["name"])
+        live = say_receipts._host_member(detected, member["name"], bound=member)
         if live is None:
             continue
         if not say_proof.same_seat(member, live):
@@ -1077,7 +1077,9 @@ def _wait_bound_codex(
         if (not queued and codex and before
                 and not say_receipts._codex_last_queued_is_ours(before, text, sender)):
             try:
-                screen = detected.read_address(member["address"], 200)
+                # Requesting history scrolls idle Codex and can consume the
+                # Enter window. The queue and composer are on the live screen.
+                screen = detected.read_address(member["address"], 0)
                 if screen.complete or screen.how == "screen":
                     preview = str(screen)
                     preview_after = host._codex_queued_preview_count(

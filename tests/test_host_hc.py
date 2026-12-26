@@ -113,7 +113,19 @@ class FakeHc:
         assert (PureWindowsPath(argv0).stem if "\\" in argv0 else Path(argv0).stem) == "hc"
         command = argv[1]
         if command == "ls":
-            rows = [{"address": address} for address in self.order]
+            filters = dict(argv[i + 1].split("=", 1) for i, flag in enumerate(argv)
+                           if flag == "--label")
+            rows = []
+            for address in self.order:
+                detail = self.terminals[address]
+                if detail["state"] == "finished" and "--all" not in argv:
+                    continue
+                if any(detail["labels"].get(key) != value for key, value in filters.items()):
+                    continue
+                row = {"address": address, "state": detail["state"]}
+                if detail["name"]:
+                    row["name"] = detail["name"]
+                rows.append(row)
             return _completed(json.dumps(
                 {"terminals": rows, "hidden_finished": 0, "machines": []}))
         if command == "get":
@@ -424,6 +436,89 @@ def test_outbox_keys_do_not_collide_for_ambiguous_joined_names() -> None:
     assert say._sender_key(left) != say._sender_key(right)
     assert say._outbox_dir(say._sender_key(left)).name == "dev-foo__bar"
     assert say._outbox_dir(say._sender_key(right)).name == "dev__foo-bar"
+
+
+@pytest.mark.parametrize("name,address", [("dev-codex", "t7"), ("dev-claude", "t1")])
+def test_named_lookup_only_gets_the_selected_terminal(fake, name, address):
+    assert host.HcHost().info(name)["address"] == address
+    assert len(fake.runs) <= 3
+    assert [args[2] for args in fake.runs if args[1] == "get"] == [address]
+
+
+def test_named_lookup_refuses_hidden_raw_collision(fake):
+    fake.add(_terminal("t23", name="dev-codex"))
+    with pytest.raises(host.SendNotAttempted, match="logical identity dev-codex is ambiguous"):
+        host.HcHost().send("dev-codex", "ping")
+    assert not fake.sent
+
+
+def test_named_lookup_refuses_ambiguous_label_split(fake):
+    fake.add(_terminal("t23", name="dev-foo-bar", team="dev", role="foo-bar"))
+    fake.add(_terminal("t24", name="alias", team="dev-foo", role="bar"))
+    with pytest.raises(ValueError, match="logical identity dev-foo-bar is ambiguous"):
+        host.HcHost().info("dev-foo-bar")
+
+
+def test_named_lookup_refuses_a_different_get_address(fake):
+    fake.terminals["t7"]["address"] = "t70"
+    with pytest.raises(host.SendNotAttempted, match="hc could not read terminal t7"):
+        host.HcHost().send("dev-codex", "ping")
+    assert not fake.sent
+
+
+@pytest.mark.parametrize("change", [{"labels": {}}, {"state": "finished"}])
+def test_named_lookup_refuses_a_seat_changed_after_label_selection(fake, monkeypatch, change):
+    detected = host.HcHost()
+    detail = detected._detail
+
+    def changed(address):
+        fake.terminals[address].update(change)
+        return detail(address)
+
+    monkeypatch.setattr(detected, "_detail", changed)
+    with pytest.raises(host.SendNotAttempted):
+        detected.send("dev-codex", "ping")
+    assert not fake.sent
+
+
+@pytest.fixture
+def bound_codex(fake, tmp_path):
+    bindings = tmp_path / "state" / "hc-bindings"
+    bindings.mkdir(parents=True)
+    (bindings / "t7.json").write_text(json.dumps({
+        "terminal": "t7", "session_id": "ses_t7", "pid": 11, "cwd": "C:\\repo",
+    }))
+    return fake
+
+
+@pytest.mark.parametrize("change", [{}, {"created_ms": 42}, {"pid": 42}])
+def test_bound_turn_poll_checks_the_same_seat_without_listing_again(bound_codex, monkeypatch, change):
+    fake = bound_codex
+    fake.terminals["t7"]["turn"] = 1
+
+    def advance(_):
+        fake.terminals["t7"].update(turn=2, **change)
+
+    monkeypatch.setattr(say_receipts.time, "sleep", advance)
+    result = say_receipts._await_advance(host.HcHost(), "dev-codex", 1, 1)
+    assert result is (not change)
+    assert [args[1] for args in fake.runs] == ["ls", "ls", "get", "get"]
+    assert fake.runs[-1][2] == "t7"
+    assert not fake.keys
+
+
+def test_bound_receipt_checks_the_original_seat_before_accepting_a_transcript(bound_codex):
+    fake = bound_codex
+    detected = host.HcHost()
+    receiver = detected.info("dev-codex")
+    sender = detected.info("dev-claude")
+    fake.runs.clear()
+    fake.terminals["t7"]["created_ms"] += 1
+    fake.taken["t7"] = '\u203a <hc from="t1">ping</hc>\n\n'
+    assert say_receipts._codex_receipt(detected, "dev-codex", receiver, sender, "ping", "",
+                                       {"samples": []}) == ("uncertain", "receiver changed during submission check")
+    assert [args[1] for args in fake.runs] == ["read", "get"]
+    assert not fake.keys
 
 
 def test_info_and_read_use_the_label_selected_address(fake: FakeHc) -> None:
