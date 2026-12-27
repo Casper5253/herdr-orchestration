@@ -128,6 +128,27 @@ def test_dec24_late_q2727_receipt_does_not_replace_q2756_pickup(seat):
     assert topic(snapshot(seat, "13:00:56")) == "Q-2756"
 
 
+@pytest.mark.parametrize("created,updated", [
+    ("15:43:28", "15:43:30"),
+    ("15:43:20", "15:44:03"),
+])
+def test_board_needs_an_envelope_created_by_pickup_and_visible_at_snapshot(seat, created, updated):
+    message = envelope(seat, "dev-lead", PICKUP, "Q-2757", created, updated)
+    turn(seat, "15:43:27", message)
+    assert topic(snapshot(seat)) is None
+
+
+def test_input_after_observation_does_not_change_the_current_topic(seat):
+    first = envelope(seat, "dev-lead", PICKUP, "Q-2757", "15:43:22")
+    later = envelope(seat, "dev-lead", "b" * 32, "Q-2758", "15:43:48")
+    path = turn(seat, "15:43:27", first)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(dict(timestamp=stamp("15:44:06"), type="event_msg",
+                                     payload=dict(type="user_message", message=later))) + "\n")
+    assert topic(snapshot(seat)) == "Q-2757"
+    assert topic(snapshot(seat, "15:44:07")) is None
+
+
 @pytest.mark.parametrize("changes", [
     {"session_id": "unrelated"}, {"target": "dev-sol1"}, {"unverified_sender": "someone"},
     {"state": "cancelled"}, {"task_id": "F-24"}, {"batch_messages": ["Q-2757", "Q-998"]},

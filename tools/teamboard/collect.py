@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from hx import busy_minutes, host, ledger, say_proof, seat_memory, team_structure, usage
 
 from jotarium_adapter import JotariumAdapter, JotariumAdapterError
+from pickup import TOPIC, Envelope, current_task
 
 DEFAULT_PROJECTS_ROOT = "C:/Users/caspe/Documents/Projects"
 DEFAULT_WORKTREES_ROOT = "C:/Users/caspe/.worktrees"
@@ -35,7 +36,6 @@ HEADLESS_ACTIVE_SECONDS = 900
 WORKING_STATES = frozenset({"working", "busy", "running", "active"})
 EXPECTED_ROLES = ("lead", "opencode", "devin", "codex")
 REPORT_STATUS = re.compile(r"(?i)\bSTATUS\s*:\s*(done|blocked|discarded|failed|cancelled)\b")
-TOPIC = re.compile(r"\b[PFQ]-[1-9]\d{0,6}\b", re.IGNORECASE | re.ASCII)
 HC_INPUT = re.compile(r'<hc from="t[a-z0-9]+(?: [\w.-]+)?">(.*)</hc>', re.DOTALL)
 # Bound reads even on multi-day sessions. Without the start in the tail we cannot prove a turn.
 TURN_TAIL_BYTES = 4 * 1024 * 1024
@@ -708,7 +708,7 @@ def _hc_time(worker: dict[str, Any]) -> datetime | None:
     return None
 
 
-def _codex_turn(worker: dict[str, Any], now: datetime) -> tuple[datetime, list[str]] | None:
+def _codex_turn(worker: dict[str, Any], now: datetime) -> tuple[datetime, dict[str, datetime]] | None:
     """Only user inputs since the latest still-open start in this bound session."""
     session = worker["session_id"]
     try:
@@ -728,14 +728,16 @@ def _codex_turn(worker: dict[str, Any], now: datetime) -> tuple[datetime, list[s
             tail = tail.splitlines()
         if offset > first:
             tail = tail[1:]  # possibly partial
-        inputs = []
+        inputs = {}
         pane_at = _hc_time(worker)
         for line in reversed(tail):
             row = json.loads(line)
+            stamp = parse_time(row.get("timestamp"))
+            if stamp and stamp > now:
+                continue
             if pane_at:
                 # Even an unclosed log cannot prove a newer pane transition.
-                newest = parse_time(row.get("timestamp"))
-                if not newest or newest < pane_at:
+                if not stamp or stamp < pane_at:
                     return None
                 pane_at = None
             if row.get("type") == "session_meta":
@@ -745,15 +747,13 @@ def _codex_turn(worker: dict[str, Any], now: datetime) -> tuple[datetime, list[s
                 if event in ("task_complete", "turn_aborted"):
                     return None
                 if event == "task_started":
-                    start = parse_time(row.get("timestamp"))
-                    return (start, inputs) if inputs and start and start <= now else None
+                    return (stamp, inputs) if inputs and stamp else None
             kind, text = say_proof._input(row, "codex", session)
             if kind:
                 match = HC_INPUT.fullmatch(text.strip()) if isinstance(text, str) else None
-                if not match:
+                if not match or not stamp:
                     return None
-                if match[1] not in inputs:  # Codex records two aliases of one input.
-                    inputs.append(match[1])
+                inputs[match[1]] = min(stamp, inputs.get(match[1], stamp))
     except (OSError, ValueError, RuntimeError, KeyError, TypeError, AttributeError):
         return None
     return None
@@ -769,12 +769,17 @@ def _picked_task(
     if not turn:
         return None
     start, inputs = turn
-    chosen = None
-    for text in inputs:
-        matches = [(root, path, r) for root, path, r in messages if r.get("text") == text]
-        if len(matches) != 1:
+    envelopes = []
+    for root, path, record in messages:
+        text = record.get("text")
+        if not isinstance(text, str) or text not in inputs:
+            continue
+        created = parse_time(record.get("created_at"))
+        updated = parse_time(record.get("updated_at"))
+        if not created or not updated:
             return None
-        root, path, record = matches[0]
+        if updated > now:
+            continue
         rid = record.get("id")
         if (
             not isinstance(rid, str) or not re.fullmatch("[a-f0-9]{32}", rid) or path.stem != rid
@@ -792,18 +797,14 @@ def _picked_task(
             if not isinstance(task_id, str) or not TOPIC.fullmatch(task_id):
                 return None
             refs.add(task_id.upper())
-        if len(refs) != 1:
-            return None
-        ref = refs.pop()
-        if chosen and (chosen.ref != ref or chosen.root != root):
-            return None
         brief = _brief_from_record(root, body) if not body.lstrip().lower().startswith("[team report") else None
-        if brief and brief[0] != ref:
-            return None
-        if not chosen or (brief and not chosen.brief_path):
-            path, title, declared = brief[1:] if brief else (None, None, None)
-            chosen = TaskEvidence(ref, root, path, title, start, declared)
-    return chosen
+        envelopes.append(Envelope(root, text, created, updated, frozenset(refs), brief))
+    chosen = current_task(start, now, inputs, envelopes)
+    if not chosen:
+        return None
+    ref, = chosen.refs
+    path, title, declared = chosen.brief[1:] if chosen.brief else (None, None, None)
+    return TaskEvidence(ref, chosen.root, path, title, start, declared)
 
 
 def read_routing(root: Path) -> list[dict[str, Any]]:

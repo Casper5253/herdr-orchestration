@@ -182,7 +182,10 @@ def _classify_sweep(
     reason = _retry_expiry_reason(
         path, record, lead_target=lead_target, team=team, policy=policy,
         now=now, status_lookup=status_lookup)
-    if reason is None and state in RETRYABLE_STATES and state != "queued-busy":
+    queued_after_hold = state == "queued-busy" and record.get("queued_after_hold")
+    if reason is None and queued_after_hold:
+        reason = _record_expiry_reason(record, now=now)
+    if reason is None and (state == "pending" or queued_after_hold):
         reason = _pending_age_expiry_reason(record, policy or {}, now=now)
     if reason is None and not lead_target and state == "uncertain":
         reason = _record_expiry_reason(record, now=now)
