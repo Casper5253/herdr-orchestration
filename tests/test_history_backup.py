@@ -243,7 +243,7 @@ def test_vanished_source_stays_in_backup(tmp_path: Path) -> None:
     assert digest not in {entry["sha256"] for entry in file_entries(snapshots[1])}
 
 
-def test_credentials_and_non_history_shapes_are_not_copied(tmp_path: Path) -> None:
+def test_sensitive_names_and_non_history_shapes_are_not_copied(tmp_path: Path) -> None:
     codex, opencode, devin, destination = make_basic_history(tmp_path)
     credential_bytes = {
         "sessions/auth.json": b"auth credential decoy",
@@ -347,7 +347,7 @@ def test_destination_links_refused_before_any_write(tmp_path: Path) -> None:
         assert tree_file_hashes(outside) == {"sentinel": sha256_bytes(b"outside bytes")}
 
 
-def test_credential_directory_skipped_but_root_refused(tmp_path: Path) -> None:
+def test_protected_directory_skipped_but_root_refused(tmp_path: Path) -> None:
     codex, opencode, devin, destination = make_basic_history(tmp_path)
     directory = codex / "sessions/.sandbox-secrets"
     write_bytes(directory / "decoy.jsonl", b"synthetic decoy")
