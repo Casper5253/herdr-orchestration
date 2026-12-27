@@ -2,10 +2,11 @@
 
 import datetime as dt
 import json
+import os
 
 import pytest
 
-from hx import say, say_intent, say_outbox, say_proof, say_replay
+from hx import ledger, say, say_composer, say_intent, say_outbox, say_proof, say_replay
 from test_q2018_busy_codex import BODY, ENVELOPE, SID, TEXT, record, scenario  # noqa: F401
 from test_say_receipts import _CODEX_IDLE_EMPTY, fake, steering_host, v1_steering  # noqa: F401
 
@@ -333,6 +334,17 @@ def _assert_targeted_retry_blocked(hc, bodies, old, current):
     assert {peer.get("body") for _path, peer in entries if peer} == set(bodies)
 
 
+def _write_timed_claim(path, monkeypatch, *, pid, age):
+    fixed_time = 1_700_000_000.0
+    monkeypatch.setattr(say.time, "time", lambda: fixed_time)
+    claim = say_outbox._claim_path(path)
+    at = dt.datetime.fromtimestamp(fixed_time - age, dt.timezone.utc).isoformat()
+    claim.write_text(json.dumps({"pid": pid, "at": at}) + "\n", encoding="utf-8")
+    mtime = fixed_time - age
+    os.utime(claim, (mtime, mtime))
+    return claim
+
+
 def _assert_targeted_retry_progress(hc, sender, bodies, current):
     wire = say.with_header(sender["name"], bodies[1])
 
@@ -364,6 +376,59 @@ def test_targeted_retry_waits_for_an_older_busy_claim(v1_steering, monkeypatch):
     say_outbox._claim_path(old).write_text("busy\n", encoding="utf-8")
 
     _assert_targeted_retry_blocked(hc, bodies, old, current)
+
+
+@pytest.mark.parametrize("age,alive", [
+    (1.0, False),
+    (say_composer.CLAIM_WORK_SECONDS + 1.0, True),
+], ids=["young-dead-owner", "over-deadline-live-owner"])
+def test_targeted_retry_skips_unresolved_stale_older_claim(
+        v1_steering, monkeypatch, capsys, age, alive):  # noqa: F811
+    hc, sender, _key, bodies, old, current = _truncated_batch(v1_steering, monkeypatch)
+    monkeypatch.setattr(ledger, "_pid_alive", lambda pid: alive)
+    claim = _write_timed_claim(old, monkeypatch, pid=4321, age=age)
+    old_before = old.read_bytes()
+    claim_before = claim.read_bytes()
+    claim_mtime = claim.stat().st_mtime
+    wire = say.with_header(sender["name"], bodies[1])
+
+    def echo(name):
+        hc.views[name] = f'› <hc from="t24">{wire}</hc>\n\n{_CODEX_IDLE_EMPTY}'
+
+    hc.on_send = echo
+    assert say.retry_pending(record_id=current.stem) == 0
+
+    assert hc.sent == [("dev-sol2", wire)] and hc.keys == []
+    output = capsys.readouterr().out
+    diagnostic = f"Skipping older instruction {old.stem}: delivery claim unresolved"
+    assert output.count(diagnostic) == 1
+    assert output.count(old.stem) == 1
+    assert old.read_bytes() == old_before
+    assert claim.read_bytes() == claim_before
+    assert claim.stat().st_mtime == claim_mtime
+    assert record(current)["delivered"] is True
+
+
+def test_targeted_retry_fresh_live_older_claim_still_blocks(v1_steering, monkeypatch, capsys):  # noqa: F811
+    hc, _sender, _key, bodies, old, current = _truncated_batch(v1_steering, monkeypatch)
+    monkeypatch.setattr(ledger, "_pid_alive", lambda pid: True)
+    claim = _write_timed_claim(old, monkeypatch, pid=4321, age=1.0)
+    old_before = old.read_bytes()
+    claim_before = claim.read_bytes()
+    claim_mtime = claim.stat().st_mtime
+
+    assert say.retry_pending(record_id=current.stem) == 1
+
+    assert hc.sent == [] and hc.keys == []
+    row = record(current)
+    assert say._record_state(row) == "pending"
+    assert row["note"] == f"older instruction {old.stem} delivery unresolved"
+    assert "Skipping older instruction" not in capsys.readouterr().out
+    assert old.read_bytes() == old_before
+    assert claim.read_bytes() == claim_before
+    assert claim.stat().st_mtime == claim_mtime
+    entries = say._scan_sender_entries(say._sender_key(hc.members["dev-lead"]))
+    assert {peer.get("body") for _path, peer in entries if peer} == set(bodies)
 
 
 def test_targeted_retry_uses_path_order_for_a_timestamp_tie(v1_steering, monkeypatch):  # noqa: F811
