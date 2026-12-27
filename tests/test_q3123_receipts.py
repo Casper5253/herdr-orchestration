@@ -1,9 +1,9 @@
-"""Q-3123: close only proven held receipts and repair one complete composer draft."""
+"""Q-3123: passive receipt closure needs proof tied to the original session."""
 
 import datetime as dt
 import json
 
-from hx import say, say_intent, say_proof
+from hx import say, say_proof
 from test_q2018_busy_codex import BODY, ENVELOPE, SID, TEXT, record, scenario  # noqa: F401
 
 
@@ -25,7 +25,7 @@ def _held_record(hc, name, **changes):
         "delivered": False,
         "note": "held by receiver; do not retry",
         "session_id": SID,
-        "receipt_evidence": {"sent_turn": 7, "session_id": SID},
+        "receipt_evidence": {"sent_turn": 7, "session_id": SID, "samples": []},
         "proof": say_proof.capture(path, hc.sol_orch, hc.lead, TEXT),
         "history": [
             {"state": "held", "at": now},
@@ -38,93 +38,58 @@ def _held_record(hc, name, **changes):
     return path, row
 
 
-def test_a_held_record_closes_when_the_same_receiver_started_a_turn(scenario):  # noqa: F811
-    hc = scenario("started-turn")
-    path, row = _held_record(hc, "a1")
+def test_unrelated_input_and_empty_composer_do_not_close_but_exact_input_does(scenario, capsys):  # noqa: F811
+    hc = scenario("exact-input-closure")
+    path, _ = _held_record(hc, "a1")
+
+    hc.accept("unrelated human input")
     hc.sol_orch["turn"] = 8
+    assert say.retry_pending(record_id=path.stem) == 1
+    first = record(path)
+    assert first["state"] == "uncertain"
+    assert hc.calls == [] and hc.keys == []
+    assert "Confirmed" not in capsys.readouterr().out
 
-    assert say._close_started_receipt(hc, path, row)
-
+    hc.accept()
+    assert say.retry_pending(record_id=path.stem) == 0
     closed = record(path)
     assert closed["state"] == "delivered"
     assert closed["receipt"] == "submitted"
-    assert closed["receipt_evidence"]["receipt_closure"]["observed_turn"] == 8
-    assert closed["history"][-1]["state"] == "acknowledged"
-    assert hc.calls == [] and hc.keys == []
-
-
-def test_pending_replay_closes_a_started_held_record_without_a_new_send(scenario, capsys):  # noqa: F811
-    hc = scenario("retry-closure")
-    path, _ = _held_record(hc, "a2")
-    hc.sol_orch["turn"] = 8
-
-    assert say.retry_pending(record_id=path.stem) == 0
-
-    assert record(path)["state"] == "delivered"
+    assert closed["note"] == "exact user input in original session"
+    assert closed["receipt_evidence"] == {"sent_turn": 7, "session_id": SID, "samples": []}
     assert hc.calls == [] and hc.keys == []
     assert "Confirmed" in capsys.readouterr().out
 
 
-def test_no_turn_or_a_changed_session_stays_uncertain(scenario):  # noqa: F811
-    for name, changes in (
-            ("b1", {}),
-            ("b2", {"receipt_evidence": {"sent_turn": 7, "session_id": "other"}}),
-            ("b3", {"receipt_evidence": {"sent_turn": 8, "session_id": SID}})):
+def test_a_human_authored_exact_draft_during_replay_gets_no_key_or_state_change(scenario):  # noqa: F811
+    hc = scenario("human-exact-draft")
+    path, _ = _held_record(hc, "b1")
+    hc.draft = ENVELOPE
+    before = path.read_bytes()
+
+    assert say.retry_pending(record_id=path.stem) == 1
+
+    assert path.read_bytes() == before
+    assert hc.calls == [] and hc.keys == [] and hc.draft == ENVELOPE
+
+
+def test_missing_or_mismatched_session_proof_stays_uncertain(scenario):  # noqa: F811
+    for name, changes, replace_session in (
+            ("c1", {"proof": None}, False),
+            ("c2", {}, True)):
         hc = scenario(name)
-        path, row = _held_record(hc, name, **changes)
+        path, _ = _held_record(hc, name, **changes)
+        if replace_session:
+            hc.sol_orch["session_id"] = "replacement"
+        hc.accept()
         before = path.read_bytes()
-        assert not say._close_started_receipt(hc, path, row)
+
+        assert say.retry_pending(record_id=path.stem) == 1
         assert path.read_bytes() == before
+        assert hc.calls == [] and hc.keys == []
 
 
-def test_a_visible_composer_copy_is_never_closed_as_mere_absence(scenario):  # noqa: F811
-    hc = scenario("visible-composer")
-    path, row = _held_record(hc, "c1")
-    hc.sol_orch["turn"] = 8
-    hc.draft = ENVELOPE
-
-    assert not say._close_started_receipt(hc, path, row)
-    assert record(path)["state"] == "uncertain"
-
-
-def test_a_complete_own_team_composer_gets_exactly_one_enter(scenario):  # noqa: F811
-    hc = scenario("complete-composer")
-    path, row = _held_record(hc, "d1")
-    hc.draft = ENVELOPE
-    hc.history = "terminal t99 finished\n"
-
-    assert say_proof.late(hc, path, row)
-
-    assert hc.keys == ["enter"]
-    assert hc.draft == ""
-    assert record(path)["enter_used"] is True
-    assert record(path)["state"] == "uncertain"
-    assert not say_proof.late(hc, path, record(path))
-    assert hc.keys == ["enter"]
-
-
-def test_human_text_around_the_envelope_is_never_submitted(scenario):  # noqa: F811
-    hc = scenario("human-text")
-    path, row = _held_record(hc, "e1")
-    hc.draft = "please keep this human text " + ENVELOPE
-
-    assert not say_proof.late(hc, path, row)
-    assert hc.keys == []
-    assert record(path)["state"] == "uncertain"
-    assert "enter_used" not in record(path)
-
-
-def test_the_turn_evidence_rule_requires_the_same_bound_session(scenario):  # noqa: F811
-    hc = scenario("pure-turn-rule")
-    _, row = _held_record(hc, "f1")
-    live = hc.sol_orch.copy()
-    live["turn"] = 8
-    assert say_intent._started_turn_after_held_receipt(row, live)
-    live["session_id"] = "replacement"
-    assert not say_intent._started_turn_after_held_receipt(row, live)
-
-
-def test_long_report_pointer_carries_its_unique_id_near_the_start(tmp_path):
+def test_long_report_pointer_keeps_prefix_title_size_and_unique_early_id(tmp_path):
     first = tmp_path / ".hx" / "outbox" / "dev__lead" / ("1" * 32 + ".json")
     second = first.with_name("2" * 32 + ".json")
     one = say._pointer_message("dev-lead", first, title="same report title")
@@ -132,4 +97,16 @@ def test_long_report_pointer_carries_its_unique_id_near_the_start(tmp_path):
 
     assert one is not None and two is not None and one != two
     assert one.startswith(f"[team from dev-lead] Long report ready {first.stem}")
+    assert "same report title" in one and str(first.resolve()) in one
     assert len(one) <= say.POINTER_MAX_CHARS and len(two) <= say.POINTER_MAX_CHARS
+
+
+def test_long_batch_pointer_still_names_batch_messages(tmp_path):
+    path = tmp_path / ".hx" / "outbox" / "dev__lead" / ("3" * 32 + ".json")
+    pointer = say._pointer_message(
+        "dev-lead", path,
+        title="2 queued messages. Read batch_messages in order. First body")
+
+    assert pointer is not None
+    assert "batch_messages" in pointer
+    assert len(pointer) <= say.POINTER_MAX_CHARS
