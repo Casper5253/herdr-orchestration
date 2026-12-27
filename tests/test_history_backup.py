@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import runpy
+import sqlite3
 import subprocess
 import sys
 from contextlib import closing, redirect_stdout
@@ -438,3 +439,105 @@ def test_corrupt_existing_object_is_not_overwritten(tmp_path: Path) -> None:
     assert "corrupt" in result.stderr.lower() or "mismatch" in result.stderr.lower()
     assert corrupt.read_bytes() == b"corrupt existing backup"
     assert not snapshot_paths(destination)
+
+
+def run_with_writer(roots: tuple[Path, Path, Path, Path], write) -> tuple[int, str]:
+    """Run the backup while another program writes between planning and copying."""
+    main = runpy.run_path(str(SCRIPT))["main"]
+    prepare = main.__globals__["prepare_destination"]
+
+    def prepare_then_write(destination: Path) -> None:
+        prepare(destination)
+        write()
+
+    codex, opencode, devin, destination = roots
+    output = StringIO()
+    with patch.dict(main.__globals__, {"prepare_destination": prepare_then_write}):
+        with redirect_stdout(output):
+            code = main(["--codex-root", str(codex), "--opencode-root", str(opencode),
+                         "--devin-root", str(devin), "--destination", str(destination),
+                         "--execute"])
+    return code, output.getvalue()
+
+
+def append_bytes(path: Path, data: bytes) -> None:
+    with path.open("ab") as output:
+        output.write(data)
+
+
+def test_conversation_that_grows_is_copied_up_to_the_planned_point(tmp_path: Path) -> None:
+    roots = make_basic_history(tmp_path)
+    codex, opencode, devin, destination = roots
+    live = codex / "sessions" / "one.jsonl"
+
+    code, output = run_with_writer(roots, lambda: append_bytes(live, b"codex two\n"))
+    assert code == 0, output
+    first = {entry["path"]: entry for entry in file_entries(snapshot_paths(destination)[0])
+             if entry["vendor"] == "codex"}["sessions/one.jsonl"]
+    assert first["size"] == len(b"codex one\n")
+    assert (destination / first["object"]).read_bytes() == b"codex one\n"
+
+    before = set(object_files(destination))
+    again = run_backup(codex, opencode, devin, destination, "--execute")
+    assert again.returncode == 0, again.stderr
+    added = set(object_files(destination)) - before
+    assert [path.read_bytes() for path in added] == [b"codex one\ncodex two\n"]
+
+
+def test_rewritten_files_are_named_and_the_rest_is_kept(tmp_path: Path) -> None:
+    roots = make_basic_history(tmp_path)
+    codex, _, _, destination = roots
+
+    def rewrite() -> None:
+        (codex / "sessions" / "one.jsonl").write_bytes(b"other one\nand more\n")
+        (codex / "memories" / "note.md").unlink()
+
+    code, output = run_with_writer(roots, rewrite)
+    assert code == 1
+    rows = manifest_lines(snapshot_paths(destination)[0])
+    left_out = {row["path"] for row in rows if row["type"] == "left_out"}
+    assert left_out == {"sessions/one.jsonl", "memories/note.md"}
+    assert rows[-1]["type"] == "complete" and rows[-1]["left_out"] == 2
+    kept = {(row["vendor"], row["path"]) for row in rows if row["type"] == "file"}
+    assert kept == {("opencode", "opencode.db"), ("devin", "sessions/one.jsonl")}
+    assert "left out: 2" in output and "note.md" in output
+
+
+def test_database_in_use_is_copied_as_one_moment(tmp_path: Path) -> None:
+    roots = make_roots(tmp_path)
+    _, opencode, _, destination = roots
+    with closing(sqlite3.connect(opencode / "opencode.db")) as live:
+        live.execute("PRAGMA journal_mode=WAL")
+        live.execute("PRAGMA wal_autocheckpoint=0")
+        live.execute("CREATE TABLE message(id INTEGER PRIMARY KEY, body TEXT)")
+        live.execute("INSERT INTO message(body) VALUES('only in the log')")
+        live.commit()
+
+        def write() -> None:
+            live.execute("INSERT INTO message(body) VALUES('while copying')")
+            live.commit()
+            live.execute("INSERT INTO message(body) VALUES('not committed')")
+
+        code, output = run_with_writer(roots, write)
+        live.rollback()
+    assert code == 0, output
+    entries = file_entries(snapshot_paths(destination)[0])
+    assert [entry["path"] for entry in entries] == ["opencode.db"]
+    stored = destination / entries[0]["object"]
+    assert sha256_file(stored) == entries[0]["sha256"]
+    copy = tmp_path / "restored.db"
+    write_bytes(copy, stored.read_bytes())
+    with closing(sqlite3.connect(copy)) as restored:
+        bodies = [row[0] for row in restored.execute("SELECT body FROM message ORDER BY id")]
+    assert bodies == ["only in the log", "while copying"]
+
+
+def test_damaged_database_is_named(tmp_path: Path) -> None:
+    codex, opencode, devin, destination = make_roots(tmp_path)
+    write_bytes(codex / "sessions" / "one.jsonl", b"codex one\n")
+    write_bytes(opencode / "opencode.db", b"SQLite format 3\x00" + b"broken" * 400)
+    result = run_backup(codex, opencode, devin, destination, "--execute")
+    assert result.returncode == 1, result.stderr
+    assert "opencode.db: " in result.stdout
+    assert [row["path"] for row in file_entries(snapshot_paths(destination)[0])] == [
+        "sessions/one.jsonl"]

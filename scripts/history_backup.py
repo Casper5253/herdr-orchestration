@@ -11,10 +11,12 @@ import fnmatch
 import hashlib
 import json
 import os
+import sqlite3
 import stat
 import sys
 import uuid
-from dataclasses import dataclass
+from contextlib import closing
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -22,6 +24,9 @@ from pathlib import Path
 FORMAT_VERSION = 1
 CHUNK_SIZE = 1024 * 1024
 VENDOR_ORDER = ("codex", "opencode", "devin")
+APPEND_ONLY_SUFFIXES = (".jsonl", ".log")
+DATABASE = "opencode.db"
+DATABASE_HELPERS = ("opencode.db-shm", "opencode.db-wal")
 
 HISTORY_SHAPES = {
     "codex": (
@@ -79,6 +84,10 @@ class BackupError(Exception):
     pass
 
 
+class SourceChanged(BackupError):
+    """One source file could not be captured; the rest of the run is unaffected."""
+
+
 @dataclass(frozen=True)
 class Candidate:
     vendor: str
@@ -100,6 +109,12 @@ class PlannedFile:
     candidate: Candidate
     sha256: str
     object_name: str
+
+
+@dataclass(frozen=True)
+class LeftOut:
+    candidate: Candidate
+    reason: str
 
 
 def is_link_stat(info: os.stat_result) -> bool:
@@ -342,14 +357,78 @@ def object_name(digest: str) -> str:
     return f"objects/sha256/{digest[:2]}/{digest}"
 
 
-def plan_files(scan: ScanResult) -> tuple[PlannedFile, ...]:
+def append_only(candidate: Candidate) -> bool:
+    return candidate.path.suffix.lower() in APPEND_ONLY_SUFFIXES
+
+
+def plan_file(candidate: Candidate) -> PlannedFile:
+    """Fix the captured length now: a growing log is backed up to exactly this point."""
+    path = candidate.path
+    try:
+        info = path.lstat()
+        if is_link_stat(info) or not stat.S_ISREG(info.st_mode):
+            raise SourceChanged("no longer a regular file")
+        # Windows directory listings can report an old size for a file held open.
+        candidate = replace(candidate, size=info.st_size)
+        digest = hashlib.sha256()
+        remaining = candidate.size
+        with path.open("rb") as file:
+            while remaining and (chunk := file.read(min(CHUNK_SIZE, remaining))):
+                digest.update(chunk)
+                remaining -= len(chunk)
+        after = path.stat()
+    except OSError as exc:
+        raise SourceChanged(f"cannot read: {exc.strerror or exc}") from exc
+    if remaining:
+        raise SourceChanged("became shorter while reading")
+    if not append_only(candidate) and stat_signature(after) != stat_signature(info):
+        raise SourceChanged("changed while reading")
+    value = digest.hexdigest()
+    return PlannedFile(candidate, value, object_name(value))
+
+
+def plan_files(scan: ScanResult) -> tuple[tuple[PlannedFile, ...], tuple[LeftOut, ...]]:
     planned: list[PlannedFile] = []
+    left_out: list[LeftOut] = []
     for candidate in scan.candidates:
-        digest, size = hash_stable_file(candidate.path, "source file")
-        if size != candidate.size:
-            raise BackupError(f"source file changed between scan and copy: {candidate.path}")
-        planned.append(PlannedFile(candidate, digest, object_name(digest)))
-    return tuple(planned)
+        try:
+            planned.append(plan_file(candidate))
+        except SourceChanged as exc:
+            left_out.append(LeftOut(candidate, str(exc)))
+    return tuple(planned), tuple(left_out)
+
+
+def split_live_database(scan: ScanResult) -> tuple[ScanResult, Candidate | None]:
+    """Take a SQLite database out of the plain file copy, with its helper files."""
+    database = next((entry for entry in scan.candidates
+                     if entry.vendor == "opencode" and entry.relative_path == DATABASE), None)
+    if database is None:
+        return scan, None
+    with database.path.open("rb") as file:
+        if file.read(16) != b"SQLite format 3\x00":
+            return scan, None
+    rest = tuple(entry for entry in scan.candidates
+                 if not (entry.vendor == "opencode"
+                         and entry.relative_path in (DATABASE, *DATABASE_HELPERS)))
+    return replace(scan, candidates=rest), database
+
+
+def capture_database(candidate: Candidate, destination: Path) -> tuple[PlannedFile, bool]:
+    """Copy a database in use as one moment in time, through SQLite itself."""
+    temporary = destination / "staging" / f"database-{uuid.uuid4().hex}.stage"
+    reject_link_components(temporary, "database staging file")
+    try:
+        with closing(sqlite3.connect(f"{candidate.path.as_uri()}?mode=ro", uri=True,
+                                     timeout=30)) as source:
+            with closing(sqlite3.connect(temporary)) as output:
+                source.backup(output)
+                if output.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                    raise SourceChanged("database copy failed its integrity check")
+    except sqlite3.Error as exc:
+        raise SourceChanged(f"cannot copy database: {exc}") from exc
+    digest, size = hash_stable_file(temporary, "database copy")
+    planned = PlannedFile(replace(candidate, size=size), digest, object_name(digest))
+    return planned, publish_object(temporary, planned, destination)
 
 
 def print_plan(scan: ScanResult) -> None:
@@ -423,22 +502,27 @@ def copy_object(planned: PlannedFile, destination: Path) -> bool:
     temporary = staging / f"object-{uuid.uuid4().hex}.stage"
     reject_link_components(temporary, "object staging file")
     digest = hashlib.sha256()
-    written = 0
-    before = planned.candidate.path.stat()
-    before_signature = stat_signature(before)
-    with planned.candidate.path.open("rb") as source, temporary.open("xb") as output:
-        while chunk := source.read(CHUNK_SIZE):
+    remaining = planned.candidate.size
+    try:
+        source = planned.candidate.path.open("rb")
+    except OSError as exc:
+        raise SourceChanged(f"cannot read: {exc.strerror or exc}") from exc
+    with source, temporary.open("xb") as output:
+        while remaining and (chunk := source.read(min(CHUNK_SIZE, remaining))):
             output.write(chunk)
             digest.update(chunk)
-            written += len(chunk)
+            remaining -= len(chunk)
         output.flush()
         os.fsync(output.fileno())
-    after = planned.candidate.path.stat()
-    if stat_signature(after) != before_signature:
-        raise BackupError(f"source file changed while copying: {planned.candidate.path}")
-    if digest.hexdigest() != planned.sha256 or written != planned.candidate.size:
-        raise BackupError(f"source file copy did not match its planned hash: {planned.candidate.path}")
+    if remaining or digest.hexdigest() != planned.sha256:
+        temporary.unlink()
+        raise SourceChanged("rewritten during the backup")
 
+    return publish_object(temporary, planned, destination)
+
+
+def publish_object(temporary: Path, planned: PlannedFile, destination: Path) -> bool:
+    final = destination / planned.object_name
     ensure_directory_tree(final.parent, "backup object shard")
     published = publish_no_clobber(temporary, final, "backup object")
     if not validate_existing_object(final, planned.sha256, planned.candidate.size):
@@ -458,7 +542,8 @@ def snapshot_row_file(entry: PlannedFile) -> dict[str, object]:
 
 
 def write_snapshot(destination: Path, planned: tuple[PlannedFile, ...], scan: ScanResult,
-                   copied_objects: int, existing_objects: int) -> Path:
+                   left_out: tuple[LeftOut, ...], copied_objects: int,
+                   existing_objects: int) -> Path:
     created = datetime.now(timezone.utc)
     run_id = f"{created.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex}"
     rows: list[dict[str, object]] = [
@@ -470,6 +555,9 @@ def write_snapshot(destination: Path, planned: tuple[PlannedFile, ...], scan: Sc
             "platform": "windows" if os.name == "nt" else "posix",
         },
         *(snapshot_row_file(entry) for entry in planned),
+        *({"type": "left_out", "vendor": entry.candidate.vendor,
+           "path": entry.candidate.relative_path, "reason": entry.reason}
+          for entry in left_out),
         {
             "type": "complete",
             "files": len(planned),
@@ -477,6 +565,7 @@ def write_snapshot(destination: Path, planned: tuple[PlannedFile, ...], scan: Sc
             "credential_skips": scan.credential_skips,
             "link_skips": scan.link_skips,
             "ignored_files": scan.ignored_files,
+            "left_out": len(left_out),
             "copied_objects": copied_objects,
             "existing_objects": existing_objects,
         },
@@ -506,24 +595,48 @@ def write_snapshot(destination: Path, planned: tuple[PlannedFile, ...], scan: Sc
 
 
 def execute_backup(scan: ScanResult, destination: Path) -> int:
-    planned = plan_files(scan)
+    scan, database = split_live_database(scan)
+    planned, plan_left_out = plan_files(scan)
     print("execute: plan before copying")
-    print_plan(scan)
+    print_plan(replace(scan, candidates=tuple(entry.candidate for entry in planned)))
+    if database:
+        print(f"database, copied through SQLite: {database.path}")
     prepare_destination(destination)
     validate_object_destinations(planned, destination)
 
+    captured: list[PlannedFile] = []
+    left_out = list(plan_left_out)
     copied_objects = 0
     existing_objects = 0
     for entry in planned:
-        if copy_object(entry, destination):
+        try:
+            copied = copy_object(entry, destination)
+        except SourceChanged as exc:
+            left_out.append(LeftOut(entry.candidate, str(exc)))
+            continue
+        captured.append(entry)
+        if copied:
             copied_objects += 1
         else:
             existing_objects += 1
-    snapshot = write_snapshot(destination, planned, scan, copied_objects, existing_objects)
+    if database:
+        try:
+            entry, copied = capture_database(database, destination)
+        except SourceChanged as exc:
+            left_out.append(LeftOut(database, str(exc)))
+        else:
+            captured.append(entry)
+            copied_objects += copied
+            existing_objects += not copied
+    snapshot = write_snapshot(destination, tuple(captured), scan, tuple(left_out),
+                              copied_objects, existing_objects)
     print(f"copied objects: {copied_objects}")
     print(f"existing objects: {existing_objects}")
     print(f"snapshot: {snapshot}")
-    return 0
+    print(f"left out: {len(left_out)}")
+    for entry in left_out:
+        print(f"  {entry.candidate.path}: {entry.reason}")
+    return 1 if left_out else 0
 
 
 def build_parser() -> argparse.ArgumentParser:
