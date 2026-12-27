@@ -3,7 +3,7 @@
 import datetime as dt
 import json
 
-from hx import say, say_intent, say_outbox, say_proof
+from hx import say, say_intent, say_outbox, say_proof, say_replay
 from test_q2018_busy_codex import BODY, ENVELOPE, SID, TEXT, record, scenario  # noqa: F401
 from test_say_receipts import fake, steering_host, v1_steering  # noqa: F401
 
@@ -70,6 +70,14 @@ def _brief_pair(hc, monkeypatch):
     old = write(old_body, "a" * 32, _iso(-600), "queued-busy")
     new = write(new_body, "b" * 32, _iso(-300), "uncertain")
     return old, new
+
+
+def _acknowledge(path):
+    row = record(path)
+    row["history"].append({"state": "acknowledged", "at": row["updated_at"]})
+    row["receipt_evidence"] = {"sent_turn": 8, "session_id": row.get("session_id"),
+                               "samples": [{"probe": "synthetic"}]}
+    path.write_text(json.dumps(row, indent=2) + "\n", encoding="utf-8")
 
 
 def test_unrelated_input_and_empty_composer_do_not_close_but_exact_input_does(scenario, capsys):  # noqa: F811
@@ -179,6 +187,77 @@ def test_missing_proof_and_human_exact_draft_during_replay_stay_untouched(scenar
 
     assert path.read_bytes() == before
     assert hc.calls == [] and hc.keys == [] and hc.submits == 0 and hc.draft == ENVELOPE
+
+
+def test_legacy_record_without_proof_key_and_exact_draft_stays_untouched(scenario):  # noqa: F811
+    hc = scenario("legacy-proof-key-absent")
+    path, row = _held_record(hc, "e1")
+    row.pop("proof")
+    path.write_text(json.dumps(row, indent=2) + "\n", encoding="utf-8")
+    assert "proof" not in record(path)
+    hc.draft = ENVELOPE
+    before = path.read_bytes()
+
+    say.retry_pending(record_id=path.stem)
+
+    assert path.read_bytes() == before
+    assert hc.calls == [] and hc.keys == [] and hc.submits == 0 and hc.draft == ENVELOPE
+
+
+def test_legacy_unique_timestamped_original_input_closes_without_a_proof_key(scenario):  # noqa: F811
+    hc = scenario("legacy-positive-closure")
+    path, row = _held_record(hc, "e2")
+    row.pop("proof")
+    path.write_text(json.dumps(row, indent=2) + "\n", encoding="utf-8")
+    assert "proof" not in record(path)
+
+    hc.accept()
+    inputs = []
+    for line in hc.log.read_text(encoding="utf-8").splitlines():
+        row_data = json.loads(line)
+        payload = row_data.get("payload")
+        if (row_data.get("type") == "event_msg" and isinstance(payload, dict)
+                and payload.get("type") == "user_message" and payload.get("message") == ENVELOPE):
+            inputs.append(row_data)
+    assert len(inputs) == 1
+    created = dt.datetime.fromisoformat(record(path)["created_at"])
+    stamped = dt.datetime.fromisoformat(inputs[0]["timestamp"])
+    assert created <= stamped
+
+    assert say_replay.reconcile(dry_run=False) == 0
+
+    closed = record(path)
+    assert closed["state"] == "delivered"
+    assert closed["receipt"] == "submitted"
+    assert closed["note"] == "exact user input in original session"
+    assert sum(entry.get("state") == "submitted" for entry in closed["history"]) == 1
+    assert hc.calls == [] and hc.keys == [] and hc.submits == 0
+
+
+def test_acknowledged_equivalent_delivery_controls_older_eligibility(scenario, monkeypatch, capsys):  # noqa: F811
+    for case, acknowledge, equivalent, expected in (
+            ("acknowledged-equivalent", True, True, "Would expire"),
+            ("unacknowledged-equivalent", False, False, "Would resend")):
+        hc = scenario(case)
+        monkeypatch.setattr(say_intent, "_jotarium_status", lambda ref: "in_progress")
+        old, new = _brief_pair(hc, monkeypatch)
+        say_outbox._write_state(new, "delivered", receipt="submitted")
+        if acknowledge:
+            _acknowledge(new)
+        old_row, new_row = record(old), record(new)
+        assert say_intent._base_identity_match(old_row, new_row)
+        assert say_intent._intent_revision(old_row) == say_intent._intent_revision(new_row)
+        assert say_intent._equivalent_delivered_intent(old_row, new_row) is equivalent
+        assert say_intent._acknowledged_start(new_row) is acknowledge
+        capsys.readouterr()
+
+        assert say.retry_pending(record_id=old.stem, dry_run=True) == 0
+        output = capsys.readouterr().out
+        assert f"{expected} {old.stem}" in output
+        if acknowledge:
+            assert f"equivalent delivered by {new.stem}" in output
+        assert record(old)["state"] == "queued-busy"
+        assert hc.calls == [] and hc.keys == []
 
 
 def test_truncated_long_batch_pointer_stays_pending_and_preserves_bodies(v1_steering, monkeypatch):  # noqa: F811
