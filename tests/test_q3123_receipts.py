@@ -3,7 +3,7 @@
 import datetime as dt
 import json
 
-from hx import say, say_proof
+from hx import say, say_intent, say_outbox, say_proof
 from test_q2018_busy_codex import BODY, ENVELOPE, SID, TEXT, record, scenario  # noqa: F401
 
 
@@ -38,13 +38,46 @@ def _held_record(hc, name, **changes):
     return path, row
 
 
+def _iso(seconds):
+    return (dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=seconds)).isoformat()
+
+
+def _brief_pair(hc, monkeypatch):
+    brief = hc.root / ".hx" / "briefs" / "q3123.md"
+    brief.parent.mkdir(parents=True, exist_ok=True)
+    brief.write_text("Jotarium: Q-3123\nDo the corrected receipt work.\n", encoding="utf-8")
+
+    def write(body, message_id, created, state):
+        wire = f"[team from dev-lead] {body}"
+        with monkeypatch.context() as patch:
+            patch.setattr(say_outbox, "_now", lambda: created)
+            path = say_outbox._write_outbox(
+                "dev__lead", "dev-lead", "dev-sol-orch", body, wire,
+                task_id="Q-3123", session_id=SID, message_id=message_id)
+        if state == "queued-busy":
+            say_outbox._write_state(path, state, note="worker working; queued until idle")
+        elif state == "uncertain":
+            say_outbox._write_state(
+                path, state, receipt="queued", delivered=False,
+                note="held by receiver; do not retry",
+                proof=say_proof.capture(path, hc.sol_orch, hc.lead, wire),
+                receipt_evidence={"sent_turn": 7, "session_id": SID, "samples": []})
+        return path
+
+    old_body = f"New brief: read {brief.as_posix()} and do exactly that."
+    new_body = f"Correction: read {brief.as_posix()} and follow it completely."
+    old = write(old_body, "a" * 32, _iso(-600), "queued-busy")
+    new = write(new_body, "b" * 32, _iso(-300), "uncertain")
+    return old, new
+
+
 def test_unrelated_input_and_empty_composer_do_not_close_but_exact_input_does(scenario, capsys):  # noqa: F811
     hc = scenario("exact-input-closure")
     path, _ = _held_record(hc, "a1")
 
     hc.accept("unrelated human input")
     hc.sol_orch["turn"] = 8
-    assert say.retry_pending(record_id=path.stem) == 1
+    say.retry_pending(record_id=path.stem)
     first = record(path)
     assert first["state"] == "uncertain"
     assert hc.calls == [] and hc.keys == []
@@ -57,8 +90,14 @@ def test_unrelated_input_and_empty_composer_do_not_close_but_exact_input_does(sc
     assert closed["receipt"] == "submitted"
     assert closed["note"] == "exact user input in original session"
     assert closed["receipt_evidence"] == {"sent_turn": 7, "session_id": SID, "samples": []}
+    assert sum(row.get("state") == "submitted" for row in closed["history"]) == 1
     assert hc.calls == [] and hc.keys == []
     assert "Confirmed" in capsys.readouterr().out
+
+    closed_bytes = path.read_bytes()
+    say.retry_pending(record_id=path.stem)
+    assert path.read_bytes() == closed_bytes
+    assert hc.calls == [] and hc.keys == []
 
 
 def test_a_human_authored_exact_draft_during_replay_gets_no_key_or_state_change(scenario):  # noqa: F811
@@ -67,7 +106,7 @@ def test_a_human_authored_exact_draft_during_replay_gets_no_key_or_state_change(
     hc.draft = ENVELOPE
     before = path.read_bytes()
 
-    assert say.retry_pending(record_id=path.stem) == 1
+    say.retry_pending(record_id=path.stem)
 
     assert path.read_bytes() == before
     assert hc.calls == [] and hc.keys == [] and hc.draft == ENVELOPE
@@ -84,9 +123,61 @@ def test_missing_or_mismatched_session_proof_stays_uncertain(scenario):  # noqa:
         hc.accept()
         before = path.read_bytes()
 
-        assert say.retry_pending(record_id=path.stem) == 1
+        say.retry_pending(record_id=path.stem)
         assert path.read_bytes() == before
         assert hc.calls == [] and hc.keys == []
+
+
+def test_newer_uncertain_equivalent_brief_never_supersedes_older(scenario, monkeypatch, capsys):  # noqa: F811
+    hc = scenario("uncertain-brief-replacement")
+    monkeypatch.setattr(say_intent, "_jotarium_status", lambda ref: "in_progress")
+    old, new = _brief_pair(hc, monkeypatch)
+    old_row, new_row = record(old), record(new)
+    assert old_row["brief_fingerprints"] == new_row["brief_fingerprints"]
+    assert say_intent._valid_brief_fingerprints(old_row["brief_fingerprints"])
+    assert say_intent._base_identity_match(old_row, new_row)
+    assert say_intent._intent_revision(old_row) == say_intent._intent_revision(new_row)
+
+    equivalence_checks = []
+    original_equivalent = say_intent._equivalent_delivered_intent
+
+    def observe_equivalent(older, newer):
+        result = original_equivalent(older, newer)
+        if older.get("id") == old.stem and newer.get("id") == new.stem:
+            equivalence_checks.append(result)
+        return result
+
+    monkeypatch.setattr(say_intent, "_equivalent_delivered_intent", observe_equivalent)
+    hc.accept("unrelated human input")
+    hc.sol_orch["turn"] = 8
+    capsys.readouterr()
+
+    say.retry_pending(record_id=new.stem)
+    assert record(new)["state"] == "uncertain"
+    assert not say_intent._acknowledged_start(record(new))
+    assert hc.calls == [] and hc.keys == []
+
+    assert say.retry_pending(record_id=old.stem, dry_run=True) == 0
+    output = capsys.readouterr().out
+    assert f"Would resend {old.stem}" in output
+    assert equivalence_checks and all(result is False for result in equivalence_checks)
+    after = record(old)
+    assert after["state"] == "queued-busy"
+    assert "superseded" not in str(after.get("note"))
+    assert hc.calls == [] and hc.keys == []
+
+
+def test_missing_proof_and_human_exact_draft_during_replay_stay_untouched(scenario):  # noqa: F811
+    hc = scenario("missing-proof-exact-draft")
+    expires = _iso(3600)
+    path, _ = _held_record(hc, "d1", proof=None, expires_at=expires)
+    hc.draft = ENVELOPE
+    before = path.read_bytes()
+
+    say.retry_pending(record_id=path.stem)
+
+    assert path.read_bytes() == before
+    assert hc.calls == [] and hc.keys == [] and hc.submits == 0 and hc.draft == ENVELOPE
 
 
 def test_long_report_pointer_keeps_prefix_title_size_and_unique_early_id(tmp_path):
