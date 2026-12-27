@@ -4,6 +4,7 @@ permission issues with the system temp root."""
 import json
 import os
 import shutil
+import socketserver
 import subprocess
 from pathlib import Path
 
@@ -33,7 +34,26 @@ class _FastTime:
         if _time.sleep is not _ORIGINAL_SLEEP:
             return _time.sleep(seconds)
         return None
+
+
+class _ResponsiveTime(_FastTime):
+    """Keep polling deadlines real while making each poll responsive."""
+    def sleep(self, seconds):
+        if _time.sleep is not _ORIGINAL_SLEEP:
+            return _time.sleep(seconds)
+        return _time.sleep(min(seconds, 0.001))
+
+
 PYTEST_TEMP_ROOT = Path(__file__).resolve().parent.parent / ".hx" / "pytest-temp"
+
+_SERVE_FOREVER = socketserver.BaseServer.serve_forever
+
+
+def _responsive_serve_forever(self, poll_interval=0.01):
+    return _SERVE_FOREVER(self, poll_interval=poll_interval)
+
+
+socketserver.BaseServer.serve_forever = _responsive_serve_forever
 
 collect_ignore_glob = ["fixtures/concept_audit/**/*.py"]
 
@@ -84,13 +104,25 @@ def _hermetic_env(monkeypatch: pytest.MonkeyPatch, tmp_path, request):
     monkeypatch.setenv("HX_DEVIN_CLI_DIR", str(tmp_path / "missing-devin-cli"))
     monkeypatch.setenv("HX_CLAUDE_STATUS", str(tmp_path / "missing-claude-status.json"))
     # Pace reads live usage; tests that cover the pace hold patch it back in.
-    from hx import say as _say, say_intent as _say_intent
-    from hx import say_receipts as _say_receipts, say_replay as _say_replay
+    from hx import check as _check, handoff_check as _handoff_check
+    from hx import say as _say, say_composer as _say_composer, say_intent as _say_intent
+    from hx import say_proof as _say_proof, say_receipts as _say_receipts, say_replay as _say_replay
     # Keep wait loops and receipt polling short in tests; the tests exercise
     # the same outcomes without spending wall time in real sleeps.
     monkeypatch.setattr(_say, "DELIVERY_WAIT_SECONDS", 0)
     monkeypatch.setattr(_say, "time", _FastTime())
+    monkeypatch.setattr(_say_composer, "time", _ResponsiveTime())
+    monkeypatch.setattr(_say_proof, "time", _ResponsiveTime())
+    monkeypatch.setattr(_say_replay, "time", _ResponsiveTime())
+    monkeypatch.setattr(_check, "time", _ResponsiveTime())
     monkeypatch.setattr(_host, "time", _FastTime())
+    # Detached handoff observers are covered directly; ordinary delivery tests
+    # must not leak real observer processes outside their synthetic host. Keep
+    # Git's background maintenance out of fixture repositories for the same reason.
+    monkeypatch.setattr(_handoff_check, "launch", lambda path, check: None)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "maintenance.auto")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
     # These files check the pause itself, on a simulated clock.
     if request.node.path.name not in {"test_q2018_busy_codex.py", "test_q2603.py",
                                       "test_q2961_bound_delivery.py", "test_q3019_queue_release.py"}:
