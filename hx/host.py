@@ -1379,6 +1379,15 @@ def _devin_process(raw: dict[str, Any]) -> tuple[str, str | None]:
     return "cloud", hashlib.sha256(resume.encode("utf-8")).hexdigest()
 
 
+def _hc_identity(raw: dict[str, Any]) -> tuple[str, str, str]:
+    labels = raw.get("labels")
+    labels = labels if isinstance(labels, dict) else {}
+    team, role = _label(labels.get("team")), _label(labels.get("role"))
+    if team and role:
+        return f"{team}-{role}", team, role
+    return str(raw.get("name") or ""), "", ""
+
+
 def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
               msys: _MsysParents | None = None) -> Member:
     """One `hc get` Terminal -> Member.
@@ -1392,10 +1401,7 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
     """
     labels = raw.get("labels")
     labels = labels if isinstance(labels, dict) else {}
-    team = _label(labels.get("team"))
-    role = _label(labels.get("role"))
-    name = f"{team}-{role}" if team and role else str(raw.get("name") or "")
-    team, role = _split_name(name, team=team, role=role) if team and role else ("", "")
+    name, team, role = _hc_identity(raw)
     status_raw = raw.get("status")
     status_raw = status_raw if isinstance(status_raw, dict) else {}
     app = str(status_raw.get("app") or "")
@@ -1499,7 +1505,7 @@ class HcHost:
             terminal_id if terminal_id is not None else os.environ.get("HC_TERMINAL_ID")
         )
 
-    def _run(self, *args: str, timeout: float = 30,
+    def _run(self, *args: str, timeout: float = 30, stdin_text: str | None = None,
              env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         deadline = delivery_deadline.get()
         if deadline is not None:
@@ -1508,7 +1514,9 @@ class HcHost:
                 if args and args[0] == "send":
                     raise SendNotAttempted("delivery budget exhausted before send")
                 raise subprocess.TimeoutExpired("hc", 0)
-        options = {"env": env} if env is not None else {}
+        options: dict[str, Any] = {"env": env} if env is not None else {}
+        if stdin_text is not None:
+            options["input"] = stdin_text
         return spawn.run(
             [tool_path("hc"), *args], capture_output=True, text=True, encoding="utf-8",
             errors="replace", check=False, timeout=timeout, shell=False, **options,
@@ -1571,6 +1579,29 @@ class HcHost:
             return None
         return found
 
+    def _live_rows(self, team: str | None = None) -> list[dict[str, Any]]:
+        """One local read. The CLI's ls projection drops the labels and generation."""
+        params = {"labels": {"team": team}} if team else {}
+        request = {"jsonrpc": "2.0", "id": 1, "method": "terminal.list", "params": params}
+        completed = self._run("connect", stdin_text=json.dumps(request) + "\n")
+        reply = self._json(completed)
+        if (completed.returncode or not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0"
+                or type(reply.get("id")) is not int or reply["id"] != 1 or "error" in reply
+                or not isinstance(reply.get("result"), dict)):
+            raise ValueError("hc returned no valid terminal list")
+        rows = reply["result"].get("terminals")
+        if not isinstance(rows, list):
+            raise ValueError("hc returned no valid terminal list")
+        seen = set()
+        for row in rows:
+            address = row.get("address") if isinstance(row, dict) else None
+            if (not isinstance(address, str) or not address or address in seen
+                    or row.get("state") != "live" or not isinstance(row.get("labels"), dict)
+                    or (team and row["labels"].get("team") != team)):
+                raise ValueError("hc returned an invalid live terminal")
+            seen.add(address)
+        return rows
+
     def _terminals(self, *options: str) -> list[dict[str, Any]]:
         completed = self._run("ls", *options, "--json")
         listing = self._json(completed)
@@ -1616,7 +1647,14 @@ class HcHost:
         members: dict[str, Member] = {}
         if not team:
             return members
-        for agent in self.all_members():
+        if type(self) is HcHost:
+            rows = self._live_rows(team)
+            parents = _process_parents()
+            msys = _MsysParents()
+            agents = [hc_member(row, parents=parents, msys=msys) for row in rows]
+        else:
+            agents = self.all_members()
+        for agent in agents:
             if agent["team"] != team or agent["kind"] == "service":
                 continue
             name = agent["name"]
@@ -1634,54 +1672,19 @@ class HcHost:
         A global `hc get <name>` is never used: an unnamed lead has no hc name,
         and another team's terminal can carry the same raw name.
         """
-        matches = [member for member in self._named_candidates(name) if member["name"] == name]
-        if not matches:
-            raise ValueError(f"no live terminal has the logical identity {name}")
+        if type(self) is HcHost:
+            matches = [row for row in self._live_rows() if _hc_identity(row)[0] == name]
+        else:
+            matches = [member for member in self.all_members() if member["name"] == name]
         if len(matches) > 1:
             raise ValueError(f"logical identity {name} is ambiguous")
-        return matches[0]
-
-    def _named_candidates(self, name: str) -> list[Member]:
-        # Custom hosts may enrich their members through all_members().
-        if type(self) is not HcHost:
-            return self.all_members()
-        # A compound name can describe several team/role pairs. Check every
-        # valid split, bounding the number of subprocesses for arbitrary input.
-        if not _label(name) or not 1 <= name.count("-") <= 3:
-            return self.all_members()
-        terminals = self._terminals()
-        by_address = {}
-        raw_matches = []
-        for row in terminals:
-            address = row.get("address")
-            if (not isinstance(address, str) or not HC_ADDRESS.fullmatch(address) or address in by_address
-                    or row.get("state") != "live" or not isinstance(row.get("name", ""), str)):
-                return self._members_for(terminals)
-            by_address[address] = row
-            if row.get("name") == name:
-                raw_matches.append(address)
-        # Even an unlabelled terminal can contribute its raw name. Keep the
-        # full scan when that name points anywhere other than the label match.
-        labelled = []
-        for i, char in enumerate(name):
-            if char != "-":
-                continue
-            team, role = name[:i], name[i + 1:]
-            if _label(role):
-                rows = self._terminals("--label", f"team={team}", "--label", f"role={role}")
-                labelled.extend((row, team, role) for row in rows)
-        if len(labelled) != 1:
-            return self._members_for(terminals)
-        row, team, role = labelled[0]
-        address = row.get("address")
-        if (not isinstance(address, str) or address not in by_address
-                or row.get("state") != "live" or row.get("name") != by_address[address].get("name")
-                or (raw_matches and raw_matches != [address])):
-            return self._members_for(terminals)
-        member = self._member_at(address)
-        # A matching raw name alone cannot stand in for the labels that
-        # selected this address if the terminal changed after the listing.
-        return [member] if (member["team"], member["role"]) == (team, role) else []
+        if matches:
+            if type(self) is not HcHost:
+                return matches[0]
+            current = self._member_at(matches[0]["address"])
+            if (current["name"], current["team"], current["role"]) == _hc_identity(matches[0]):
+                return current
+        raise ValueError(f"no live terminal has the logical identity {name}")
 
     def info(self, name: str) -> Member:
         return self._member_named(name)

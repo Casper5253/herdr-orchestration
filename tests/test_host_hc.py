@@ -112,6 +112,14 @@ class FakeHc:
         argv0 = str(argv[0])
         assert (PureWindowsPath(argv0).stem if "\\" in argv0 else Path(argv0).stem) == "hc"
         command = argv[1]
+        if command == "connect":
+            request = json.loads(kwargs["input"])
+            assert request["method"] == "terminal.list"
+            filters = request["params"].get("labels", {})
+            rows = [dict(self.terminals[a], address=a) for a in self.order
+                    if self.terminals[a]["state"] == "live"
+                    and all(self.terminals[a]["labels"].get(k) == v for k, v in filters.items())]
+            return _completed(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"terminals": rows}}))
         if command == "ls":
             filters = dict(argv[i + 1].split("=", 1) for i, flag in enumerate(argv)
                            if flag == "--label")
@@ -538,7 +546,7 @@ def test_bound_turn_poll_checks_the_same_seat_without_listing_again(bound_codex,
     monkeypatch.setattr(say_receipts.time, "sleep", advance)
     result = say_receipts._await_advance(host.HcHost(), "dev-codex", 1, 1)
     assert result is (not change)
-    assert [args[1] for args in fake.runs] == ["ls", "ls", "get", "get"]
+    assert [args[1] for args in fake.runs] == ["connect", "get", "get"]
     assert fake.runs[-1][2] == "t7"
     assert not fake.keys
 
