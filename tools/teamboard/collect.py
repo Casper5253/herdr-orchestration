@@ -196,6 +196,27 @@ def _safe_label(value: object) -> str:
     return value if re.fullmatch(r"[A-Za-z0-9._-]+", value) else ""
 
 
+KNOWN_HOST_AGENTS = {"claude-code", "codex", "opencode", "devin"}
+
+
+def worker_seat_key(worker: dict[str, Any]) -> str:
+    name = str(worker.get("name") or "")
+    if name:
+        return name
+    terminal = str(worker.get("terminal") or worker.get("address") or "")
+    return f"terminal:{terminal}" if terminal else ""
+
+
+def worker_display_label(worker: dict[str, Any], team_prefix: str) -> str:
+    name = str(worker.get("name") or "")
+    if name:
+        return agent_role(name, team_prefix)
+    role = str(worker.get("role") or "")
+    if role:
+        return f"unnamed {role}"
+    return worker_seat_key(worker) or "unnamed terminal"
+
+
 def devin_cloud_workers_path() -> Path:
     override = os.environ.get(DEVIN_CLOUD_WORKERS_ENV)
     if override:
@@ -342,18 +363,17 @@ def read_hc_workers(exe: str | None = None, *, trusted_team: str | None = None) 
         raw_labels = data.get("labels") if isinstance(data.get("labels"), dict) else {}
         if not raw_labels and isinstance(row.get("labels"), dict):
             raw_labels = row["labels"]
-        if _safe_label(raw_labels.get("service")):
-            continue
+        service = _safe_label(raw_labels.get("service"))
         team = _safe_label(raw_labels.get("team"))
         role = _safe_label(raw_labels.get("role"))
-        name = data.get("name") if isinstance(data.get("name"), str) else row.get("name")
-        if (not isinstance(name, str) or not name) and team and role:
-            name = f"{team}-{role}"
-        if not isinstance(name, str) or not name:
+        raw_name = data.get("name") if isinstance(data.get("name"), str) else row.get("name")
+        name = raw_name if isinstance(raw_name, str) else ""
+        if not name and not (team and role):
             continue
         status_raw = data.get("status") if isinstance(data.get("status"), dict) else {}
         state = str(status_raw.get("state") or row.get("status") or "unknown")
-        app = str(status_raw.get("app") or row.get("agent") or "")
+        raw_app = str(status_raw.get("app") or row.get("agent") or "")
+        app = raw_app if raw_app in KNOWN_HOST_AGENTS else ""
         raw_status_ms = data.get("status_ms")
         status_ms = (
             int(raw_status_ms)
@@ -365,6 +385,7 @@ def read_hc_workers(exe: str | None = None, *, trusted_team: str | None = None) 
         turn = raw_turn if isinstance(raw_turn, int) and not isinstance(raw_turn, bool) else None
         workers.append(
             {
+                "id": worker_seat_key({"name": name, "terminal": address}),
                 "name": name,
                 "agent": app,
                 "terminal": address,
@@ -376,6 +397,7 @@ def read_hc_workers(exe: str | None = None, *, trusted_team: str | None = None) 
                 "title": str(data.get("title") or ""),
                 "team": team,
                 "role": role,
+                "service": service,
                 "status_ms": status_ms,
                 "session_id": None,
             }
@@ -384,6 +406,7 @@ def read_hc_workers(exe: str | None = None, *, trusted_team: str | None = None) 
             trusted_team
             and address_counts.get(address) == 1
             and isinstance(detail, dict)
+            and busy_minutes.hc_provider(detail) == "codex"
             and busy_minutes.terminal_detail_authorizes_binding(row, detail, trusted_team)
         ):
             binding_candidates.append((len(workers) - 1, row, detail))
@@ -881,7 +904,7 @@ def _v1_hierarchy(workers: list[dict], team: str) -> dict | None:
     spaces: dict[str, list[dict]] = {}
     for role, spec in {lead_role: {"space": "Leads"}, **specs}.items():
         worker = team_workers.get(role)
-        name = worker["name"] if worker else f"{team}-{role}"
+        name = (str(worker.get("name") or "") or worker_seat_key(worker)) if worker else f"{team}-{role}"
         spaces.setdefault(spec["space"], []).append({
             "name": name, "role": role, "slot": spec.get("slot"),
             "status": worker.get("status") if worker else "offline",
@@ -1104,14 +1127,18 @@ def collect(
 
     workers_out: list[dict[str, Any]] = []
     for worker in workers_raw:
-        name = str(worker.get("name") or "")
-        if not name:
+        key = worker_seat_key(worker)
+        if not key:
             continue
+        name = str(worker.get("name") or "")
         agent = str(worker.get("agent") or "")
         hc_at = _hc_time(worker)
-        picked = _picked_task(worker, current, inbox.get(name, []))
+        picked = _picked_task(worker, current, inbox.get(name, [])) if name else None
         worker_out: dict[str, Any] = {
-            "name": name,
+            "id": key,
+            "name": name or None,
+            "label": worker_display_label(worker, ""),
+            "role": worker.get("role"),
             "agent": agent,
             "terminal": worker.get("terminal"),
             "cwd": worker.get("cwd"),
@@ -1126,6 +1153,8 @@ def collect(
             "last_signal": _signal_payload([], current),
             "last_task": None,
         }
+        if worker.get("service"):
+            worker_out["service"] = worker.get("service")
         signals = list(outbox_signals.get(name, []))
         if hc_at is not None:
             signals.append((hc_at, "hc"))
@@ -1525,7 +1554,11 @@ def collect(
             aliases.update({f"{team_prefix}-claude", "claude", "claude-code"})
         return sorted(aliases)
 
-    live_by_name = {str(worker.get("name") or ""): worker for worker in workers_out}
+    live_by_key = {
+        str(worker.get("id") or worker_seat_key(worker)): worker
+        for worker in workers_out
+        if str(worker.get("id") or worker_seat_key(worker))
+    }
     hierarchy = _v1_hierarchy(workers_raw, team_prefix)
     busy_roster = busy_minutes.roster_from_workers(workers_raw, team=trusted_team)
     if busy_reader is False or (busy_reader is None and not trusted_team):
@@ -1546,16 +1579,24 @@ def collect(
     busy_split = busy_minutes.aggregate(
         busy_rows, busy_roster, as_of=current, timezone_name=busy_timezone, coverage=busy_coverage)
     roster: list[str] = []
+    live_role_keys: dict[str, set[str]] = {}
+    for worker in workers_out:
+        key = str(worker.get("id") or "")
+        worker_name = str(worker.get("name") or "")
+        role = str(worker.get("role") or "") or (agent_role(worker_name, team_prefix) if worker_name else "")
+        if key and role:
+            live_role_keys.setdefault(role, set()).add(key)
     expected_roles = ([seat["role"] for space in hierarchy["spaces"] for seat in space["seats"]]
                       if hierarchy else EXPECTED_ROLES)
     for role in expected_roles:
-        candidate = f"{team_prefix}-{role}"
+        keys = live_role_keys.get(role) or set()
+        candidate = next(iter(keys)) if len(keys) == 1 else f"{team_prefix}-{role}"
         if candidate not in roster:
             roster.append(candidate)
     for worker in workers_out:
-        name = str(worker.get("name") or "")
-        if name and name not in roster:
-            roster.append(name)
+        key = str(worker.get("id") or "")
+        if key and key not in roster:
+            roster.append(key)
     for entry in history:
         worker = str(entry.get("worker") or "")
         if worker.startswith(team_prefix + "-") and worker not in roster:
@@ -1612,24 +1653,30 @@ def collect(
         if slot["holder_name"] and slot["holder_terminal"]
     }
     agents: list[dict[str, Any]] = []
-    for name in roster:
-        worker = live_by_name.get(name)
-        role = agent_role(name, team_prefix)
-        aliases = aliases_for(name)
+    for key in roster:
+        worker = live_by_key.get(key)
+        worker_name = str(worker.get("name") or "") if worker is not None else ""
+        name = worker_name if worker is not None else key
+        role = (
+            str(worker.get("role") or "") or (agent_role(worker_name, team_prefix) if worker_name else "")
+        ) if worker is not None else agent_role(key, team_prefix)
+        aliases = aliases_for(worker_name) if worker is not None and worker_name else aliases_for(key)
+        if worker is not None and not worker_name:
+            aliases = []
         if worker is not None:
             task = worker.get("task") if isinstance(worker.get("task"), dict) else None
             last_task = worker.get("last_task") if isinstance(worker.get("last_task"), dict) else None
             status_key = agent_status_key(worker.get("status"))
-            attached_slot = attached_slots.get((name, worker.get("terminal")))
+            attached_slot = attached_slots.get((worker_name, worker.get("terminal"))) if worker_name else None
             cloud_seat = re.fullmatch(r"cloud(\d+)", role) if attached_slot else None
-            label = f"Cloud {cloud_seat[1]}" if cloud_seat else role
+            label = f"Cloud {cloud_seat[1]}" if cloud_seat else str(worker.get("label") or role)
             progress = (
                 worker.get("progress") if task is not None and isinstance(worker.get("progress"), dict) else None
             )
             started_at = (task.get("brief_at") or task.get("started_at")) if task is not None else None
             agents.append(
                 agent_row(
-                    key=name,
+                    key=key,
                     name=name,
                     label=label,
                     role=role,
@@ -1770,7 +1817,7 @@ def collect(
                 "unavailable_reason": slot["unavailable_reason"],
             }
         )
-        holder = live_by_name.get(slot["holder_name"])
+        holder = live_by_key.get(slot["holder_name"])
         if holder and slot["holder_terminal"] == holder.get("terminal"):
             cloud_row["attached_to"] = slot["holder_name"]
         agents.append(cloud_row)

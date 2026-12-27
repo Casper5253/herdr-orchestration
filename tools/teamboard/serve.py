@@ -191,12 +191,14 @@ function statusWord(k){ return k === 'working' ? 'Working' : (k === 'offline' ? 
 function deriveAgents(board){
  const out = [];
  (board.workers || []).forEach(w => {
-   const name = String(w.name || 'agent');
-   const role = name.startsWith('dev-') ? name.slice(4) : name;
+   const name = String(w.name || '');
+   const role = String(w.role || (name.startsWith('dev-') ? name.slice(4) : name));
+   const id = String(w.id || name || 'agent');
+   const label = String(w.label || role || id);
    const key = statusKey(w.status);
    const current = w.task || null;
    const last = w.last_task || null;
-   out.push({id: name, name: name, label: role, role: role, kind: 'agent', agent_type: w.agent || '', status: key, status_word: statusWord(key), task: current, task_unknown_reason: w.task_unknown_reason, last_task: last, project: w.project || null, progress: w.progress || null, started_at: (current && (current.brief_at || current.started_at)) || (w.last_signal && w.last_signal.at) || null, last_signal: w.last_signal || {}, aliases: [name, role]});
+   out.push({id: id, name: name, label: label, role: role, kind: 'agent', agent_type: w.agent || '', status: key, status_word: statusWord(key), task: current, task_unknown_reason: w.task_unknown_reason, last_task: last, project: w.project || null, progress: w.progress || null, started_at: (current && (current.brief_at || current.started_at)) || (w.last_signal && w.last_signal.at) || null, last_signal: w.last_signal || {}, aliases: name ? [name, role] : []});
  });
  (board.headless_runs || []).forEach(r => {
    const run = String(r.run || '');
