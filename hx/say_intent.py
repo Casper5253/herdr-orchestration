@@ -264,7 +264,9 @@ def _normalised_intent_reference(record: dict) -> tuple[str, str] | None:
     return ("text", "".join(pieces))
 
 
-def _base_intent_match(older: dict, newer: dict) -> bool:
+def _base_identity_match(older: dict, newer: dict) -> bool:
+    """Same logical sender, target, session and task, strictly ordered, without
+    requiring the surrounding instruction text to match."""
     if older.get("id") is not None and older.get("id") == newer.get("id"):
         return False
     if older.get("control") or newer.get("control") or older.get("unverified_sender") or newer.get("unverified_sender"):
@@ -283,26 +285,55 @@ def _base_intent_match(older: dict, newer: dict) -> bool:
     if (not old_target or old_target != new_target or not old_session or old_session != new_session
             or not old_task or old_task != new_task):
         return False
-    before = _normalised_intent_reference(older)
-    after = _normalised_intent_reference(newer)
-    if not before or before != after:
-        return False
     old_created = context._timestamp(older.get("created_at"))
     new_created = context._timestamp(newer.get("created_at"))
     return old_created is not None and new_created is not None and old_created < new_created
 
 
+def _base_intent_match(older: dict, newer: dict) -> bool:
+    if not _base_identity_match(older, newer):
+        return False
+    before = _normalised_intent_reference(older)
+    after = _normalised_intent_reference(newer)
+    if not before or before != after:
+        return False
+    return True
+
+
+def _acknowledged_start(record: dict) -> bool:
+    """The seat verifiably started a turn on this delivered record: the transport
+    wrote the acknowledged marker only when the send result proved the start."""
+    history = record.get("history")
+    if not isinstance(history, list):
+        return False
+    return any(isinstance(entry, dict) and entry.get("state") == "acknowledged" for entry in history)
+
+
 def _equivalent_delivered_intent(older: dict, newer: dict) -> bool:
     if _record_state(newer) != "delivered" or newer.get("delivered") is not True:
-        return False
-    if not _base_intent_match(older, newer):
-        return False
-    if _intent_revision(older) != _intent_revision(newer):
         return False
     old_body = older.get("body", older.get("text"))
     new_body = newer.get("body", newer.get("text"))
     old_local = _is_local_brief_pointer(old_body)
     new_local = _is_local_brief_pointer(new_body)
+    if not _base_intent_match(older, newer):
+        # Q-3140: a strictly newer brief pointer the seat verifiably started
+        # supersedes the older queued instruction for the same brief content,
+        # even when the surrounding dispatch text differs. The equal proven
+        # fingerprints bind the brief identity and the acknowledgement proves
+        # the newer instruction reached the seat. Without acknowledgement the
+        # receipt is unproven and the older record must stand.
+        old_fingerprints = older.get("brief_fingerprints")
+        new_fingerprints = newer.get("brief_fingerprints")
+        if not (old_local and new_local
+                and _valid_brief_fingerprints(old_fingerprints)
+                and _valid_brief_fingerprints(new_fingerprints)
+                and old_fingerprints == new_fingerprints
+                and _acknowledged_start(newer)
+                and _base_identity_match(older, newer)):
+            return False
+    if _intent_revision(older) != _intent_revision(newer):
+        return False
     if old_local or new_local:
         if not (old_local and new_local):
             return False
