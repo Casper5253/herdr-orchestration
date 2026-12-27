@@ -5,6 +5,7 @@ import json
 
 from hx import say, say_intent, say_outbox, say_proof
 from test_q2018_busy_codex import BODY, ENVELOPE, SID, TEXT, record, scenario  # noqa: F401
+from test_say_receipts import fake, steering_host, v1_steering  # noqa: F401
 
 
 def _held_record(hc, name, **changes):
@@ -178,6 +179,40 @@ def test_missing_proof_and_human_exact_draft_during_replay_stay_untouched(scenar
 
     assert path.read_bytes() == before
     assert hc.calls == [] and hc.keys == [] and hc.submits == 0 and hc.draft == ENVELOPE
+
+
+def test_truncated_long_batch_pointer_stays_pending_and_preserves_bodies(v1_steering, monkeypatch):  # noqa: F811
+    hc = v1_steering
+    sender = hc.members["dev-lead"]
+    monkeypatch.setattr(hc, "own", lambda: sender)
+    key = say._sender_key(sender)
+    bodies = ["Earlier brief " + "x" * 350, "Cloud ended turn 17."]
+    old = say._write_outbox(
+        key, sender["name"], "dev-sol2", bodies[0], say.with_header(sender["name"], bodies[0]))
+    say._write_state(old, "queued-busy")
+
+    base = say._pointer_message(sender["name"], old)
+    assert base is not None
+    instruction_prefix = "2 queued messages. Read "
+    monkeypatch.setattr(say, "POINTER_MAX_CHARS", len(base) + 3 + len(instruction_prefix))
+    title = "2 queued messages. Read batch_messages in order. " + bodies[0]
+    probe = say._pointer_message(sender["name"], old, title=title)
+    assert probe is not None
+    assert f"Long report ready {old.stem}" in probe and str(old.resolve()) in probe
+    assert "batch_messages" not in probe
+
+    assert say.say("sol2", bodies[1], topic="stall:cloud2") == 1
+
+    assert hc.sent == [] and hc.keys == []
+    records = say._all_records(key)
+    by_body = {row.get("body"): row for row in records}
+    assert set(by_body) == set(bodies)
+    current = by_body[bodies[1]]
+    assert current["note"] == "batch pointer too long"
+    assert say._record_state(current) == "pending"
+    assert say._record_state(by_body[bodies[0]]) == "queued-busy"
+    assert all(say._record_state(row) in say.RETRYABLE_STATES for row in by_body.values())
+    assert all(not row.get("batch_messages") and not row.get("batch_id") for row in by_body.values())
 
 
 def test_long_report_pointer_keeps_prefix_title_size_and_unique_early_id(tmp_path):
