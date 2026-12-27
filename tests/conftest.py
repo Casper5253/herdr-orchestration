@@ -181,6 +181,7 @@ def pytest_collection_modifyitems(items):
         )
 
 
+@pytest.hookimpl(optionalhook=True)
 def pytest_xdist_make_scheduler(config, log):
     if config.getvalue("dist") != "loadfile":
         return None
