@@ -187,7 +187,7 @@ def _items(board: dict[str, Any]) -> list[dict[str, Any]]:
         if task is not None or _status_key(worker.get("status")) == "working":
             rows.append(
                 {
-                    "who": str(worker.get("name") or "?"),
+                    "who": str(worker.get("label") or worker.get("name") or "?"),
                     "status": str(worker.get("status") or "idle"),
                     "project": str(worker.get("project") or "unassigned"),
                     "task": task,
@@ -199,7 +199,7 @@ def _items(board: dict[str, Any]) -> list[dict[str, Any]]:
         elif last is not None:
             rows.append(
                 {
-                    "who": str(worker.get("name") or "?"),
+                    "who": str(worker.get("label") or worker.get("name") or "?"),
                     "status": "finished",
                     "project": str(worker.get("project") or "unassigned"),
                     "task": last,
