@@ -211,7 +211,7 @@ def _bound_cloud_control(sender: host.Member, destination: host.Member | None,
             or evidence.get("cloud_policy_digest") != cloud_brief.policy_digest()):
         raise ValueError("cloud control requires the same verified task session and full policy")
     if any(str(record.get("created_at") or "") > str(latest.get("created_at") or "")
-           and (_record_state(record) in {"uncertain", "accepted"}
+           and (_record_state(record) in {"uncertain", "accepted", "awaiting-input"}
                 or (_record_state(record) == "delivered" and not cloud_brief.control_task(str(record.get("body") or ""))))
            for record in records):
         raise ValueError("cloud control has a later unresolved or different task delivery")
@@ -418,12 +418,13 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
                   expires_at: str | None = None, supersedes: str | None = None,
                   control: bool = False, unverified_sender: str | None = None,
                   now: bool = False, topic: str | None = None,
-                  message_id: str | None = None, cloud_repo: str | None = None) -> Path:
+                  message_id: str | None = None, cloud_repo: str | None = None,
+                  preparing: Path | None = None) -> Path:
     return say_outbox._write_outbox(
         sender_key, sender, target, body, text, task_id=task_id, session_id=session_id,
         expires_at=expires_at, supersedes=supersedes, control=control,
         unverified_sender=unverified_sender, now=now, topic=topic,
-        message_id=message_id, cloud_repo=cloud_repo)
+        message_id=message_id, cloud_repo=cloud_repo, preparing=preparing)
 
 
 def _read_record(path: Path) -> dict | None:
@@ -1028,7 +1029,7 @@ def _queue_held_report(path: Path, sender: host.Member, receiver: host.Member,
         _release_claim(path)
 
 
-_PENDING_PREVIEW_STATES = frozenset({"pending", "queued-busy", "uncertain", "accepted"})
+_PENDING_PREVIEW_STATES = frozenset({"pending", "queued-busy", "uncertain", "accepted", "awaiting-input"})
 
 
 def _preview_shared_with_pending(
@@ -1211,6 +1212,7 @@ def _deliver(
         where = str(destination["address"]) or name
     except ValueError:
         where = target
+    claim_start = time.monotonic()
     claimed = _claim(path)
     if claimed == "busy":
         return "pending", "delivery in flight", (where, "pending")
@@ -1218,6 +1220,7 @@ def _deliver(
         return "uncertain", "stale delivery claim", (where, "uncertain")
     release = True
     transport_started = False
+    deadline = deadline_token = None
     intent = None
     lead_report_intent = False
     delivery_agent: str | None = None
@@ -1333,6 +1336,14 @@ def _deliver(
             return held, expiry_reason, (where, held)
         lead_seat = _v1_codex_lead(detected, destination, policy, roster)
         brief = _is_brief_pointer_message(body)
+        if (work and isinstance(detected, host.HcHost) and destination.get("kind") == "codex"
+                and destination.get("session_reason") == "v2 binding" and not marker
+                and type(destination.get("turn")) is int and not (force or control or current.get("control"))
+                and not explicit_now and (not carrier or host._same_terminal(sender_member, carrier))
+                and (destination["status"] in host.SETTLED or brief)):
+            from hx import say_composer
+            deadline = claim_start + say_composer.CLAIM_WORK_SECONDS
+            deadline_token = host.delivery_deadline.set(deadline)
         steering = explicit_now or (lead_seat and not brief and not marker)
         if explicit_now:
             refusal = _steering_refusal(detected, sender_member, destination, policy, bool(marker))
@@ -1436,7 +1447,10 @@ def _deliver(
         if (not isinstance(detected, host.HerdrHost)
                 and destination["kind"] in host._COMPOSER_KINDS):
             composer_kind = str(destination["kind"])
-            screen, staged = _read_composer(detected, name, composer_kind)
+            if deadline is not None:
+                screen, staged = say_receipts._read_composer(detected, name, composer_kind, bound=destination)
+            else:
+                screen, staged = _read_composer(detected, name, composer_kind)
         screen_state = host.pane_state(screen, composer_kind) if composer_kind else "unknown"
         ordinary_worker_delivery = work and not force and not current.get("control")
         if not steering and (ordinary_worker_delivery or (lead_seat and brief)):
@@ -1512,7 +1526,8 @@ def _deliver(
             if refused is not None:
                 return refused
             if kind in _SAME_TURN_COMPOSERS or kind == "codex":
-                status_before = _host_status(detected, name)
+                status_before = (destination["status"] if bound and deadline is not None
+                                 else _host_status(detected, name))
                 if kind in _SAME_TURN_COMPOSERS and screen_state == "idle":
                     status_before = "idle"
                 if kind in _SAME_TURN_COMPOSERS and host._composer_working(screen, kind):
@@ -1557,7 +1572,7 @@ def _deliver(
         idle_codex = (isinstance(detected, host.HcHost) and composer_kind == "codex"
                       and status_before in {"idle", "done"})
         idle_report = idle_codex and lead_seat and body.startswith("[team report")
-        initial_recipient = _host_member(detected, name) if idle_codex else None
+        initial_recipient = _host_member(detected, name) if idle_codex and deadline is None else None
         if initial_recipient is not None:
             initial_recipient = initial_recipient.copy()
         cloud_seat = (policy.get("team_v1") or {}).get(destination.get("role"), {})
@@ -1634,7 +1649,11 @@ def _deliver(
                 _write_state(path, "uncertain", carried_by=carrier["name"], note="transport intent; do not retry")
         if bound:
             # A crash at any subsequent instruction cannot authorize another send.
-            _write_state(path, "accepted" if lead_report_intent else "uncertain",
+            follow = bool(deadline is not None and proof["cursor"] and not batch_paths)
+            if follow:
+                say_composer.arm(proof, sender_member, destination, before_screen)
+            intent_state = "awaiting-input" if follow else "accepted" if lead_report_intent else "uncertain"
+            _write_state(path, intent_state,
                          text=text, session_id=destination["session_id"], proof=proof,
                          **({"carried_by": carrier["name"]} if carrier else {}),
                          note="transport intent; do not retry")
@@ -1689,14 +1708,22 @@ def _deliver(
             "sent_turn": result.get("turn"), "session_id": destination.get("session_id"), "samples": []}
         check = None
         if bound and state != "pending":
-            if destination.get("kind") == "codex":
+            if follow:
+                time.sleep(max(0, min(deadline, transport_started_at + host.CODEX_ENTER_PAUSE) - time.monotonic()))
+                if say_composer.advance(detected, path, intent, transport_sender, destination, deadline):
+                    outcome, reason = "submitted", None
+                else:
+                    outcome, reason = "awaiting-input", "watching original session, do not retry"
+            elif destination.get("kind") == "codex":
                 outcome, reason = _wait_bound_codex(
                     detected, path, intent, transport_sender, before_screen, steer_busy,
-                    receipt_deadline=transport_started_at + BOUND_RECEIPT_WAIT_SECONDS)
+                    receipt_deadline=deadline if deadline is not None else transport_started_at + BOUND_RECEIPT_WAIT_SECONDS)
             else:
                 outcome, reason = say_proof.wait(
                     detected, path, intent, transport_sender, before_screen, steer_busy)
             state = "delivered" if outcome in {"steered", "submitted"} else "uncertain"
+            if outcome == "awaiting-input":
+                state = outcome
         elif idle_codex and state != "pending":
             if initial_recipient and initial_recipient["address"] != destination["address"]:
                 initial_recipient = None
@@ -1845,6 +1872,8 @@ def _deliver(
                     pass
         raise
     finally:
+        if deadline_token is not None:
+            host.delivery_deadline.reset(deadline_token)
         for other_path in batch_claims:
             _release_claim(other_path)
         if delivery_agent is not None and delivery_holder is not None:
@@ -2100,6 +2129,9 @@ def say(target: str | None, message: str, *, force: bool = False,
     detected = host.detect()
     if detected is None:
         raise ValueError("hx say runs only in a team host (an agent named <team>-<role>)")
+    preparing = (say_outbox.prepare_brief(target, message)
+                 if isinstance(detected, host.HcHost) and not delivery_id and _is_brief_pointer_message(message)
+                 else None)
     identity_failure = None
     try:
         sender_member = detected.own()
@@ -2191,7 +2223,7 @@ def say(target: str | None, message: str, *, force: bool = False,
                              expires_at=expires_at, supersedes=supersedes,
                              control=bool(control or force), unverified_sender=marker,
                              message_id=delivery_id, now=now, topic=topic,
-                             cloud_repo=cloud_repo)
+                             cloud_repo=cloud_repo, preparing=preparing)
     if supersedes:
         _cancel_superseded(_sender_key(sender_member), sender, name, supersedes, path.stem)
     if topic and marker is None and (replacement := _read_record(path)):

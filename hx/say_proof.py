@@ -263,7 +263,7 @@ def conflict(path, member, text, *, legacy=False):
             continue
         if (row and row.get("target") == member["name"] and row.get("session_id") == member["session_id"]
                 and row.get("text") == text
-                and (legacy or row.get("state") in {"uncertain", "accepted"})):
+                and (legacy or row.get("state") in {"uncertain", "accepted", "awaiting-input"})):
             return other.stem
     return None
 
@@ -297,7 +297,7 @@ def historical(path, record, live):
 
 def late(detected, path, record, *, dry_run=False, legacy=False):
     """Try one passive observation. Never call the transport or extend a deadline."""
-    if (record.get("state") not in {"uncertain", "accepted"} or record.get("id") != path.stem
+    if (record.get("state") not in {"uncertain", "accepted", "awaiting-input"} or record.get("id") != path.stem
             or record.get("unverified_sender") or (record.get("batch_id") and not record.get("proof"))
             or (not legacy and not record.get("proof"))):
         return False

@@ -22,6 +22,7 @@ _OUTCOME_WORDS = {
     "delivered": "submitted",
     "swept": "delivered",
     "queued-busy": "queued-busy",
+    "awaiting-input": "awaiting-input",
     "pending": "pending",
     "accepted": "kept",
     "uncertain": "uncertain",
@@ -32,6 +33,7 @@ _OUTCOME_WORDS = {
 _HISTORY_WORDS = {
     "pending": "held",
     "queued-busy": "queued-busy",
+    "awaiting-input": "awaiting-input",
     "accepted": "accepted",
     "swept": "submitted",
     "delivered": "submitted",
@@ -143,15 +145,26 @@ def _record_project_root(path: Path) -> Path | None:
     return None
 
 
+def prepare_brief(target: str, body: str) -> Path:
+    """Keep interrupted lookups inspectable outside all replayable sender directories."""
+    directory = paths.hx_dir() / "outbox" / ".preparing"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (uuid.uuid4().hex + ".request")
+    request = dict(id=path.stem, target=target, body=body, state="preparing", created_at=_now())
+    _atomic_write(path, json.dumps(request) + "\n")
+    return path
+
+
 def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: str,
                   *, task_id: str | None = None, session_id: str | None = None,
                   expires_at: str | None = None, supersedes: str | None = None,
                   control: bool = False, unverified_sender: str | None = None,
                   now: bool = False, topic: str | None = None,
-                  message_id: str | None = None, cloud_repo: str | None = None) -> Path:
+                  message_id: str | None = None, cloud_repo: str | None = None,
+                  preparing: Path | None = None) -> Path:
     directory = _outbox_dir(sender_key)
     directory.mkdir(parents=True, exist_ok=True)
-    message_id = message_id or uuid.uuid4().hex
+    message_id = preparing.stem if preparing else message_id or uuid.uuid4().hex
     created_at = _now()
     brief_fingerprints = _local_brief_fingerprints(body, _briefs_directory_for_outbox(directory))
     if task_id is None:
@@ -181,7 +194,9 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
         "unverified_sender": unverified_sender,
     }
     path = directory / f"{message_id}.json"
-    _atomic_write(path, json.dumps(record, indent=2) + "\n")
+    _atomic_write(preparing or path, json.dumps(record, indent=2) + "\n")
+    if preparing:
+        preparing.replace(path)
     return path
 
 
@@ -196,8 +211,10 @@ def _read_record(path: Path) -> dict | None:
 
 def _record_state(record: dict) -> str:
     state = record.get("state")
+    if state == "accepted" and record.get("receipt") == "awaiting-input":
+        return "awaiting-input"
     if state in ("pending", "queued-busy", "accepted", "swept", "delivered",
-                 "uncertain", "failed", "cancelled", "expired"):
+                 "uncertain", "awaiting-input", "failed", "cancelled", "expired"):
         return state
     return "delivered" if record.get("delivered") else "pending"
 
@@ -260,7 +277,14 @@ def _write_state(path: Path, state: str, *, history_extra: str | None = None,
     first_uncertain_receipt = (state == "uncertain" and fields.get("receipt") == "uncertain"
                                and record.get("receipt") != "uncertain")
     record.update(fields)
-    record["state"] = state
+    # Older senders treat unknown states as pending. They must also keep
+    # an in-flight Codex paste out of replay during a rolling update.
+    if state == "awaiting-input":
+        record.update(state="accepted", receipt=state)
+    else:
+        if record.get("receipt") == "awaiting-input":
+            record.pop("receipt")
+        record["state"] = state
     record["delivered"] = state == "delivered"
     record["updated_at"] = _now()
     if state == "delivered":
