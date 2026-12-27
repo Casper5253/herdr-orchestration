@@ -91,7 +91,9 @@ def _hermetic_env(monkeypatch: pytest.MonkeyPatch, tmp_path, request):
     monkeypatch.setattr(_say, "DELIVERY_WAIT_SECONDS", 0)
     monkeypatch.setattr(_say, "time", _FastTime())
     monkeypatch.setattr(_host, "time", _FastTime())
-    if request.node.path.name != "test_q2018_busy_codex.py":
+    # These files check the pause itself, on a simulated clock.
+    if request.node.path.name not in {"test_q2018_busy_codex.py", "test_q2603.py",
+                                      "test_q2961_bound_delivery.py", "test_q3019_queue_release.py"}:
         monkeypatch.setattr(_host, "CODEX_ENTER_PAUSE", 0)
         monkeypatch.setattr(_host, "SLASH_ENTER_SETTLE_SECONDS", 0)
     monkeypatch.setattr(_say_receipts, "SUBMIT_POLL_SECONDS", 0.01)
