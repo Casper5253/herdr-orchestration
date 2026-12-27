@@ -110,6 +110,37 @@ def _truncated_batch(v1_steering, monkeypatch, *, older_state="queued-busy",
     return hc, sender, key, bodies, old, current_path
 
 
+def _m688_record(v1_steering, monkeypatch, *, state="queued-busy", queued_after_hold=False):
+    """Synthetic relative shape of M688: held, busy 0.857s later, retried after 1h25m22.449s."""
+    hc = v1_steering
+    sender = hc.members["dev-lead"]
+    monkeypatch.setattr(hc, "own", lambda: sender)
+    key = say._sender_key(sender)
+    body = "Synthetic M688 idle-receiver instruction."
+    wire = say.with_header(sender["name"], body)
+    held = dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=5122.449)
+    busy = held + dt.timedelta(seconds=0.857)
+    with monkeypatch.context() as patch:
+        patch.setattr(say_outbox, "_now", lambda: held.isoformat())
+        path = say._write_outbox(key, sender["name"], "dev-sol2", body, wire)
+    with monkeypatch.context() as patch:
+        patch.setattr(say_outbox, "_now", lambda: busy.isoformat())
+        if state == "queued-busy":
+            fields = {"queued_after_hold": True} if queued_after_hold else {}
+            say._write_state(path, state, note="worker working; queued until idle", **fields)
+        elif state == "uncertain":
+            destination = hc.members["dev-sol2"]
+            say._write_state(
+                path, state, receipt="queued", delivered=False,
+                note="held by receiver; do not retry",
+                proof=say_proof.capture(path, destination, sender, wire),
+                receipt_evidence={"sent_turn": 7, "session_id": destination.get("session_id"),
+                                  "samples": []})
+        else:
+            raise AssertionError(state)
+    return hc, sender, path, body, wire
+
+
 def test_unrelated_input_and_empty_composer_do_not_close_but_exact_input_does(scenario, capsys):  # noqa: F811
     hc = scenario("exact-input-closure")
     path, _ = _held_record(hc, "a1")
@@ -374,6 +405,59 @@ def test_targeted_retry_ignores_unrelated_peers(v1_steering, monkeypatch, field,
     old.write_text(json.dumps(row, indent=2) + "\n", encoding="utf-8")
 
     _assert_targeted_retry_progress(hc, sender, bodies, current)
+
+
+def test_m688_aged_normal_queued_busy_progresses_once_receiver_is_idle(v1_steering, monkeypatch):  # noqa: F811
+    hc, _sender, path, _body, wire = _m688_record(v1_steering, monkeypatch)
+    assert "proof" not in record(path) and "receipt_evidence" not in record(path)
+    hc.members["dev-sol2"]["status"] = "idle"
+    hc.views["dev-sol2"] = _CODEX_IDLE_EMPTY
+
+    def echo(name):
+        hc.views[name] = f'› <hc from="t24">{wire}</hc>\n\n{_CODEX_IDLE_EMPTY}'
+
+    hc.on_send = echo
+    assert say.retry_pending() == 0
+    assert hc.sent == [("dev-sol2", wire)]
+    assert hc.keys == []
+
+    row = record(path)
+    assert row["delivered"] is True and row["receipt"] == "submitted"
+    assert say._record_state(row) == "delivered"
+    assert sum(entry.get("state") == "submitted" for entry in row["history"]) == 1
+
+    final = path.read_bytes()
+    assert say.retry_pending() == 0
+    assert len(hc.sent) == 1 and hc.keys == []
+    assert path.read_bytes() == final
+
+
+def test_m688_queued_after_hold_uses_pending_age_expiry(v1_steering, monkeypatch):  # noqa: F811
+    hc, _sender, path, _body, _wire = _m688_record(
+        v1_steering, monkeypatch, queued_after_hold=True)
+    hc.members["dev-sol2"]["status"] = "idle"
+    hc.views["dev-sol2"] = _CODEX_IDLE_EMPTY
+
+    assert say.retry_pending() == 0
+
+    row = record(path)
+    assert say._record_state(row) == "expired"
+    assert row["note"].startswith("age ")
+    assert hc.sent == [] and hc.keys == []
+
+
+def test_m688_unknown_outcome_is_not_resent(v1_steering, monkeypatch):  # noqa: F811
+    hc, _sender, path, _body, _wire = _m688_record(
+        v1_steering, monkeypatch, state="uncertain")
+    hc.members["dev-sol2"]["status"] = "idle"
+    hc.views["dev-sol2"] = _CODEX_IDLE_EMPTY
+    before = path.read_bytes()
+
+    assert say.retry_pending() == 0
+
+    assert path.read_bytes() == before
+    assert say._record_state(record(path)) == "uncertain"
+    assert hc.sent == [] and hc.keys == []
 
 
 def test_truncated_long_batch_pointer_stays_pending_and_preserves_bodies(v1_steering, monkeypatch):  # noqa: F811
