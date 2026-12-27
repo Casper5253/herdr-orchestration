@@ -718,7 +718,7 @@ def _pointer_message(sender: str, path: Path, *, marker: str | None = None,
     except OSError:
         return None
     text = (f"{marker} Read {record}." if marker
-            else with_header(sender, f"Long report ready. Read {record}."))
+            else with_header(sender, f"Long report ready {record.stem}. Read {record}."))
     if len(text) > POINTER_MAX_CHARS:
         return None
     if title and not marker:
@@ -726,7 +726,8 @@ def _pointer_message(sender: str, path: Path, *, marker: str | None = None,
         title = re.sub(r"^\[team(?: report)? from [^\]]+\]\s*", "", title)
         allowance = POINTER_MAX_CHARS - len(text) - 3
         if allowance > 0 and title:
-            text = text.replace("Long report ready.", f"Long report ready: {title[:allowance]}.", 1)
+            ready = f"Long report ready {record.stem}."
+            text = text.replace(ready, f"{ready[:-1]}: {title[:allowance]}.", 1)
     return text
 
 
@@ -944,6 +945,62 @@ def _batchable(record: dict, sender: host.Member) -> bool:
             and not any(record.get(field) for field in
                         ("supersedes", "now", "control", "unverified_sender", "batch_messages"))
             and _ordinary_followup(body) and _purpose(body, sender) == "ordinary")
+
+
+def _ordered_claim_blocks(path: Path) -> bool:
+    """A fresh claim blocks unless its owner is dead or its work deadline passed."""
+    claim = _claim_path(path)
+    try:
+        age = time.time() - claim.stat().st_mtime
+    except OSError:
+        return True
+    if not math.isfinite(age) or age < 0:
+        return True
+    from hx import say_composer
+    if age > say_composer.CLAIM_WORK_SECONDS:
+        return False
+    try:
+        owner = json.loads(claim.read_text(encoding="utf-8")).get("pid")
+    except (OSError, ValueError, AttributeError):
+        return True
+    if type(owner) is not int or owner <= 0:
+        return True
+    try:
+        return bool(ledger._pid_alive(owner))
+    except Exception:
+        return True
+
+
+def _ordered_retry_blocker(path: Path, current: dict, sender: host.Member,
+                           policy: dict, work: bool) -> tuple[str | None, list[str]]:
+    """An older compatible ordinary instruction owns the next retry slot."""
+    skipped: list[str] = []
+    if not _batchable(current, sender):
+        return None, skipped
+    current_order = (str(current.get("created_at") or ""), path.name)
+    for other_path, _ in _scan_sender_entries(_sender_key(sender)):
+        if other_path == path:
+            continue
+        record = _read_record(other_path)
+        if not record or not _batchable(record, sender):
+            continue
+        if any(record.get(field) != current.get(field) for field in ("target", "session_id", "task_id")):
+            continue
+        order = (str(record.get("created_at") or ""), other_path.name)
+        if order >= current_order:
+            continue
+        if _claim_path(other_path).exists():
+            if _ordered_claim_blocks(other_path):
+                return other_path.stem, skipped
+            skipped.append(other_path.stem)
+            continue
+        state = _record_state(record)
+        if state in RETRYABLE_STATES:
+            action, _reason = _classify_sweep(other_path, record, state,
+                                              lead_target=not work, policy=policy)
+            if action == "resend":
+                return other_path.stem, skipped
+    return None, skipped
 
 
 def _claim_batch(path, current, sender, destination, policy, roster, ram, detected, work, claimed):
@@ -1203,6 +1260,7 @@ def _deliver(
     poll: bool = False,
     carrier: host.Member | None = None,
     queued: dict | None = None,
+    ordered_retry: bool = False,
 ) -> tuple[str, str | None, tuple[str, str]]:
     """`pinned` is the seat a first look chose; a replacement never gets its message."""
     sender = sender_member["name"]
@@ -1227,6 +1285,7 @@ def _deliver(
     delivery_holder: str | None = None
     batch_claims: list[Path] = []
     batch_paths: list[Path] = []
+    ordered_retry_skipped: list[str] = []
     try:
         current = _read_record(path)
         if current is None:
@@ -1603,26 +1662,32 @@ def _deliver(
                 state, note = transition
                 _write_state(path, state, note=note)
                 return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
-        if allow_batch and lead_seat and steering and not force and not control and not line and not marker:
-            messages = _claim_batch(path, current, sender_member, destination, policy,
-                                    roster, ram, detected, work, batch_claims)
-            if messages is None:
-                return _record_outcome(path, where, "pending", "older message delivery in flight")
-            if len(messages) > 1:
-                bodies = [record["body"] for _, record in messages]
-                combined = " ".join(with_header(sender, body) for body in bodies)
-                if len(combined) > CODEX_TYPED_MAX_CHARS:
-                    combined = _pointer_message(sender, path, title=f"{len(bodies)} queued messages. Read batch_messages in order. " + bodies[0])
-                    if combined is None or "batch_messages" not in combined:
-                        return _record_outcome(path, where, "pending", "batch pointer too long")
-                if combined is not None:
-                    text = combined
-                    batch_paths = [other_path for other_path, _ in messages if other_path != path]
-                    _write_state(path, "uncertain", text=text, batch_messages=bodies,
-                                 note="batch transport intent; do not retry")
-                    for other_path in batch_paths:
-                        _write_state(other_path, "uncertain", batch_id=path.stem,
+        if lead_seat and steering and not force and not control and not line and not marker:
+            if ordered_retry:
+                blocker, ordered_retry_skipped = _ordered_retry_blocker(
+                    path, current, sender_member, policy, work)
+                if blocker is not None:
+                    return _record_outcome(path, where, held, f"older instruction {blocker} delivery unresolved")
+            if allow_batch:
+                messages = _claim_batch(path, current, sender_member, destination, policy,
+                                        roster, ram, detected, work, batch_claims)
+                if messages is None:
+                    return _record_outcome(path, where, "pending", "older message delivery in flight")
+                if len(messages) > 1:
+                    bodies = [record["body"] for _, record in messages]
+                    combined = " ".join(with_header(sender, body) for body in bodies)
+                    if len(combined) > CODEX_TYPED_MAX_CHARS:
+                        combined = _pointer_message(sender, path, title=f"{len(bodies)} queued messages. Read batch_messages in order. " + bodies[0])
+                        if combined is None or "batch_messages" not in combined:
+                            return _record_outcome(path, where, "pending", "batch pointer too long")
+                    if combined is not None:
+                        text = combined
+                        batch_paths = [other_path for other_path, _ in messages if other_path != path]
+                        _write_state(path, "uncertain", text=text, batch_messages=bodies,
                                      note="batch transport intent; do not retry")
+                        for other_path in batch_paths:
+                            _write_state(other_path, "uncertain", batch_id=path.stem,
+                                         note="batch transport intent; do not retry")
         if bound:
             if not host._same_bound_member(destination, destination):
                 return _record_outcome(path, where, held, "missing terminal generation")
@@ -1837,6 +1902,9 @@ def _deliver(
                 release = False
                 return "uncertain", "outcome write failed; claim retained", (where, "uncertain")
             return "uncertain", "outcome write failed", (where, "uncertain")
+        if ordered_retry_skipped and state not in RETRYABLE_STATES:
+            for skipped in ordered_retry_skipped:
+                print(f"Skipping older instruction {skipped}: delivery claim unresolved")
         for other_path in batch_paths:
             _write_state(other_path, state, note=note, receipt=outcome,
                          receipt_evidence=receipt_evidence, **batch_reset)
