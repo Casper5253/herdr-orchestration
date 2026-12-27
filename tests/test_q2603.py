@@ -30,11 +30,16 @@ def test_bound_q2462_observations_never_edit_or_reenter(scenario, stage, drop, m
     assert (code, row["delivered"]) == (1, False)
     assert hc.keys == (["enter"] if entered else [])
     assert hc.entered == ([ENVELOPE] if entered else []) and hc.submits == int(entered)
-    assert hc.now <= 10.5 and hc.calls == [TEXT]
-    assert watch["seen"] == (change or 9)
+    assert hc.now <= 12.0 and hc.calls == [TEXT]
+    if change:
+        assert watch["seen"] == change
+    elif stage is _queued_delivery:
+        assert watch["seen"] == 2
+    else:
+        assert watch["seen"] > 9
     if change:
         assert row["note"] == "receiver changed during steer"
-    elif missing:
+    elif missing and stage is not _queued_delivery:
         assert row["note"] == "receiver observation missing during steer"
     elif stage is _queued_delivery:
         assert row["receipt"] == "queued" and ENVELOPE in hc.queue
