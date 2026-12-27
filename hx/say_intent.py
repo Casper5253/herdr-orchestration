@@ -309,6 +309,68 @@ def _acknowledged_start(record: dict) -> bool:
     return any(isinstance(entry, dict) and entry.get("state") == "acknowledged" for entry in history)
 
 
+def _plain_int(value: object) -> int | None:
+    return value if type(value) is int else None
+
+
+def _receipt_sent_turn(record: dict) -> int | None:
+    evidence = record.get("receipt_evidence")
+    if not isinstance(evidence, dict):
+        return None
+    return _plain_int(evidence.get("sent_turn"))
+
+
+def _receipt_session_id(record: dict) -> str | None:
+    evidence = record.get("receipt_evidence")
+    for source in (evidence if isinstance(evidence, dict) else {}, record):
+        session_id = source.get("session_id")
+        if isinstance(session_id, str) and session_id:
+            return session_id
+    proof = record.get("proof")
+    recipient = proof.get("recipient") if isinstance(proof, dict) else None
+    if isinstance(recipient, dict):
+        session_id = recipient.get("session_id")
+        if isinstance(session_id, str) and session_id:
+            return session_id
+    return None
+
+
+def _held_receipt(record: dict) -> bool:
+    if record.get("receipt") in {"queued", "staged"}:
+        return True
+    note = record.get("note")
+    return isinstance(note, str) and "held by receiver" in note
+
+
+def _started_turn_after_held_receipt(record: dict, live: dict) -> bool:
+    """Whether the same bound receiver advanced past the turn captured for this send.
+
+    This is only metadata for one already-held send. It never treats an empty or
+    unreadable composer as evidence; the caller must still rule out a visible
+    unsubmitted copy before closing the record.
+    """
+    if record.get("state") not in {"uncertain", "accepted", "awaiting-input"}:
+        return False
+    if record.get("unverified_sender") or not _held_receipt(record):
+        return False
+    if not isinstance(live, dict) or live.get("name") != record.get("target"):
+        return False
+    if live.get("session_reason") != "v2 binding":
+        return False
+    session_id = _receipt_session_id(record)
+    if not session_id or live.get("session_id") != session_id:
+        return False
+    sent_turn = _receipt_sent_turn(record)
+    live_turn = _plain_int(live.get("turn"))
+    if sent_turn is None or live_turn is None or live_turn <= sent_turn:
+        return False
+    proof = record.get("proof")
+    recipient = proof.get("recipient") if isinstance(proof, dict) else None
+    if isinstance(recipient, dict) and not host._same_bound_member(recipient, live):
+        return False
+    return True
+
+
 def _equivalent_delivered_intent(older: dict, newer: dict) -> bool:
     if _record_state(newer) != "delivered" or newer.get("delivered") is not True:
         return False
