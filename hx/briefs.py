@@ -665,7 +665,14 @@ def write_scope_error(path: Path, text: str, receiver: dict | None) -> str | Non
     cwd_raw = receiver.get("cwd")
     if not isinstance(cwd_raw, str) or not cwd_raw.strip():
         return None
-    cwd = _normal_path(cwd_raw)
+    try:
+        cwd = _normal_path(cwd_raw)
+    except (OSError, RuntimeError, ValueError) as exc:
+        worker = str(receiver.get("role") or receiver.get("name") or kind)
+        return (
+            f"Brief {path} receiver {worker} write scope cwd is invalid: {exc}. "
+            "To fix it, use a pane with a readable working directory."
+        )
     writable = [_normal_path(Path.home())]
     capability = "Codex panes can write anywhere in the user profile"
     if kind in {"opencode", "devin"}:
@@ -673,7 +680,14 @@ def write_scope_error(path: Path, text: str, receiver: dict | None) -> str | Non
         capability = f"{kind} panes can write only inside their cwd"
     elif not _same_or_under(cwd, writable[0]):
         writable.append(cwd)
-    for root in write_scope_roots(path, text):
+    try:
+        roots = write_scope_roots(path, text)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return (
+            f"Brief {path} write scope is invalid: {exc}. "
+            "To fix it, correct the paths that name write roots."
+        )
+    for root in roots:
         if any(_same_or_under(root, allowed) for allowed in writable):
             continue
         worker = str(receiver.get("role") or receiver.get("name") or kind)
@@ -681,6 +695,79 @@ def write_scope_error(path: Path, text: str, receiver: dict | None) -> str | Non
             f"Brief {path} write scope {root} is outside receiver {worker} write scope "
             f"{', '.join(writable)}: {capability}. "
             f"To fix it, send to a pane in that repo, or hx ocrun --cwd {root}."
+        )
+    return None
+
+
+def _canonical_existing_dir(value: object) -> tuple[str | None, str | None]:
+    if not isinstance(value, str) or not value.strip():
+        return None, "missing"
+    try:
+        expanded = os.path.expanduser(value.strip())
+        if not Path(expanded).is_absolute():
+            return None, "relative"
+        canonical = _normal_path(expanded)
+        is_dir = Path(canonical).is_dir()
+    except (OSError, RuntimeError, ValueError) as exc:
+        return None, f"invalid: {exc}"
+    if not is_dir:
+        return None, "missing or not a directory"
+    return canonical, None
+
+
+def _single_intended_root(roots: list[str]) -> str | None:
+    if len(roots) == 1:
+        return roots[0]
+    containers = [
+        root for root in roots
+        if all(_same_or_under(other, root) for other in roots)
+    ]
+    return containers[0] if len(containers) == 1 else None
+
+
+def local_builder_root_error(path: Path, text: str, receiver: dict | None) -> str | None:
+    """Why a local builder's bound root cannot take this brief, or None.
+
+    A builder seat is bound to exactly one existing directory. Unlike the
+    broader write-scope guard, containment is not enough: a parent cwd or a
+    retained prior worktree would let one builder session cross task roots.
+    """
+    worker = "unknown"
+    cwd = None
+    if isinstance(receiver, dict):
+        worker = str(receiver.get("role") or receiver.get("name") or receiver.get("kind") or "unknown")
+        cwd = receiver.get("cwd")
+    try:
+        roots = write_scope_roots(path, text)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return (
+            f"Brief {path} intended root is invalid for local builder {worker}: {exc}. "
+            "To fix it, correct the brief root before assigning it."
+        )
+    intended_raw = _single_intended_root(roots)
+    if intended_raw is None:
+        return (
+            f"Brief {path} names {len(roots)} write roots; a local builder assignment needs "
+            "exactly one intended root. To fix it, narrow the brief to the task worktree."
+        )
+    intended, intended_problem = _canonical_existing_dir(intended_raw)
+    if intended_problem is not None or intended is None:
+        return (
+            f"Brief {path} intended root {intended_raw} is {intended_problem} for local builder {worker}. "
+            "To fix it, create the intended root or correct the brief before assigning it."
+        )
+    bound, bound_problem = _canonical_existing_dir(cwd)
+    if bound_problem is not None or bound is None:
+        return (
+            f"Brief {path} cannot use local builder {worker}: its bound root is {bound_problem}. "
+            "To fix it, start a builder in the intended root and retry; the assignment was refused "
+            "before write or dispatch."
+        )
+    if intended != bound:
+        return (
+            f"Brief {path} intended root {intended} does not match local builder {worker} bound root {bound}. "
+            "To fix it, use a builder bound to the intended root; the assignment was refused before "
+            "write or dispatch."
         )
     return None
 
@@ -746,6 +833,10 @@ def validate_message(
         scope_error = write_scope_error(path, text, receiver)
         if scope_error is not None:
             errors.append(scope_error)
+        if receiver is not None and receiver.get("local_builder"):
+            builder_error = local_builder_root_error(path, text, receiver)
+            if builder_error is not None:
+                errors.append(builder_error)
         arm = declared_arm(text)
         if arm is not None and receiver is not None:
             actual_worker = str(receiver.get("role") or receiver.get("name") or "unknown")

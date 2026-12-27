@@ -187,12 +187,14 @@ def _validate_brief_for_receiver(
     emit_notes: bool = True,
     roster: dict[str, host.Member] | None = None,
 ) -> None:
+    role = str(destination.get("role") or "")
     receiver = {
         "name": str(destination.get("name") or ""),
-        "role": str(destination.get("role") or ""),
+        "role": role,
         "kind": str(destination.get("kind") or ""),
         "model": destination.get("model"),
         "cwd": destination.get("cwd"),
+        "local_builder": role in team_structure.builder_seats(policy),
     }
     notes: list[str] = []
     _validate_report_owner(message, destination, policy, roster)
