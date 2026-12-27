@@ -3,9 +3,11 @@
 import datetime as dt
 import json
 
+import pytest
+
 from hx import say, say_intent, say_outbox, say_proof, say_replay
 from test_q2018_busy_codex import BODY, ENVELOPE, SID, TEXT, record, scenario  # noqa: F401
-from test_say_receipts import fake, steering_host, v1_steering  # noqa: F401
+from test_say_receipts import _CODEX_IDLE_EMPTY, fake, steering_host, v1_steering  # noqa: F401
 
 
 def _held_record(hc, name, **changes):
@@ -78,6 +80,34 @@ def _acknowledge(path):
     row["receipt_evidence"] = {"sent_turn": 8, "session_id": row.get("session_id"),
                                "samples": [{"probe": "synthetic"}]}
     path.write_text(json.dumps(row, indent=2) + "\n", encoding="utf-8")
+
+
+def _truncated_batch(v1_steering, monkeypatch, *, older_state="queued-busy",
+                     older_id=None, current_id=None):
+    hc = v1_steering
+    sender = hc.members["dev-lead"]
+    monkeypatch.setattr(hc, "own", lambda: sender)
+    key = say._sender_key(sender)
+    bodies = ["Earlier brief " + "x" * 350, "Cloud ended turn 17."]
+    old = say._write_outbox(
+        key, sender["name"], "dev-sol2", bodies[0], say.with_header(sender["name"], bodies[0]),
+        message_id=older_id)
+    say._write_state(old, older_state)
+
+    base = say._pointer_message(sender["name"], old)
+    assert base is not None
+    instruction_prefix = "2 queued messages. Read "
+    monkeypatch.setattr(say, "POINTER_MAX_CHARS", len(base) + 3 + len(instruction_prefix))
+    assert say.say("sol2", bodies[1], topic="stall:cloud2", delivery_id=current_id) == 1
+    assert hc.sent == [] and hc.keys == []
+
+    entries = say._scan_sender_entries(key)
+    by_body = {row.get("body"): (path, row) for path, row in entries if row}
+    assert set(by_body) == set(bodies)
+    current_path, current = by_body[bodies[1]]
+    assert current["note"] == "batch pointer too long"
+    assert say._record_state(current) == "pending"
+    return hc, sender, key, bodies, old, current_path
 
 
 def test_unrelated_input_and_empty_composer_do_not_close_but_exact_input_does(scenario, capsys):  # noqa: F811
@@ -258,6 +288,92 @@ def test_acknowledged_equivalent_delivery_controls_older_eligibility(scenario, m
             assert f"equivalent delivered by {new.stem}" in output
         assert record(old)["state"] == "queued-busy"
         assert hc.calls == [] and hc.keys == []
+
+
+def _assert_targeted_retry_blocked(hc, bodies, old, current):
+    before = old.read_bytes()
+    assert say.retry_pending(record_id=current.stem) == 1
+    assert hc.sent == [] and hc.keys == []
+    assert old.read_bytes() == before
+    row = record(current)
+    assert say._record_state(row) == "pending"
+    assert row["note"] == f"older instruction {old.stem} delivery unresolved"
+    entries = say._scan_sender_entries(say._sender_key(hc.members["dev-lead"]))
+    assert {peer.get("body") for _path, peer in entries if peer} == set(bodies)
+
+
+def _assert_targeted_retry_progress(hc, sender, bodies, current):
+    wire = say.with_header(sender["name"], bodies[1])
+
+    def echo(name):
+        hc.views[name] = f'› <hc from="t24">{wire}</hc>\n\n{_CODEX_IDLE_EMPTY}'
+
+    hc.on_send = echo
+    assert say.retry_pending(record_id=current.stem) == 0
+    assert hc.sent == [("dev-sol2", wire)]
+    assert hc.keys == []
+    assert record(current)["delivered"] is True
+
+
+@pytest.mark.parametrize("older_state", ["queued-busy", "pending"])
+def test_targeted_retry_waits_for_matching_older_instruction(v1_steering, monkeypatch, older_state):  # noqa: F811
+    hc, _sender, _key, bodies, old, current = _truncated_batch(
+        v1_steering, monkeypatch, older_state=older_state)
+    before_list = current.read_bytes()
+    assert say.retry_pending(record_id=current.stem, list_only=True) == 0
+    assert current.read_bytes() == before_list and hc.sent == [] and hc.keys == []
+    assert say.retry_pending(record_id=current.stem, dry_run=True) == 0
+    assert current.read_bytes() == before_list and hc.sent == [] and hc.keys == []
+
+    _assert_targeted_retry_blocked(hc, bodies, old, current)
+
+
+def test_targeted_retry_waits_for_an_older_busy_claim(v1_steering, monkeypatch):  # noqa: F811
+    hc, _sender, _key, bodies, old, current = _truncated_batch(v1_steering, monkeypatch)
+    say_outbox._claim_path(old).write_text("busy\n", encoding="utf-8")
+
+    _assert_targeted_retry_blocked(hc, bodies, old, current)
+
+
+def test_targeted_retry_uses_path_order_for_a_timestamp_tie(v1_steering, monkeypatch):  # noqa: F811
+    hc, _sender, _key, bodies, old, current = _truncated_batch(v1_steering, monkeypatch)
+    tied = _iso(0)
+    renamed = []
+    for path, wanted in ((old, "1" * 32), (current, "f" * 32)):
+        row = record(path)
+        row["id"] = wanted
+        row["created_at"] = tied
+        replacement = path.with_name(wanted + ".json")
+        path.rename(replacement)
+        replacement.write_text(json.dumps(row, indent=2) + "\n", encoding="utf-8")
+        renamed.append(replacement)
+    old, current = renamed
+
+    _assert_targeted_retry_blocked(hc, bodies, old, current)
+
+
+def test_targeted_retry_progresses_after_the_older_instruction_is_delivered(v1_steering, monkeypatch):  # noqa: F811
+    hc, sender, _key, bodies, old, current = _truncated_batch(v1_steering, monkeypatch)
+    say._write_state(old, "delivered", receipt="submitted")
+    before = old.read_bytes()
+
+    _assert_targeted_retry_progress(hc, sender, bodies, current)
+
+    assert old.read_bytes() == before
+
+
+@pytest.mark.parametrize("field,value", [
+    ("session_id", "different-session"),
+    ("task_id", "Q-9999"),
+    ("target", "dev-cloud2"),
+])
+def test_targeted_retry_ignores_unrelated_peers(v1_steering, monkeypatch, field, value):  # noqa: F811
+    hc, sender, _key, bodies, old, current = _truncated_batch(v1_steering, monkeypatch)
+    row = record(old)
+    row[field] = value
+    old.write_text(json.dumps(row, indent=2) + "\n", encoding="utf-8")
+
+    _assert_targeted_retry_progress(hc, sender, bodies, current)
 
 
 def test_truncated_long_batch_pointer_stays_pending_and_preserves_bodies(v1_steering, monkeypatch):  # noqa: F811

@@ -16,7 +16,8 @@ _POLL_SECONDS = 3
 
 
 def deliver_with_wait(_deliver, detected, sender, target, body, path, *, force=False,
-                      control=None, destination=None, roster=None, ram=None, retry=False):
+                      control=None, destination=None, roster=None, ram=None, retry=False,
+                      ordered_retry=False):
     """Wait outside both claims. Each attempt rechecks the record under its original claim."""
     deadline = time.monotonic() + _WAIT_SECONDS
     if retry and isinstance(detected, host.HcHost):
@@ -27,7 +28,8 @@ def deliver_with_wait(_deliver, detected, sender, target, body, path, *, force=F
             destination = None
     pinned = destination.copy() if destination and isinstance(detected, host.HcHost) else None
     result = _deliver(detected, sender, target, body, path, retry=retry, force=force,
-                      control=control, roster=roster, ram=ram, allow_batch=not retry)
+                      control=control, roster=roster, ram=ram, allow_batch=not retry,
+                      ordered_retry=ordered_retry)
     moved = 0
     while result[0] == "pending":
         if result[1] in _IN_FLIGHT:
@@ -42,7 +44,8 @@ def deliver_with_wait(_deliver, detected, sender, target, body, path, *, force=F
         else:
             break
         result = _deliver(detected, sender, target, body, path, retry=True, force=force,
-                          control=control, allow_batch=not retry and not moved, pinned=pinned, poll=True)
+                          control=control, allow_batch=not retry and not moved, pinned=pinned, poll=True,
+                          ordered_retry=ordered_retry)
     return result
 
 
@@ -281,7 +284,8 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
             continue
         if record_id is not None:
             outcome, reason, (where, word) = deliver_with_wait(
-                _deliver, detected, sender_member, target, body, path, retry=True, force=force)
+                _deliver, detected, sender_member, target, body, path, retry=True, force=force,
+                ordered_retry=True)
         else:
             outcome, reason, (where, word) = _deliver(
                 detected, sender_member, target, body, path, retry=True, force=force)
