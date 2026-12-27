@@ -1946,6 +1946,99 @@ def _watch_round():
     assert main(["say", "--drain-queued"]) == 0
 
 
+@pytest.fixture
+def reporting_pod(v1_steering, monkeypatch, tmp_path):
+    hc = v1_steering
+    hc.members["dev-sol-orch"] = _member("dev-sol-orch", address="t41")
+    for i, member in enumerate(hc.members.values(), 1):
+        member.update(created_ms=i, pid=i + 100, session_id=f"sid-{i}", cwd=str(tmp_path))
+    hc.members["dev-sol-orch"]["session_reason"] = "v2 binding"
+    hc.own = lambda: hc.members["dev-sol2"]
+    monkeypatch.setattr(say_replay, "_WAIT_SECONDS", 0)
+    monkeypatch.setattr(say.say_proof, "_log", lambda *_: None)
+    monkeypatch.setattr(say, "_wait_bound_codex", lambda *args, **kwargs: ("submitted", None))
+    return hc
+
+
+@pytest.mark.parametrize("reason", ["delivery in flight", "composer not empty"])
+def test_report_reaches_its_director_once_after_sender_stops(reporting_pod, monkeypatch, tmp_path, reason):
+    hc = reporting_pod
+    report = "[team report from dev-sol2] STATUS: done. Q-3060"
+    with monkeypatch.context() as held:
+        if reason == "delivery in flight":
+            held.setattr(say, "_admit_delivery", lambda *args, **kwargs: (False, reason))
+        else:
+            hc.views["dev-sol-orch"] = _CODEX_FOREIGN_DRAFT
+        assert say.say("sol-orch", report) == 0
+        first = _record_for(tmp_path, report)
+        assert first["note"] == reason
+        assert not hc.sent
+        hc.own = lambda: hc.members["dev-lead"]
+        _watch_round()
+        assert not hc.sent and not hc.keys
+    hc.views["dev-sol-orch"] = _CODEX_IDLE_EMPTY
+    hc.members["dev-sol-orch"]["status"] = "working"
+    _watch_round()
+    assert not hc.sent
+    hc.members["dev-sol-orch"]["status"] = "idle"
+    _watch_round()
+    _watch_round()
+    assert hc.sent == [("dev-sol-orch", report)]
+    last = _record_for(tmp_path, report)
+    assert last["id"] == first["id"] and last["state"] == "delivered"
+    assert last["sender"] == "dev-sol2" and last["carried_by"] == "dev-lead"
+
+
+@pytest.mark.parametrize("change", ["sender", "receiver", "age", "ttl", "control"])
+def test_watch_respects_report_bounds(reporting_pod, tmp_path, change):
+    hc = reporting_pod
+    report = "[team report from dev-sol2] STATUS: done. Q-3060"
+    hc.views["dev-sol-orch"] = _CODEX_FOREIGN_DRAFT
+    say.say("sol-orch", report, control=change == "control")
+    first = _record_for(tmp_path, report)
+    if change == "control":
+        assert first["state"] == "pending"
+    else:
+        assert first["state"] == "queued-busy"
+    if change in {"sender", "receiver"}:
+        hc.members["dev-sol2" if change == "sender" else "dev-sol-orch"]["session_id"] = "replacement"
+    if change in {"age", "ttl"}:
+        path = say._outbox_dir(first["sender_key"]) / (first["id"] + ".json")
+        past = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=35)
+        first["created_at" if change == "age" else "expires_at"] = past.isoformat()
+        path.write_text(json.dumps(first), encoding="utf-8")
+    hc.own = lambda: hc.members["dev-lead"]
+    hc.views["dev-sol-orch"] = _CODEX_IDLE_EMPTY
+    _watch_round()
+    _watch_round()
+    assert not hc.sent and not hc.keys
+
+
+def test_watch_does_not_repeat_a_lead_report_without_a_receipt(reporting_pod, monkeypatch, tmp_path):
+    hc = reporting_pod
+    hc.members["dev-lead"].update(kind="codex", session_reason="v2 binding")
+    hc.own = lambda: hc.members["dev-sol-orch"]
+    report = "[team report from dev-sol-orch] STATUS: done. Q-3060"
+    with monkeypatch.context() as held:
+        held.setattr(say, "_admit_delivery", lambda *args, **kwargs: (False, "delivery in flight"))
+        assert say.say("lead", report) == 0
+    assert not hc.sent
+    hc.own = lambda: hc.members["dev-lead"]
+    monkeypatch.setattr(say, "_wait_bound_codex", lambda *args, **kwargs: ("uncertain", "receipt lost"))
+    first = _record_for(tmp_path, report)
+    path = say._outbox_dir(first["sender_key"]) / (first["id"] + ".json")
+    assert say._claim(path) == "claimed"
+    try:
+        _watch_round()
+        assert not hc.sent
+    finally:
+        say._release_claim(path)
+    _watch_round()
+    _watch_round()
+    assert hc.sent == [("dev-lead", report)]
+    assert _record_for(tmp_path, report)["state"] == "accepted"
+
+
 def _finished_record(age=80, state="delivered"):
     path = say._write_outbox("dev__codex", "dev-codex", "dev-opencode", "past", "[team from dev-codex] past")
     say._write_state(path, state)

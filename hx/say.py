@@ -1000,6 +1000,34 @@ def _queued_identity(member: host.Member) -> dict:
     return {key: member.get(key) for key in (*host._TERMINAL_FIELDS, "session_id", "devin_resume_fingerprint")}
 
 
+def _queue_held_report(path: Path, sender: host.Member, receiver: host.Member,
+                       body: str, reason: str | None) -> bool:
+    """Hand the original, provably unsent report to the idle queue under its claim."""
+    if (reason not in (*say_replay._IN_FLIGHT, "composer not empty")
+            or not body.startswith(f"[team report from {sender['name']}]")
+            or not host._same_bound_member(sender, sender)
+            or receiver.get("kind") not in {"claude", "codex"}
+            or not say_proof.same_seat(receiver, receiver)
+            or _claim(path) != "claimed"):
+        return False
+    try:
+        record = _read_record(path)
+        history = say_outbox._history_entries(record or {})
+        if (not record or record.get("state") != "pending" or record.get("note") != reason
+                or record.get("id") != path.stem or record.get("body") != body
+                or record.get("sender_key") != _sender_key(sender) or record.get("sender") != sender["name"]
+                or record.get("target") != receiver["name"] or record.get("session_id") != receiver["session_id"]
+                or any(record.get(k) for k in ("receipt", "proof", "delivered", "delivered_at", "control",
+                                               "now", "unverified_sender", "batch_id", "batch_messages"))
+                or len(history) != 1 or not isinstance(history[0], dict) or history[0].get("state") != "held"):
+            return False
+        _write_state(path, "queued-busy", note=reason, queued_at=_now(), queued_after_hold=True,
+                     queued_receiver=_queued_identity(receiver), queued_sender=_queued_identity(sender))
+        return True
+    finally:
+        _release_claim(path)
+
+
 _PENDING_PREVIEW_STATES = frozenset({"pending", "queued-busy", "uncertain", "accepted"})
 
 
@@ -2175,6 +2203,9 @@ def say(target: str | None, message: str, *, force: bool = False,
     outcome, reason, (where, word) = say_replay.deliver_with_wait(
         _deliver, detected, sender_member, target, message, path, destination=destination,
         force=force, control=control, roster=roster, ram=ram)
+    if (outcome == "pending" and isinstance(detected, host.HcHost)
+            and _queue_held_report(path, sender_member, destination, message, reason)):
+        outcome = word = "queued-busy"
     say_replay.print_result(path.stem, where, word, outcome, reason)
     kept_for_lead = outcome == "accepted" and reason == KEPT_FOR_LEAD
     return 0 if outcome in ("delivered", "queued-busy") or kept_for_lead else 1
