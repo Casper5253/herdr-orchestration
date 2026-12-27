@@ -233,6 +233,11 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
         if action == "keep" and state in say_outbox.RETRYABLE_STATES and list_only:
             print(f"Held {message_id} -> {target}: {detail}")
             continue
+        if state == "awaiting-input":
+            print(f"Watching {message_id} -> {target}: awaiting session input, do not retry")
+            counts["keep"] += 1
+            unresolved += 1
+            continue
         if state in ("uncertain", "accepted"):
             if record.get("receipt") == "staged" and action != "expire":
                 print(f"Staged {message_id} -> {target}: last seen in composer, do not retry")
@@ -539,7 +544,7 @@ def retry_pending_for(detected: host.Host, worker: str, *, _deliver) -> dict[str
         if say_proof.late(detected, path, record):
             counts["delivered"] += 1
             continue
-        if state == "uncertain":
+        if state in {"uncertain", "awaiting-input"}:
             counts["unresolved"] += 1
             continue
         outcome, _, _ = _deliver(detected, sender_member, target, body, path, retry=True)
@@ -643,7 +648,7 @@ def _team_records(team, state, *, index=None):
             entries = ((p, say_outbox.scanned_record(p)) for p in sorted(directory.glob("*.json"))
                        if p.resolve() == p)
         for path, record in entries:
-            if record and say_outbox._record_state(record) != state:
+            if record and state is not None and say_outbox._record_state(record) != state:
                 continue
             key = (record or {}).get("sender_key")
             valid = (record and record.get("sender") == f"{team}-{role}"
@@ -661,7 +666,7 @@ def drain_queued(*, _deliver) -> int:
     indexes = [say_queue.Index(root, team) for root in say_queue.roots(roster)]
     queue = []
     for index in indexes:
-        for path, record, valid in _team_records(team, "queued-busy", index=index):
+        for path, record, valid in _team_records(team, None, index=index):
             target = record.get("target")
             created = context._timestamp(record.get("created_at"))
             if (not valid or record.get("id") != path.stem or not re.fullmatch("[0-9a-f]{32}", path.stem)
@@ -672,7 +677,12 @@ def drain_queued(*, _deliver) -> int:
                     or record.get("unverified_sender") or record.get("batch_id") or record.get("batch_messages")):
                 index.hold(path, None, "invalid queued record")
                 continue
-            queue.append((created, path, record, index))
+            if say_outbox._record_state(record) == "awaiting-input":
+                from hx import say_composer
+                with paths.in_project(index.root.parent.parent):
+                    say_composer.watch(detected, path, record, roster)
+            else:
+                queue.append((created, path, record, index))
 
     expired = say_queue.expire_gone(detected, lead, roster, queue)
     seen = set()

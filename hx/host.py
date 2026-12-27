@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import hashlib
 import json
@@ -19,6 +20,7 @@ TEAM_AGENT = re.compile(r"([a-z0-9][a-z0-9-]*-)[a-z0-9]+")
 KINDS = frozenset({"claude", "codex", "opencode", "devin", "service"})
 STATUSES = frozenset({"idle", "working", "done", "blocked", "error"})
 SETTLED = frozenset({"idle", "done"})
+delivery_deadline = contextvars.ContextVar("delivery_deadline", default=None)
 # Same seat, new turn or status since the look: nothing was typed, look again.
 RECEIVER_MOVED_ON = "receiver moved on to another turn before the send"
 ERROR_TYPES = frozenset({"timeout", "agent_prompt_stalled", "agent_blocked", "error"})
@@ -1499,6 +1501,13 @@ class HcHost:
 
     def _run(self, *args: str, timeout: float = 30,
              env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        deadline = delivery_deadline.get()
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                if args and args[0] == "send":
+                    raise SendNotAttempted("delivery budget exhausted before send")
+                raise subprocess.TimeoutExpired("hc", 0)
         options = {"env": env} if env is not None else {}
         return spawn.run(
             [tool_path("hc"), *args], capture_output=True, text=True, encoding="utf-8",

@@ -1,0 +1,40 @@
+--- a/stall_watch.py
++++ b/stall_watch.py
+@@ -634,7 +634,7 @@
+ def observe(a, seen, pool):
+     active = None
+     idle_since = {}   # address -> (turn, first_seen)
+-    stuck_seen = {}   # address -> composer text seen on the previous pass
++    stuck_seen = {}   # diagnostics only, never permission to send keys
+     looks = {}        # address -> ((turn, screen), first_seen) of working seats
+     next_look = 0.0
+     next_pool_check = 0.0
+@@ -711,26 +711,12 @@
+                     seen[key] = now
+                     hung.append({"seat": name, "address": addr, "turn": turn,
+                                  "same_screen_min": round(mins, 1)})
+-            # A working seat too: on 24 Dec a report sat in Sol 1's composer during
+-            # long turns and hx refused every later message ("composer not empty").
+-            # Enter steers a running Codex turn, so the message still arrives.
++            # drain_queue owns recovery via the durable hx outbox. A prefix on
++            # screen can suppress a ready alert, never authorize keys.
+             if t.get("agent") == "codex" and (settled or status == "working"):
+                 text = stuck_composer(hc("read", addr))
+                 if text:
+                     ready.pop(addr, None)
+-                if text and not a.once and stuck_seen.get(addr) == (turn, text):
+-                    try:
+-                        hc("keys", addr, "backspace")
+-                        hc("keys", addr, "enter")
+-                    except subprocess.TimeoutExpired:
+-                        # One slow key press killed the watch on 24 Dec. The text
+-                        # is still there, so the next round tries again.
+-                        log({"type": "keys-timeout", "seat": name, "turn": turn})
+-                        continue
+-                    log({"type": "submitted", "seat": name, "turn": turn})
+-                    stuck_seen.pop(addr, None)
+-                    idle_since.pop(addr, None)
+-                    continue
+                 stuck_seen[addr] = (turn, text) if text else None
+             prev_st = last_status.get(addr)
+             last_status[addr] = (status, turn)
