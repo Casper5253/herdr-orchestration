@@ -14,6 +14,7 @@ are plain subprocess calls.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from typing import Any
 
@@ -43,6 +44,10 @@ def _hidden_console(kwargs: dict[str, Any]) -> dict[str, Any]:
     """
     if not _no_console():
         return kwargs
+    return _with_hidden_flags(kwargs)
+
+
+def _with_hidden_flags(kwargs: dict[str, Any]) -> dict[str, Any]:
     flags = kwargs.get("creationflags") or 0
     kwargs["creationflags"] = flags | subprocess.CREATE_NO_WINDOW
     if "stdin" not in kwargs and "input" not in kwargs:
@@ -51,7 +56,20 @@ def _hidden_console(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 def run(*args: Any, **kwargs: Any) -> subprocess.CompletedProcess:
-    return subprocess.run(*args, **_hidden_console(kwargs))
+    if _no_console():
+        # A captured terminal lookup needs its pipes, never a new console.
+        argv = args[0] if len(args) == 1 else None
+        if (isinstance(argv, (list, tuple)) and len(argv) == 4
+                and isinstance(argv[0], str) and os.path.basename(argv[0]).casefold() in ("hc", "hc.exe")
+                and argv[1] == "get" and isinstance(argv[2], str)
+                and re.fullmatch(r"t[a-z0-9]+", argv[2]) and argv[3] == "--json"
+                and kwargs.get("capture_output") is True and not kwargs.get("shell")
+                and "stdin" not in kwargs and "input" not in kwargs
+                and not kwargs.get("creationflags") and not kwargs.get("executable")):
+            kwargs.update(creationflags=subprocess.DETACHED_PROCESS, stdin=subprocess.DEVNULL)
+        else:
+            kwargs = _with_hidden_flags(kwargs)
+    return subprocess.run(*args, **kwargs)
 
 
 def check_output(*args: Any, **kwargs: Any) -> bytes:
