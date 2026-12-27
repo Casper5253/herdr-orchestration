@@ -3,9 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import runpy
 import subprocess
 import sys
+from contextlib import closing, redirect_stdout
+from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "history_backup.py"
 
@@ -128,6 +133,41 @@ def test_preview_counts_bytes_and_copies_nothing(tmp_path: Path) -> None:
     assert not destination.exists()
     after = {root.name: tree_file_hashes(root) for root in (codex, opencode, devin)}
     assert after == before
+
+
+def test_preview_skips_names_before_stat_and_never_opens_files(tmp_path: Path) -> None:
+    codex, opencode, devin, destination = make_basic_history(tmp_path)
+    write_bytes(codex / ".sandbox-secrets" / "hidden.jsonl", b"hidden")
+    write_bytes(opencode / "sessions" / "AUTH.json", b"hidden")
+    outside = tmp_path / "outside"
+    write_bytes(outside / "outside.log", b"outside")
+    make_directory_link(devin / "logs", outside)
+    main = runpy.run_path(str(SCRIPT))["main"]
+    args = ["--codex-root", str(codex), "--opencode-root", str(opencode),
+            "--devin-root", str(devin), "--destination", str(destination)]
+    real_scan = os.scandir
+
+    def checked_scan(directory):
+        assert Path(directory).name not in {".sandbox-secrets", "logs"}
+        with real_scan(directory) as entries:
+            for entry in entries:
+                if entry.name in {".sandbox-secrets", "AUTH.json"}:
+                    yield SimpleNamespace(name=entry.name)
+                else:
+                    yield entry
+
+    output = StringIO()
+    with (patch("os.scandir", side_effect=lambda path: closing(checked_scan(path))),
+          patch("builtins.open", side_effect=AssertionError),
+          patch("io.open", side_effect=AssertionError),
+          patch("os.open", side_effect=AssertionError),
+          patch("os.mkdir", side_effect=AssertionError),
+          redirect_stdout(output)):
+        assert main(args) == 0
+    assert "total: 4 files, 35 bytes" in output.getvalue()
+    assert "credential skips: 2" in output.getvalue()
+    assert "link skips: 1" in output.getvalue()
+    assert not destination.exists()
 
 
 def test_first_copy_and_duplicate_run_keep_objects_and_source_bytes(tmp_path: Path) -> None:
@@ -267,7 +307,7 @@ def make_directory_link(link: Path, target: Path) -> None:
             raise
 
 
-def test_link_or_junction_escape_is_rejected(tmp_path: Path) -> None:
+def test_internal_link_or_junction_is_skipped_but_root_is_refused(tmp_path: Path) -> None:
     codex, opencode, devin, destination = make_basic_history(tmp_path)
     outside = tmp_path / "outside"
     write_bytes(outside / "outside.jsonl", b"outside bytes")
@@ -276,10 +316,17 @@ def test_link_or_junction_escape_is_rejected(tmp_path: Path) -> None:
 
     result = run_backup(codex, opencode, devin, destination, "--execute")
 
-    assert result.returncode != 0
-    assert "link" in result.stderr.lower() or "junction" in result.stderr.lower()
-    assert not destination.exists()
+    assert result.returncode == 0, result.stderr
+    assert "link skips: 1" in result.stdout
+    snapshot = reported_snapshot(result, destination)
+    assert manifest_lines(snapshot)[-1]["link_skips"] == 1
+    assert len(file_entries(snapshot)) == 4
+    assert not any("linked-outside" in entry["path"] for entry in file_entries(snapshot))
     assert (outside / "outside.jsonl").read_bytes() == b"outside bytes"
+    refused = run_backup(link, opencode, devin, tmp_path / "other", "--execute")
+    assert refused.returncode == 2
+    assert "link or junction" in refused.stderr
+    assert not (tmp_path / "other").exists()
 
 
 def test_destination_links_refused_before_any_write(tmp_path: Path) -> None:
@@ -300,13 +347,51 @@ def test_destination_links_refused_before_any_write(tmp_path: Path) -> None:
         assert tree_file_hashes(outside) == {"sentinel": sha256_bytes(b"outside bytes")}
 
 
-def test_credential_directory_refused_before_copy(tmp_path: Path) -> None:
+def test_credential_directory_skipped_but_root_refused(tmp_path: Path) -> None:
     codex, opencode, devin, destination = make_basic_history(tmp_path)
-    write_bytes(codex / "sessions/credentials/decoy.jsonl", b"synthetic decoy")
+    directory = codex / "sessions/.sandbox-secrets"
+    write_bytes(directory / "decoy.jsonl", b"synthetic decoy")
+    write_bytes(directory / "nested/other.jsonl", b"synthetic decoy")
     result = run_backup(codex, opencode, devin, destination, "--execute")
-    assert result.returncode == 2
-    assert "credential-shaped directory" in result.stderr
+    assert result.returncode == 0, result.stderr
+    assert "credential skips: 1" in result.stdout
+    snapshot = reported_snapshot(result, destination)
+    assert manifest_lines(snapshot)[-1]["credential_skips"] == 1
+    assert len(file_entries(snapshot)) == 4
+    assert not any("secrets" in entry["path"] for entry in file_entries(snapshot))
+    refused = run_backup(directory, opencode, devin, tmp_path / "other", "--execute")
+    assert refused.returncode == 2
+    assert "credential-shaped" in refused.stderr
+    assert not (tmp_path / "other").exists()
+
+
+def test_devin_cli_history_is_limited_to_exact_paths(tmp_path: Path) -> None:
+    codex, opencode, devin, destination = make_roots(tmp_path)
+    selected = {
+        "transcripts/one.json", "summaries/one.md", "logs/one.log.gz",
+        "sessions.db", "sessions.db-wal", "sessions.db-shm",
+        "logs/old/one.log", "projects/old/one.jsonl", "sessions/one.jsonl",
+    }
+    excluded = {
+        "transcripts/nested/one.json", "summaries/nested/one.md", "logs/old/one.log.gz",
+        "sessions.db-journal", "sessions.db.lock", "other/sessions.db",
+        "plugins/one.json", "config.json", "bin/cli.exe", "logs/one.gz",
+        "transcripts/token.json", "summaries/secret.md",
+    }
+    for relative in selected | excluded:
+        write_bytes(devin / relative, relative.encode())
+
+    preview = run_backup(codex, opencode, devin, destination)
+    assert preview.returncode == 0, preview.stderr
+    size = sum(len(name.encode()) for name in selected)
+    assert f"devin: {len(selected)} files, {size} bytes" in preview.stdout
+    assert "credential skips: 2" in preview.stdout
+    assert "ignored files: 10" in preview.stdout
     assert not destination.exists()
+    result = run_backup(codex, opencode, devin, destination, "--execute")
+    assert result.returncode == 0, result.stderr
+    snapshot = reported_snapshot(result, destination)
+    assert {entry["path"] for entry in file_entries(snapshot)} == selected
 
 
 def test_retained_staging_names_share_published_files(tmp_path: Path) -> None:

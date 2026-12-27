@@ -38,6 +38,12 @@ HISTORY_SHAPES = {
         "sessions/**/*.jsonl",
         "projects/**/*.jsonl",
         "logs/**/*.log",
+        "logs/*.log.gz",
+        "transcripts/*.json",
+        "summaries/*.md",
+        "sessions.db",
+        "sessions.db-wal",
+        "sessions.db-shm",
     ),
 }
 
@@ -85,6 +91,7 @@ class Candidate:
 class ScanResult:
     candidates: tuple[Candidate, ...]
     credential_skips: int
+    link_skips: int
     ignored_files: int
 
 
@@ -262,56 +269,56 @@ def scan_root(vendor: str, root: Path) -> ScanResult:
         raise BackupError(f"credential-shaped {vendor} root is not allowed: {root}")
     candidates: list[Candidate] = []
     credential_skips = 0
+    link_skips = 0
     ignored_files = 0
 
     def visit(directory: Path) -> None:
-        nonlocal credential_skips, ignored_files
+        nonlocal credential_skips, link_skips, ignored_files
         try:
             with os.scandir(directory) as entries:
                 ordered = sorted(entries, key=lambda entry: entry.name)
         except OSError as exc:
             raise BackupError(f"cannot scan {directory}: {exc}") from exc
         for entry in ordered:
+            if credential_name(entry.name):
+                credential_skips += 1
+                continue
             path = Path(entry.path)
             try:
                 info = entry.stat(follow_symlinks=False)
             except OSError as exc:
                 raise BackupError(f"cannot inspect {path}: {exc}") from exc
             if is_link_stat(info):
-                raise BackupError(f"link or junction inside {vendor} root is not allowed: {path}")
+                link_skips += 1
+                continue
             if stat.S_ISDIR(info.st_mode):
-                if credential_name(entry.name):
-                    raise BackupError(
-                        f"credential-shaped directory inside {vendor} root is not allowed: {path}"
-                    )
                 visit(path)
                 continue
             if not stat.S_ISREG(info.st_mode):
                 ignored_files += 1
                 continue
             relative_path = path.relative_to(root).as_posix()
-            if credential_name(path.name):
-                credential_skips += 1
-                continue
             if not matches_shape(relative_path, HISTORY_SHAPES[vendor]):
                 ignored_files += 1
                 continue
             candidates.append(Candidate(vendor, relative_path, path, info.st_size))
 
     visit(root)
-    return ScanResult(tuple(candidates), credential_skips, ignored_files)
+    return ScanResult(tuple(candidates), credential_skips, link_skips, ignored_files)
 
 
 def scan_sources(roots: dict[str, Path]) -> ScanResult:
     candidates: list[Candidate] = []
     credential_skips = 0
+    link_skips = 0
     ignored_files = 0
     for vendor in VENDOR_ORDER:
         result = scan_root(vendor, roots[vendor])
         candidates.extend(result.candidates)
         credential_skips += result.credential_skips
+        link_skips += result.link_skips
         ignored_files += result.ignored_files
-    return ScanResult(tuple(candidates), credential_skips, ignored_files)
+    return ScanResult(tuple(candidates), credential_skips, link_skips, ignored_files)
 
 
 def stat_signature(info: os.stat_result) -> tuple[int, int]:
@@ -357,6 +364,7 @@ def print_plan(scan: ScanResult) -> None:
         print(f"{vendor}: {file_count} files, {byte_count} bytes")
     print(f"total: {total_files} files, {total_bytes} bytes")
     print(f"credential skips: {scan.credential_skips}")
+    print(f"link skips: {scan.link_skips}")
     print(f"ignored files: {scan.ignored_files}")
 
 
@@ -467,6 +475,7 @@ def write_snapshot(destination: Path, planned: tuple[PlannedFile, ...], scan: Sc
             "files": len(planned),
             "bytes": sum(entry.candidate.size for entry in planned),
             "credential_skips": scan.credential_skips,
+            "link_skips": scan.link_skips,
             "ignored_files": scan.ignored_files,
             "copied_objects": copied_objects,
             "existing_objects": existing_objects,
