@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from hx import boundary, devin, host, say, say_intent, say_receipts, usage
+from screen_helpers import screen_text
 from hx.__main__ import main
 
 
@@ -634,7 +635,7 @@ class DevinPaneHc:
         return host.SendResult(started=True, status="idle", turn=4, ended=False, reason=None)
 
     def read(self, name, lines=200):
-        return self.views[name]
+        return screen_text(self.views[name])
 
     def press(self, member, *keys):
         self.keys.append(list(keys))

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from hx import host, say, say_intent, say_outbox, say_routing
+from screen_helpers import screen_text
 from hx.__main__ import main
 
 
@@ -73,7 +74,7 @@ class FakeHc:
         return True
 
     def read(self, name, lines=200):
-        return EMPTY_COMPOSER.get(self.members[name]["kind"], "some output\n>")
+        return screen_text(EMPTY_COMPOSER.get(self.members[name]["kind"], "some output\n>"))
 
     def press(self, member, *keys):
         return True

@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from hx import context, host, ledger, say, say_replay, usage
+from screen_helpers import screen_text
 
 
 POLICY = {
@@ -76,7 +77,7 @@ class FakeHc:
 
     def read(self, name: str, lines: int = 200) -> str:
         # A live provider pane always renders its composer; each kind's empty form.
-        return _EMPTY_COMPOSER.get(self.members[name]["kind"], "some output\n>")
+        return screen_text(_EMPTY_COMPOSER.get(self.members[name]["kind"], "some output\n>"))
 
     def press(self, member: host.Member, *keys: str) -> bool:
         return True

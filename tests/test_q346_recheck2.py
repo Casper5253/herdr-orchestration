@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from hx import context, host, ledger, say, say_receipts, say_replay, usage
+from screen_helpers import screen_text
 
 
 POLICY = {
@@ -67,10 +68,10 @@ class FakeHc:
         return True
 
     def read(self, name: str, lines: int = 200) -> str:
-        return {
+        return screen_text({
             "opencode": "\u2503  \nBuild opencode",
             "codex": "\u203a \n\ngpt-5.2-codex high 91% context left",
-        }[self.members[name]["kind"]]
+        }[self.members[name]["kind"]])
 
     def press(self, member: host.Member, *keys: str) -> bool:
         return True

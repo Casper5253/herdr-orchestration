@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from hx import host, say, say_intent, say_receipts
+from screen_helpers import screen_text
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "q2017-opencode-maxlisteners.txt"
@@ -87,12 +88,12 @@ class FakeHc:
         self.reads += 1
         if self.read_sequence:
             value = self.read_sequence.pop(0)
-            return value() if callable(value) else value
+            return screen_text(value() if callable(value) else value)
         if name in self.views:
-            return self.views[name]
+            return screen_text(self.views[name])
         empty = {"codex": CODEX_IDLE_EMPTY, "opencode": OPENCODE_EMPTY,
                  "devin": "\u276d Guide Devin while it works\n" + "\u2500" * 20 + "\nSWE-2 High \u00b7 accept edits"}
-        return empty.get(self.members[name]["kind"], "some output\n>")
+        return screen_text(empty.get(self.members[name]["kind"], "some output\n>"))
 
     def press(self, member, *keys):
         self.keys.append(("*keys", member["address"], *keys))

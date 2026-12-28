@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from hx import boundary, devin, host, say, say_intent, say_routing
+from screen_helpers import screen_text
 
 
 SESSION = "cloud-session-01"
@@ -79,17 +80,11 @@ class CloudHc(host.HcHost):
     def _detail(self, terminal: str) -> dict:
         return self.details[terminal]
 
-    @staticmethod
-    def _screen_text(text: str, complete: bool | None) -> host.ReadText:
-        if isinstance(text, host.ReadText):
-            return text
-        return host.ReadText(text, complete=complete, how="screen")
-
     def read(self, name: str, lines: int = 200) -> host.ReadText:
-        return self._screen_text(self.read_screen, self.read_complete)
+        return screen_text(self.read_screen, self.read_complete)
 
     def read_address(self, terminal: str, lines: int) -> host.ReadText:
-        return self._screen_text(self.cloud_screen, self.cloud_complete)
+        return screen_text(self.cloud_screen, self.cloud_complete)
 
     def send(self, name: str, text: str) -> int:
         return 0

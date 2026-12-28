@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from hx import briefs, host, say, say_intent, say_receipts, seat_memory, team_structure, usage
+from screen_helpers import screen_text
 
 
 CODEX_STATUS = "  gpt-6.2-sol medium · 91% context left"
@@ -56,10 +57,10 @@ class RosterHc(host.HcHost):
 
     def read(self, name, lines=200):
         if name in self.views:
-            return self.views[name]
+            return screen_text(self.views[name])
         kind = self.members[name]["kind"]
         taken = getattr(self, "taken", {}).get(name, "")
-        return {"codex": taken + CODEX_EMPTY, "devin": DEVIN_EMPTY, "opencode": OPENCODE_EMPTY}.get(kind, "idle\n")
+        return screen_text({"codex": taken + CODEX_EMPTY, "devin": DEVIN_EMPTY, "opencode": OPENCODE_EMPTY}.get(kind, "idle\n"))
 
     def read_address(self, address, lines=200):
         row = next(member for member in self.members.values() if member["address"] == address)

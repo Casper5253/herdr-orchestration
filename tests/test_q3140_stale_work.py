@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from hx import host, say, say_intent, say_outbox, say_routing
+from screen_helpers import screen_text
 
 NOW = datetime.datetime(2026, 12, 27, 12, 0, 0, tzinfo=datetime.timezone.utc)
 EMPTY_COMPOSER = {
@@ -35,6 +36,16 @@ EMPTY_COMPOSER = {
 
 def iso(seconds: float = 0) -> str:
     return (NOW + datetime.timedelta(seconds=seconds)).isoformat()
+
+
+def freeze_clock(monkeypatch: pytest.MonkeyPatch, clock: dict) -> None:
+    class Clock(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            current = clock["now"]
+            return current.astimezone(tz) if tz else current.replace(tzinfo=None)
+
+    monkeypatch.setattr(say.datetime, "datetime", Clock)
 
 
 def _member(name, role=None, kind="codex", status="idle", address="t1", session_id=None):
@@ -82,7 +93,7 @@ class FakeHc:
         return True
 
     def read(self, name, lines=200):
-        return EMPTY_COMPOSER.get(self.members[name]["kind"], "some output\n>")
+        return screen_text(EMPTY_COMPOSER.get(self.members[name]["kind"], "some output\n>"))
 
     def press(self, member, *keys):
         return True
@@ -91,14 +102,7 @@ class FakeHc:
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     clock = {"now": NOW}
-
-    class Clock(datetime.datetime):
-        @classmethod
-        def now(cls, tz=None):
-            current = clock["now"]
-            return current.astimezone(tz) if tz else current.replace(tzinfo=None)
-
-    monkeypatch.setattr(say.datetime, "datetime", Clock)
+    freeze_clock(monkeypatch, clock)
     hc = FakeHc()
     monkeypatch.setenv("HC_TERMINAL_ID", "t9")
     monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
@@ -302,6 +306,7 @@ from test_q2018_busy_codex import SID, scenario  # noqa: F401
 
 
 def _drain_incident(hc, monkeypatch, *, acknowledge=True):
+    freeze_clock(monkeypatch, {"now": NOW})
     brief = hc.root / ".hx" / "briefs" / "q3140d.md"
     brief.parent.mkdir(parents=True, exist_ok=True)
     brief.write_text("Jotarium: Q-3140\nGoal: do the drain work.\n"

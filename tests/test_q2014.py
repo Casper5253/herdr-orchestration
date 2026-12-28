@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from hx import briefs, capability, host, ocrun, say, say_intent, say_receipts, seat_memory, team_structure
+from screen_helpers import screen_text
 
 
 # ---------- synthetic interactive roster (same conventions as test_q2013) ----------
@@ -68,7 +69,7 @@ class RosterHc(host.HcHost):
         return self.members[name]
 
     def read(self, name, lines=200):
-        return KIND_EMPTY.get(self.members[name]["kind"], "idle\n")
+        return screen_text(KIND_EMPTY.get(self.members[name]["kind"], "idle\n"))
 
     def read_address(self, address, lines=200):
         row = next(row for row in self.members.values() if row["address"] == address)

@@ -14,6 +14,7 @@ from unittest.mock import patch
 import pytest
 
 from hx import context, devin, host, say, usage
+from screen_helpers import screen_text
 
 
 def _member(
@@ -94,7 +95,7 @@ class MinimalHost:
 
     def read(self, name: str, lines: int) -> str:
         # A live provider pane always renders its composer; each kind's empty form.
-        return _EMPTY_COMPOSER.get(self.info(name)["kind"], "pane text")
+        return screen_text(_EMPTY_COMPOSER.get(self.info(name)["kind"], "pane text"))
 
 
 @pytest.fixture

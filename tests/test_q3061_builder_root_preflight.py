@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from hx import briefs, devin, host, say, say_intent, say_receipts, seat_memory
+from screen_helpers import screen_text
 
 CODEX_EMPTY = "› \n\n  gpt-6.2-sol medium · 91% context left\n"
 DEVIN_EMPTY = "❭ Guide Devin while it works\n" + "─" * 20 + "\nSWE-2 High · accept edits"
@@ -47,7 +48,7 @@ class BuilderHc(host.HcHost):
     def read(self, name, lines=200):
         kind = self.members[name]["kind"]
         empty = {"codex": CODEX_EMPTY, "devin": DEVIN_EMPTY, "opencode": OPENCODE_EMPTY}.get(kind, "idle\n")
-        return self.taken.get(name, "") + empty
+        return screen_text(self.taken.get(name, "") + empty)
 
     def read_address(self, address, lines=200):
         row = next(member for member in self.members.values() if member["address"] == address)
@@ -201,7 +202,7 @@ def test_nested_write_roots_reduce_to_their_single_task_root(builder_host, tmp_p
     assert [name for name, _ in builder_host.sent] == ["dev-devin1"]
 
 
-@pytest.mark.parametrize("cwd", [None, "", "   ", "C:\\bad" + chr(0) + "root"], ids=["missing-cwd", "empty-cwd", "blank-cwd", "malformed-cwd"])
+@pytest.mark.parametrize("cwd", [None, "", "   ", Path.cwd().anchor + "bad" + chr(0) + "root"], ids=["missing-cwd", "empty-cwd", "blank-cwd", "malformed-cwd"])
 def test_missing_or_invalid_builder_cwd_fails_closed_before_effects(builder_host, tmp_path, cwd):
     root = make_intended_root(tmp_path)
     brief = write_brief(root, "Q-3061")

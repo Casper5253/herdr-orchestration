@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from hx import handoff_check, host, say
+from screen_helpers import screen_text
 
 STATUS = "  gpt-5.2-codex high · 91% context left"
 EMPTY = f"› \n\n{STATUS}\n"
@@ -79,7 +80,7 @@ class AdvisoryHc(host.HcHost):
         elif self.mode == "identity-session-change":
             self.members[name]["session_id"] = "ses-replaced"
             self.mode = "raced"
-        return view
+        return screen_text(view)
 
     def send_checked(self, name: str, text: str, **kwargs):
         with self.lock:
