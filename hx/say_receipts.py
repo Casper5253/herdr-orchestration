@@ -105,11 +105,13 @@ def _read_composer(detected: host.Host, name: str, kind: str, *, require_complet
             screen = detected.read(name, lines)
     except Exception:
         return "", None
-    # hc marks a live screen read incomplete (no full history), but the
+    visible = host.ReadText(
+        str(screen), complete=getattr(screen, "complete", None),
+        why=getattr(screen, "why", None), how=getattr(screen, "how", None))
     if (getattr(screen, "complete", None) is False
             and (require_complete or getattr(screen, "how", None) not in ("screen", "history"))):
-        return str(screen), None
-    return str(screen), host._composer_text(str(screen), kind, allow_full_devin=True)
+        return visible, None
+    return visible, host._composer_text(str(screen), kind, allow_full_devin=True)
 
 
 def _history_region(screen: str, kind: str) -> str:
@@ -220,8 +222,8 @@ def _flush_queued_send(
         return "pending", f"send queued; {key} press failed"
     time.sleep(KEY_SETTLE_SECONDS)
     screen, staged = _read_composer(detected, name, kind)
-    if staged is None:
-        return "uncertain", f"send queued; no composer identified after {key}"
+    if staged is None or getattr(screen, "complete", None) is not True:
+        return "uncertain", f"send queued; no complete composer identified after {key}"
     if host._queue_holds(screen, kind, text):
         return "pending", f"send still queued after {key}"
     if not host._composer_empty(staged, kind):
@@ -292,6 +294,7 @@ def _codex_pop_followup_state(
     key = _codex_input_key(text)
     queue = _codex_followups(screen)
     if (not queue or queue[-1] != key or queue.count(key) != 1 or staged is None
+            or getattr(screen, "complete", None) is not True
             or not host._composer_empty(staged, "codex")
             or not _codex_last_queued_is_ours(screen, text, sender)):
         return "no", None
@@ -395,8 +398,9 @@ def _steering_receipt(detected: host.Host, member: host.Member, name: str,
 
 
 def _exact_codex_draft(screen: str, text: str, sender: host.Member) -> bool:
-    """Match the full Herdr envelope, preserving spaces within each visible row."""
-    if not text or "\n" in text or "Queued follow-up inputs" in screen or host._below_codex_status(screen):
+    """Match the full Herdr envelope on a complete screen, preserving row spaces."""
+    if (getattr(screen, "complete", None) is not True or not text or "\n" in text
+            or "Queued follow-up inputs" in screen or host._below_codex_status(screen)):
         return False
     lines = screen.splitlines()
     status = next((i for i in reversed(range(len(lines))) if host._CODEX_STATUS_LINE.search(lines[i])), None)
@@ -472,7 +476,8 @@ def _idle_codex_receipt(
         observed = _host_member(detected, name, bound=before)
         if observed is not None and not _same_codex_terminal(before, observed):
             break
-        if (observed is not None and staged is not None and host._composer_empty(staged, "codex")
+        if (observed is not None and staged is not None and getattr(screen, "complete", None) is True
+                and host._composer_empty(staged, "codex")
                 and not _queue_visible(screen, "codex") and not host._codex_queued_preview_blocks(screen)):
             return "submitted", None
         if time.monotonic() >= deadline:
@@ -642,8 +647,8 @@ def _submission_evidence(
     time.sleep(KEY_SETTLE_SECONDS)
     screen, staged = _read_composer(detected, name, kind)
     observed = _host_member(detected, name)
-    if staged is None:
-        return "uncertain", f"no composer identified after {key}"
+    if staged is None or getattr(screen, "complete", None) is not True:
+        return "uncertain", f"no complete composer identified after {key}"
     if not host._composer_empty(staged, kind):
         if _screen_history_shows_message(screen, kind, text, before_screen):
             return "submitted", None
@@ -675,7 +680,7 @@ def _resume_uncertain(
         evidence["resume"] = {"started": started, "keys": 0}
         return None
     screen, staged = _read_composer(detected, name, kind)
-    if staged is None or not host._composer_empty(staged, kind):
+    if staged is None or getattr(screen, "complete", None) is not True or not host._composer_empty(staged, kind):
         evidence["resume"] = {"started": "", "keys": 0, "held": staged is not None}
         return None
     if host._composer_working(screen, kind):

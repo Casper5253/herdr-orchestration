@@ -80,7 +80,7 @@ def test_a_different_codex_draft_gets_no_key_for_our_message(fake, capsys):
     other = (_Q572 / "codex-wrapped.txt").read_text(encoding="utf-8")
     other = other.rsplit("\n", 2)[0] + "\n  tab to queue message\n"
     views = iter([_CODEX_IDLE_EMPTY, _CODEX_IDLE_EMPTY, other])
-    fake.read = lambda *args: next(views, other)
+    fake.read = lambda *args: host.ReadText(next(views, other), complete=True, how="screen")
     fake.press = lambda member, *keys: fake.keys.append(list(keys)) or True
     assert say.say("lead", "brief ends here") == 1
     assert "something other than this message" in capsys.readouterr().out
@@ -92,7 +92,7 @@ def test_delayed_wrapped_codex_paste_is_not_receipted_before_tab(fake, capsys):
     fake.advance = False
     wrapped = _CODEX_BUSY_STAGED.replace("[team from dev-codex] brief", "[team from dev-codex]\n  brief")
     views = iter([_CODEX_IDLE_EMPTY, _CODEX_IDLE_EMPTY, wrapped, _CODEX_BUSY_QUEUED])
-    fake.read = lambda *args: next(views)
+    fake.read = lambda *args: host.ReadText(next(views), complete=True, how="screen")
     fake.press = lambda member, *keys: fake.keys.append(list(keys)) or True
     assert say.say("lead", "brief ends here") == 0
     assert capsys.readouterr().out.endswith("queued\n")
@@ -274,7 +274,10 @@ class FakeHc:
     def read(self, name, lines=200):
         empty = {"codex": _CODEX_IDLE_EMPTY, "devin": _DEVIN_EMPTY,
                  "opencode": _OPENCODE_EMPTY}
-        return self.views.get(name, empty.get(self.members[name]["kind"], "some output\n>"))
+        text = self.views.get(name, empty.get(self.members[name]["kind"], "some output\n>"))
+        if isinstance(text, host.ReadText):
+            return text
+        return host.ReadText(text, complete=True, how="screen")
 
     def press(self, member, *keys):
         self.keys.append(["keys", member["address"], *keys])
@@ -735,17 +738,15 @@ def test_devin_queue_holds_only_the_sent_text():
 
 
 @pytest.mark.parametrize("fixture", [_DEVIN_IDLE_234, _DEVIN_QUEUED_234])
-def test_devin_history_read_is_composer_evidence(fake, capsys, fixture):
-    """Q-616, 18 Nov: an idle Devin pane reads how=history, complete=False
-    (scrollback outgrew the buffer); that was refused as no composer and the
-    send never ran. A history read ends at the same live screen, so its
-    composer anchors count."""
+def test_incomplete_devin_history_read_is_not_composer_evidence(fake, capsys, fixture):
+    """An incomplete Devin read is unknown even when its visible tail looks empty."""
     fake.members["dev-lead"]["kind"] = "devin"
     fake.views["dev-lead"] = host.ReadText(
         fixture, complete=False, why="printed", how="history")
-    assert say.say("lead", "brief ends here") == 0
-    assert capsys.readouterr().out.endswith("submitted\n")
-    assert len(fake.sent) == 1
+    assert say.say("lead", "brief ends here") == 1
+    assert "composer read incomplete" in capsys.readouterr().out
+    assert fake.sent == []
+    assert fake.keys == []
 
 
 def test_devin_queued_send_is_flushed_by_one_enter(fake, capsys):
@@ -934,16 +935,17 @@ def test_incomplete_composer_evidence_never_earns_success(fake, capsys, phase):
     assert fake.keys == ([["enter"]] if phase == "recheck" else [])
 
 
-def test_live_screen_read_of_a_working_codex_is_composer_evidence(fake, capsys):
-    """hc answers complete=False, how=screen, why=working for a live Codex pane (16 Nov)."""
+def test_incomplete_live_screen_read_of_a_working_codex_is_not_composer_evidence(fake, capsys):
+    """A working Codex read without positive completeness never authorizes transport."""
     fake.members["dev-lead"]["kind"] = "codex"
     fake.views["dev-lead"] = host.ReadText(
         _CODEX_IDLE_EMPTY, complete=False, why="working", how="screen")
     fake.on_send = lambda name: fake.views.update({name: host.ReadText(
         _CODEX_IDLE_EMPTY, complete=False, why="working", how="screen")})
-    assert say.say("lead", "brief ends here") == 0
-    assert "submitted" in capsys.readouterr().out
-    assert len(fake.sent) == 1
+    assert say.say("lead", "brief ends here") == 1
+    assert "composer read incomplete" in capsys.readouterr().out
+    assert fake.sent == []
+    assert fake.keys == []
 
 
 def test_failed_submit_key_keeps_message_pending(fake, capsys):
@@ -1668,7 +1670,7 @@ def test_detached_handoff_uses_verified_sender_then_real_notification_transport(
             if args[0] == "ls":
                 data = {"terminals": [{"address": address} for address in terminals]}
             elif args[0] == "read":
-                data = {"text": screen}
+                data = {"text": screen, "complete": True, "how": "screen"}
             else:
                 calls.append(args)
                 if args[0] == "send":
@@ -1790,8 +1792,8 @@ def test_t80_kept_report_submits_only_its_exact_unchanged_idle_draft(
             reads += 1
         view = hc.views[name]
         if scenario == "changed-on-recheck" and reads == 2:
-            return view.replace("Cloud1", "Cloud2")
-        return view
+            view = view.replace("Cloud1", "Cloud2")
+        return host.ReadText(view, complete=True, how="screen")
 
     def press(member, *keys):
         hc.keys.append(list(keys))
@@ -2430,7 +2432,7 @@ def test_watch_holds_then_recovers(queued_team, tmp_path, monkeypatch, guard):
             patch.setattr(say_intent, "_jotarium_status", lambda ref: None)
         else:
             screens = iter([_OPENCODE_EMPTY, "┃  unsent draft\nBuild · opencode"])
-            patch.setattr(hc, "read", lambda *a, **k: next(screens))
+            patch.setattr(hc, "read", lambda *a, **k: host.ReadText(next(screens), complete=True, how="screen"))
         _watch_round()
     assert hc.sent == hc.keys == []
     assert _record_for(tmp_path)["state"] == "queued-busy"

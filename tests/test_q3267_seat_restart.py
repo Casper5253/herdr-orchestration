@@ -35,28 +35,39 @@ def member(address, role, provider, cwd, *, status="done", parent=None, pod="1")
 
 
 class Harness:
-    def __init__(self, tmp_path, role="opencode1", provider="opencode"):
+    def __init__(self, tmp_path, role="opencode1", provider="opencode", *,
+                 parent_role="sol1", parent_address="t8", worker_address="t15t", pod="1",
+                 labels_in_listing=False):
         self.project = tmp_path / "project"
         self.project.mkdir()
         self.role = role
         self.provider = provider
+        self.parent_address = parent_address
+        self.worker_address = worker_address
         self.lead = member("t1", "lead", "claude-code", self.project, pod=None)
-        self.sol1 = member("t8", "sol1", "codex", self.project)
-        self.worker = member("t15t", role, provider, self.project, parent="t8")
-        self.rows = {row["address"]: dict(row) for row in (self.lead, self.sol1, self.worker)}
+        self.parent_seat = member(parent_address, parent_role, "codex", self.project, pod=pod)
+        self.worker = member(worker_address, role, provider, self.project, parent=parent_address, pod=pod)
+        self.worker["labels"].update({
+            "herdr.seen": "15", "herdr.space": "sp934c3e92733c92e930dffc5327fb6af2",
+            "herdr.tab": "tb9069d50e398a76cade21213718a40ea1", "where": f"Pod {pod} / 1",
+        })
+        self.rows = {row["address"]: dict(row) for row in (self.lead, self.parent_seat, self.worker)}
         self.commands = []
         self.keys = []
         self.run_argv = None
         self.parent_draft = ""
         self.worker_draft = ""
-        self.parent_note = f'<hc>t15t dev-{role} exited (exit 1). Read: hc read t15t</hc>'
+        self.parent_note = f'<hc>{worker_address} dev-{role} exited (exit 1). Read: hc read {worker_address}</hc>'
         self.kill_fail = self.run_fail = False
+        self.read_complete = True
+        self.read_fail = False
+        self.labels_in_listing = labels_in_listing
         self.app = {
             "spaces": [{
                 "id": "sp-pod1", "name": "Pod 1", "folder": str(self.project),
                 "tabs": [{"id": "tb1", "name": "1", "terminals": [
-                    {"terminal": "t8", "pane": "p8", "sub_agents": []},
-                    {"terminal": "t15t", "pane": "p15t", "sub_agents": []},
+                    {"terminal": parent_address, "pane": "p" + parent_address, "sub_agents": []},
+                    {"terminal": worker_address, "pane": "p" + worker_address, "sub_agents": []},
                 ]}],
             }]
         }
@@ -80,7 +91,16 @@ class Harness:
             raise AssertionError(f"unexpected command {argv}")
         action = argv[1]
         if action == "ls":
-            return self.done(argv, {"terminals": list(self.rows.values()), "hidden_finished": 0})
+            listing = []
+            for row in self.rows.values():
+                item = {
+                    "address": row["address"], "name": row["name"], "state": row["state"],
+                    "status": row["status"]["state"], "parent": row.get("parent"),
+                }
+                if self.labels_in_listing:
+                    item["labels"] = dict(row["labels"])
+                listing.append(item)
+            return self.done(argv, {"terminals": listing, "hidden_finished": 0})
         if action == "get":
             return self.done(argv, self.rows[argv[2]])
         if action == "kill":
@@ -94,25 +114,35 @@ class Harness:
                 return subprocess.CompletedProcess(argv, 1, "", "run failed")
             self.run_argv = list(argv)
             address = "t20"
-            self.rows[address] = member(address, self.role, self.provider, self.project, parent="t8")
+            self.rows[address] = member(address, self.role, self.provider, self.project, parent=self.parent_address)
+            passed = {}
+            for index, part in enumerate(argv[:-1]):
+                if part == "--label" and "=" in argv[index + 1]:
+                    key, value = argv[index + 1].split("=", 1)
+                    passed[key] = value
+            self.rows[address]["labels"].update(passed)
+            if "herdr.seen" in passed:
+                self.rows[address]["labels"]["herdr.seen"] = str(int(passed["herdr.seen"]) + 1)
             return self.done(argv, {"address": address})
         if action == "read":
-            if argv[2] == "t8":
+            if argv[2] == self.parent_address:
                 text = (f"• Done.\n\n› {self.parent_draft}\n\n"
                         "  GPT-6.2 Sol medium · ~\\project · Read the team report\n")
                 return self.done(argv, {"text": text, "complete": True, "how": "screen"})
-            assert argv[2] in {"t15t", "t20"}
+            assert argv[2] in {self.worker_address, "t20"}
+            if self.read_fail and argv[2] == self.worker_address:
+                return subprocess.CompletedProcess(argv, 1, "", "read failed")
             ready = DEVIN_READY if self.provider == "devin" else OPENCODE_READY
-            if self.worker_draft and argv[2] == "t15t":
+            if self.worker_draft and argv[2] == self.worker_address:
                 if self.provider == "opencode":
                     ready = ready.replace("  ┃", "  ┃  " + self.worker_draft, 1)
                 else:
                     ready = ready.replace(
                         "Ask Devin to build features, fix bugs, or work on your code", self.worker_draft, 1)
-            return self.done(argv, {"text": ready, "complete": True, "how": "screen"})
+            return self.done(argv, {"text": ready, "complete": self.read_complete, "how": "screen"})
         if action == "keys":
             self.keys.append(tuple(argv))
-            if argv[2] == "t8" and "enter" in argv[3:]:
+            if argv[2] == self.parent_address and "enter" in argv[3:]:
                 self.parent_draft = ""
             return self.done(argv, {})
         raise AssertionError(f"unexpected hc action {argv}")
@@ -266,6 +296,64 @@ def test_human_draft_in_the_old_seat_is_never_wiped(harness):
     harness.worker_draft = "do not lose this"
 
     with pytest.raises(ValueError, match="not visibly empty"):
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert not [command for command in harness.commands if command[0] == "hc" and command[1] in {"kill", "run", "keys"}]
+
+
+
+def test_actual_unlabelled_listing_pair_restarts_opencode2_with_detail_labels(tmp_path, monkeypatch):
+    seat_restart = load_tool()
+    monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
+    harness = Harness(tmp_path, "opencode2", "opencode", parent_role="sol2",
+                      parent_address="t137", worker_address="t15v", pod="2")
+    harness.worker["cwd"] = r"C:\Users\caspe\Documents\Projects\herdr-orchestration"
+
+    result = seat_restart.restart(
+        "opencode2", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert result["address"] == "t20"
+    assert ("hc", "get", "t15v", "--json") in harness.commands
+    assert ("hc", "get", "t137", "--json") in harness.commands
+    run = harness.run_argv
+    assert "role=opencode2" in run and "pod=2" in run
+    assert "herdr.tab=tb9069d50e398a76cade21213718a40ea1" in run
+    assert harness.rows["t20"]["labels"]["herdr.seen"] == "16"
+
+
+def test_working_unlabelled_listing_pair_is_refused_before_mutation(tmp_path, monkeypatch):
+    seat_restart = load_tool()
+    monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
+    harness = Harness(tmp_path, "opencode2", "opencode", parent_role="sol2",
+                      parent_address="t137", worker_address="t15v", pod="2")
+    harness.worker["status"]["state"] = "working"
+
+    with pytest.raises(ValueError, match="working"):
+        seat_restart.restart("opencode2", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert not [command for command in harness.commands if command[0] == "hc" and command[1] in {"kill", "run", "keys"}]
+
+
+@pytest.mark.parametrize("complete", [False, None])
+def test_incomplete_or_flagless_empty_read_is_unknown_and_never_authorizes_restart(harness, complete):
+    seat_restart = load_tool()
+    harness.labels_in_listing = True
+    harness.read_complete = complete
+
+    with pytest.raises(ValueError, match="not visibly empty"):
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert not [command for command in harness.commands if command[0] == "hc" and command[1] in {"kill", "run", "keys"}]
+
+
+def test_failed_empty_read_never_authorizes_restart(harness):
+    seat_restart = load_tool()
+    harness.labels_in_listing = True
+    harness.read_fail = True
+
+    with pytest.raises(ValueError, match="cannot be proven empty"):
         seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
 
     assert not [command for command in harness.commands if command[0] == "hc" and command[1] in {"kill", "run", "keys"}]

@@ -34,8 +34,8 @@ def _preview_host(scenario, monkeypatch: pytest.MonkeyPatch, name: str, after: s
         session_reason="v2 binding", focused=False, cwd="synthetic", turn=7,
     )
     state = {"screen": _screen("codex-no-preview.txt")}
-    hc.read = lambda target, lines=60: host.ReadText(state["screen"], complete=False, how="screen")
-    hc.read_address = lambda address, lines: host.ReadText(state["screen"], complete=False, how="screen")
+    hc.read = lambda target, lines=60: host.ReadText(state["screen"], complete=True, how="screen")
+    hc.read_address = lambda address, lines: host.ReadText(state["screen"], complete=True, how="screen")
     hc.on_transport = lambda: state.update(screen=_screen(after) if after_screen is None else after_screen)
     return hc
 

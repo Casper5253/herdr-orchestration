@@ -20,6 +20,19 @@ class FlexibleSendMixin:
         return super()._run(*args, **kwargs)
 
 
+class IncompleteReadMixin:
+    def read(self, name, lines=60):
+        screen = super().read(name, lines)
+        return host.ReadText(str(screen), complete=False, how=getattr(screen, "how", "screen"))
+
+
+class IncompleteAfterKeyMixin:
+    def read(self, name, lines=60):
+        screen = super().read(name, lines)
+        complete = getattr(screen, "complete", True) if not self.keys else False
+        return host.ReadText(str(screen), complete=complete, how=getattr(screen, "how", "screen"))
+
+
 class TabSubmittingHostMixin:
     def _run(self, *args, **kwargs):
         if args[0] == "keys" and "tab" in args[2:]:
@@ -93,7 +106,11 @@ BRIEF_EXIT_NOTE_SCREEN = f"""• Working (22m 15s • esc to interrupt)
 
 
 def test_exact_brief_exit_note_screen_is_recognized_and_needs_tab():
-    assert say_composer.exact_exit_note(BRIEF_EXIT_NOTE_SCREEN) == EXIT_NOTE
+    complete = host.ReadText(BRIEF_EXIT_NOTE_SCREEN, complete=True, how="screen")
+    incomplete = host.ReadText(BRIEF_EXIT_NOTE_SCREEN, complete=False, how="screen")
+    assert say_composer.exact_exit_note(complete) == EXIT_NOTE
+    assert say_composer.exact_exit_note(incomplete) is None
+    assert say_composer.exact_exit_note(BRIEF_EXIT_NOTE_SCREEN) is None
     assert host._submit_key(BRIEF_EXIT_NOTE_SCREEN, "codex") == ("tab", "queued")
 
 
@@ -137,3 +154,53 @@ def test_edited_or_mixed_exit_note_text_is_never_submitted(scenario):  # noqa: F
         hc.draft = draft
         assert say_composer.release_exit_note(hc, hc.sol_orch) == "absent"
         assert hc.keys == []
+
+
+
+def test_missing_complete_flag_is_not_exact_or_empty_composer_proof():
+    exact = host.ReadText(BRIEF_EXIT_NOTE_SCREEN, how="screen")
+    empty = host.ReadText(
+        "› Ask Codex to do anything\n\n  gpt-5.2-codex high · 91% context left\n", how="screen")
+
+    assert say_composer.exact_exit_note(exact) is None
+    assert not host._codex_holds_message(exact, EXIT_NOTE, {}, bare=True)
+    assert not host._codex_empty_box(empty)
+
+
+def test_incomplete_exact_idle_screen_never_gets_a_key_or_successful_receipt(scenario):  # noqa: F811
+    hc = flexible(scenario("incomplete-exact-idle"), IncompleteReadMixin)
+    hc.sol_orch["status"] = "idle"
+
+    code, path = hc.dispatch()
+
+    assert code != 0
+    assert hc.calls == []
+    assert hc.keys == []
+    assert record(path)["state"] != "delivered"
+
+
+def test_incomplete_empty_screen_after_key_is_not_submission_proof(scenario):  # noqa: F811
+    hc = flexible(scenario("incomplete-after-key"), IncompleteAfterKeyMixin)
+    hc.sol_orch["status"] = "idle"
+
+    code, path = hc.dispatch()
+
+    assert code != 0
+    assert hc.keys == ["enter"]
+    assert record(path)["state"] != "delivered"
+
+
+def test_incomplete_exit_note_never_gets_a_key(scenario):  # noqa: F811
+    hc = flexible(scenario("incomplete-exit-note"), IncompleteReadMixin, TabSubmittingHostMixin)
+    hc.draft = EXIT_NOTE
+
+    assert say_composer.release_exit_note(hc, hc.sol_orch) == "absent"
+    assert hc.keys == []
+
+
+def test_incomplete_empty_screen_after_exit_note_key_is_not_release_proof(scenario):  # noqa: F811
+    hc = flexible(scenario("incomplete-exit-after-key"), IncompleteAfterKeyMixin, TabSubmittingHostMixin)
+    hc.draft = EXIT_NOTE
+
+    assert say_composer.release_exit_note(hc, hc.sol_orch) == "held"
+    assert hc.keys == ["tab"]

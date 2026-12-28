@@ -193,7 +193,7 @@ def _codex_title_continues(status_line: str, rows: list[str], title: str | None)
 
 def _codex_holds_message(screen: str, text: str, sender: Member, *,
                          bare: bool = False, title: str | None = None) -> bool:
-    """True when the whole Codex composer is exactly our own message.
+    """True when a complete screen's whole Codex composer is exactly our own message.
 
     Everything from the prompt glyph to the status line must be the envelope hc
     typed, sender included, and only key hints may follow the status line. A
@@ -201,6 +201,8 @@ def _codex_holds_message(screen: str, text: str, sender: Member, *,
     screen without its status line is never ours. `bare` also takes the text
     alone, which is how hc types it with `notes = false`.
     """
+    if not _complete_screen(screen):
+        return False
     lines = (screen or "").rstrip().splitlines()
     status = next((i for i in range(len(lines) - 1, -1, -1) if _CODEX_STATUS_LINE.search(lines[i])), None)
     if status is None:
@@ -391,9 +393,14 @@ _COMPOSER_PLACEHOLDER_PATTERNS = {
 }
 
 
+def _complete_screen(screen) -> bool:
+    """A positive complete-screen flag; missing, false and partial reads are unknown."""
+    return getattr(screen, "complete", None) is True
+
+
 def _codex_empty_box(screen) -> bool:
     """Positive visual proof that a complete live Codex composer is empty."""
-    if not screen or not (getattr(screen, "complete", None) or getattr(screen, "how", None) == "screen"):
+    if not screen or not _complete_screen(screen):
         return False
     staged = _composer_text(str(screen), "codex", allow_full_devin=True)
     return staged is not None and _composer_empty(staged, "codex")

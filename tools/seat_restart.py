@@ -47,7 +47,23 @@ def _roster(hc):
     rows = data.get("terminals") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         raise ValueError("hc ls returned no terminal roster")
-    return rows
+    detailed = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("state") != "live":
+            continue
+        address = row.get("address")
+        if not isinstance(address, str) or not address:
+            raise ValueError("hc ls returned a live terminal without an address")
+        detail = hc._detail(address)
+        if detail.get("address") != address or detail.get("state") != "live":
+            raise ValueError(f"hc get did not return the live terminal {address}")
+        for field in ("name", "parent", "cwd"):
+            if field in row and str(row.get(field) or "") != str(detail.get(field) or ""):
+                raise ValueError(f"hc get mismatch for terminal {address}: {field}")
+        if _status(row) != _status(detail):
+            raise ValueError(f"hc get mismatch for terminal {address}: status")
+        detailed.append(detail)
+    return detailed
 
 
 def _app_state(runner):
@@ -135,6 +151,13 @@ def builder_argv(role, spec, policy, team, home=None):
     raise ValueError(f"{role} has unknown builder kind {kind!r}")
 
 
+def _labels_match(before, after):
+    volatile = "herdr.seen"
+    left = {key: value for key, value in before.items() if key != volatile}
+    right = {key: value for key, value in after.items() if key != volatile}
+    return left == right
+
+
 def _run_argv(role, team, labels, parent, cwd, program):
     argv = ["hc", "run", "--bg", "--outlive-parent", "--parent", parent,
             "--name", f"{team}-{role}", "--cwd", str(cwd)]
@@ -166,7 +189,7 @@ def _wait_closed(hc, address, sleep=time.sleep, monotonic=time.monotonic):
 
 
 def _ready(screen, kind):
-    if not screen or not (getattr(screen, "complete", None) or getattr(screen, "how", None) == "screen"):
+    if not screen or getattr(screen, "complete", None) is not True:
         return False
     staged = host._composer_text(str(screen), kind, allow_full_devin=True)
     return staged is not None and host._composer_empty(staged, kind)
@@ -280,7 +303,7 @@ def restart(role, cwd, *, dry_run=False, runner=default_runner, policy=None, hom
             new_detail = hc._detail(new_address)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             raise _recover(f"new seat {new_address} cannot be verified", run_argv) from exc
-        if (new_detail.get("state") != "live" or _labels(new_detail) != labels
+        if (new_detail.get("state") != "live" or not _labels_match(labels, _labels(new_detail))
                 or str(new_detail.get("parent") or "") != parent
                 or str(new_detail.get("cwd") or "") != str(cwd)):
             raise _recover(f"new seat {new_address} is missing its remembered labels, parent or folder", run_argv)

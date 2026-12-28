@@ -80,9 +80,10 @@ class FakeHc:
     def send_slash(self, member: host.Member, command: str) -> bool:
         return True
 
-    def read(self, name: str, lines: int = 200) -> str:
+    def read(self, name: str, lines: int = 200) -> host.ReadText:
         # A live provider pane always renders its composer; each kind's empty form.
-        return _EMPTY_COMPOSER.get(self.members[name]["kind"], "some output\n>")
+        text = _EMPTY_COMPOSER.get(self.members[name]["kind"], "some output\n>")
+        return host.ReadText(text, complete=True, how="screen")
 
     def press(self, member: host.Member, *keys: str) -> bool:
         return True

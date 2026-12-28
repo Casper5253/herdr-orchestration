@@ -25,10 +25,9 @@ def exact_exit_note(screen, title=None):
     """The exact machine-written worker-exit note filling a Codex composer, else None."""
     if not screen:
         return None
-    if (not isinstance(screen, str)
-            and not (getattr(screen, "complete", None) or getattr(screen, "how", None) == "screen")):
+    if getattr(screen, "complete", None) is not True:
         return None
-    text = str(screen)
+    text = screen
     if host._CODEX_SCROLL_HINT.search(text):
         return None
     staged = host._composer_text(text, "codex", allow_full_devin=True)
@@ -128,7 +127,8 @@ def arm(proof, sender, destination, before):
     proof["turn"] = destination["turn"]
     proof["origin"] = {key: sender.get(key) for key in ("name", "address", "pid", "created_ms")}
     proof["can_enter"] = bool(
-        destination["status"] in host.SETTLED and before and host._codex_composer_empty(before)
+        destination["status"] in host.SETTLED and before and getattr(before, "complete", None) is True
+        and host._codex_composer_empty(before)
         and not _queued(before))
     proof["pasted_after"] = say_outbox._now()
 
@@ -152,7 +152,7 @@ def _eligible(record, live, sender):
 
 def _exact(screen, record, sender, live):
     text = record["text"]
-    return (screen and (screen.complete or screen.how == "screen")
+    return (screen and getattr(screen, "complete", None) is True
             and host._codex_holds_message(screen, text, sender, title=live.get("title"))
             and not host._CODEX_SCROLL_HINT.search(screen) and not _queued(screen))
 

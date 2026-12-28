@@ -74,7 +74,10 @@ class FakeHc:
 
     def read(self, name, lines=200):
         empty = EMPTY.get(self.members[name]["kind"], "some output\n>")
-        return self.views.get(name, empty)
+        text = self.views.get(name, empty)
+        if isinstance(text, host.ReadText):
+            return text
+        return host.ReadText(text, complete=True, how="screen")
 
     def press(self, member, *keys):
         self.keys.append(list(keys))

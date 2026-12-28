@@ -324,7 +324,7 @@ def test_idle_codex_checks_the_bound_visible_composer(scenario, case):
     def read(address, lines):
         if lines and case == "slow history":
             hc.sleep(11)
-        return host.ReadText(f"  ↓ Back to bottom · esc\n\n› {hc.draft}\n\n{footer}", how="screen")
+        return host.ReadText(f"  ↓ Back to bottom · esc\n\n› {hc.draft}\n\n{footer}", complete=True, how="screen")
 
     def press(member, key):
         hc.press(member, key)

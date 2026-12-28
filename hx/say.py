@@ -894,7 +894,8 @@ def _drop_codex_followup(detected: host.Host, sender: host.Member, destination: 
         if not detected.press(destination, "ctrl+u"):
             return "could not clear superseded Codex draft"
         screen, staged = _read_composer(detected, name, "codex")
-        if staged is None or not host._composer_empty(staged, "codex") or key in _codex_followups(screen):
+        if (staged is None or getattr(screen, "complete", None) is not True
+                or not host._composer_empty(staged, "codex") or key in _codex_followups(screen)):
             return "could not verify removal of superseded Codex follow-up"
         _write_state(path, "cancelled", note=f"superseded by {replacement['id']}")
     finally:
@@ -924,6 +925,8 @@ def _composer_refusal(path: Path, where: str, kind: str, screen: str, staged: st
         return "failed", reason, (where, "refused")
     if staged is None:
         return _record_outcome(path, where, "uncertain", "no composer identified")
+    if getattr(screen, "complete", None) is not True:
+        return _record_outcome(path, where, "uncertain", "composer read incomplete")
     if not host._composer_empty(staged, kind):
         held = "queued-busy" if current_state == "queued-busy" else "pending"
         _write_state(path, held, note="composer not empty")
@@ -1204,7 +1207,7 @@ def _wait_bound_codex(
                     read_started = time.monotonic()
                     screen = detected.read_address(member["address"], 0)
                     screen_read_margin = max(screen_read_margin, time.monotonic() - read_started)
-                if screen and (screen.complete or screen.how == "screen"):
+                if screen and getattr(screen, "complete", None) is True:
                     preview = str(screen)
                     preview_after = host._codex_queued_preview_count(
                         preview, text, sender, message_id=message_id)
@@ -1220,7 +1223,7 @@ def _wait_bound_codex(
                     queued = queued or say_receipts._codex_last_queued_is_ours(preview, text, sender)
                     fresh_queue_seen = fresh_queue_seen or queued
                     staged = not queued and not fresh_queue_seen and host._codex_holds_message(
-                        preview, text, sender, title=live.get("title"))
+                        screen, text, sender, title=live.get("title"))
                     if (record.get("enter_used") and not queued and live.get("status") in {"idle", "done"}
                             and host._codex_empty_box(screen)):
                         return ("steered" if steering else "submitted"), None
@@ -1636,7 +1639,8 @@ def _deliver(
             if reason:
                 return _record_outcome(path, where, "pending", reason)
             before_screen, before_staged = _read_composer(detected, name, "codex")
-            if before_staged is None or not host._composer_empty(before_staged, "codex"):
+            if (before_staged is None or getattr(before_screen, "complete", None) is not True
+                    or not host._composer_empty(before_staged, "codex")):
                 return _record_outcome(path, where, "pending", "composer not empty after supersession")
         idle_codex = (isinstance(detected, host.HcHost) and composer_kind == "codex"
                       and status_before in {"idle", "done"})
@@ -2072,7 +2076,7 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
         return "pending", "receiver session is unknown; advisory held without transport"
     if type(live.get("turn")) is not int:
         return "pending", "receiver turn is unknown; advisory held without transport"
-    if staged is None:
+    if staged is None or getattr(screen, "complete", None) is not True:
         return "pending", "composer could not be read completely; advisory held without transport"
     if staged != "" and not (host._composer_empty(staged, "codex") and host._codex_placeholder_only(screen)):
         return "pending", "composer is occupied; advisory held without transport"
@@ -2097,7 +2101,8 @@ def _notify_handoff_advisory(detected: host.HcHost, name: str, destination: host
         confirmed = _host_member(detected, name)
         if (host._same_bound_member(initial, confirmed)
                 and _turn_advanced(confirmed, initial["turn"])
-                and after_staged is not None and host._composer_empty(after_staged, "codex")
+                and after_staged is not None and getattr(after_screen, "complete", None) is True
+                and host._composer_empty(after_staged, "codex")
                 and not host._below_codex_status(after_screen)):
             return "delivered", None
     if state == "delivered":
