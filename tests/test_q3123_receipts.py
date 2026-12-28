@@ -563,6 +563,7 @@ def test_truncated_long_batch_pointer_stays_pending_and_preserves_bodies(v1_stee
 
 def test_long_report_pointer_keeps_prefix_title_size_and_unique_early_id():
     fixture_root = Path(__file__).resolve().parents[1] / ".hx"
+    fixture_root.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=fixture_root, prefix="q3269-") as root:
         first = Path(root) / ".hx" / "outbox" / "dev__lead" / ("1" * 32 + ".json")
         second = first.with_name("2" * 32 + ".json")
@@ -577,6 +578,7 @@ def test_long_report_pointer_keeps_prefix_title_size_and_unique_early_id():
 
 def test_long_batch_pointer_still_names_batch_messages():
     fixture_root = Path(__file__).resolve().parents[1] / ".hx"
+    fixture_root.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=fixture_root, prefix="q3269-") as root:
         path = Path(root) / ".hx" / "outbox" / "dev__lead" / ("3" * 32 + ".json")
         pointer = say._pointer_message(

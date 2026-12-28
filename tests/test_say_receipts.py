@@ -2492,6 +2492,7 @@ def test_v1_long_batch_pointer_preserves_all_bodies(v1_steering, monkeypatch):
     sender = hc.members["dev-lead"]
     monkeypatch.setattr(hc, "own", lambda: sender)
     fixture_root = Path(__file__).resolve().parents[1] / ".hx"
+    fixture_root.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=fixture_root, prefix="q3269-") as root:
         monkeypatch.setenv("HX_PROJECT_ROOT", root)
         key = say._sender_key(sender)
