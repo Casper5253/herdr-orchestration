@@ -1221,6 +1221,9 @@ def _wait_bound_codex(
                     fresh_queue_seen = fresh_queue_seen or queued
                     staged = not queued and not fresh_queue_seen and host._codex_holds_message(
                         preview, text, sender, title=live.get("title"))
+                    if (record.get("enter_used") and not queued and live.get("status") in {"idle", "done"}
+                            and host._codex_empty_box(screen)):
+                        return ("steered" if steering else "submitted"), None
                     if staged and result == "absent" and can_enter:
                         say_proof._enter_once(detected, path, record, sender, member, enter_deadline)
             except say_proof._READ_ERRORS:
@@ -1510,6 +1513,13 @@ def _deliver(
                 screen, staged = say_receipts._read_composer(detected, name, composer_kind, bound=destination)
             else:
                 screen, staged = _read_composer(detected, name, composer_kind)
+        if composer_kind == "codex" and lead_seat and staged:
+            from hx import say_composer
+            if say_composer.release_exit_note(detected, destination, screen) == "released":
+                if deadline is not None:
+                    screen, staged = say_receipts._read_composer(detected, name, composer_kind, bound=destination)
+                else:
+                    screen, staged = _read_composer(detected, name, composer_kind)
         screen_state = host.pane_state(screen, composer_kind) if composer_kind else "unknown"
         ordinary_worker_delivery = work and not force and not current.get("control")
         if not steering and (ordinary_worker_delivery or (lead_seat and brief)):
@@ -1765,9 +1775,10 @@ def _deliver(
                     pass
             raise
         state, reason = _delivery_state(result)
+        visual_submit = None
         if (not bound and state != "pending" and destination["kind"] == "codex" and not marker
                 and isinstance(detected, host.HcHost)):
-            detected.submit_staged(destination, transport_sender, text, before_screen)
+            visual_submit = detected.submit_staged(destination, transport_sender, text, before_screen)
         outcome = _OUTCOME_WORDS.get(state, "uncertain")
         receipt_evidence: dict[str, object] = {
             "sent_turn": result.get("turn"), "session_id": destination.get("session_id"), "samples": []}
@@ -1798,7 +1809,7 @@ def _deliver(
 
             outcome, reason = _idle_codex_receipt(
                 detected, name, initial_recipient, transport_sender, text, before_screen,
-                result, claim_enter if admitted and not marker else None,
+                result, claim_enter if admitted and not marker and visual_submit is None else None,
             )
             if not idle_report and reason == "no exact idle draft submission evidence" and state == "delivered":
                 outcome, reason = _submission_evidence(
@@ -1835,6 +1846,8 @@ def _deliver(
                 elif outcome == "uncertain":
                     state = "uncertain"
                     reason = receipt_reason or "sent; no submission evidence"
+        if visual_submit == "submitted" and state == "uncertain":
+            state, outcome, reason = "delivered", "submitted", None
         note = reason
         # The Codex path already handled its one Enter. An empty composer
         # or a new turn says nothing about our message.

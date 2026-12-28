@@ -473,7 +473,7 @@ def _idle_codex_receipt(
         if observed is not None and not _same_codex_terminal(before, observed):
             break
         if (observed is not None and staged is not None and host._composer_empty(staged, "codex")
-                and host._codex_own_inputs(screen, text, sender) > previous):
+                and not _queue_visible(screen, "codex") and not host._codex_queued_preview_blocks(screen)):
             return "submitted", None
         if time.monotonic() >= deadline:
             if observed is None:

@@ -2,14 +2,122 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
+import re
 import time
 
-from hx import host, say_outbox, say_proof, say_receipts
+from hx import host, ledger, say_outbox, say_proof, say_receipts, team_structure
 
 # Leave time for recording the outcome and releasing both claims.
 CLAIM_WORK_SECONDS = 10.0
 KEY_RESERVE = 2.0
 FOLLOW_SECONDS = 900
+
+
+_EXIT_NOTE_COMPACT = re.compile(
+    r"\A<hc>(t[a-z0-9]+)(dev-[a-z0-9-]+)exited\(exit(\d+)\)\.Read:hcread\1</hc>\Z")
+_EXIT_NOTE_STORE = "exit-note-keys.json"
+_EXIT_NOTE_LOCK = "exit-note-keys.lock"
+
+
+def exact_exit_note(screen, title=None):
+    """The exact machine-written worker-exit note filling a Codex composer, else None."""
+    if not screen:
+        return None
+    if (not isinstance(screen, str)
+            and not (getattr(screen, "complete", None) or getattr(screen, "how", None) == "screen")):
+        return None
+    text = str(screen)
+    if host._CODEX_SCROLL_HINT.search(text):
+        return None
+    staged = host._composer_text(text, "codex", allow_full_devin=True)
+    if not staged:
+        return None
+    compact = "".join(staged.split())
+    match = _EXIT_NOTE_COMPACT.fullmatch(compact)
+    if not match:
+        return None
+    terminal, worker, code = match.groups()
+    note = f"<hc>{terminal} {worker} exited (exit {code}). Read: hc read {terminal}</hc>"
+    if host._codex_holds_message(text, note, {}, bare=True, title=title):
+        return note
+    return None
+
+
+def _exit_note_key(member, note):
+    # The note itself names a unique worker terminal; receiver restarts must not
+    # authorize the same visible note a second time.
+    identity = {key: member.get(key) for key in ("name", "address")}
+    raw = json.dumps({"note": note, "member": identity}, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _exit_note_store_path():
+    return team_structure.state_dir() / _EXIT_NOTE_STORE
+
+
+def _read_exit_note_keys(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data.get("keys") if isinstance(data, dict) and isinstance(data.get("keys"), dict) else {}
+
+
+def _write_exit_note_key(path, key, note, member):
+    keys = _read_exit_note_keys(path)
+    keys[key] = {"at": say_outbox._now(), "note": note,
+                 "receiver": {field: member.get(field) for field in ("name", "address", "created_ms")}}
+    ledger._atomic_write_json(path, {"version": 1, "keys": keys})
+
+
+def release_exit_note(detected, member, screen=None):
+    """Submit one exact machine-written exit note, then prove the box empty.
+
+    The durable marker is written before the key. A crash, a failed key, an edited
+    note or an uncertain read therefore never authorizes a second key.
+    Returns ``absent``, ``held`` or ``released``.
+    """
+    if not isinstance(detected, host.HcHost) or not member or member.get("kind") != "codex":
+        return "absent"
+    try:
+        address = member["address"]
+        first = screen if screen is not None else detected.read_address(address, 0)
+        note = exact_exit_note(first, title=member.get("title"))
+        if note is None:
+            return "absent"
+        key = _exit_note_key(member, note)
+        store = _exit_note_store_path()
+        lock = store.with_name(_EXIT_NOTE_LOCK)
+        ledger._acquire_lock(lock)
+        try:
+            if key in _read_exit_note_keys(store):
+                return "held"
+            _write_exit_note_key(store, key, note, member)
+            time.sleep(0.25)
+            live = detected._member_at(address)
+            current_screen = detected.read_address(address, 0)
+            if (not host._same_terminal(member, live)
+                    or exact_exit_note(current_screen, title=live.get("title")) != note):
+                return "held"
+            key_name, _ = host._submit_key(str(current_screen), "codex")
+            if not detected.press(live, key_name):
+                return "held"
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                after = detected.read_address(address, 0)
+                current = detected._member_at(address)
+                if not host._same_terminal(member, current):
+                    return "held"
+                if host._codex_empty_box(after):
+                    return "released"
+                time.sleep(0.25)
+            return "held"
+        finally:
+            ledger._release_lock(lock)
+    except (*say_proof._READ_ERRORS, KeyError, TypeError, AttributeError, ledger.LockTimeout):
+        return "held"
 
 
 def _queued(screen):
@@ -82,6 +190,12 @@ def advance(detected, path, record, sender, live, deadline):
         detected.press(current, "enter")
         while time.monotonic() < deadline:
             if say_proof.observe(record, current) == "submitted":
+                return True
+            after = detected.read_address(address, 0)
+            latest = detected._member_at(address)
+            if not say_proof.same_seat(current, latest):
+                return False
+            if latest.get("status") in {"idle", "done"} and host._codex_empty_box(after) and not _queued(after):
                 return True
             time.sleep(0.25)
     except (*say_proof._READ_ERRORS, KeyError, TypeError, AttributeError):
