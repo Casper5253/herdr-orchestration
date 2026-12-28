@@ -35,6 +35,12 @@ REQUIRED_REFUSAL = (
     "existing provisioned Free slot",
 )
 
+DEVIN_EMPTY = host.ReadText(
+    "Started new session\n❭ Guide Devin while it works\n" + "─" * 20
+    + "\nSWE-2 High · accept edits",
+    complete=True,
+)
+
 
 def member(name: str, *, status: str = "idle", process_mode: str = "cloud",
            fingerprint: str | None = "fp", session_id: str | None = "ses-cloud") -> host.Member:
@@ -66,6 +72,7 @@ class ResetCase:
         monkeypatch.setenv("HX_CONTEXT_RESETS_PATH", str(tmp_path / "resets.json"))
         monkeypatch.setattr(context, "agent_info", lambda name: dict(self.members[name]))
         monkeypatch.setattr(context, "_send_slash", self._send_slash)
+        monkeypatch.setattr(context, "_herdr_read", lambda name, lines=200: DEVIN_EMPTY)
         self.resets_path = tmp_path / "resets.json"
 
     def _send_slash(self, target: host.Member, command: str) -> bool:

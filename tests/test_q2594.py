@@ -53,6 +53,7 @@ def stuck(request, tmp_path, monkeypatch):
         assert result["action"] == "compact-unknown", result
         s.key = context._session(agent)
     else:
+        s.screen = host.ReadText(EMPTY, complete=True)
         with pytest.raises(RuntimeError, match="host did not accept"):
             s.controller.reset(name)
         s.key = "reset:" + name
@@ -265,7 +266,10 @@ def test_default_wait_without_telemetry(stuck, monkeypatch):
     watch(s)
     assert not s.sessions()
     s.keys.clear()
-    s.screen = host.ReadText("Context: 210k / 262k tokens (80%)\n", complete=True)
+    if s.key.startswith("reset:"):
+        s.screen = host.ReadText(EMPTY, complete=True)
+    else:
+        s.screen = host.ReadText("Context: 210k / 262k tokens (80%)\n", complete=True)
     s.policy["context"].update(compact_wait_seconds=300, watch_recheck_seconds=60)
     start = s.now
 
