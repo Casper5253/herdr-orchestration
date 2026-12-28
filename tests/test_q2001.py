@@ -49,12 +49,23 @@ class FakeHc:
         self.race_registry: Path | None = None
         self.raced = False
 
-    def run(self, args: tuple[str, ...]) -> subprocess.CompletedProcess:
+    def run(self, args: tuple[str, ...], *, stdin_text: str | None = None) -> subprocess.CompletedProcess:
         command = args[0]
         if command == "ls":
             rows = [{"address": address} for address in self.terminals]
             return _completed(json.dumps({
                 "terminals": rows, "hidden_finished": self.hidden_finished, "machines": [],
+            }))
+        if command == "connect":
+            request = json.loads(stdin_text)
+            assert request["method"] == "terminal.list"
+            filters = (request.get("params") or {}).get("labels", {})
+            rows = [dict(row) for row in self.terminals.values()
+                    if row.get("state") == "live"
+                    and all((row.get("labels") or {}).get(key) == value
+                            for key, value in filters.items())]
+            return _completed(json.dumps({
+                "jsonrpc": "2.0", "id": request["id"], "result": {"terminals": rows},
             }))
         if command == "get":
             address = args[1]
@@ -110,7 +121,7 @@ def _harness(tmp_path, monkeypatch, fake: FakeHc):
     monkeypatch.setattr(host.HcHost, "own", lambda self: _member("lead"))
     monkeypatch.setattr(
         host.HcHost, "_run",
-        lambda self, *args, timeout=30: fake.run(args))
+        lambda self, *args, timeout=30, stdin_text=None: fake.run(args, stdin_text=stdin_text))
     monkeypatch.setattr(usage, "load_policy", lambda *args: policy)
     return registry, ["cloud", "worker", "reserve", "DEVIN-CLOUD-01", "--role", "cloud2", "--json"]
 

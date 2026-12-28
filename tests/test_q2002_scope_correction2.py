@@ -254,7 +254,8 @@ def test_list_side_conflicts_service_rows_and_duplicate_addresses_reject_before_
     assert calls == ["t-valid"]
     assert by_address["t-stale"].get("session_id") is None
     assert by_address["t-team-conflict"].get("session_id") is None
-    assert "t-service" not in by_address
+    assert by_address["t-service"]["service"] == "board"
+    assert by_address["t-service"].get("session_id") is None
     assert by_address["t-dupe"].get("session_id") is None
 
 

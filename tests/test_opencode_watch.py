@@ -62,6 +62,13 @@ def seat(tmp_path, monkeypatch):
     def fake_run(action, *args, **kwargs):
         if action == "ls":
             response = {"terminals": [{"address": "t8w"}]}
+        elif action == "connect":
+            request = json.loads(kwargs["stdin_text"])
+            assert request["method"] == "terminal.list"
+            labels = request["params"].get("labels", {})
+            rows = [dict(s.raw)] if all(
+                s.raw["labels"].get(key) == value for key, value in labels.items()) else []
+            response = {"jsonrpc": "2.0", "id": request["id"], "result": {"terminals": rows}}
         else:
             assert args[0] == "t8w"
             if action == "get":
