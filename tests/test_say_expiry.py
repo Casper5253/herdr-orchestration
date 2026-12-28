@@ -69,7 +69,8 @@ class FakeHc:
 
     def read(self, name, lines=200):
         # A live provider pane always renders its composer; each kind's empty form.
-        return _EMPTY_COMPOSER.get(self.members[name]["kind"], "some output\n>")
+        text = _EMPTY_COMPOSER.get(self.members[name]["kind"], "some output\n>")
+        return host.ReadText(text, complete=True, how="screen")
 
     def press(self, member, *keys):
         return True

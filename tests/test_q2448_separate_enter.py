@@ -60,7 +60,8 @@ class Pane(host.HcHost):
 
     def read_address(self, address, lines=200):
         assert address == "t9"
-        return self.screens.pop(0) if len(self.screens) > 1 else self.screens[0]
+        text = self.screens.pop(0) if len(self.screens) > 1 else self.screens[0]
+        return host.ReadText(text, complete=True, how="screen")
 
     def _member_at(self, address):
         return self.live

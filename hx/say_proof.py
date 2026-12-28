@@ -201,7 +201,7 @@ def _enter_once(detected, path, record, sender, member, deadline):
     live = detected._member_at(member["address"])
     text = record["text"]
     if (same_seat(member, live) and live.get("status") in {"working", "idle", "done"}
-            and (screen.complete or screen.how == "screen")
+            and getattr(screen, "complete", None) is True
             and host._codex_holds_message(screen, text, sender, title=live.get("title"))
             and not say_receipts._codex_last_queued_is_ours(screen, text, sender)
             and observe(record, live, before_key=True) == "absent"
@@ -239,10 +239,13 @@ def wait(detected, path, record, sender, before, steering):
                 and not say_receipts._codex_last_queued_is_ours(before, text, sender)):
             try:
                 screen = detected.read_address(member["address"], 0)
-                if screen.complete or screen.how == "screen":
+                if getattr(screen, "complete", None) is True:
                     queued = say_receipts._codex_last_queued_is_ours(screen, text, sender)
                     staged = not queued and host._codex_holds_message(
                         screen, text, sender, title=live.get("title"))
+                    if (record.get("enter_used") and not queued and live.get("status") in {"idle", "done"}
+                            and host._codex_empty_box(screen)):
+                        return ("steered" if steering else "submitted"), None
                     if staged and result == "absent":
                         _enter_once(detected, path, record, sender, member, start + host.CODEX_ENTER_DEADLINE)
             except _READ_ERRORS:

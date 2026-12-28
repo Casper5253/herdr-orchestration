@@ -58,8 +58,11 @@ class CloudHc(host.HcHost):
         self.members = members
         self.details = details
         self.sent: list[tuple[str, str, dict]] = []
+        self.pressed: list[tuple[str, tuple[str, ...]]] = []
         self.read_screen = DEVIN_IDLE
         self.cloud_screen = "Cloud \N{MIDDLE DOT} Free"
+        self.read_complete = True
+        self.cloud_complete = True
 
     def own(self) -> host.Member | None:
         return self.members["dev-sol2"]
@@ -76,11 +79,17 @@ class CloudHc(host.HcHost):
     def _detail(self, terminal: str) -> dict:
         return self.details[terminal]
 
-    def read(self, name: str, lines: int = 200) -> str:
-        return self.read_screen
+    @staticmethod
+    def _screen_text(text: str, complete: bool | None) -> host.ReadText:
+        if isinstance(text, host.ReadText):
+            return text
+        return host.ReadText(text, complete=complete, how="screen")
 
-    def read_address(self, terminal: str, lines: int) -> str:
-        return self.cloud_screen
+    def read(self, name: str, lines: int = 200) -> host.ReadText:
+        return self._screen_text(self.read_screen, self.read_complete)
+
+    def read_address(self, terminal: str, lines: int) -> host.ReadText:
+        return self._screen_text(self.cloud_screen, self.cloud_complete)
 
     def send(self, name: str, text: str) -> int:
         return 0
@@ -94,6 +103,7 @@ class CloudHc(host.HcHost):
             started=True, status=member["status"], turn=sent_turn, ended=False, reason=None)
 
     def press(self, member, *keys: str) -> bool:
+        self.pressed.append((str(member.get("name") if isinstance(member, dict) else member), keys))
         return True
 
 
@@ -197,6 +207,17 @@ def test_verified_attached_free_cloud_pane_gets_no_repeated_message_policy(cloud
     assert len(detected.sent) == 1
     assert CLOUD_LINE not in detected.sent[0][1]
     assert "Private cloud/<item>-<slug> task branch" not in detected.sent[0][1]
+
+
+@pytest.mark.parametrize("complete", [False, None])
+def test_incomplete_empty_cloud_screen_is_not_successful_composer_proof(cloud_host, monkeypatch, complete):
+    detected = cloud_host.host
+    _published_brief_git(monkeypatch)
+    detected.read_screen = host.ReadText(DEVIN_IDLE, complete=complete, how="screen")
+
+    assert say.say("cloud2", _Q2089_POINTER) == 1
+    assert detected.sent == []
+    assert detected.pressed == []
 
 
 @pytest.mark.parametrize("body", [

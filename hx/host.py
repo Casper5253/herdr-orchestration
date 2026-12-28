@@ -193,7 +193,7 @@ def _codex_title_continues(status_line: str, rows: list[str], title: str | None)
 
 def _codex_holds_message(screen: str, text: str, sender: Member, *,
                          bare: bool = False, title: str | None = None) -> bool:
-    """True when the whole Codex composer is exactly our own message.
+    """True when a complete screen's whole Codex composer is exactly our own message.
 
     Everything from the prompt glyph to the status line must be the envelope hc
     typed, sender included, and only key hints may follow the status line. A
@@ -201,6 +201,8 @@ def _codex_holds_message(screen: str, text: str, sender: Member, *,
     screen without its status line is never ours. `bare` also takes the text
     alone, which is how hc types it with `notes = false`.
     """
+    if not _complete_screen(screen):
+        return False
     lines = (screen or "").rstrip().splitlines()
     status = next((i for i in range(len(lines) - 1, -1, -1) if _CODEX_STATUS_LINE.search(lines[i])), None)
     if status is None:
@@ -389,6 +391,19 @@ _COMPOSER_PLACEHOLDERS = {
 _COMPOSER_PLACEHOLDER_PATTERNS = {
     "opencode": re.compile(r'Ask anything… "[^"]+"'),
 }
+
+
+def _complete_screen(screen) -> bool:
+    """A positive complete-screen flag; missing, false and partial reads are unknown."""
+    return getattr(screen, "complete", None) is True
+
+
+def _codex_empty_box(screen) -> bool:
+    """Positive visual proof that a complete live Codex composer is empty."""
+    if not screen or not _complete_screen(screen):
+        return False
+    staged = _composer_text(str(screen), "codex", allow_full_devin=True)
+    return staged is not None and _composer_empty(staged, "codex")
 
 
 def _composer_empty(staged: str, kind: str) -> bool:
@@ -1841,18 +1856,19 @@ class HcHost:
             raise ValueError(f"hc could not read terminal {address}")
         return hc_member(detail)
 
-    def submit_staged(self, before: Member, sender: Member, text: str, before_screen: str = "") -> None:
+    def submit_staged(self, before: Member, sender: Member, text: str, before_screen: str = "") -> str | None:
         """Submit a message Codex still holds: a pause, then one Enter on its own.
 
         `hc send` writes the text and Enter in one go. Codex reads that Enter as
         part of the paste, so it becomes a line break (22 Dec: 10 of 10 stayed in
-        the composer). A streaming Codex can show the paste seconds later, so an
-        empty composer is no proof it went in. One Enter at most: receipts and
-        any further repair stay with the caller.
+        the composer). One Enter at most. The result is ``submitted`` only when
+        the same idle terminal's composer is visibly empty after that Enter;
+        ``entered`` means the key was attempted but its outcome stayed uncertain.
         """
         address = str(before["address"])
         deadline = time.monotonic() + CODEX_ENTER_DEADLINE
         seen = _codex_own_inputs(before_screen, text, sender)
+        queued_before = _codex_queued_preview_count(before_screen, text, sender)
         time.sleep(CODEX_ENTER_PAUSE)
         for _ in range(CODEX_ENTER_LOOKS):
             try:
@@ -1861,15 +1877,35 @@ class HcHost:
                 if (time.monotonic() > deadline or live["status"] in ("blocked", "error")
                         or not live.get("pid") or not live.get("created_ms")
                         or not _same_terminal(before, live)):
-                    return
+                    return None
                 if _codex_holds_message(screen, text, sender, title=live.get("title")):
-                    self._run("keys", address, "enter", timeout=15)
-                    return
+                    try:
+                        completed = self._run("keys", address, "enter", timeout=15)
+                    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                        return "entered"
+                    if completed.returncode != 0:
+                        return "entered"
+                    if before.get("status") not in {"idle", "done"}:
+                        return "entered"
+                    while time.monotonic() <= deadline:
+                        try:
+                            after = self.read_address(address, 0)
+                            current = self._member_at(address)
+                            if not _same_terminal(before, current):
+                                return "entered"
+                            if (_codex_empty_box(after)
+                                    and _codex_queued_preview_count(str(after), text, sender) <= queued_before):
+                                return "submitted"
+                        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+                            return "entered"
+                        time.sleep(0.25)
+                    return "entered"
                 if _codex_composer_empty(screen) and _codex_own_inputs(screen, text, sender) > seen:
-                    return
+                    return None
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
-                return
+                return None
             time.sleep(1.0)
+        return None
 
     def send_checked(
         self,
