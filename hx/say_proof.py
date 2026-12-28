@@ -6,32 +6,56 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import time
 from pathlib import Path
 
-from hx import context, host, say_outbox, say_receipts, usage
+from hx import host, say_outbox, say_receipts, usage
 
 _ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 _FIELDS = ("name", "team", "role", "kind", "address", "pid", "created_ms", "session_id")
 _READ_ERRORS = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
 
 
-def _log(kind, sid):
+def _log_probe(kind, sid):
     # Never resolve a path supplied by an outbox record.
     if not isinstance(sid, str) or not _ID.fullmatch(sid):
-        return None
+        return None, "invalid session id"
     if kind == "codex":
         root = usage.default_codex_sessions_dir()
-        files = context._codex_rollout_paths(root, sid)
     elif kind == "claude":
         root = Path(os.environ.get("HX_CLAUDE_PROJECTS_DIR", Path.home() / ".claude" / "projects"))
-        files = list(root.glob(f"*/{sid}.jsonl"))
     else:
-        return None
-    if len(files) == 1 and files[0].resolve().is_relative_to(root.resolve()):
-        return files[0]
-    return None
+        return None, "provider has no session log"
+    try:
+        resolved_root = root.resolve()
+        try:
+            root_stat = root.stat()
+        except FileNotFoundError:
+            return None, "absent"
+        if not stat.S_ISDIR(root_stat.st_mode):
+            return None, "unreadable"
+        if kind == "codex":
+            files = sorted(root.rglob(f"*{sid}*.jsonl"))
+        else:
+            files = list(root.glob(f"*/{sid}.jsonl"))
+    except _READ_ERRORS:
+        return None, "unreadable"
+    if not files:
+        return None, "absent"
+    if len(files) != 1:
+        return None, "ambiguous"
+    try:
+        if files[0].resolve().is_relative_to(resolved_root):
+            return files[0], "present"
+    except _READ_ERRORS:
+        return None, "unreadable"
+    return None, "ambiguous"
+
+
+def _log(kind, sid):
+    return _log_probe(kind, sid)[0]
 
 
 def _user_text(content, kind):
@@ -142,9 +166,11 @@ def capture(path, member, sender, text):
     proof = dict(id=path.stem, recipient=binding, sender=sender["name"], address=sender["address"],
                  wire=hashlib.sha256(text.encode()).hexdigest(), cursor=None)
     try:
-        log = _log(member["kind"], member["session_id"])
+        log, log_state = _log_probe(member["kind"], member["session_id"])
         if log and envelopes:
             proof["cursor"] = _scan(log, member, envelopes.__contains__)
+        if proof["cursor"] is None:
+            proof["log_state"] = log_state
     except (*_READ_ERRORS, TypeError, AttributeError):
         pass
     return proof
@@ -155,6 +181,17 @@ def same_seat(member, live):
                 and host._same_bound_member(member, live))
 
 
+def same_first_session_seat(member, live):
+    """The same terminal process across a first-prompt session id rollover."""
+    fields = ("name", "team", "role", "kind", "address", "pid", "created_ms")
+    return bool(live and live.get("session_reason") == "v2 binding"
+                and isinstance(member.get("session_id"), str) and _ID.fullmatch(member["session_id"])
+                and isinstance(live.get("session_id"), str) and _ID.fullmatch(live["session_id"])
+                and all(type(row.get(field)) is int and row[field] > 0
+                        for row in (member, live) for field in ("created_ms", "pid"))
+                and all(member.get(field) == live.get(field) for field in fields))
+
+
 def _submitted(scan):
     counts = scan["counts"]
     return max(counts["event"], counts["user"])
@@ -163,17 +200,28 @@ def _submitted(scan):
 def observe(record, live, log=None, *, before_key=False, verify_prefix=True):
     proof = record.get("proof")
     try:
-        if (not proof or not proof["cursor"] or proof["id"] != record["id"]
+        if (not proof or proof["id"] != record["id"]
                 or proof["sender"] != record["sender"] or proof.get("carried_by") != record.get("carried_by")
                 or proof["recipient"]["name"] != record["target"]
                 or proof["recipient"]["session_id"] != record["session_id"]
-                or not same_seat(proof["recipient"], live)
                 or hashlib.sha256(record["text"].encode()).hexdigest() != proof["wire"]):
+            return None
+        cursor = proof.get("cursor")
+        seat = same_seat(proof["recipient"], live) or (
+            not cursor and proof["recipient"].get("kind") == "codex"
+            and same_first_session_seat(proof["recipient"], live))
+        if not seat:
             return None
         envelopes = host._codex_envelopes(
             record["text"], dict(address=proof["address"], name=proof.get("carried_by") or proof["sender"]))
-        cursor = proof["cursor"]
         log = log or _log(live["kind"], live["session_id"])
+        if not cursor:
+            if proof["recipient"].get("kind") != "codex" or proof.get("log_state") != "absent":
+                return None
+            after = log and _scan(log, live, envelopes.__contains__)
+            if after and _submitted(after) == 1 and not after["counts"]["queue"]:
+                return "submitted"
+            return None
         after = log and _scan(log, live, envelopes.__contains__, cursor,
                               before_key=before_key, verify_prefix=verify_prefix)
         if after and _submitted(after) > _submitted(cursor):
@@ -188,23 +236,40 @@ def observe(record, live, log=None, *, before_key=False, verify_prefix=True):
     return None
 
 
-def _enter_once(detected, path, record, sender, member, deadline):
+def _enter_once(detected, path, record, sender, member, deadline, *, before=None, logless=False):
     """Consume the key under the transport claim, then recheck before pressing."""
     if say_outbox._read_record(path) != record:
         return
-    say_outbox._write_state(path, record["state"], enter_used=True)
+    marks = {"enter_used": True}
+    if logless:
+        marks["logless_enter"] = True
+    say_outbox._write_state(path, record["state"], **marks)
     saved = say_outbox._read_record(path)
-    if not saved or saved != dict(record, enter_used=True, updated_at=saved["updated_at"]):
+    expected = dict(record)
+    expected.update(marks)
+    if saved:
+        expected["updated_at"] = saved["updated_at"]
+    if not saved or saved != expected:
         return
     record.update(saved)
     screen = detected.read_address(member["address"], 0)
     live = detected._member_at(member["address"])
     text = record["text"]
-    if (same_seat(member, live) and live.get("status") in {"working", "idle", "done"}
+    seat = same_seat(member, live) or (logless and same_first_session_seat(member, live))
+    if logless:
+        try:
+            log_state = _log_probe(live["kind"], live["session_id"])[1] if live else "unreadable"
+        except _READ_ERRORS:
+            log_state = "unreadable"
+        proof = (bool(live) and live.get("status") in {"idle", "done"} and live.get("focused") is False
+                 and host._codex_empty_box(before) and log_state == "absent")
+    else:
+        proof = (bool(live) and live.get("status") in {"working", "idle", "done"}
+                 and observe(record, live, before_key=True) == "absent")
+    if (seat and proof
             and getattr(screen, "complete", None) is True
             and host._codex_holds_message(screen, text, sender, title=live.get("title"))
             and not say_receipts._codex_last_queued_is_ours(screen, text, sender)
-            and observe(record, live, before_key=True) == "absent"
             and time.monotonic() <= deadline):
         detected.press(live, "enter")
 

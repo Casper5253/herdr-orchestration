@@ -1141,6 +1141,7 @@ def _wait_bound_codex(
     before: str,
     steering: bool,
     receipt_deadline: float | None = None,
+    sent_turn: int | None = None,
 ) -> tuple[str, str | None]:
     member = record["proof"]["recipient"]
     text = record["text"]
@@ -1157,13 +1158,14 @@ def _wait_bound_codex(
     screen_read_margin = POLL_INTERVAL_SECONDS
     preview_before = host._codex_queued_preview_count(
         before, text, sender, message_id=message_id)
-    try:
-        log = say_proof._log(member["kind"], member["session_id"])
-    except say_proof._READ_ERRORS:
-        log = None
     codex = member["kind"] == "codex"
+    cursorless = member["kind"] == "codex" and not (record.get("proof") or {}).get("cursor")
+    first_exact_screen_at = None
+    logless_file_proof = False
+    empty_before = host._codex_empty_box(before)
     attempt = 0
     live = None
+    log_state = "unreadable"
     while True:
         now = time.monotonic()
         if now >= deadline:
@@ -1182,18 +1184,25 @@ def _wait_bound_codex(
             attempt += 1
             continue
         saw_live = True
-        if not say_proof.same_seat(member, live):
+        seat = say_proof.same_seat(member, live) or (
+            cursorless and say_proof.same_first_session_seat(member, live))
+        if not seat:
             return "uncertain", "receiver changed during steer"
         can_enter = (codex and time.monotonic() >= start + host.CODEX_ENTER_PAUSE
                      and not record.get("enter_used") and time.monotonic() <= enter_deadline)
+        try:
+            log, log_state = say_proof._log_probe(live["kind"], live["session_id"])
+        except say_proof._READ_ERRORS:
+            log, log_state = None, "unreadable"
         result = (say_proof.observe(record, live, log, before_key=can_enter,
                                     verify_prefix=False) if log else None)
         if result in {"submitted", "queued"}:
             verified = say_proof.observe(record, live, log, before_key=can_enter)
             if verified == result:
-                if result == "submitted":
+                if result == "submitted" and not cursorless:
                     return ("steered" if steering else "submitted"), None
             result = verified
+            logless_file_proof = logless_file_proof or (cursorless and result == "submitted")
         queued = result == "queued"
         fresh_queue_seen = fresh_queue_seen or queued
         if (not queued and codex and before
@@ -1224,11 +1233,33 @@ def _wait_bound_codex(
                     fresh_queue_seen = fresh_queue_seen or queued
                     staged = not queued and not fresh_queue_seen and host._codex_holds_message(
                         screen, text, sender, title=live.get("title"))
-                    if (record.get("enter_used") and not queued and live.get("status") in {"idle", "done"}
-                            and host._codex_empty_box(screen)):
-                        return ("steered" if steering else "submitted"), None
-                    if staged and result == "absent" and can_enter:
-                        say_proof._enter_once(detected, path, record, sender, member, enter_deadline)
+                    logless_screen_ready = (log_state == "absent" and empty_before
+                                            and live.get("status") in {"idle", "done"}
+                                            and live.get("focused") is False)
+                    if staged:
+                        if cursorless and not logless_screen_ready:
+                            first_exact_screen_at = None
+                        elif first_exact_screen_at is None:
+                            first_exact_screen_at = time.monotonic()
+                    else:
+                        first_exact_screen_at = None
+                    empty_after = host._codex_empty_box(screen)
+                    if record.get("enter_used") and not queued and empty_after:
+                        if not record.get("logless_enter"):
+                            if live.get("status") in {"idle", "done"}:
+                                return ("steered" if steering else "submitted"), None
+                        elif say_receipts._turn_advanced(live, sent_turn) or logless_file_proof:
+                            return ("steered" if steering else "submitted"), None
+                    if staged and can_enter:
+                        if result == "absent":
+                            say_proof._enter_once(detected, path, record, sender, member, enter_deadline)
+                        elif (cursorless and logless_screen_ready
+                                and first_exact_screen_at is not None
+                                and time.monotonic() - first_exact_screen_at >= host.CODEX_ENTER_PAUSE):
+                            say_proof._enter_once(detected, path, record, sender, member, enter_deadline,
+                                                  before=before, logless=True)
+                else:
+                    first_exact_screen_at = None
             except say_proof._READ_ERRORS:
                 pass
         if queued:
@@ -1245,6 +1276,26 @@ def _wait_bound_codex(
     if queued:
         return "queued", "held by receiver; do not retry"
     if staged:
+        if cursorless:
+            if log_state == "absent":
+                details = ["no session log for this seat"]
+                if live.get("status") not in {"idle", "done"}:
+                    details.append("seat is not idle or done")
+                if live.get("focused") is not False:
+                    details.append("seat focus is not proven unfocused")
+                if not empty_before:
+                    details.append("empty composer before paste is not proven")
+                if first_exact_screen_at is None:
+                    details.append("two eligible exact screens were not proven")
+                if record.get("enter_used"):
+                    details.append("final Enter recheck failed")
+            else:
+                details = [{
+                    "present": "session log has no usable cursor",
+                    "ambiguous": "session log is ambiguous",
+                    "unreadable": "session log is unreadable",
+                }.get(log_state, f"session log state is {log_state}")]
+            return "staged", f"message still in {member['name']} composer; {'; '.join(details)}; do not retry"
         return "staged", f"message still in {member['name']} composer; do not retry"
     return "uncertain", "submission not proven; do not retry"
 
@@ -1797,7 +1848,8 @@ def _deliver(
             elif destination.get("kind") == "codex":
                 outcome, reason = _wait_bound_codex(
                     detected, path, intent, transport_sender, before_screen, steer_busy,
-                    receipt_deadline=deadline if deadline is not None else transport_started_at + BOUND_RECEIPT_WAIT_SECONDS)
+                    receipt_deadline=deadline if deadline is not None else transport_started_at + BOUND_RECEIPT_WAIT_SECONDS,
+                    sent_turn=result.get("turn"))
             else:
                 outcome, reason = say_proof.wait(
                     detected, path, intent, transport_sender, before_screen, steer_busy)

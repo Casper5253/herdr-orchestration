@@ -204,3 +204,132 @@ def test_incomplete_empty_screen_after_exit_note_key_is_not_release_proof(scenar
 
     assert say_composer.release_exit_note(hc, hc.sol_orch) == "held"
     assert hc.keys == ["tab"]
+
+
+class TurnSubmittingHostMixin:
+    def _run(self, *args, **kwargs):
+        result = super()._run(*args, **kwargs)
+        if args[0] == "keys" and "enter" in args[2:]:
+            self.sol_orch["turn"] += 1
+        return result
+
+
+class FileSubmittingHostMixin:
+    def _run(self, *args, **kwargs):
+        result = super()._run(*args, **kwargs)
+        if args[0] == "keys" and "enter" in args[2:]:
+            new_sid = "66666666-7777-4333-8444-999999999999"
+            self.sol_orch["session_id"] = new_sid
+            self.log = self.root / "sessions" / f"rollout-2026-12-19T12-00-00-{new_sid}.jsonl"
+            self.append("session_meta", {"id": new_sid, "cwd": "synthetic"})
+            self.accept()
+        return result
+
+
+class IncompleteAfterTransportMixin:
+    def read(self, name, lines=60):
+        screen = super().read(name, lines)
+        complete = False if self.calls else getattr(screen, "complete", True)
+        return host.ReadText(str(screen), complete=complete, how=getattr(screen, "how", "screen"))
+
+
+def missing_rollout(hc):
+    hc.log.unlink()
+    return hc
+
+
+def test_q3313_first_enter_without_rollout_uses_turn_proof(scenario):  # noqa: F811
+    hc = missing_rollout(flexible(scenario("q3313-no-rollout"), TurnSubmittingHostMixin))
+    hc.sol_orch["status"] = "idle"
+
+    code, path = hc.dispatch()
+
+    row = record(path)
+    assert code == 0
+    assert row["state"] == "delivered"
+    assert row["receipt"] == "submitted"
+    assert hc.keys == ["enter"]
+    assert hc.entered == [ENVELOPE + "\n"]
+
+
+def test_q3313_first_enter_after_clear_uses_appearing_session_file(scenario):  # noqa: F811
+    hc = missing_rollout(flexible(scenario("q3313-after-clear"), FileSubmittingHostMixin))
+    hc.sol_orch["status"] = "idle"
+
+    code, path = hc.dispatch()
+
+    row = record(path)
+    assert code == 0
+    assert row["state"] == "delivered"
+    assert row["receipt"] == "submitted"
+    assert hc.keys == ["enter"]
+    assert hc.entered == [ENVELOPE + "\n"]
+
+
+def test_q3313_empty_composer_alone_after_first_enter_is_uncertain_and_not_retried(scenario):  # noqa: F811
+    hc = missing_rollout(flexible(scenario("q3313-empty-only")))
+    hc.sol_orch["status"] = "idle"
+
+    code, path = hc.dispatch()
+
+    row = record(path)
+    assert code != 0
+    assert row["state"] == "uncertain"
+    assert hc.keys == ["enter"]
+    assert hc.entered == [ENVELOPE + "\n"]
+
+    from hx import say as say_module
+    say_module.retry_pending(record_id=path.stem)
+    say_module.retry_pending(record_id=path.stem, force=True)
+    assert hc.calls == [TEXT]
+    assert hc.keys == ["enter"]
+
+
+def test_q3313_staged_receipt_says_when_no_session_log_blocks_enter(scenario):  # noqa: F811
+    hc = missing_rollout(flexible(scenario("q3313-staged-reason")))
+    hc.sol_orch["status"] = "working"
+
+    code, path = hc.dispatch()
+
+    row = record(path)
+    assert code != 0
+    assert hc.keys == []
+    assert row["state"] == "uncertain"
+    assert "no session log for this seat" in row.get("note", "")
+
+
+def test_q3313_logless_first_enter_countertests_never_get_a_key(scenario):  # noqa: F811
+    outcomes = {}
+    for case in ("foreign-draft", "extra-character", "incomplete-screen", "busy-seat", "focused-seat", "duplicate-message"):
+        base = scenario(f"q3313-{case}")
+        hc = missing_rollout(flexible(base, IncompleteAfterTransportMixin) if case == "incomplete-screen" else flexible(base))
+        hc.sol_orch["status"] = "working" if case == "busy-seat" else "idle"
+        hc.sol_orch["focused"] = True if case == "focused-seat" else False
+        if case == "foreign-draft":
+            hc.on_transport = lambda: setattr(hc, "draft", "remind me to buy milk")
+        elif case == "extra-character":
+            hc.on_transport = lambda: setattr(hc, "draft", ENVELOPE + "x")
+        elif case == "duplicate-message":
+            hc.on_transport = lambda: setattr(hc, "draft", ENVELOPE + "\n" + ENVELOPE)
+
+        code, path = hc.dispatch()
+        outcomes[case] = (code, record(path)["state"], list(hc.keys))
+
+    assert {case: keys for case, (_, _, keys) in outcomes.items() if keys} == {}
+
+
+def test_q3313_damaged_or_ambiguous_log_never_gets_screen_only_enter(scenario):  # noqa: F811
+    for case in ("damaged", "two-files"):
+        hc = flexible(scenario(f"q3313-{case}"))
+        hc.sol_orch["status"] = "idle"
+        if case == "damaged":
+            hc.log.write_text("not json\n", encoding="utf-8")
+        else:
+            other = hc.log.with_name(f"copy-{hc.sol_orch['session_id']}.jsonl")
+            other.write_text(hc.log.read_text(encoding="utf-8"), encoding="utf-8")
+
+        code, path = hc.dispatch()
+
+        assert code != 0
+        assert record(path)["state"] == "uncertain"
+        assert hc.keys == []
