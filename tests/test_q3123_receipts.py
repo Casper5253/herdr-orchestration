@@ -3,6 +3,8 @@
 import datetime as dt
 import json
 import os
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -559,24 +561,28 @@ def test_truncated_long_batch_pointer_stays_pending_and_preserves_bodies(v1_stee
     assert all(not row.get("batch_messages") and not row.get("batch_id") for row in by_body.values())
 
 
-def test_long_report_pointer_keeps_prefix_title_size_and_unique_early_id(tmp_path):
-    first = tmp_path / ".hx" / "outbox" / "dev__lead" / ("1" * 32 + ".json")
-    second = first.with_name("2" * 32 + ".json")
-    one = say._pointer_message("dev-lead", first, title="same report title")
-    two = say._pointer_message("dev-lead", second, title="same report title")
+def test_long_report_pointer_keeps_prefix_title_size_and_unique_early_id():
+    fixture_root = Path(__file__).resolve().parents[1] / ".hx"
+    with tempfile.TemporaryDirectory(dir=fixture_root, prefix="q3269-") as root:
+        first = Path(root) / ".hx" / "outbox" / "dev__lead" / ("1" * 32 + ".json")
+        second = first.with_name("2" * 32 + ".json")
+        one = say._pointer_message("dev-lead", first, title="same report title")
+        two = say._pointer_message("dev-lead", second, title="same report title")
 
-    assert one is not None and two is not None and one != two
-    assert one.startswith(f"[team from dev-lead] Long report ready {first.stem}")
-    assert "same report title" in one and str(first.resolve()) in one
-    assert len(one) <= say.POINTER_MAX_CHARS and len(two) <= say.POINTER_MAX_CHARS
+        assert one is not None and two is not None and one != two
+        assert one.startswith(f"[team from dev-lead] Long report ready {first.stem}")
+        assert "same report title" in one and str(first.resolve()) in one
+        assert len(one) <= say.POINTER_MAX_CHARS and len(two) <= say.POINTER_MAX_CHARS
 
 
-def test_long_batch_pointer_still_names_batch_messages(tmp_path):
-    path = tmp_path / ".hx" / "outbox" / "dev__lead" / ("3" * 32 + ".json")
-    pointer = say._pointer_message(
-        "dev-lead", path,
-        title="2 queued messages. Read batch_messages in order. First body")
+def test_long_batch_pointer_still_names_batch_messages():
+    fixture_root = Path(__file__).resolve().parents[1] / ".hx"
+    with tempfile.TemporaryDirectory(dir=fixture_root, prefix="q3269-") as root:
+        path = Path(root) / ".hx" / "outbox" / "dev__lead" / ("3" * 32 + ".json")
+        pointer = say._pointer_message(
+            "dev-lead", path,
+            title="2 queued messages. Read batch_messages in order. First body")
 
-    assert pointer is not None
-    assert "batch_messages" in pointer
-    assert len(pointer) <= say.POINTER_MAX_CHARS
+        assert pointer is not None
+        assert "batch_messages" in pointer
+        assert len(pointer) <= say.POINTER_MAX_CHARS

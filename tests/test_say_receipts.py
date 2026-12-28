@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -2490,22 +2491,25 @@ def test_v1_long_batch_pointer_preserves_all_bodies(v1_steering, monkeypatch):
     hc = v1_steering
     sender = hc.members["dev-lead"]
     monkeypatch.setattr(hc, "own", lambda: sender)
-    key = say._sender_key(sender)
-    bodies = ["Earlier brief " + "x" * 350, "Cloud ended turn 17."]
-    path = say._write_outbox(key, sender["name"], "dev-sol2", bodies[0], say.with_header(sender["name"], bodies[0]))
-    say._write_state(path, "queued-busy")
-    def echo(name):
-        wire = hc.sent[-1][1]
-        hc.views[name] = f'\u203a <hc from="t24">{wire}</hc>\n\n{_CODEX_IDLE_EMPTY}'
-    hc.on_send = echo
-    assert say.say("sol2", bodies[1], topic="stall:cloud2") == 0
-    assert len(hc.sent) == 1
-    assert "batch_messages" in hc.sent[0][1]
-    records = say._all_records(key)
-    assert any(record.get("batch_messages") == bodies for record in records)
-    assert all(say._record_state(record) == "delivered" for record in records)
-    say.retry_pending()
-    assert len(hc.sent) == 1
+    fixture_root = Path(__file__).resolve().parents[1] / ".hx"
+    with tempfile.TemporaryDirectory(dir=fixture_root, prefix="q3269-") as root:
+        monkeypatch.setenv("HX_PROJECT_ROOT", root)
+        key = say._sender_key(sender)
+        bodies = ["Earlier brief " + "x" * 350, "Cloud ended turn 17."]
+        path = say._write_outbox(key, sender["name"], "dev-sol2", bodies[0], say.with_header(sender["name"], bodies[0]))
+        say._write_state(path, "queued-busy")
+        def echo(name):
+            wire = hc.sent[-1][1]
+            hc.views[name] = f'\u203a <hc from="t24">{wire}</hc>\n\n{_CODEX_IDLE_EMPTY}'
+        hc.on_send = echo
+        assert say.say("sol2", bodies[1], topic="stall:cloud2") == 0
+        assert len(hc.sent) == 1
+        assert "batch_messages" in hc.sent[0][1]
+        records = say._all_records(key)
+        assert any(record.get("batch_messages") == bodies for record in records)
+        assert all(say._record_state(record) == "delivered" for record in records)
+        say.retry_pending()
+        assert len(hc.sent) == 1
 
 
 def test_v1_batch_the_host_refused_stays_pending_and_arrives_later(v1_steering, monkeypatch):
