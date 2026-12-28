@@ -35,7 +35,7 @@ def test_each_seat_gets_one_action(member, action):
     ("codex", ">_ OpenAI Codex (v0.180.0)\n› fix it\n• Done\n› Ask Codex to do anything\n", False),
     ("codex", ">_ OpenAI Codex (v0.180.0)\n› /clear\n", False),
     ("codex", "", False),
-    ("devin", "❭ old task\n ✓ Started new session\n❭ Ask Devin to build features\n", True),
+    ("devin", "❭ old task\n ✓ Started new session\n❭ Ask Devin to build features, fix bugs…\n", True),
     ("devin", "❭ old task\n Done.\n❭ Ask Devin to build features\n", False),
     ("opencode", 'Ask anything… "Fix broken tests"\nBuild · DeepSeek', True),
     ("opencode", "Done.\n▣  Build · DeepSeek · 1m\n", False),

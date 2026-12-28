@@ -193,7 +193,7 @@ def _fresh_reset_screen(name: str, before: host.Member, current: host.Member) ->
         screen = _herdr_read(name, lines=200)
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, TypeError):
         return False
-    if getattr(screen, "complete", None) is False:
+    if getattr(screen, "complete", None) is not True:
         return False
     return reset_proof.is_fresh_screen(screen, str(before.get("kind") or ""))
 

@@ -233,7 +233,7 @@ def _screen_reset_controller(tmp_path, monkeypatch, kind):
 
 @pytest.mark.parametrize('kind,command,screen', [
     ('codex', '/clear', 'old\n>_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n'),
-    ('devin', '/clear', '❭ old task\n ✓ Started new session\n❭ Ask Devin to build features\n'),
+    ('devin', '/clear', '❭ old task\n ✓ Started new session\n❭ Ask Devin to build features, fix bugs…\n'),
     ('opencode', '/new', 'Ask anything… "Fix broken tests"\nBuild · DeepSeek'),
 ])
 def test_hx_reset_accepts_a_fresh_screen_without_a_new_session_id(tmp_path, monkeypatch, kind, command, screen):
@@ -260,6 +260,9 @@ def test_hx_reset_accepts_a_fresh_screen_without_a_new_session_id(tmp_path, monk
     ('devin', '/clear', ' ✓ Started new session\n❭ draft text\n'),
     ('opencode', '/new', 'Done.\n▣  Build · DeepSeek · 1m\n'),
     ('opencode', '/new', 'typed draft\nBuild · DeepSeek'),
+    ('codex', '/clear', '>_ OpenAI Codex (v0.180.0)\n› Please Ask the lead for help\n  GPT-6.2 Sol medium'),
+    ('devin', '/clear', '✓ Started new session\n❭ Please Ask the lead for help\n──────────────\nSWE-2.1 XHigh'),
+    ('opencode', '/new', 'Ask anything… "Fix broken tests"\n  ┃ Please review this draft\n  ┃ Build · DeepSeek'),
 ])
 def test_hx_reset_rejects_stale_scrollback_or_a_draft(tmp_path, monkeypatch, kind, command, screen):
     controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, kind)
@@ -274,6 +277,22 @@ def test_hx_reset_rejects_stale_scrollback_or_a_draft(tmp_path, monkeypatch, kin
     hold = json.loads(leases_path.read_text())['sessions']['reset:' + agent['name']]
     assert hold['state'] == 'reset-unknown'
     assert slashes == [command]
+
+
+@pytest.mark.parametrize('kind,screen,fresh', [
+    ('codex', '>_ OpenAI Codex (v0.180.0)\n› Please Ask the lead for help\n  GPT-6.2 Sol medium', False),
+    ('devin', '✓ Started new session\n❭ Please Ask the lead for help\n──────────────\nSWE-2.1 XHigh', False),
+    ('codex', '>_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n  GPT-6.2 Sol medium', True),
+    ('devin', '✓ Started new session\n❭ Ask Devin to build features, fix bugs, or work on your code\n──────────────\nSWE-2.1 XHigh', True),
+    ('opencode', 'Ask anything… "Fix broken tests"\n  ┃ Please review this draft\n  ┃ Build · DeepSeek', False),
+    ('opencode', '┃\n┃  Ask anything… "Fix broken tests"\n┃\n┃  Build · DeepSeek\n╹' + '▀' * 79, True),
+])
+def test_reset_preflight_proof_never_treats_a_draft_as_empty(monkeypatch, kind, screen, fresh):
+    agent = host.member({'name': f'dev-{kind}', 'agent': kind, 'agent_status': 'idle', 'pane_id': 'worker-pane'})
+    monkeypatch.setattr(context, '_herdr_read',
+                        lambda name, lines=80: host.ReadText(screen, complete=True))
+
+    assert context._empty_ready_pane(agent) is fresh
 
 
 def test_hx_reset_rejects_a_fresh_screen_on_a_replaced_seat(tmp_path, monkeypatch):
@@ -310,6 +329,21 @@ def test_hx_reset_keeps_the_hold_when_screen_proof_is_missing_or_ambiguous(tmp_p
             raise RuntimeError('screen unavailable')
         return host.ReadText(screen, complete=True)
     monkeypatch.setattr(context, '_herdr_read', read)
+
+    with pytest.raises(RuntimeError, match='outcome unknown'):
+        controller.reset(agent['name'])
+
+    hold = json.loads(leases_path.read_text())['sessions']['reset:' + agent['name']]
+    assert hold['state'] == 'reset-unknown'
+
+
+@pytest.mark.parametrize('complete', [None, False])
+def test_hx_reset_keeps_the_hold_when_screen_read_completeness_is_uncertain(tmp_path, monkeypatch, complete):
+    controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, 'codex')
+    screen = '>_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n  GPT-6.2 Sol medium'
+    monkeypatch.setattr(context, '_send_slash', lambda member, command: True)
+    monkeypatch.setattr(context, '_herdr_read',
+                        lambda name, lines=200: host.ReadText(screen, complete=complete))
 
     with pytest.raises(RuntimeError, match='outcome unknown'):
         controller.reset(agent['name'])

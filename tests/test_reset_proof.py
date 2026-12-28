@@ -1,0 +1,108 @@
+"""Q-3254: reset proof must distinguish an empty prompt from a human draft."""
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+from hx import reset_proof
+
+SPEC = importlib.util.spec_from_file_location(
+    "team_reset", Path(__file__).parents[1] / "tools" / "team_reset.py")
+team_reset = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(team_reset)
+
+CODEX_DRAFT = (
+    ">_ OpenAI Codex (v0.180.0)\n"
+    "› Please Ask the lead for help\n"
+    "  GPT-6.2 Sol medium"
+)
+DEVIN_DRAFT = (
+    "✓ Started new session\n"
+    "❭ Please Ask the lead for help\n"
+    "──────────────\n"
+    "SWE-2.1 XHigh"
+)
+OPENCODE_DRAFT = (
+    'Ask anything… "Fix broken tests"\n'
+    "  ┃ Please review this draft\n"
+    "  ┃ Build · DeepSeek"
+)
+
+
+@pytest.mark.parametrize("kind,screen", [
+    ("codex", CODEX_DRAFT),
+    ("devin", DEVIN_DRAFT),
+    ("opencode", OPENCODE_DRAFT),
+])
+def test_q3254_reported_draft_screens_are_not_fresh_for_shared_reset_proof(kind, screen):
+    assert reset_proof.is_fresh_screen(screen, kind) is False
+
+
+@pytest.mark.parametrize("kind,screen", [
+    ("codex", CODEX_DRAFT),
+    ("devin", DEVIN_DRAFT),
+    ("opencode", OPENCODE_DRAFT),
+])
+def test_q3254_reported_draft_screens_are_not_fresh_for_team_reset(kind, screen):
+    assert team_reset.is_fresh(screen, kind) is False
+
+
+@pytest.mark.parametrize("kind,screen", [
+    ("codex", ">_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n  GPT-6.2 Sol medium"),
+    ("codex", "old\n>_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n"),
+    ("devin", "✓ Started new session\n❭ Ask Devin to build features, fix bugs, or work on your code\n──────────────\nSWE-2.1 XHigh"),
+    ("devin", "old\n ✓ Started new session\n❭ Ask Devin to build features, fix bugs…\n"),
+    ("devin", "✓ Started new session\n❭ Ask Devin to build features, fix bugs…\n──────────────\nSWE-2.1 XHigh"),
+    ("opencode", '┃\n┃  Ask anything… "Fix broken tests"\n┃\n┃  Build · DeepSeek\n╹' + '▀' * 79),
+    ("opencode", 'Ask anything… "Fix broken tests"\nBuild · DeepSeek'),
+])
+def test_valid_empty_prompt_screens_stay_fresh(kind, screen):
+    assert reset_proof.is_fresh_screen(screen, kind) is True
+
+
+def test_realistic_opencode_home_screen_stays_fresh():
+    screen = (Path(__file__).parent / "fixtures" / "q572" / "opencode-home.txt").read_text()
+    assert reset_proof.is_fresh_screen(screen, "opencode") is True
+
+
+@pytest.mark.parametrize("fixture", [
+    "q904-opencode-busy-before.txt",
+    "q904-opencode-busy-after.txt",
+])
+def test_busy_opencode_screens_are_not_fresh(fixture):
+    screen = (Path(__file__).parent / "fixtures" / fixture).read_text()
+    assert reset_proof.is_fresh_screen(screen, "opencode") is False
+
+
+@pytest.mark.parametrize("kind,screen", [
+    ("codex", ">_ OpenAI Codex (v0.180.0)\n› Please Ask the lead\n  for help\n  GPT-6.2 Sol medium"),
+    ("codex", ">_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n  but please also review this\n  GPT-6.2 Sol medium"),
+    ("devin", "✓ Started new session\n❭ Ask Devin to build features, fix bugs, or work on your code\n  and review this too\n──────────────\nSWE-2.1 XHigh"),
+    ("devin", "✓ Started new session\n❭ Ask Devin to build features\n──────────────\nSWE-2.1 XHigh"),
+    ("opencode", '┃\n┃  Ask anything… "Fix broken tests" please review this\n┃\n┃  Build · DeepSeek\n╹' + '▀' * 79),
+])
+def test_continuation_lines_and_placeholder_prefixes_are_drafts_not_empty_prompts(kind, screen):
+    assert reset_proof.is_fresh_screen(screen, kind) is False
+
+
+@pytest.mark.parametrize("kind,screen", [
+    ("codex", ">_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n› Ask Codex to do anything\n"),
+    ("devin", "✓ Started new session\n❭ Ask Devin to build features\n❭ Ask Devin to build features\n"),
+    ("opencode", 'Ask anything… "Fix broken tests"\nAsk anything… "Fix broken tests"\nBuild · DeepSeek'),
+])
+def test_duplicate_prompts_are_ambiguous_not_fresh(kind, screen):
+    assert reset_proof.is_fresh_screen(screen, kind) is False
+
+
+@pytest.mark.parametrize("kind,screen", [
+    ("codex", "› Ask Codex to do anything\n"),
+    ("codex", ">_ OpenAI Codex (v0.180.0)\n"),
+    ("devin", "❭ Ask Devin to build features\n"),
+    ("devin", "✓ Started new session\n"),
+    ("opencode", "Build · DeepSeek"),
+    ("opencode", ""),
+    ("unknown", "› Ask Codex to do anything\n"),
+])
+def test_missing_uncertain_or_unknown_proof_is_not_fresh(kind, screen):
+    assert reset_proof.is_fresh_screen(screen, kind) is False
