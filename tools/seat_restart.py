@@ -382,6 +382,7 @@ def restart(role, cwd, *, dry_run=False, runner=default_runner, policy=None, hom
             raise _recover(f"new seat {new_address} did not reach a ready input screen", run_argv)
 
         parent_member = host.hc_member(parent_detail)
+        expected_prefix = f"<hc>{address} {detail.get('name')} exited (exit "
         note_deadline = monotonic() + NOTE_TIMEOUT_SECONDS
         note_state = "absent"
         while monotonic() < note_deadline:
@@ -391,8 +392,8 @@ def restart(role, cwd, *, dry_run=False, runner=default_runner, policy=None, hom
                 visible_note = exact_exit_note(parent_screen, title=parent_member.get("title"))
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
                 visible_note = None
-            if visible_note and visible_note.startswith(f"<hc>{address} "):
-                note_state = release_exit_note(hc, parent_member)
+            if visible_note and visible_note.startswith(expected_prefix):
+                note_state = release_exit_note(hc, parent_member, screen=parent_screen)
                 if note_state != "absent":
                     break
             sleep(0.25)

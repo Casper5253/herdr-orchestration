@@ -324,16 +324,34 @@ def test_provider_mismatch_is_refused_before_mutation(harness):
 
 
 
-def test_foreign_exit_note_is_not_used_as_proof_of_the_restarted_seat(harness, monkeypatch):
+@pytest.mark.parametrize("address, name", [("t99x", "dev-opencode1"), ("t15t", "dev-opencode2")])
+def test_foreign_exit_note_is_not_used_as_proof_of_the_restarted_seat(harness, monkeypatch, address, name):
     seat_restart = load_tool()
     monkeypatch.setattr(seat_restart, "NOTE_TIMEOUT_SECONDS", 0.2)
-    harness.parent_note = '<hc>t99x dev-opencode1 exited (exit 1). Read: hc read t99x</hc>'
+    harness.parent_note = f"<hc>{address} {name} exited (exit 1). Read: hc read {address}</hc>"
 
     with pytest.raises(RuntimeError, match="exit note was not released"):
         seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
 
     assert not [command for command in harness.commands if command[:2] == ("hc", "keys")]
 
+
+
+def test_exit_note_replaced_after_first_read_is_not_submitted(harness, monkeypatch):
+    seat_restart = load_tool()
+    original_done = harness.done
+
+    def replace_after_read(argv, data):
+        response = original_done(argv, data)
+        if argv[:3] == ["hc", "read", harness.parent_address]:
+            harness.parent_draft = harness.parent_draft.replace(harness.worker_address, "t999")
+        return response
+
+    monkeypatch.setattr(harness, "done", replace_after_read)
+    with pytest.raises(RuntimeError, match="exit note was not released"):
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert not harness.keys
 
 
 def test_devin_restart_initializes_rules_before_close_and_uses_the_devin_launch(tmp_path, monkeypatch):
