@@ -16,7 +16,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Any
 
-from hx import checkpoint, host, ledger, opencode_db, team_structure, usage
+from hx import checkpoint, host, ledger, opencode_db, reset_proof, team_structure, usage
 
 
 class _RetainContext(ValueError):
@@ -45,7 +45,7 @@ def _timestamp(value: Any) -> dt.datetime | None:
 
 # Untracked files here are scratch or hx's own mail, never unsaved work.
 _SCRATCH_DIRS = (".artifacts/", ".hx/outbox/")
-RESET_COMMANDS = {"opencode": "/new", "devin": "/clear", "claude": "/clear"}
+RESET_COMMANDS = reset_proof.CLEAR_COMMANDS
 POLL_INTERVAL_SECONDS = 0.25
 
 
@@ -115,8 +115,9 @@ def _reset_member_matches(agent: host.Member, name: str) -> bool:
 
 
 def _empty_ready_pane(agent: host.Member) -> bool:
-    """Positive visual proof that an OpenCode pane is idle with no staged input."""
-    if agent.get("status") not in READY or agent.get("kind") != "opencode":
+    """Positive visual proof that a pane is idle with no staged input."""
+    kind = str(agent.get("kind") or "")
+    if agent.get("status") not in READY or kind not in reset_proof.CLEAR_COMMANDS:
         return False
     try:
         screen = _herdr_read(str(agent.get("name") or ""), lines=80)
@@ -124,13 +125,14 @@ def _empty_ready_pane(agent: host.Member) -> bool:
         return False
     if getattr(screen, "complete", None) is not True:
         return False
-    kind = str(agent.get("kind") or "")
-    staged = host._composer_text(screen, kind, allow_full_devin=True)
-    return bool(
-        staged is not None
-        and host._composer_empty(staged, kind)
-        and not host._composer_working(screen, kind)
-    )
+    if kind == "opencode":
+        staged = host._composer_text(screen, kind)
+        return bool(
+            staged is not None
+            and host._composer_empty(staged, kind)
+            and not host._composer_working(screen, kind)
+        )
+    return reset_proof.is_fresh_screen(screen, kind)
 
 
 def _current_reset_record(name: str, session_id: str, policy: dict[str, Any],
@@ -167,6 +169,33 @@ def _reset_identity_state(agent: host.Member) -> tuple[Any, ...]:
         agent.get("address"), agent.get("team"), agent.get("role"),
         agent.get("created_ms"), agent.get("pid"), agent.get("session_reason"),
     )
+
+
+def _same_reset_seat(before: host.Member, current: host.Member) -> bool:
+    name = str(before.get("name") or "")
+    if current.get("status") not in READY or not _reset_member_matches(current, name):
+        return False
+    for key in ("team", "role", "kind", "address"):
+        if not before.get(key) or before.get(key) != current.get(key):
+            return False
+    for key in ("created_ms", "pid", "session_reason"):
+        before_value = before.get(key)
+        current_value = current.get(key)
+        if (before_value is not None or current_value is not None) and before_value != current_value:
+            return False
+    return True
+
+
+def _fresh_reset_screen(name: str, before: host.Member, current: host.Member) -> bool:
+    if not _same_reset_seat(before, current):
+        return False
+    try:
+        screen = _herdr_read(name, lines=200)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, TypeError):
+        return False
+    if getattr(screen, "complete", None) is False:
+        return False
+    return reset_proof.is_fresh_screen(screen, str(before.get("kind") or ""))
 
 
 def _different_window(entry: dict[str, Any], agent: host.Member) -> bool:
@@ -595,8 +624,11 @@ def release_verified_compact_replacement(
 
 
 def _reset_command(policy: dict[str, Any], kind: Any) -> str | None:
-    commands = (policy.get("context") or {}).get("reset_commands") or RESET_COMMANDS
-    command = commands.get(kind) if isinstance(commands, dict) else None
+    commands = dict(RESET_COMMANDS)
+    overrides = (policy.get("context") or {}).get("reset_commands")
+    if isinstance(overrides, dict):
+        commands.update(overrides)
+    command = commands.get(kind)
     return str(command) if command else None
 
 
@@ -1296,23 +1328,28 @@ class Controller:
             self.ledger.mutate_leases(fail)
             reason = refused or "host did not accept the reset keys"
             raise RuntimeError(f"{reason} (owner {owner})")
-        # Proof of reset is a new provider session id through the binding, not the
         deadline = time.monotonic() + float(
             self.policy.get("context", {}).get("verification_timeout_seconds", 10))
         new_sid = ""
+        fresh_screen = False
         while time.monotonic() < deadline:
             current = self._agent(name)
             observed = _session(current)
             if observed and observed != sid:
                 new_sid = observed
                 break
+            if observed == sid and _fresh_reset_screen(name, agent, current):
+                rechecked = self._agent(name)
+                if _session(rechecked) == sid and _same_reset_seat(agent, rechecked):
+                    fresh_screen = True
+                    break
             time.sleep(POLL_INTERVAL_SECONDS)
 
         def finish(leases: dict[str, Any]) -> None:
             sessions = leases.setdefault("sessions", {})
             entry = sessions.get(hold)
             owned = isinstance(entry, dict) and entry.get("token") == token
-            if new_sid:
+            if new_sid or fresh_screen:
                 if owned:
                     sessions.pop(hold, None)
             elif owned:
@@ -1321,10 +1358,17 @@ class Controller:
                 entry["accepted_at"] = _now().isoformat()
 
         self.ledger.mutate_leases(finish)
-        if not new_sid:
-            raise RuntimeError(f"reset keys went out but no new provider session was observed; outcome unknown (owner {owner})")
-        return {"action": "reset-verified", "command": command,
-                "new_session_id": new_sid, **write_reset(self.resets_path, name, sid)}
+        if not new_sid and not fresh_screen:
+            raise RuntimeError(
+                "reset keys went out but no new provider session or fresh empty screen was observed; "
+                f"outcome unknown (owner {owner})")
+        result = {"action": "reset-verified", "command": command,
+                  **write_reset(self.resets_path, name, sid)}
+        if new_sid:
+            result["new_session_id"] = new_sid
+        else:
+            result["proof"] = "fresh-screen"
+        return result
 
     def boundary(self, name: str, task_id: str | None = None, *,
                  work_item: str | None = None, session_id: str | None = None,

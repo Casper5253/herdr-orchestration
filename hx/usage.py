@@ -455,6 +455,43 @@ def _parse_iso_timestamp(ts: str) -> datetime.datetime | None:
         return None
 
 
+def _reset_instant(value: Any) -> datetime.datetime | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        try:
+            return datetime.datetime.fromtimestamp(float(value), datetime.timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(value, str):
+        parsed = _parse_iso_timestamp(value)
+        if parsed is not None and parsed.tzinfo is not None and parsed.utcoffset() is not None:
+            return parsed
+    return None
+
+
+def _codex_window_state(
+    window: dict[str, Any],
+    sample_ts: datetime.datetime | None,
+    now: datetime.datetime,
+) -> tuple[str, str | None]:
+    if (sample_ts is None or sample_ts.tzinfo is None or sample_ts.utcoffset() is None
+            or sample_ts > now):
+        return "unknown", "missing or uncertain token_count timestamp"
+    minutes = window.get("window_minutes")
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0:
+        return "unknown", "missing or uncertain window length"
+    reset = _reset_instant(window.get("resets_at"))
+    if reset is None:
+        return "unknown", "missing or uncertain window reset timestamp"
+    start = reset - datetime.timedelta(minutes=float(minutes))
+    if not start <= sample_ts < reset or now < start:
+        return "unknown", "window reset or sample timestamp is outside its window"
+    if now >= reset:
+        return "stale", "window reset has passed; reading is old"
+    return "current", None
+
+
 CODEX_WEEKLY_MINUTES = 7 * 24 * 60
 
 
@@ -586,9 +623,14 @@ def codex_usage(
             "error": "No token_count event found",
         }
 
-    sample_age_seconds = None
-    if last_sample_ts:
-        sample_age_seconds = int((now - last_sample_ts).total_seconds())
+    valid_sample_ts = bool(
+        last_sample_ts is not None and last_sample_ts.tzinfo is not None
+        and last_sample_ts.utcoffset() is not None and last_sample_ts <= now
+    )
+    sample_age_seconds = (
+        int((now - last_sample_ts).total_seconds()) if valid_sample_ts else None
+    )
+    sample_for_validation = last_sample_ts if valid_sample_ts else None
 
     info = last_token_count.get("info")
     if not isinstance(info, dict):
@@ -596,9 +638,10 @@ def codex_usage(
     last_usage = info.get("last_token_usage")
     if not isinstance(last_usage, dict):
         last_usage = {}
-    rate_limits = last_token_count.get("rate_limits", {})
-    if not isinstance(rate_limits, dict):
-        rate_limits = {}
+    raw_limits = last_token_count.get("rate_limits", {})
+    if not isinstance(raw_limits, dict):
+        raw_limits = {}
+    rate_limits = dict(raw_limits)
     weekly = codex_weekly_window(rate_limits)
     for name in ("primary", "secondary"):
         if not isinstance(rate_limits.get(name), dict):
@@ -610,23 +653,54 @@ def codex_usage(
         "model_context_window": info.get("model_context_window"),
     }
 
-    soft_limit = policy.get("thresholds", {}).get("pool_soft_limit", 0.85)
     windows = (weekly,) if weekly is not None else (rate_limits["primary"], rate_limits["secondary"])
     percents = [(window or {}).get("used_percent") for window in windows]
-    known = all(
+    percent_valid = [
         isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 100
         for value in percents
-    )
-    available = max(percents) < soft_limit * 100 if known else "unknown"
+    ]
+    states: dict[int, str] = {}
+    problems: list[str] = []
+    for index, window in enumerate(windows):
+        if not isinstance(window, dict):
+            continue
+        state, problem = _codex_window_state(window, sample_for_validation, now)
+        states[id(window)] = state
+        if state != "current" and percent_valid[index]:
+            window["tag"] = state
+        if problem is not None and problem not in problems:
+            problems.append(problem)
 
-    return {
-        "tag": "measured" if known else "unknown",
+    window_current = [
+        isinstance(window, dict) and states.get(id(window)) == "current"
+        for window in windows
+    ]
+    complete = bool(windows) and all(percent_valid) and all(window_current)
+    any_current = any(valid and current for valid, current in zip(percent_valid, window_current))
+    any_stale = any(
+        isinstance(window, dict) and states.get(id(window)) == "stale"
+        for window in windows
+    )
+    soft_limit = policy.get("thresholds", {}).get("pool_soft_limit", 0.85)
+    available = max(percents) < soft_limit * 100 if complete else "unknown"
+    numeric = bool(windows) and all(percent_valid)
+    tag = (
+        "measured" if numeric and any_current
+        else "stale" if numeric and any_stale
+        else "unknown"
+    )
+
+    result = {
+        "tag": tag,
         "sample_age_seconds": sample_age_seconds,
         "rollout": str(rollout),
         "rate_limits": rate_limits,
         "context": context,
         "available": available,
     }
+    if problems:
+        result["error"] = "; ".join(problems)
+    return result
 
 
 def claude_usage(

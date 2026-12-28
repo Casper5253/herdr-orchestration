@@ -54,6 +54,81 @@ def test_unknown_usage_fails_open(monkeypatch):
     assert not say._over_pace("dev-codex", BRIEF)
 
 
+def test_crossed_weekly_reset_is_old_and_never_holds_a_brief(tmp_path, monkeypatch, capsys):
+    now = dt.datetime(2026, 12, 28, 10, tzinfo=dt.timezone.utc)
+    sample_at = now - dt.timedelta(hours=9.6)
+    reset = now - dt.timedelta(minutes=1)
+    rollout = tmp_path / "rollout.jsonl"
+    event = {
+        "timestamp": sample_at.isoformat(),
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "rate_limits": {
+                "primary": {
+                    "used_percent": 89.0,
+                    "window_minutes": 10080,
+                    "resets_at": int(reset.timestamp()),
+                },
+                "secondary": None,
+            },
+        },
+    }
+    rollout.write_text(json.dumps(event), encoding="utf-8")
+    monkeypatch.setattr(usage, "load_policy", lambda: {})
+    monkeypatch.setattr(usage, "usage_snapshot", lambda policy: {
+        "codex": usage.codex_usage(policy, sessions_dir=tmp_path, now=now),
+    })
+    monkeypatch.setattr(pace, "_utcnow", lambda: now)
+
+    reading = usage.codex_usage({}, sessions_dir=tmp_path, now=now)
+    assert reading["tag"] == "stale"
+    assert reading["available"] == "unknown"
+    assert reading["rate_limits"]["primary"]["used_percent"] == 89.0
+
+    assert pace.command() == 0
+    out = capsys.readouterr().out
+    assert "codex unknown" in out
+    assert "89%" not in out
+    assert say._over_pace("dev-codex", BRIEF) is False
+
+
+def test_stale_short_window_does_not_hide_a_valid_weekly_window(tmp_path, monkeypatch, capsys):
+    now = dt.datetime(2026, 12, 28, 10, tzinfo=dt.timezone.utc)
+    sample_at = now - dt.timedelta(minutes=30)
+    event = {
+        "timestamp": sample_at.isoformat(),
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "rate_limits": {
+                "primary": {
+                    "used_percent": 95.0,
+                    "window_minutes": 300,
+                    "resets_at": int((now - dt.timedelta(minutes=5)).timestamp()),
+                },
+                "secondary": {
+                    "used_percent": 20.0,
+                    "window_minutes": 10080,
+                    "resets_at": int((now + dt.timedelta(days=3)).timestamp()),
+                },
+            },
+        },
+    }
+    (tmp_path / "rollout.jsonl").write_text(json.dumps(event), encoding="utf-8")
+    monkeypatch.setattr(usage, "load_policy", lambda: {})
+    monkeypatch.setattr(usage, "usage_snapshot", lambda policy: {
+        "codex": usage.codex_usage(policy, sessions_dir=tmp_path, now=now),
+    })
+    monkeypatch.setattr(pace, "_utcnow", lambda: now)
+
+    assert pace.command() == 0
+    out = capsys.readouterr().out
+    assert "codex underused (7d 20% used" in out
+    assert "95%" not in out
+    assert say._over_pace("dev-codex", BRIEF) is False
+
+
 @pytest.mark.parametrize("worker", ["dev-codex", "dev-sol-orch"])
 @pytest.mark.parametrize("slot", ["primary", "secondary"])
 def test_weekly_only_rollout_paces_briefs_on_weekly_reset(tmp_path, monkeypatch, capsys, slot, worker):

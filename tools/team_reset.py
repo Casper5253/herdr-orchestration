@@ -19,12 +19,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from hx import context, host, ledger, say_outbox, say_queue  # noqa: E402
+from hx import context, host, ledger, reset_proof, say_outbox, say_queue  # noqa: E402
 
 IDLE = {"idle", "done"}
-CLEAR = {"codex": "/clear", "devin": "/clear", "opencode": "/new", "claude": "/clear"}
-BANNER = {"codex": ">_ OpenAI Codex (v", "devin": "Started new session"}
-PROMPT = {"codex": "›", "devin": "❭"}
+CLEAR = reset_proof.CLEAR_COMMANDS
 POD1_REPO = "todo-rpg"
 
 
@@ -58,12 +56,7 @@ def home(role, spec):
 
 
 def is_fresh(screen, kind):
-    """The screen after the newest start banner holds one empty prompt and no conversation."""
-    if kind == "opencode":
-        return "Ask anything" in screen and "▣" not in screen
-    _, found, after = screen.rpartition(BANNER.get(kind, "\0"))
-    prompts = [line for line in after.splitlines() if line.lstrip().startswith(PROMPT.get(kind, "\0"))]
-    return bool(found) and len(prompts) == 1 and " Ask " in prompts[0]
+    return reset_proof.is_fresh_screen(screen, kind)
 
 
 def is_leftover(staged):

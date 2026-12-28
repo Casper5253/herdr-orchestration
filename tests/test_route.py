@@ -588,6 +588,26 @@ def test_defer_when_all_fallbacks_exhausted(policy: dict) -> None:
     assert result["resets_at"] == "2026-10-16T20:00:00Z"
 
 
+def test_stale_codex_usage_is_not_an_exhaustion_hold(policy: dict) -> None:
+    usage = _make_usage(
+        opencode_7d=0.9,
+        opencode_models={
+            m: _model_state(spend_5h=0.9, spend_7d=0.9, spend_30d=0.9)
+            for m in _all_ladder_models()
+        },
+        codex_pct=90.0,
+        codex_secondary_pct=89.0,
+        claude_pct=90.0,
+    )
+    usage["codex"]["tag"] = "stale"
+
+    result = route(_feature_task(), usage, policy)
+
+    assert result["worker"] == "codex"
+    assert result["method"] != "defer"
+    assert "unknown" in result["reason"].lower()
+
+
 def test_missing_model_history_does_not_escalate_to_costlier_tier(policy: dict) -> None:
     usage = _make_usage(
         opencode_models={

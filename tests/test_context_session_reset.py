@@ -206,6 +206,137 @@ def test_unverified_reset_keeps_reservation_and_blocks_resend(pane, capsys, monk
     assert "reset:dev-opencode" not in json.loads(leases_path.read_text())["sessions"]
 
 
+def test_partial_policy_reset_commands_keep_the_codex_default():
+    policy = {'context': {'reset_commands': {'opencode': '/new', 'devin': '/clear', 'claude': '/clear'}}}
+    assert context._reset_command(policy, 'codex') == '/clear'
+    assert context._reset_command(policy, 'opencode') == '/new'
+    disabled = {'context': {'reset_commands': {'codex': ''}}}
+    assert context._reset_command(disabled, 'codex') is None
+
+
+def _screen_reset_controller(tmp_path, monkeypatch, kind):
+    policy = {'team_prefix': 'dev-', 'context': {
+        'verification_timeout_seconds': 0.02,
+        'reset_commands': {'opencode': '/new', 'devin': '/clear', 'claude': '/clear'},
+    }}
+    led = ledger.Ledger(repo_root=tmp_path, ledger_path=tmp_path/'ledger.json',
+                        lock_path=tmp_path/'lock', leases_path=tmp_path/'leases.json')
+    controller = context.Controller(led, policy)
+    raw = {'name': f'dev-{kind}', 'agent': kind, 'agent_status': 'idle', 'pane_id': 'worker-pane'}
+    if kind != 'devin':
+        raw['agent_session'] = {'value': 'old'}
+    agent = host.member(raw)
+    agent['created_ms'] = 1000
+    monkeypatch.setattr(context, 'agent_info', lambda name: dict(agent))
+    return controller, agent, tmp_path/'leases.json'
+
+
+@pytest.mark.parametrize('kind,command,screen', [
+    ('codex', '/clear', 'old\n>_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n'),
+    ('devin', '/clear', '❭ old task\n ✓ Started new session\n❭ Ask Devin to build features\n'),
+    ('opencode', '/new', 'Ask anything… "Fix broken tests"\nBuild · DeepSeek'),
+])
+def test_hx_reset_accepts_a_fresh_screen_without_a_new_session_id(tmp_path, monkeypatch, kind, command, screen):
+    controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, kind)
+    slashes = []
+    monkeypatch.setattr(context, '_send_slash', lambda member, text: slashes.append(text) or True)
+    monkeypatch.setattr(context, '_herdr_read',
+                        lambda name, lines=200: host.ReadText(screen, complete=True))
+
+    result = controller.reset(agent['name'])
+
+    assert result['action'] == 'reset-verified'
+    assert result['command'] == command
+    assert result['proof'] == 'fresh-screen'
+    assert not result.get('new_session_id')
+    assert slashes == [command]
+    assert 'reset:' + agent['name'] not in json.loads(leases_path.read_text()).get('sessions', {})
+
+
+@pytest.mark.parametrize('kind,command,screen', [
+    ('codex', '/clear', '>_ OpenAI Codex (v0.180.0)\n› fix it\n• Done\n› Ask Codex to do anything\n'),
+    ('codex', '/clear', '>_ OpenAI Codex (v0.180.0)\n› /clear\n'),
+    ('devin', '/clear', '❭ old task\n Done.\n❭ Ask Devin to build features\n'),
+    ('devin', '/clear', ' ✓ Started new session\n❭ draft text\n'),
+    ('opencode', '/new', 'Done.\n▣  Build · DeepSeek · 1m\n'),
+    ('opencode', '/new', 'typed draft\nBuild · DeepSeek'),
+])
+def test_hx_reset_rejects_stale_scrollback_or_a_draft(tmp_path, monkeypatch, kind, command, screen):
+    controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, kind)
+    slashes = []
+    monkeypatch.setattr(context, '_send_slash', lambda member, text: slashes.append(text) or True)
+    monkeypatch.setattr(context, '_herdr_read',
+                        lambda name, lines=200: host.ReadText(screen, complete=True))
+
+    with pytest.raises(RuntimeError, match='outcome unknown'):
+        controller.reset(agent['name'])
+
+    hold = json.loads(leases_path.read_text())['sessions']['reset:' + agent['name']]
+    assert hold['state'] == 'reset-unknown'
+    assert slashes == [command]
+
+
+def test_hx_reset_rejects_a_fresh_screen_on_a_replaced_seat(tmp_path, monkeypatch):
+    controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, 'codex')
+    screen = 'old\n>_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n'
+
+    def send_slash(member, command):
+        agent['address'] = 'replacement-pane'
+        return True
+
+    monkeypatch.setattr(context, '_send_slash', send_slash)
+    monkeypatch.setattr(context, '_herdr_read',
+                        lambda name, lines=200: host.ReadText(screen, complete=True))
+
+    with pytest.raises(RuntimeError, match='outcome unknown'):
+        controller.reset(agent['name'])
+
+    hold = json.loads(leases_path.read_text())['sessions']['reset:' + agent['name']]
+    assert hold['state'] == 'reset-unknown'
+
+
+@pytest.mark.parametrize('proof', ['missing', 'ambiguous', 'unreadable'])
+def test_hx_reset_keeps_the_hold_when_screen_proof_is_missing_or_ambiguous(tmp_path, monkeypatch, proof):
+    controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, 'codex')
+    monkeypatch.setattr(context, '_send_slash', lambda member, command: True)
+    if proof == 'missing':
+        screen = ''
+    elif proof == 'ambiguous':
+        screen = '>_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n› Ask Codex to do anything\n'
+    else:
+        screen = None
+    def read(name, lines=200):
+        if screen is None:
+            raise RuntimeError('screen unavailable')
+        return host.ReadText(screen, complete=True)
+    monkeypatch.setattr(context, '_herdr_read', read)
+
+    with pytest.raises(RuntimeError, match='outcome unknown'):
+        controller.reset(agent['name'])
+
+    hold = json.loads(leases_path.read_text())['sessions']['reset:' + agent['name']]
+    assert hold['state'] == 'reset-unknown'
+
+
+def test_hx_reset_does_not_verify_a_busy_seat_even_with_a_fresh_screen(tmp_path, monkeypatch):
+    controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, 'opencode')
+    screen = 'Ask anything… "Fix broken tests"\nBuild · DeepSeek'
+
+    def send_slash(member, command):
+        agent['status'] = 'working'
+        return True
+
+    monkeypatch.setattr(context, '_send_slash', send_slash)
+    monkeypatch.setattr(context, '_herdr_read',
+                        lambda name, lines=200: host.ReadText(screen, complete=True))
+
+    with pytest.raises(RuntimeError, match='outcome unknown'):
+        controller.reset(agent['name'])
+
+    hold = json.loads(leases_path.read_text())['sessions']['reset:' + agent['name']]
+    assert hold['state'] == 'reset-unknown'
+
+
 def test_self_compacted_confirms_same_session_lower_telemetry(tmp_path, monkeypatch):
     led = ledger.Ledger(repo_root=tmp_path, ledger_path=tmp_path / 'ledger.json',
                         lock_path=tmp_path / 'lock', leases_path=tmp_path / 'leases.json')

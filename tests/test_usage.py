@@ -206,8 +206,16 @@ def _make_codex_rollout(path: Path) -> None:
                     "model_context_window": 475000,
                 },
                 "rate_limits": {
-                    "primary": {"used_percent": 25.0, "window_minutes": 300, "resets_at": 1792130450},
-                    "secondary": {"used_percent": 5.0, "window_minutes": 10080, "resets_at": 1792717250},
+                    "primary": {
+                        "used_percent": 25.0,
+                        "window_minutes": 300,
+                        "resets_at": int(datetime.datetime(2026, 10, 16, 16, 0, tzinfo=datetime.timezone.utc).timestamp()),
+                    },
+                    "secondary": {
+                        "used_percent": 5.0,
+                        "window_minutes": 10080,
+                        "resets_at": int(datetime.datetime(2026, 10, 23, 11, 0, tzinfo=datetime.timezone.utc).timestamp()),
+                    },
                 },
             },
         }),
@@ -231,6 +239,155 @@ def test_codex_usage_missing_dir(tmp_path: Path, policy: dict, now: datetime.dat
     result = codex_usage(policy, sessions_dir=tmp_path / "nope", now=now)
     assert result["tag"] == "unknown"
     assert result["available"] == "unknown"
+
+
+def _write_codex_weekly(path: Path, timestamp: str | None, percent: float, reset_at) -> None:
+    reset = int(reset_at.timestamp()) if isinstance(reset_at, datetime.datetime) else reset_at
+    event = {
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {},
+            "rate_limits": {
+                "primary": {"used_percent": percent, "window_minutes": 10080, "resets_at": reset},
+                "secondary": None,
+            },
+        },
+    }
+    if timestamp is not None:
+        event["timestamp"] = timestamp
+    path.write_text(json.dumps(event) + "\n", encoding="utf-8")
+
+
+def _iso_z(value: datetime.datetime) -> str:
+    return value.isoformat().replace("+00:00", "Z")
+
+
+@pytest.mark.parametrize("reset_delta,expected", [(1, "measured"), (0, "stale"), (-3600, "stale")])
+def test_codex_weekly_reading_expires_at_the_reset_boundary(tmp_path, policy, now, reset_delta, expected):
+    sample_at = now - datetime.timedelta(hours=9.6)
+    reset = now + datetime.timedelta(seconds=reset_delta)
+    _write_codex_weekly(tmp_path / "rollout.jsonl", _iso_z(sample_at), 89.0, reset)
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    weekly = result["rate_limits"]["primary"]
+    assert result["sample_age_seconds"] == int(9.6 * 3600)
+    assert weekly["used_percent"] == 89.0
+    assert result["tag"] == expected
+    if expected == "measured":
+        assert result["available"] is True
+        assert "tag" not in weekly
+    else:
+        assert result["available"] == "unknown"
+        assert weekly["tag"] == "stale"
+        assert "reset" in result["error"]
+
+
+def test_codex_still_current_weekly_quota_hold_is_preserved(tmp_path, policy, now):
+    sample_at = now - datetime.timedelta(minutes=10)
+    reset = now + datetime.timedelta(days=6)
+    _write_codex_weekly(tmp_path / "rollout.jsonl", _iso_z(sample_at), 99.0, reset)
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["tag"] == "measured"
+    assert result["available"] is False
+    assert "tag" not in result["rate_limits"]["primary"]
+
+
+def test_codex_fresh_zero_or_low_new_window_data_is_measured(tmp_path, policy, now):
+    sample_at = now - datetime.timedelta(minutes=10)
+    reset = now + datetime.timedelta(days=6)
+    _write_codex_weekly(tmp_path / "rollout.jsonl", _iso_z(sample_at), 0.0, reset)
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["tag"] == "measured"
+    assert result["available"] is True
+    assert result["sample_age_seconds"] == 600
+    assert result["rate_limits"]["primary"]["used_percent"] == 0.0
+
+
+def test_codex_timestamp_with_an_explicit_offset_is_compared_in_utc(tmp_path, policy, now):
+    reset = now + datetime.timedelta(days=6)
+    _write_codex_weekly(tmp_path / "rollout.jsonl", "2026-10-16T13:30:00+02:00", 5.0, reset)
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["tag"] == "measured"
+    assert result["sample_age_seconds"] == 30 * 60
+
+
+@pytest.mark.parametrize("timestamp", [None, "not-a-time", "2026-10-16T11:30:00", "2026-10-16T12:00:01Z"])
+def test_codex_missing_or_uncertain_sample_timestamp_is_unknown(tmp_path, policy, now, timestamp):
+    reset = now + datetime.timedelta(days=6)
+    _write_codex_weekly(tmp_path / "rollout.jsonl", timestamp, 89.0, reset)
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["tag"] == "unknown"
+    assert result["available"] == "unknown"
+    assert result["sample_age_seconds"] is None
+    assert result["rate_limits"]["primary"]["used_percent"] == 89.0
+
+
+@pytest.mark.parametrize("reset_at", [None, "bad", 0])
+def test_codex_missing_or_uncertain_reset_timestamp_is_unknown(tmp_path, policy, now, reset_at):
+    sample_at = now - datetime.timedelta(minutes=10)
+    _write_codex_weekly(tmp_path / "rollout.jsonl", _iso_z(sample_at), 89.0, reset_at)
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    weekly = result["rate_limits"]["primary"]
+    assert result["tag"] == "unknown"
+    assert result["available"] == "unknown"
+    assert weekly["used_percent"] == 89.0
+    assert weekly["tag"] == "unknown"
+
+
+def test_codex_reset_too_far_in_the_future_is_uncertain_not_current(tmp_path, policy, now):
+    sample_at = now - datetime.timedelta(minutes=10)
+    reset = now + datetime.timedelta(days=8)
+    _write_codex_weekly(tmp_path / "rollout.jsonl", _iso_z(sample_at), 89.0, reset)
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["tag"] == "unknown"
+    assert result["available"] == "unknown"
+    assert result["rate_limits"]["primary"]["tag"] == "unknown"
+
+
+def test_codex_stale_window_does_not_discard_a_valid_weekly_window(tmp_path, policy, now):
+    sample_at = now - datetime.timedelta(minutes=30)
+    event = {
+        "timestamp": _iso_z(sample_at),
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "info": {},
+            "rate_limits": {
+                "primary": {
+                    "used_percent": 95.0,
+                    "window_minutes": 300,
+                    "resets_at": int((now - datetime.timedelta(minutes=5)).timestamp()),
+                },
+                "secondary": {
+                    "used_percent": 20.0,
+                    "window_minutes": 10080,
+                    "resets_at": int((now + datetime.timedelta(days=3)).timestamp()),
+                },
+            },
+        },
+    }
+    (tmp_path / "rollout.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["tag"] == "measured"
+    assert result["available"] == "unknown"
+    assert result["rate_limits"]["primary"]["tag"] == "stale"
+    assert "tag" not in result["rate_limits"]["secondary"]
 
 
 def test_codex_usage_reads_recent_rollout_tail(tmp_path, policy, now, monkeypatch):
@@ -272,9 +429,10 @@ def test_codex_usage_skips_a_newer_rollout_without_token_count(tmp_path, policy,
 
 
 def _codex_reading(at, percent):
+    reset = int(datetime.datetime(2026, 10, 17, 12, 0, tzinfo=datetime.timezone.utc).timestamp())
     return json.dumps({"timestamp": at, "type": "event_msg", "payload": {
         "type": "token_count", "info": {}, "rate_limits": {
-            "primary": {"used_percent": percent, "window_minutes": 10080, "resets_at": 1}, "secondary": None}}})
+            "primary": {"used_percent": percent, "window_minutes": 10080, "resets_at": reset}, "secondary": None}}})
 
 
 def test_codex_usage_takes_the_newest_reading_not_the_newest_file(tmp_path, policy, now):
@@ -523,6 +681,7 @@ def test_cli_usage_prints_json(
         return [host.member({"name": "hx-claude", "agent_status": "idle"})]
 
     monkeypatch.setattr("hx.usage.live_members", fake_list)
+    monkeypatch.setattr("hx.usage._utcnow", lambda: now)
 
     code = cli.main(["usage"])
     assert code == 0

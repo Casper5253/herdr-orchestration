@@ -170,7 +170,7 @@ def _pool_status(pool: dict[str, Any], policy: dict[str, Any]) -> tuple[str, flo
     if sample_age is None or sample_age > stale_seconds:
         return "unknown", 1.0
     tag = pool.get("tag")
-    if tag == "unknown":
+    if tag in ("unknown", "stale", "partial"):
         return "unknown", 1.0
 
     rl = pool.get("rate_limits") or {}
@@ -180,11 +180,16 @@ def _pool_status(pool: dict[str, Any], policy: dict[str, Any]) -> tuple[str, flo
         primary_obj = rl.get("primary")
         if not primary_obj:
             return "unknown", 1.0
-        primary = primary_obj.get("used_percent")
-        if primary is None:
-            return "unknown", 1.0
         secondary_obj = rl.get("secondary")
         if secondary_obj is None:
+            return "unknown", 1.0
+        if any(
+            isinstance(obj, dict) and obj.get("tag") in ("unknown", "stale", "partial")
+            for obj in (primary_obj, secondary_obj)
+        ):
+            return "unknown", 1.0
+        primary = primary_obj.get("used_percent")
+        if primary is None:
             return "unknown", 1.0
         secondary = secondary_obj.get("used_percent", 0) / 100.0
         max_util = max(primary / 100.0, secondary)
