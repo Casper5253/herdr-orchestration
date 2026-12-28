@@ -1,4 +1,4 @@
-"""Shared provider reset commands and fresh-screen proof."""
+"""Shared provider reset commands and composer/fresh-screen proof."""
 
 import re
 
@@ -23,8 +23,19 @@ def _empty_text(text: str, kind: str) -> bool:
     return host._composer_empty(text, kind)
 
 
+def _last_prompt_empty(screen: str, kind: str) -> bool:
+    """Reduced-screen proof that the bottom prompt row is empty."""
+    lines = screen.splitlines()
+    rows = _prompt_rows(screen, kind)
+    if not rows:
+        return False
+    index, text = rows[-1]
+    return bool(text) and _empty_text(text, kind) and not any(
+        line.strip() for line in lines[index + 1:])
+
+
 def _minimal_prompt_empty(after: str, rows: list[tuple[int, str]], kind: str) -> bool:
-    """Accept the reduced fixture shape only when the prompt is the sole content."""
+    """Accept the reduced fresh fixture shape only when the prompt is the sole content."""
     index, text = rows[0]
     lines = after.splitlines()
     others = [line.strip() for number, line in enumerate(lines) if number != index and line.strip()]
@@ -46,11 +57,16 @@ def _bannered_empty_prompt(screen: str, kind: str) -> bool:
     return _minimal_prompt_empty(body, rows, kind)
 
 
-def _opencode_empty_prompt(screen: str) -> bool:
-    if ("▣" in screen or "esc interrupt" in screen
-            or re.search(r"^\s*▌\s+\S", screen, re.MULTILINE)
-            or host._composer_working(screen, "opencode")
-            or len(OPENCODE_PLACEHOLDER.findall(screen)) != 1):
+def _opencode_busy(screen: str) -> bool:
+    return bool(
+        "▣" in screen or "esc interrupt" in screen
+        or re.search(r"^\s*▌\s+\S", screen, re.MULTILINE)
+        or host._composer_working(screen, "opencode")
+    )
+
+
+def _opencode_composer_empty(screen: str) -> bool:
+    if _opencode_busy(screen):
         return False
     staged = host._composer_text(screen, "opencode")
     if staged is not None:
@@ -69,8 +85,35 @@ def _opencode_empty_prompt(screen: str) -> bool:
     return len(before) == 1 and bool(OPENCODE_PLACEHOLDER.fullmatch(before[0]))
 
 
+def _opencode_empty_prompt(screen: str) -> bool:
+    return bool(
+        len(OPENCODE_PLACEHOLDER.findall(screen)) == 1
+        and _opencode_composer_empty(screen)
+    )
+
+
+def has_empty_composer(screen, kind) -> bool:
+    """Positive evidence that the current composer holds no draft.
+
+    This is preflight evidence only: an active conversation may still need a
+    reset. It is deliberately weaker than fresh-screen proof, but never treats
+    uncertain or nonempty composer text as empty.
+    """
+    screen = str(screen or "")
+    if kind == "opencode":
+        return _opencode_composer_empty(screen)
+    if kind in PROMPT:
+        staged = host._composer_text(screen, kind, allow_full_devin=True)
+        if staged is not None:
+            return _empty_text(staged, kind)
+        if kind == "codex" and host._CODEX_SCROLL_HINT.search(screen):
+            return False
+        return _last_prompt_empty(screen, kind)
+    return False
+
+
 def is_fresh_screen(screen, kind):
-    """Positive evidence of the provider's empty prompt, never merely the word Ask."""
+    """Positive evidence of the provider's fresh empty prompt, never merely the word Ask."""
     screen = str(screen or "")
     if kind == "opencode":
         return _opencode_empty_prompt(screen)

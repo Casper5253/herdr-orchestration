@@ -12,6 +12,7 @@ Then run Start-HerdrAppTeam.ps1 to start what is missing.
 import argparse
 import json
 import re
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -59,14 +60,21 @@ def is_fresh(screen, kind):
     return reset_proof.is_fresh_screen(screen, kind)
 
 
-def is_leftover(staged):
-    """An hc note or a half-typed reset may go; anything else can be the creator's own draft."""
-    text = (staged or "").strip()
-    return text.startswith(("<hc", "/clear"))
+def proven_fresh(screen, kind):
+    return getattr(screen, "complete", None) is True and is_fresh(screen, kind)
 
 
 def read(app, address):
+    if hasattr(app, "read_address"):
+        return app.read_address(address, 200)
     return app._run("read", address).stdout or ""
+
+
+def read_screen(app, address):
+    try:
+        return read(app, address)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+        return ""
 
 
 def clear(app, seat):
@@ -77,22 +85,27 @@ def clear(app, seat):
         time.sleep(0.5)
     else:
         return "FAILED: still working after 30 s"
-    screen = read(app, address)
-    if is_fresh(screen, kind):
+    screen = read_screen(app, address)
+    if getattr(screen, "complete", None) is not True:
+        return "FAILED: composer not empty or unproven; no reset keys sent"
+    if proven_fresh(screen, kind):
         return "already fresh"
+    if not reset_proof.has_empty_composer(screen, kind):
+        return "FAILED: composer not empty or unproven; no reset keys sent"
     if kind == "codex" and re.search(r"esc (latest|close)|Back to bottom", screen[-1500:]):
         app.press(seat, "esc")
         time.sleep(1)
-    if kind == "codex" and is_leftover(host._composer_text(read(app, address), kind)):
-        app.press(seat, "ctrl+c")
-        time.sleep(1)
+        screen = read_screen(app, address)
+        if (getattr(screen, "complete", None) is not True
+                or not reset_proof.has_empty_composer(screen, kind)):
+            return "FAILED: composer not empty or unproven; no reset keys sent"
     problem = None
     try:
         app.send_slash(seat, CLEAR[kind])
     except host.SendNotAttempted as exc:
         problem = str(exc)
     for _ in range(20):
-        if is_fresh(read(app, address), kind):
+        if proven_fresh(read_screen(app, address), kind):
             return "cleared"
         time.sleep(0.5)
     return f"FAILED: {problem or 'no fresh screen after ' + CLEAR[kind]}"

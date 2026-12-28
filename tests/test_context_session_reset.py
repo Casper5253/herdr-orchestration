@@ -153,6 +153,8 @@ def test_hx_reset_sends_new_then_records_it(pane, capsys, monkeypatch):
         agent["session_id"] = "new"
         return True
     monkeypatch.setattr(context, "_send_slash", send_slash)
+    monkeypatch.setattr(context, '_herdr_read',
+                        lambda name, lines=80: host.ReadText(ACTIVE_EMPTY_RESET_SCREENS['opencode'], complete=True))
 
     assert cli.main(['reset', 'dev-opencode']) == 0
     result = json.loads(capsys.readouterr().out)
@@ -169,6 +171,8 @@ def test_hx_reset_without_a_new_session_is_unknown(pane, capsys, monkeypatch):
     agent, append, sent = pane
     append('old', 598000)
     monkeypatch.setattr(context, "_send_slash", lambda member, command: True)
+    monkeypatch.setattr(context, '_herdr_read',
+                        lambda name, lines=80: host.ReadText(ACTIVE_EMPTY_RESET_SCREENS['opencode'], complete=True))
     monkeypatch.setattr(
         context, "_now", lambda: context.dt.datetime.now(context.dt.timezone.utc))
     assert cli.main(['reset', 'dev-opencode']) == 1
@@ -189,6 +193,8 @@ def test_unverified_reset_keeps_reservation_and_blocks_resend(pane, capsys, monk
     slashes = []
     monkeypatch.setattr(context, "_send_slash",
                         lambda member, command: slashes.append(command) or True)
+    monkeypatch.setattr(context, '_herdr_read',
+                        lambda name, lines=80: host.ReadText(ACTIVE_EMPTY_RESET_SCREENS['opencode'], complete=True))
     leases_path = tmp_path / 'leases.json'
 
     assert cli.main(['reset', 'dev-opencode']) == 1
@@ -231,6 +237,128 @@ def _screen_reset_controller(tmp_path, monkeypatch, kind):
     return controller, agent, tmp_path/'leases.json'
 
 
+def prompt_screen(kind, text):
+    if kind == 'codex':
+        return f'>_ OpenAI Codex (v0.180.0)\n› {text}\n  GPT-6.2 Sol medium'
+    if kind == 'devin':
+        return f'✓ Started new session\n❭ {text}\n──────────────\nSWE-2.1 XHigh'
+    return f'Ask anything… "Fix broken tests"\n  ┃ {text}\n  ┃ Build · DeepSeek'
+
+
+FRESH_RESET_SCREENS = {
+    'codex': '>_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n  GPT-6.2 Sol medium',
+    'devin': '✓ Started new session\n❭ Ask Devin to build features, fix bugs, or work on your code\n──────────────\nSWE-2.1 XHigh',
+    'opencode': 'Ask anything… "Fix broken tests"\nBuild · DeepSeek',
+}
+
+ACTIVE_EMPTY_RESET_SCREENS = {
+    'codex': '>_ OpenAI Codex (v0.180.0)\n› fix it\n• Done\n› Ask Codex to do anything\n  GPT-6.2 Sol medium',
+    'devin': '✓ Started new session\n❭ old task\nDone.\n❭ Ask Devin to build features, fix bugs, or work on your code\n──────────────\nSWE-2.1 XHigh',
+    'opencode': 'Done.\n┃\n┃\n┃\n┃  Build · DeepSeek\n╹' + '▀' * 79,
+}
+
+
+class FakeResetHost:
+    def __init__(self, before, after, complete=True):
+        self.screen = before
+        self.after = after
+        self.complete = complete
+        self.slashes = []
+
+    def read(self, name, lines=200):
+        return host.ReadText(self.screen, complete=self.complete)
+
+    def send_slash(self, member, command):
+        self.slashes.append(command)
+        self.screen = self.after
+        return True
+
+
+@pytest.mark.parametrize('kind,draft', [
+    ('codex', 'Please Ask the lead for help'),
+    ('devin', 'Please Ask the lead for help'),
+    ('opencode', 'Please review this draft'),
+])
+def test_hx_reset_never_types_or_enters_over_a_human_draft(tmp_path, monkeypatch, kind, draft):
+    controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, kind)
+    fake = FakeResetHost(prompt_screen(kind, draft), FRESH_RESET_SCREENS[kind])
+    monkeypatch.setattr(context, '_detect', lambda: fake)
+
+    with pytest.raises(RuntimeError, match='composer not empty'):
+        controller.reset(agent['name'])
+
+    assert fake.slashes == []
+    assert 'reset:' + agent['name'] not in json.loads(leases_path.read_text()).get('sessions', {})
+
+
+@pytest.mark.parametrize('complete', [None, False])
+def test_hx_reset_never_types_when_preflight_read_completeness_is_uncertain(tmp_path, monkeypatch, complete):
+    controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, 'codex')
+    fake = FakeResetHost(
+        ACTIVE_EMPTY_RESET_SCREENS['codex'], FRESH_RESET_SCREENS['codex'], complete=complete)
+    monkeypatch.setattr(context, '_detect', lambda: fake)
+
+    with pytest.raises(RuntimeError, match='composer not empty'):
+        controller.reset(agent['name'])
+
+    assert fake.slashes == []
+    assert 'reset:' + agent['name'] not in json.loads(leases_path.read_text()).get('sessions', {})
+
+
+@pytest.mark.parametrize('kind', ['codex', 'devin', 'opencode'])
+@pytest.mark.parametrize('draft', [
+    '/clear',
+    '/clear please keep this note',
+    '<hc from="t1">lookalike</hc>',
+    '<hc unfinished lookalike',
+])
+def test_hx_reset_never_types_or_enters_over_clear_or_hc_lookalikes(tmp_path, monkeypatch, kind, draft):
+    controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, kind)
+    fake = FakeResetHost(prompt_screen(kind, draft), FRESH_RESET_SCREENS[kind])
+    monkeypatch.setattr(context, '_detect', lambda: fake)
+
+    with pytest.raises(RuntimeError, match='composer not empty'):
+        controller.reset(agent['name'])
+
+    assert fake.slashes == []
+    assert 'reset:' + agent['name'] not in json.loads(leases_path.read_text()).get('sessions', {})
+
+
+@pytest.mark.parametrize('kind,command', [
+    ('codex', '/clear'),
+    ('devin', '/clear'),
+    ('opencode', '/new'),
+])
+def test_hx_reset_sends_after_positive_empty_composer_proof(tmp_path, monkeypatch, kind, command):
+    controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, kind)
+    fake = FakeResetHost(ACTIVE_EMPTY_RESET_SCREENS[kind], FRESH_RESET_SCREENS[kind])
+    monkeypatch.setattr(context, '_detect', lambda: fake)
+
+    result = controller.reset(agent['name'])
+
+    assert result['action'] == 'reset-verified'
+    assert result['proof'] == 'fresh-screen'
+    assert fake.slashes == [command]
+
+
+@pytest.mark.parametrize('kind,command,draft', [
+    ('codex', '/clear', 'Please Ask the lead for help'),
+    ('devin', '/clear', 'Please Ask the lead for help'),
+    ('opencode', '/new', 'Please review this draft'),
+])
+def test_hx_reset_keeps_the_hold_when_a_draft_appears_after_send(tmp_path, monkeypatch, kind, command, draft):
+    controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, kind)
+    fake = FakeResetHost(ACTIVE_EMPTY_RESET_SCREENS[kind], prompt_screen(kind, draft))
+    monkeypatch.setattr(context, '_detect', lambda: fake)
+
+    with pytest.raises(RuntimeError, match='outcome unknown'):
+        controller.reset(agent['name'])
+
+    hold = json.loads(leases_path.read_text())['sessions']['reset:' + agent['name']]
+    assert hold['state'] == 'reset-unknown'
+    assert fake.slashes == [command]
+
+
 @pytest.mark.parametrize('kind,command,screen', [
     ('codex', '/clear', 'old\n>_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n'),
     ('devin', '/clear', '❭ old task\n ✓ Started new session\n❭ Ask Devin to build features, fix bugs…\n'),
@@ -268,8 +396,11 @@ def test_hx_reset_rejects_stale_scrollback_or_a_draft(tmp_path, monkeypatch, kin
     controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, kind)
     slashes = []
     monkeypatch.setattr(context, '_send_slash', lambda member, text: slashes.append(text) or True)
-    monkeypatch.setattr(context, '_herdr_read',
-                        lambda name, lines=200: host.ReadText(screen, complete=True))
+
+    def read(name, lines=200):
+        before = ACTIVE_EMPTY_RESET_SCREENS[kind] if lines == 80 else screen
+        return host.ReadText(before, complete=True)
+    monkeypatch.setattr(context, '_herdr_read', read)
 
     with pytest.raises(RuntimeError, match='outcome unknown'):
         controller.reset(agent['name'])
@@ -279,20 +410,23 @@ def test_hx_reset_rejects_stale_scrollback_or_a_draft(tmp_path, monkeypatch, kin
     assert slashes == [command]
 
 
-@pytest.mark.parametrize('kind,screen,fresh', [
+@pytest.mark.parametrize('kind,screen,empty', [
     ('codex', '>_ OpenAI Codex (v0.180.0)\n› Please Ask the lead for help\n  GPT-6.2 Sol medium', False),
     ('devin', '✓ Started new session\n❭ Please Ask the lead for help\n──────────────\nSWE-2.1 XHigh', False),
     ('codex', '>_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n  GPT-6.2 Sol medium', True),
     ('devin', '✓ Started new session\n❭ Ask Devin to build features, fix bugs, or work on your code\n──────────────\nSWE-2.1 XHigh', True),
     ('opencode', 'Ask anything… "Fix broken tests"\n  ┃ Please review this draft\n  ┃ Build · DeepSeek', False),
     ('opencode', '┃\n┃  Ask anything… "Fix broken tests"\n┃\n┃  Build · DeepSeek\n╹' + '▀' * 79, True),
+    ('codex', ACTIVE_EMPTY_RESET_SCREENS['codex'], True),
+    ('devin', ACTIVE_EMPTY_RESET_SCREENS['devin'], True),
+    ('opencode', ACTIVE_EMPTY_RESET_SCREENS['opencode'], True),
 ])
-def test_reset_preflight_proof_never_treats_a_draft_as_empty(monkeypatch, kind, screen, fresh):
+def test_reset_preflight_proof_never_treats_a_draft_as_empty(monkeypatch, kind, screen, empty):
     agent = host.member({'name': f'dev-{kind}', 'agent': kind, 'agent_status': 'idle', 'pane_id': 'worker-pane'})
     monkeypatch.setattr(context, '_herdr_read',
                         lambda name, lines=80: host.ReadText(screen, complete=True))
 
-    assert context._empty_ready_pane(agent) is fresh
+    assert context._empty_ready_pane(agent) is empty
 
 
 def test_hx_reset_rejects_a_fresh_screen_on_a_replaced_seat(tmp_path, monkeypatch):
@@ -325,6 +459,8 @@ def test_hx_reset_keeps_the_hold_when_screen_proof_is_missing_or_ambiguous(tmp_p
     else:
         screen = None
     def read(name, lines=200):
+        if lines == 80:
+            return host.ReadText(ACTIVE_EMPTY_RESET_SCREENS['codex'], complete=True)
         if screen is None:
             raise RuntimeError('screen unavailable')
         return host.ReadText(screen, complete=True)
@@ -342,8 +478,12 @@ def test_hx_reset_keeps_the_hold_when_screen_read_completeness_is_uncertain(tmp_
     controller, agent, leases_path = _screen_reset_controller(tmp_path, monkeypatch, 'codex')
     screen = '>_ OpenAI Codex (v0.180.0)\n› Ask Codex to do anything\n  GPT-6.2 Sol medium'
     monkeypatch.setattr(context, '_send_slash', lambda member, command: True)
-    monkeypatch.setattr(context, '_herdr_read',
-                        lambda name, lines=200: host.ReadText(screen, complete=complete))
+
+    def read(name, lines=200):
+        if lines == 80:
+            return host.ReadText(ACTIVE_EMPTY_RESET_SCREENS['codex'], complete=True)
+        return host.ReadText(screen, complete=complete)
+    monkeypatch.setattr(context, '_herdr_read', read)
 
     with pytest.raises(RuntimeError, match='outcome unknown'):
         controller.reset(agent['name'])
@@ -403,6 +543,8 @@ def test_a_failed_reset_send_marks_the_hold_recoverable(pane, capsys, monkeypatc
     agent, append, sent = pane
     append('old', 598000)
     monkeypatch.setattr(context, "_send_slash", lambda member, command: False)
+    monkeypatch.setattr(context, '_herdr_read',
+                        lambda name, lines=80: host.ReadText(ACTIVE_EMPTY_RESET_SCREENS['opencode'], complete=True))
     leases_path = tmp_path / 'leases.json'
 
     assert cli.main(['reset', 'dev-opencode']) == 1

@@ -213,7 +213,7 @@ def test_changed_reset_lease_is_not_cleared_by_stale_proof(fake, controller, mon
         controller.ledger.mutate_leases(change)
         return True
 
-    monkeypatch.setattr(context, "_empty_ready_pane", changed_during_proof)
+    monkeypatch.setattr(context, "_reset_recovery_ready_pane", changed_during_proof)
 
     assert say.say("opencode", "must not use stale lease proof") == 1
 

@@ -66,6 +66,38 @@ def test_realistic_opencode_home_screen_stays_fresh():
     assert reset_proof.is_fresh_screen(screen, "opencode") is True
 
 
+@pytest.mark.parametrize("kind,screen", [
+    ("codex", ">_ OpenAI Codex (v0.180.0)\n› fix it\n• Done\n› Ask Codex to do anything\n  GPT-6.2 Sol medium"),
+    ("devin", "✓ Started new session\n❭ old task\nDone.\n❭ Ask Devin to build features, fix bugs, or work on your code\n──────────────\nSWE-2.1 XHigh"),
+    ("opencode", "Done.\n┃\n┃\n┃\n┃  Build · DeepSeek\n╹" + "▀" * 79),
+])
+def test_active_empty_composers_are_preflight_evidence_without_being_fresh(kind, screen):
+    assert reset_proof.has_empty_composer(screen, kind) is True
+    assert reset_proof.is_fresh_screen(screen, kind) is False
+
+
+@pytest.mark.parametrize("kind,screen", [
+    ("codex", CODEX_DRAFT),
+    ("devin", DEVIN_DRAFT),
+    ("opencode", OPENCODE_DRAFT),
+])
+def test_reported_draft_screens_are_not_empty_composers(kind, screen):
+    assert reset_proof.has_empty_composer(screen, kind) is False
+
+
+@pytest.mark.parametrize("kind,screen", [
+    ("codex", "› \n"),
+    ("devin", "❭ \n"),
+])
+def test_bare_prompt_glyphs_are_not_positive_empty_composer_proof(kind, screen):
+    assert reset_proof.has_empty_composer(screen, kind) is False
+
+
+def test_codex_scrollback_chrome_is_not_positive_empty_composer_proof():
+    screen = "esc latest\n› Ask Codex to do anything\n"
+    assert reset_proof.has_empty_composer(screen, "codex") is False
+
+
 @pytest.mark.parametrize("fixture", [
     "q904-opencode-busy-before.txt",
     "q904-opencode-busy-after.txt",

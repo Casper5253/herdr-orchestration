@@ -125,13 +125,22 @@ def _empty_ready_pane(agent: host.Member) -> bool:
         return False
     if getattr(screen, "complete", None) is not True:
         return False
+    return reset_proof.has_empty_composer(screen, kind)
+
+
+def _reset_recovery_ready_pane(agent: host.Member) -> bool:
+    """Readiness evidence accepted for retiring an already-recorded reset hold."""
+    kind = str(agent.get("kind") or "")
+    if agent.get("status") not in READY or kind not in reset_proof.CLEAR_COMMANDS:
+        return False
+    try:
+        screen = _herdr_read(str(agent.get("name") or ""), lines=80)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+        return False
+    if getattr(screen, "complete", None) is not True:
+        return False
     if kind == "opencode":
-        staged = host._composer_text(screen, kind)
-        return bool(
-            staged is not None
-            and host._composer_empty(staged, kind)
-            and not host._composer_working(screen, kind)
-        )
+        return reset_proof.has_empty_composer(screen, kind)
     return reset_proof.is_fresh_screen(screen, kind)
 
 
@@ -251,7 +260,7 @@ def clear_verified_reset_hold(agent: host.Member, led: ledger.Ledger,
         )
         recorded = accepted_recent or _current_reset_record(
             name, held_sid, policy, resets_path, requested)
-        if recorded and _empty_ready_pane(agent):
+        if recorded and _reset_recovery_ready_pane(agent):
             proof = "recorded reset and empty ready pane"
     if proof is None:
         return False
@@ -1304,6 +1313,13 @@ class Controller:
                     **write_reset(self.resets_path, name, verdict.get("from_sid") or sid)}
         if verdict["action"] == "blocked":
             raise RuntimeError(verdict["reason"])
+        if not _empty_ready_pane(agent):
+            def unreserve(leases: dict[str, Any]) -> None:
+                entry = leases.get("sessions", {}).get(hold)
+                if isinstance(entry, dict) and entry.get("token") == token:
+                    leases.get("sessions", {}).pop(hold, None)
+            self.ledger.mutate_leases(unreserve)
+            raise RuntimeError(f"composer not empty or unproven; no reset keys sent (owner {owner})")
         refused = None
         try:
             accepted = _send_slash(agent, command)
