@@ -62,6 +62,10 @@ class Harness:
         self.read_complete = True
         self.read_fail = False
         self.labels_in_listing = labels_in_listing
+        self.get_counts = {}
+        self.second_get_changes = {}
+        self.fail_second_get = set()
+        self.expect_no_mutation = False
         self.app = {
             "spaces": [{
                 "id": "sp-pod1", "name": "Pod 1", "folder": str(self.project),
@@ -102,14 +106,33 @@ class Harness:
                 listing.append(item)
             return self.done(argv, {"terminals": listing, "hidden_finished": 0})
         if action == "get":
-            return self.done(argv, self.rows[argv[2]])
+            address = argv[2]
+            self.get_counts[address] = self.get_counts.get(address, 0) + 1
+            detail = json.loads(json.dumps(self.rows[address]))
+            if self.get_counts[address] == 2:
+                if address in self.fail_second_get:
+                    return subprocess.CompletedProcess(argv, 1, "", "get failed")
+                change = self.second_get_changes.get(address)
+                if change == "remove-parent":
+                    detail.pop("parent", None)
+                elif change == "parent-role-other":
+                    detail["labels"]["role"] = "other"
+                elif change == "wrong-address":
+                    detail["address"] = "t999"
+                elif change == "bump-seen":
+                    detail["labels"]["herdr.seen"] = str(int(detail["labels"]["herdr.seen"]) + 1)
+            return self.done(argv, detail)
         if action == "kill":
+            if self.expect_no_mutation:
+                raise AssertionError(f"unexpected mutation {argv}")
             if self.kill_fail:
                 return subprocess.CompletedProcess(argv, 1, "", "kill failed")
             self.rows[argv[2]]["state"] = "finished"
             self.parent_draft = self.parent_note
             return self.done(argv, {})
         if action == "run":
+            if self.expect_no_mutation:
+                raise AssertionError(f"unexpected mutation {argv}")
             if self.run_fail:
                 return subprocess.CompletedProcess(argv, 1, "", "run failed")
             self.run_argv = list(argv)
@@ -141,6 +164,8 @@ class Harness:
                         "Ask Devin to build features, fix bugs, or work on your code", self.worker_draft, 1)
             return self.done(argv, {"text": ready, "complete": self.read_complete, "how": "screen"})
         if action == "keys":
+            if self.expect_no_mutation:
+                raise AssertionError(f"unexpected mutation {argv}")
             self.keys.append(tuple(argv))
             if argv[2] == self.parent_address and "enter" in argv[3:]:
                 self.parent_draft = ""
@@ -357,3 +382,46 @@ def test_failed_empty_read_never_authorizes_restart(harness):
         seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
 
     assert not [command for command in harness.commands if command[0] == "hc" and command[1] in {"kill", "run", "keys"}]
+
+
+@pytest.mark.parametrize(
+    ("address", "change", "refusal"),
+    [
+        ("t15t", "remove-parent", r"final hc get for opencode1 seat changed identity fields: parent"),
+        ("t8", "parent-role-other", r"final hc get for parent sol1 changed identity fields: labels"),
+        ("t15t", "wrong-address", r"final hc get for opencode1 seat returned t999, not t15t"),
+    ],
+)
+def test_final_get_identity_mismatch_is_refused_before_mutation(harness, address, change, refusal):
+    seat_restart = load_tool()
+    harness.expect_no_mutation = True
+    harness.second_get_changes[address] = change
+
+    with pytest.raises(ValueError, match=refusal):
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert not [command for command in harness.commands if command[0] == "hc" and command[1] in {"kill", "run", "keys"}]
+
+
+@pytest.mark.parametrize(
+    ("address", "what"),
+    [("t15t", "opencode1 seat"), ("t8", "parent sol1")],
+)
+def test_final_get_detail_failure_is_refused_before_mutation(harness, address, what):
+    seat_restart = load_tool()
+    harness.expect_no_mutation = True
+    harness.fail_second_get.add(address)
+
+    with pytest.raises(ValueError, match=f"final hc get for {what} failed"):
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert not [command for command in harness.commands if command[0] == "hc" and command[1] in {"kill", "run", "keys"}]
+
+
+def test_final_get_volatile_seen_change_does_not_block_positive_replacement(harness):
+    seat_restart = load_tool()
+    harness.second_get_changes["t15t"] = "bump-seen"
+
+    result = seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert result["address"] == "t20"

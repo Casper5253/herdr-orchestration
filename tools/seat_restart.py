@@ -158,6 +158,46 @@ def _labels_match(before, after):
     return left == right
 
 
+def _provider(row):
+    status = row.get("status")
+    if isinstance(status, dict):
+        return status.get("app") or row.get("agent")
+    return row.get("agent")
+
+
+def _identity_fields(row):
+    status = row.get("status") if isinstance(row.get("status"), dict) else {}
+    return {
+        "name": row.get("name"),
+        "parent": row.get("parent"),
+        "cwd": row.get("cwd"),
+        "agent": row.get("agent"),
+        "provider": _provider(row),
+        "status_app": status.get("app"),
+        "labels": {key: value for key, value in _labels(row).items() if key != "herdr.seen"},
+    }
+
+
+def _final_detail(hc, address, what):
+    try:
+        return hc._detail(address)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"final hc get for {what} failed: {exc}") from exc
+
+
+def _require_final_identity(expected, actual, requested_address, what):
+    actual_address = str(actual.get("address") or "")
+    if actual_address != requested_address:
+        raise ValueError(f"final hc get for {what} returned {actual_address or 'no address'}, not {requested_address}")
+    if actual.get("state") != "live":
+        raise ValueError(f"final hc get for {what} is not live")
+    before = _identity_fields(expected)
+    after = _identity_fields(actual)
+    changed = [field for field in before if before[field] != after[field]]
+    if changed:
+        raise ValueError(f"final hc get for {what} changed identity fields: {', '.join(changed)}")
+
+
 def _run_argv(role, team, labels, parent, cwd, program):
     argv = ["hc", "run", "--bg", "--outlive-parent", "--parent", parent,
             "--name", f"{team}-{role}", "--cwd", str(cwd)]
@@ -232,7 +272,8 @@ def restart(role, cwd, *, dry_run=False, runner=default_runner, policy=None, hom
     rows = _roster(hc)
     row = _find_seat(rows, role)
     address = str(row.get("address") or "")
-    detail = hc._detail(address)
+    detail = _final_detail(hc, address, f"{role} seat")
+    _require_final_identity(row, detail, address, f"{role} seat")
     if detail.get("state") != "live" or _labels(detail).get("role") != role:
         raise ValueError(f"{role} seat changed before restart")
     provider = detail.get("status", {}).get("app") if isinstance(detail.get("status"), dict) else detail.get("agent")
@@ -251,10 +292,11 @@ def restart(role, cwd, *, dry_run=False, runner=default_runner, policy=None, hom
     parent_row = _find_role(rows, team, str(spec["parent"]))
     if parent_row is None:
         raise ValueError(f"parent {spec['parent']} is not live")
-    parent = str(detail.get("parent") or parent_row.get("address") or "")
+    parent = str(detail.get("parent") or "")
     if not parent or parent != str(parent_row.get("address") or ""):
         raise ValueError(f"{role} parent is missing or is not {spec['parent']}")
-    parent_detail = hc._detail(parent)
+    parent_detail = _final_detail(hc, parent, f"parent {spec['parent']}")
+    _require_final_identity(parent_row, parent_detail, parent, f"parent {spec['parent']}")
     if parent_detail.get("state") != "live":
         raise ValueError(f"parent {spec['parent']} is not live")
 
