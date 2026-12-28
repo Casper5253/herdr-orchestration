@@ -58,11 +58,12 @@ def _bannered_empty_prompt(screen: str, kind: str) -> bool:
 
 
 def _opencode_busy(screen: str) -> bool:
-    return bool(
-        "▣" in screen or "esc interrupt" in screen
-        or re.search(r"^\s*▌\s+\S", screen, re.MULTILINE)
-        or host._composer_working(screen, "opencode")
-    )
+    return "esc interrupt" in screen or host._composer_working(screen, "opencode")
+
+
+def _opencode_conversation(screen: str) -> bool:
+    """A finished turn stays on screen: not fresh, but its composer can be empty."""
+    return "▣" in screen or bool(re.search(r"^\s*▌\s+\S", screen, re.MULTILINE))
 
 
 def _opencode_composer_empty(screen: str) -> bool:
@@ -87,7 +88,8 @@ def _opencode_composer_empty(screen: str) -> bool:
 
 def _opencode_empty_prompt(screen: str) -> bool:
     return bool(
-        len(OPENCODE_PLACEHOLDER.findall(screen)) == 1
+        not _opencode_conversation(screen)
+        and len(OPENCODE_PLACEHOLDER.findall(screen)) == 1
         and _opencode_composer_empty(screen)
     )
 

@@ -62,7 +62,7 @@ def test_valid_empty_prompt_screens_stay_fresh(kind, screen):
 
 
 def test_realistic_opencode_home_screen_stays_fresh():
-    screen = (Path(__file__).parent / "fixtures" / "q572" / "opencode-home.txt").read_text()
+    screen = (Path(__file__).parent / "fixtures" / "q572" / "opencode-home.txt").read_text(encoding="utf-8")
     assert reset_proof.is_fresh_screen(screen, "opencode") is True
 
 
@@ -103,7 +103,7 @@ def test_codex_scrollback_chrome_is_not_positive_empty_composer_proof():
     "q904-opencode-busy-after.txt",
 ])
 def test_busy_opencode_screens_are_not_fresh(fixture):
-    screen = (Path(__file__).parent / "fixtures" / fixture).read_text()
+    screen = (Path(__file__).parent / "fixtures" / fixture).read_text(encoding="utf-8")
     assert reset_proof.is_fresh_screen(screen, "opencode") is False
 
 
@@ -138,3 +138,18 @@ def test_duplicate_prompts_are_ambiguous_not_fresh(kind, screen):
 ])
 def test_missing_uncertain_or_unknown_proof_is_not_fresh(kind, screen):
     assert reset_proof.is_fresh_screen(screen, kind) is False
+
+
+def test_opencode_after_a_finished_turn_is_empty_but_not_fresh():
+    """Both live OpenCode seats on 28 December: idle, empty box, last turn still on screen."""
+    screen = (
+        "     All four granted runs passed.\n"
+        "     ▣  Build · DeepSeek V4.1 Flash 1214 · 3m 52s\n"
+        "  ┃\n  ┃\n  ┃\n  ┃  Build · DeepSeek V4.1 Flash 1214 OpenCode Go\n"
+        "  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n"
+        "   C:\\Users\\someone\\repo      110.5K (11%) · $0.04  ctrl+p commands\n"
+    )
+    assert reset_proof.has_empty_composer(screen, "opencode")
+    assert not reset_proof.is_fresh_screen(screen, "opencode")
+    draft = screen.replace("  ┃\n  ┃\n  ┃\n", "  ┃\n  ┃  Please review this draft\n  ┃\n")
+    assert not reset_proof.has_empty_composer(draft, "opencode")
