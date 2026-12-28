@@ -65,6 +65,11 @@ class Harness:
         self.get_counts = {}
         self.second_get_changes = {}
         self.fail_second_get = set()
+        self.fail_get_after_first_read = set()
+        self.after_first_worker_read_change = None
+        self.after_devin_init_change = None
+        self.final_read_complete = True
+        self.worker_reads = 0
         self.expect_no_mutation = False
         self.app = {
             "spaces": [{
@@ -90,7 +95,9 @@ class Harness:
             if argv[1:3] == ["do", "pane.focus"]:
                 return self.done(argv, {"ok": True})
         if tool == "hx" and argv[1:3] == ["devin-rules", "init"]:
-            return self.done(argv, {})
+            result = self.done(argv, {})
+            self._apply_boundary_change(self.after_devin_init_change)
+            return result
         if tool != "hc":
             raise AssertionError(f"unexpected command {argv}")
         action = argv[1]
@@ -108,6 +115,8 @@ class Harness:
         if action == "get":
             address = argv[2]
             self.get_counts[address] = self.get_counts.get(address, 0) + 1
+            if self.worker_reads and address in self.fail_get_after_first_read:
+                return subprocess.CompletedProcess(argv, 1, "", "get failed")
             detail = json.loads(json.dumps(self.rows[address]))
             if self.get_counts[address] == 2:
                 if address in self.fail_second_get:
@@ -155,6 +164,8 @@ class Harness:
             assert argv[2] in {self.worker_address, "t20"}
             if self.read_fail and argv[2] == self.worker_address:
                 return subprocess.CompletedProcess(argv, 1, "", "read failed")
+            if argv[2] == self.worker_address:
+                self.worker_reads += 1
             ready = DEVIN_READY if self.provider == "devin" else OPENCODE_READY
             if self.worker_draft and argv[2] == self.worker_address:
                 if self.provider == "opencode":
@@ -162,7 +173,14 @@ class Harness:
                 else:
                     ready = ready.replace(
                         "Ask Devin to build features, fix bugs, or work on your code", self.worker_draft, 1)
-            return self.done(argv, {"text": ready, "complete": self.read_complete, "how": "screen"})
+            if argv[2] == self.worker_address and self.worker_reads > 1:
+                complete = self.final_read_complete
+            else:
+                complete = self.read_complete
+            result = self.done(argv, {"text": ready, "complete": complete, "how": "screen"})
+            if argv[2] == self.worker_address and self.worker_reads == 1:
+                self._apply_boundary_change(self.after_first_worker_read_change)
+            return result
         if action == "keys":
             if self.expect_no_mutation:
                 raise AssertionError(f"unexpected mutation {argv}")
@@ -171,6 +189,27 @@ class Harness:
                 self.parent_draft = ""
             return self.done(argv, {})
         raise AssertionError(f"unexpected hc action {argv}")
+
+    def _apply_boundary_change(self, change):
+        if not change:
+            return
+        worker = self.rows[self.worker_address]
+        if change == "working":
+            worker["status"]["state"] = "working"
+        elif change == "draft":
+            self.worker_draft = "human draft after proof"
+        elif change == "worker-role-other":
+            worker["labels"]["role"] = "other"
+        elif change == "parent-role-other":
+            self.rows[self.parent_address]["labels"]["role"] = "other"
+        elif change == "worker-parent-missing":
+            worker.pop("parent", None)
+        elif change == "worker-address-t999":
+            worker["address"] = "t999"
+        elif change == "worker-provider-devin":
+            worker["status"]["app"] = "devin"
+        else:
+            raise AssertionError(f"unknown boundary change {change}")
 
     @staticmethod
     def done(argv, data):
@@ -425,3 +464,85 @@ def test_final_get_volatile_seen_change_does_not_block_positive_replacement(harn
     result = seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
 
     assert result["address"] == "t20"
+
+
+def _no_close_key_or_launch(harness):
+    return not [command for command in harness.commands if command[0] == "hc" and command[1] in {"kill", "run", "keys"}]
+
+
+def _boundary_harness(tmp_path, monkeypatch, role, provider, change, *, after_init=False):
+    monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
+    harness = Harness(tmp_path, role, provider)
+    harness.expect_no_mutation = True
+    if after_init:
+        harness.after_devin_init_change = change
+    else:
+        harness.after_first_worker_read_change = change
+    return harness
+
+
+@pytest.mark.parametrize(("role", "provider"), [("opencode1", "opencode"), ("devin1", "devin")])
+@pytest.mark.parametrize("change", ["working", "draft"])
+def test_post_proof_change_before_close_is_refused(tmp_path, monkeypatch, role, provider, change):
+    seat_restart = load_tool()
+    harness = _boundary_harness(tmp_path, monkeypatch, role, provider, change)
+
+    with pytest.raises(ValueError) as error:
+        seat_restart.restart(role, harness.project, runner=harness, policy=usage.load_policy())
+
+    expected = "working" if change == "working" else "not visibly empty"
+    assert expected in str(error.value)
+    assert _no_close_key_or_launch(harness)
+
+
+@pytest.mark.parametrize("change", ["working", "draft"])
+def test_devin_change_after_rules_init_before_close_is_refused(tmp_path, monkeypatch, change):
+    seat_restart = load_tool()
+    harness = _boundary_harness(tmp_path, monkeypatch, "devin1", "devin", change, after_init=True)
+
+    with pytest.raises(ValueError) as error:
+        seat_restart.restart("devin1", harness.project, runner=harness, policy=usage.load_policy())
+
+    expected = "working" if change == "working" else "not visibly empty"
+    assert expected in str(error.value)
+    assert any(command[:3] == ("hx", "devin-rules", "init") for command in harness.commands)
+    assert _no_close_key_or_launch(harness)
+
+
+@pytest.mark.parametrize("change", [
+    "worker-role-other", "parent-role-other", "worker-parent-missing",
+    "worker-address-t999", "worker-provider-devin",
+])
+def test_identity_or_provider_change_before_close_is_refused(tmp_path, monkeypatch, change):
+    seat_restart = load_tool()
+    harness = _boundary_harness(tmp_path, monkeypatch, "opencode1", "opencode", change)
+
+    with pytest.raises(ValueError, match="changed identity fields|returned t999|not opencode"):
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert _no_close_key_or_launch(harness)
+
+
+@pytest.mark.parametrize("complete", [False, None])
+def test_incomplete_or_missing_final_screen_never_authorizes_close(harness, complete):
+    seat_restart = load_tool()
+    harness.expect_no_mutation = True
+    harness.final_read_complete = complete
+
+    with pytest.raises(ValueError, match="not visibly empty"):
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert _no_close_key_or_launch(harness)
+
+
+@pytest.mark.parametrize(("address", "what"), [("t15t", "opencode1 seat"), ("t8", "parent sol1")])
+def test_unreadable_preclose_detail_is_refused_before_mutation(harness, address, what):
+    seat_restart = load_tool()
+    harness.expect_no_mutation = True
+    harness.fail_get_after_first_read.add(address)
+
+    with pytest.raises(ValueError, match=f"final hc get for {what} failed"):
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert _no_close_key_or_launch(harness)

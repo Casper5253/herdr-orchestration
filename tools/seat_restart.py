@@ -198,6 +198,35 @@ def _require_final_identity(expected, actual, requested_address, what):
         raise ValueError(f"final hc get for {what} changed identity fields: {', '.join(changed)}")
 
 
+def _require_worker_detail(row, detail, address, role, spec):
+    _require_final_identity(row, detail, address, f"{role} seat")
+    if detail.get("state") != "live" or _labels(detail).get("role") != role:
+        raise ValueError(f"{role} seat changed before restart")
+    provider = detail.get("status", {}).get("app") if isinstance(detail.get("status"), dict) else detail.get("agent")
+    if provider != spec.get("kind"):
+        raise ValueError(f"{role} live seat is {provider or 'unknown'}, not {spec['kind']}")
+    status = _status(detail)
+    if status == "working":
+        raise ValueError(f"{role} is working; restart is refused")
+    if status not in {"idle", "done"}:
+        raise ValueError(f"{role} is {status}; only an idle or done seat can be restarted")
+
+
+def _require_parent_detail(parent_row, parent_detail, parent, spec):
+    _require_final_identity(parent_row, parent_detail, parent, f"parent {spec['parent']}")
+    if parent_detail.get("state") != "live":
+        raise ValueError(f"parent {spec['parent']} is not live")
+
+
+def _require_empty_input(hc, address, role, kind):
+    try:
+        screen = hc.read_address(address, 60)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise ValueError(f"{role} input box cannot be proven empty: {exc}") from exc
+    if not _ready(screen, kind):
+        raise ValueError(f"{role} input box is not visibly empty; restart is refused")
+
+
 def _run_argv(role, team, labels, parent, cwd, program):
     argv = ["hc", "run", "--bg", "--outlive-parent", "--parent", parent,
             "--name", f"{team}-{role}", "--cwd", str(cwd)]
@@ -273,17 +302,7 @@ def restart(role, cwd, *, dry_run=False, runner=default_runner, policy=None, hom
     row = _find_seat(rows, role)
     address = str(row.get("address") or "")
     detail = _final_detail(hc, address, f"{role} seat")
-    _require_final_identity(row, detail, address, f"{role} seat")
-    if detail.get("state") != "live" or _labels(detail).get("role") != role:
-        raise ValueError(f"{role} seat changed before restart")
-    provider = detail.get("status", {}).get("app") if isinstance(detail.get("status"), dict) else detail.get("agent")
-    if provider != spec.get("kind"):
-        raise ValueError(f"{role} live seat is {provider or 'unknown'}, not {spec['kind']}")
-    status = _status(detail)
-    if status == "working":
-        raise ValueError(f"{role} is working; restart is refused")
-    if status not in {"idle", "done"}:
-        raise ValueError(f"{role} is {status}; only an idle or done seat can be restarted")
+    _require_worker_detail(row, detail, address, role, spec)
     labels = dict(_labels(detail))
     team = str(labels.get("team") or "")
     if not team or labels.get("role") != role:
@@ -296,16 +315,9 @@ def restart(role, cwd, *, dry_run=False, runner=default_runner, policy=None, hom
     if not parent or parent != str(parent_row.get("address") or ""):
         raise ValueError(f"{role} parent is missing or is not {spec['parent']}")
     parent_detail = _final_detail(hc, parent, f"parent {spec['parent']}")
-    _require_final_identity(parent_row, parent_detail, parent, f"parent {spec['parent']}")
-    if parent_detail.get("state") != "live":
-        raise ValueError(f"parent {spec['parent']} is not live")
+    _require_parent_detail(parent_row, parent_detail, parent, spec)
 
-    try:
-        old_screen = hc.read_address(address, 60)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        raise ValueError(f"{role} input box cannot be proven empty: {exc}") from exc
-    if not _ready(old_screen, str(spec["kind"])):
-        raise ValueError(f"{role} input box is not visibly empty; restart is refused")
+    _require_empty_input(hc, address, role, str(spec["kind"]))
 
     app = _app_state(runner)
     place = _tab_place(app, address, parent)
@@ -323,6 +335,13 @@ def restart(role, cwd, *, dry_run=False, runner=default_runner, policy=None, hom
 
     if init_argv:
         _checked(runner, init_argv, "devin rules initialization")
+
+    before_close = _final_detail(hc, address, f"{role} seat")
+    _require_worker_detail(row, before_close, address, role, spec)
+    before_parent = _final_detail(hc, parent, f"parent {spec['parent']}")
+    _require_parent_detail(parent_row, before_parent, parent, spec)
+    _require_empty_input(hc, address, role, str(spec["kind"]))
+
     close = runner(["hc", "kill", address], timeout=30)
     if close.returncode != 0:
         raise ValueError(f"could not close {role}: {close.stderr or close.stdout}")
