@@ -108,6 +108,7 @@ def write_brief(root: Path, ref: str, *, write_root: object = None) -> Path:
         "Outside check: synthetic local-builder preflight cases pass.\n"
         "Invariants: existing write-scope checks and report routes stay intact.\n"
         "Blast radius: hx/briefs.py, hx/say_routing.py and focused tests only.\n"
+        f"Project: {root}\n"
         f"Work in {write_root if write_root is not None else root}.\n"
         "Report: hx say sol1\n",
         encoding="utf-8",

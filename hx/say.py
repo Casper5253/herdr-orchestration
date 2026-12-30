@@ -2247,17 +2247,13 @@ def _flush_queued_busy_for(detected: host.Host, sender_member: host.Member,
         detected, sender_member, worker, _deliver=_deliver)
 
 
-def _project_folder_preflight(target: str, message: str, policy: dict) -> None:
-    """Refuse project-folder defects before the Hc interruption marker is written.
+def _project_folder_preflight(message: str) -> None:
+    """Refuse project-folder defects before any marker, outbox effect or delivery.
 
     The durable ``.preparing`` marker must still precede identity lookup for a
-    valid brief (a sender can die there), so this check is limited to the
-    receiver-independent project/evidence-folder validation. Reports to the
-    lead remain exempt, matching normal brief validation.
+    valid brief (a sender can die there), so this receiver-independent check is
+    deliberately even earlier.
     """
-    lead_role = str(policy.get("lead_role", "lead"))
-    if target == lead_role or target.endswith(f"-{lead_role}"):
-        return
     try:
         pointers = briefs.dispatch_paths(message)
     except briefs.BriefError:
@@ -2292,8 +2288,8 @@ def say(target: str | None, message: str, *, force: bool = False,
     detected = host.detect()
     if detected is None:
         raise ValueError("hx say runs only in a team host (an agent named <team>-<role>)")
-    if not force and isinstance(detected, host.HcHost) and _is_brief_pointer_message(message):
-        _project_folder_preflight(target, message, _policy())
+    if _is_brief_pointer_message(message):
+        _project_folder_preflight(message)
     preparing = (say_outbox.prepare_brief(target, message)
                  if isinstance(detected, host.HcHost) and not delivery_id and _is_brief_pointer_message(message)
                  else None)

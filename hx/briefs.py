@@ -218,6 +218,8 @@ _QUOTED_ARTIFACT = re.compile(
     r"""(?P<quote>[`'"])(?P<body>[^\r\n`'"]*?\.artifacts[^\r\n`'"]*?)(?P=quote)""",
     re.IGNORECASE,
 )
+_WRITE_INSTRUCTION = re.compile(r"\b(?:write|save|create)\b", re.IGNORECASE)
+_REPORT_FILE_LINE = re.compile(r"^\s*Report(?:\s+(?:file|path))?\s*:\s*(?P<value>[^\r\n]+)", re.IGNORECASE)
 _ARM_LINE = re.compile(r"(?im)^[ \t]*Arm[ \t]*:[ \t]*(?P<value>[^\r\n]*?)[ \t]*$")
 _REFACTORING_PLAYBOOK = re.compile(r"(?i)\bRefactoring\s+playbook\b")
 _REF = re.compile(r"\b([PFQ]-\d+)\b", re.IGNORECASE)
@@ -693,13 +695,12 @@ def _clean_path_token(raw: str) -> str:
     return token.rstrip("`'\"")
 
 
-def _evidence_path_tokens(text: str) -> list[str]:
+def _artifact_path_tokens(text: str) -> list[str]:
     tokens: list[str] = []
     masked = list(text)
     for quoted in _QUOTED_ARTIFACT.finditer(text):
         token = quoted.group("body").strip()
-        path_start = token.startswith((".", "/", "\\", "~")) or _WINDOWS_ABS.match(token) is not None
-        if token and path_start and _ARTIFACT_SEGMENT.search(token):
+        if token and _ARTIFACT_SEGMENT.search(token):
             tokens.append(token)
             for index in range(quoted.start(), quoted.end()):
                 masked[index] = " "
@@ -718,10 +719,53 @@ def _evidence_path_tokens(text: str) -> list[str]:
         token = _clean_path_token(unquoted[left:right])
         if token and _ARTIFACT_SEGMENT.search(token):
             tokens.append(token)
-    progress = declared_progress_path(text)
-    if progress is not None and progress not in tokens:
-        tokens.append(progress)
     return list(dict.fromkeys(tokens))
+
+
+def _write_destination_entries(text: str) -> list[dict[str, object]]:
+    """Progress, report-file and write/save/create destinations, with source lines."""
+    entries: list[dict[str, object]] = []
+
+    def add(token: str, number: int, line: str) -> None:
+        token = _clean_path_token(token)
+        if token:
+            entries.append({"token": token, "line_number": number, "line": line.strip()})
+
+    for number, line in enumerate(text.splitlines(), 1):
+        progress = _PROGRESS_LINE.match(line)
+        if progress is not None:
+            add(progress.group("value"), number, line)
+            continue
+        report = _REPORT_FILE_LINE.match(line)
+        if report is not None:
+            value = report.group("value").strip()
+            tokens = _artifact_path_tokens(value)
+            explicit_file = re.match(r"\s*Report\s+(?:file|path)\s*:", line, re.IGNORECASE) is not None
+            if tokens:
+                for token in tokens:
+                    add(token, number, line)
+                continue
+            if explicit_file:
+                add(value, number, line)
+                continue
+        for write in _WRITE_INSTRUCTION.finditer(line):
+            following = line[write.end():].lstrip().lower()
+            if following.startswith(("instruction", "instructions")):
+                continue
+            prefix = line[max(0, write.start() - 20):write.start()].strip().lower()
+            if re.search(r"(?:^|\s)(?:no|not|never|without|don't|do not)$", prefix):
+                continue
+            for token in _artifact_path_tokens(line[write.end():]):
+                add(token, number, line)
+            break
+    deduped: list[dict[str, object]] = []
+    seen: set[tuple[object, object]] = set()
+    for entry in entries:
+        key = (entry["token"], entry["line_number"])
+        if key not in seen:
+            seen.add(key)
+            deduped.append(entry)
+    return deduped
 
 
 def _windows_absolute(value: str) -> bool:
@@ -729,7 +773,87 @@ def _windows_absolute(value: str) -> bool:
 
 
 def _canonical_windows(value: str) -> str:
-    return ntpath.normcase(ntpath.normpath(value.replace("/", "\\")))
+    return ntpath.normpath(value.replace("/", "\\"))
+
+
+def _windows_key(value: str) -> str:
+    return ntpath.normcase(_canonical_windows(value))
+
+
+def _posix_key(value: str | Path) -> str:
+    return os.path.normpath(str(value))
+
+
+def _native_project_root(path: Path, name: str | None) -> tuple[dict[str, object] | None, str | None]:
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        return None, f"invalid: {exc}"
+    if not resolved.is_dir():
+        return None, "missing or not a directory"
+    if os.name == "nt":
+        display = str(resolved)
+        return {
+            "kind": "windows", "canonical": _canonical_windows(display), "display": display,
+            "name": name or resolved.name,
+        }, None
+    return {
+        "kind": "posix", "canonical": os.path.normcase(str(resolved)), "display": str(resolved),
+        "path": resolved, "name": name or resolved.name,
+    }, None
+
+
+def _add_artifact_roots(root: dict[str, object]) -> dict[str, object]:
+    kind = str(root["kind"])
+    displays: list[str] = []
+    keys: list[str] = []
+
+    def add(display: str, key: str) -> None:
+        if key not in keys:
+            displays.append(display)
+            keys.append(key)
+
+    if kind == "windows":
+        add(
+            ntpath.join(str(root["display"]), ".artifacts"),
+            _windows_key(ntpath.join(str(root["canonical"]), ".artifacts")),
+        )
+    else:
+        project_path = root.get("path")
+        if isinstance(project_path, Path):
+            artifact = project_path / ".artifacts"
+            add(str(artifact), _posix_key(artifact))
+
+    name = root.get("name")
+    if isinstance(name, str) and name:
+        try:
+            worktrees = Path.home() / ".worktrees"
+            containers = list(worktrees.iterdir()) if worktrees.is_dir() else []
+        except OSError:
+            containers = []
+        for container in containers:
+            if container.name.casefold() != name.casefold() or not container.is_dir():
+                continue
+            try:
+                children = list(container.iterdir())
+            except OSError:
+                continue
+            for worktree in children:
+                if not worktree.is_dir():
+                    continue
+                artifact = worktree / ".artifacts"
+                if kind == "windows" and os.name == "nt":
+                    display = str(artifact)
+                    add(display, _windows_key(display))
+                elif kind == "posix":
+                    try:
+                        resolved = artifact.resolve()
+                    except (OSError, RuntimeError, ValueError):
+                        resolved = artifact
+                    add(str(resolved), _posix_key(resolved))
+    root["artifact_displays"] = displays
+    root["artifact_keys"] = keys
+    return root
 
 
 def _project_root(value: str) -> tuple[dict[str, object] | None, str | None]:
@@ -739,49 +863,75 @@ def _project_root(value: str) -> tuple[dict[str, object] | None, str | None]:
     expanded = os.path.expanduser(raw)
     if _windows_absolute(expanded):
         if os.name == "nt":
-            try:
-                resolved_windows = Path(expanded).resolve()
-            except (OSError, RuntimeError, ValueError) as exc:
-                return None, f"invalid: {exc}"
-            if not resolved_windows.is_dir():
-                return None, "missing or not a directory"
-            expanded = str(resolved_windows)
+            root, problem = _native_project_root(Path(expanded), None)
+            if problem is not None or root is None:
+                return None, problem
+            return _add_artifact_roots(root), None
         canonical = _canonical_windows(expanded)
-        return {"kind": "windows", "canonical": canonical, "display": expanded}, None
+        return _add_artifact_roots({
+            "kind": "windows", "canonical": canonical, "display": expanded,
+            "name": ntpath.basename(canonical),
+        }), None
     if not os.path.isabs(expanded):
+        if "/" not in raw and "\\" not in raw and raw not in (".", ".."):
+            projects = Path.home() / "Documents" / "Projects"
+            try:
+                candidates = [entry for entry in projects.iterdir() if entry.is_dir()] if projects.is_dir() else []
+            except OSError:
+                return None, f"project directory {projects} is unreadable"
+            matches = [entry for entry in candidates if entry.name.casefold() == raw.casefold()]
+            if not matches:
+                return None, f"project named {raw!r} is missing under {projects}"
+            if len(matches) > 1:
+                names = ", ".join(entry.name for entry in matches)
+                return None, f"project named {raw!r} is ambiguous under {projects}: {names}"
+            root, problem = _native_project_root(matches[0], raw)
+            if problem is not None or root is None:
+                return None, problem
+            return _add_artifact_roots(root), None
         return None, "relative"
-    try:
-        resolved = Path(expanded).resolve()
-    except (OSError, RuntimeError, ValueError) as exc:
-        return None, f"invalid: {exc}"
-    if not resolved.is_dir():
-        return None, "missing or not a directory"
-    return {"kind": "posix", "canonical": os.path.normcase(str(resolved)), "display": str(resolved), "path": resolved}, None
+    root, problem = _native_project_root(Path(expanded), None)
+    if problem is not None or root is None:
+        return None, problem
+    return _add_artifact_roots(root), None
 
 
 def _single_project_root(text: str) -> tuple[dict[str, object] | None, str | None, str | None]:
     declarations = scan_project_declarations(text)
     source = "Project line"
     if not declarations:
-        declarations = list(dict.fromkeys(_explicit_write_roots(text)))
-        source = "write-root declaration"
-    if not declarations:
         return None, None, "missing"
-    if len(declarations) != 1 and source == "write-root declaration":
-        normalized = list(dict.fromkeys(_normal_path(root) for root in declarations))
-        containers = [
-            root for root in normalized
-            if all(_same_or_under(other, root) for other in normalized)
-        ]
-        if len(containers) == 1:
-            declarations = containers
     if len(declarations) != 1:
         return None, source, f"ambiguous: {len(declarations)} declarations"
     root, problem = _project_root(declarations[0])
     if problem is not None:
-        label = "intended root" if source == "write-root declaration" else "project root"
-        return None, source, f"{label} {declarations[0]!r} is {problem}"
+        return None, source, f"project root {declarations[0]!r} is {problem}"
     return root, source, None
+
+
+def _project_name_evidence(text: str) -> str | None:
+    for line in text.splitlines():
+        if not line.strip().lower().startswith("work in "):
+            continue
+        match = re.search(r"\(([^),]+)", line)
+        if match is not None:
+            candidate = match.group(1).strip()
+            if candidate and "/" not in candidate and "\\" not in candidate:
+                return candidate
+    roots = _explicit_write_roots(text)
+    for root in roots:
+        parts = [part for part in re.split(r"[\\/]", root) if part]
+        lowered = [part.casefold() for part in parts]
+        if "projects" in lowered and lowered.index("projects") + 1 < len(parts):
+            return parts[lowered.index("projects") + 1]
+        if ".worktrees" in lowered and lowered.index(".worktrees") + 1 < len(parts):
+            return parts[lowered.index(".worktrees") + 1]
+    return roots[0] if roots else None
+
+
+def _suggested_project_line(text: str) -> str:
+    evidence = _project_name_evidence(text)
+    return f"Project: {evidence}" if evidence else "Project: <project-name-or-absolute-checkout>"
 
 
 def _resolve_evidence_path(token: str, project: dict[str, object]) -> tuple[str | None, str | None]:
@@ -822,63 +972,61 @@ def _resolve_evidence_path(token: str, project: dict[str, object]) -> tuple[str 
 
 
 def _inside_project_artifacts(resolved: str, project: dict[str, object]) -> bool:
-    if str(project["kind"]) == "windows":
-        root = str(project["canonical"])
-        candidate = _canonical_windows(resolved)
-        try:
-            relative = ntpath.relpath(candidate, root)
-        except ValueError:
-            return False
-        if relative in ("", ".") or relative == ".." or relative.startswith("..\\") or ntpath.isabs(relative):
-            return False
-        first = re.split(r"[\\/]", relative, maxsplit=1)[0]
-        return first.casefold() == ".artifacts"
-    root = project.get("path")
-    if not isinstance(root, Path):
-        return False
-    candidate = Path(resolved)
-    try:
-        relative = candidate.relative_to(root)
-    except ValueError:
-        return False
-    return bool(relative.parts) and relative.parts[0].casefold() == ".artifacts"
+    windows = str(project["kind"]) == "windows"
+    candidate = _windows_key(resolved) if windows else _posix_key(resolved)
+    separator = "\\" if windows else "/"
+    for root in project.get("artifact_keys", []):
+        root_key = str(root)
+        if candidate == root_key or candidate.startswith(root_key + separator):
+            return True
+    return False
 
 
 def project_folder_errors(path: Path, text: str) -> list[str]:
-    """Evidence-folder errors for a brief, or an empty list.
+    """Write-destination folder errors for a brief, or an empty list.
 
-    A new work brief names exactly one absolute project checkout. A relative
-    Progress/report/evidence path is meaningful only against that checkout, and
-    artifact evidence must resolve under its own ``.artifacts`` folder;
-    ambiguity is a refusal, never a guess.
+    Reading old evidence is not a write. Progress, report-file and
+    write/save/create destinations must resolve under the declared project's
+    own artifacts (including its registered worktree artifacts). A destination-
+    free control note needs no Project declaration.
     """
-    tokens = _evidence_path_tokens(text)
+    entries = _write_destination_entries(text)
+    is_work_brief = bool(entries or _explicit_write_roots(text))
+    if not is_work_brief:
+        return []
     root, source, declaration_problem = _single_project_root(text)
     if declaration_problem is not None or root is None:
         if declaration_problem == "missing" and not project_check_required(path):
             return []
         if declaration_problem == "missing":
-            used = f" uses evidence path {tokens[0]} but" if tokens else ""
+            first = entries[0] if entries else None
+            used = f" uses write destination {first['token']} but" if first else ""
+            suggestion = _suggested_project_line(text)
             return [
                 f"Brief {path}{used} names no clear Project line. "
-                "To fix it, add `Project: <absolute project checkout>` so Progress, report and evidence paths resolve in the intended project."
+                f"To fix it, add `{suggestion}` so Progress, report and write destinations resolve in the intended project."
             ]
         return [
             f"Brief {path} has an invalid project declaration from its {source}: {declaration_problem}. "
-            "To fix it, use exactly one `Project: <absolute existing project checkout>` line."
+            "To fix it, use exactly one `Project: <project-name-or-absolute-existing-checkout>` line."
         ]
-    artifact_root = str(root["canonical"]) + ("\\.artifacts" if root["kind"] == "windows" else "/.artifacts")
+    displays = root.get("artifact_displays") or [str(root["display"])]
+    artifact_root = str(displays[0])
     errors: list[str] = []
-    for token in tokens:
+    for entry in entries:
+        token = str(entry["token"])
+        line_text = str(entry["line"])
+        location = f"line {entry['line_number']}: {line_text}"
         resolved, problem = _resolve_evidence_path(token, root)
         if problem is not None or resolved is None:
             errors.append(
-                f"Brief {path} evidence path {token} is ambiguous: {problem}. "
+                f"Brief {path} write destination at {location} uses path {token}, which is ambiguous: {problem}. "
                 "To fix it, use a relative path or a native absolute path inside the declared project."
             )
         elif not _inside_project_artifacts(resolved, root):
             errors.append(
-                f"Brief {path} evidence path {token} resolves to {resolved}, outside the declared project artifacts folder {artifact_root}. "
+                f"Brief {path} write destination at {location} uses path {token}, which resolves to {resolved}, "
+                f"outside the declared project artifacts folder {artifact_root}. "
                 "To fix it, correct the path or the Project line before dispatch."
             )
     return errors

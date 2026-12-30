@@ -52,7 +52,7 @@ def test_real_past_q1258_needs_a_project_before_its_relative_report_path(tmp_pat
     message = str(exc.value)
     assert "clear Project line" in message
     assert ".artifacts/q1258/report.txt" in message
-    assert "Project: <absolute project checkout>" in message
+    assert "Project: todo-rpg" in message
 
 
 def _pair(tmp_path: Path) -> tuple[Path, Path]:
@@ -69,7 +69,7 @@ def test_declared_project_artifacts_pass_direct_and_referenced(tmp_path: Path, r
     path = _brief(
         herdr,
         "ok.md",
-        f"Project: {other}\nReport evidence goes in `.artifacts/q3467/report.txt`.\n",
+        f"Project: {other}\nWrite report evidence to `.artifacts/q3467/report.txt`.\n",
     )
     if reference == "direct":
         message = f"Read {path}"
@@ -80,7 +80,7 @@ def test_declared_project_artifacts_pass_direct_and_referenced(tmp_path: Path, r
 
 @pytest.mark.parametrize("evidence", [
     ".artifacts/q3467/report.txt",
-    r".\artifacts\q3467\report.txt",
+    r".artifacts\q3467\report.txt",
 ])
 def test_valid_herdr_team_work_stays_allowed(tmp_path: Path, evidence: str) -> None:
     herdr, _other = _pair(tmp_path)
@@ -104,7 +104,7 @@ def test_relative_traversal_windows_separators_and_case_into_herdr_are_refused(
     path = _brief(
         herdr,
         "wrong.md",
-        f"Project: {other}\nEvidence: `{evidence}`\n",
+        f"Project: {other}\nWrite evidence to `{evidence}`\n",
     )
     with pytest.raises(briefs.BriefError) as exc:
         briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
@@ -119,7 +119,7 @@ def test_quoted_evidence_paths_may_contain_spaces(tmp_path: Path) -> None:
     path = _brief(
         herdr,
         "spaced.md",
-        f"Project: {other}\nEvidence: `.artifacts/q3467 round/report final.txt`\n",
+        f"Project: {other}\nWrite evidence to `.artifacts/q3467 round/report final.txt`\n",
         ref="Q-3472",
     )
     briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
@@ -131,7 +131,7 @@ def test_absolute_path_inside_the_declared_project_artifacts_passes(tmp_path: Pa
     path = _brief(
         herdr,
         "absolute-good.md",
-        f"Project: {other}\nEvidence: `{evidence}`\n",
+        f"Project: {other}\nWrite evidence to `{evidence}`\n",
         ref="Q-3471",
     )
     briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
@@ -142,7 +142,7 @@ def test_a_referenced_brief_with_a_wrong_folder_is_refused(tmp_path: Path) -> No
     _brief(
         herdr,
         "referenced-wrong.md",
-        f"Project: {other}\nEvidence: `../herdr-orchestration/.artifacts/q3467/report.txt`\n",
+        f"Project: {other}\nWrite evidence to `../herdr-orchestration/.artifacts/q3467/report.txt`\n",
         ref="Q-3469",
     )
     with pytest.raises(briefs.BriefError, match="outside the declared project artifacts folder"):
@@ -182,29 +182,37 @@ def test_ambiguous_project_declarations_are_explicit(tmp_path: Path, project_lin
         herdr,
         "ambiguous.md",
         project_line.format(herdr=herdr, other=other)
-        + "Evidence: `.artifacts/q3467/report.txt`\n",
+        + "Write evidence to `.artifacts/q3467/report.txt`\n",
     )
     with pytest.raises(briefs.BriefError) as exc:
         briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
     assert "project declaration" in str(exc.value).lower()
 
 
-def test_windows_absolute_project_paths_are_compared_case_insensitively(tmp_path: Path) -> None:
+def test_absolute_project_paths_keep_display_capitals_in_messages(tmp_path: Path) -> None:
     herdr, _other = _pair(tmp_path)
-    project = r"C:\team\todo-rpg"
-    wrong = r"C:\TEAM\HERDR-ORCHESTRATION\.ARTIFACTS\q3467\report.txt"
+    project = tmp_path / "ToDo-RPG"
+    wrong_root = tmp_path / "HERDR-ORCHESTRATION"
+    project.mkdir()
+    (wrong_root / ".ARTIFACTS" / "q3467").mkdir(parents=True)
+    wrong = wrong_root / ".ARTIFACTS" / "q3467" / "Report.TXT"
     bad = _brief(
         herdr,
-        "windows-wrong.md",
-        f"Project: `{project}`\nEvidence: `{wrong}`\n",
+        "display-wrong.md",
+        f"Project: `{project}`\nWrite evidence to `{wrong}`\n",
     )
-    with pytest.raises(briefs.BriefError, match="outside the declared project artifacts folder"):
-        briefs.validate_message(f"Read {bad}", herdr / ".hx" / "briefs")
 
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"Read {bad}", herdr / ".hx" / "briefs")
+    message = str(exc.value)
+    assert str(wrong) in message
+    assert str(project / ".artifacts") in message
+
+    good_path = project / ".artifacts" / "q3467" / "Report.TXT"
     good = _brief(
         herdr,
-        "windows-good.md",
-        f"Project: `{project}`\nEvidence: `C:\\team\\TODO-RPG\\.artifacts\\q3467\\report.txt`\n",
+        "display-good.md",
+        f"Project: `{project}`\nWrite evidence to `{good_path}`\n",
         ref="Q-3468",
     )
     briefs.validate_message(f"Read {good}", herdr / ".hx" / "briefs")
@@ -215,7 +223,7 @@ def test_unexpanded_or_wildcard_evidence_paths_are_explicitly_ambiguous(tmp_path
     path = _brief(
         herdr,
         "variable.md",
-        f"Project: {other}\nEvidence: `$OTHER_PROJECT/.artifacts/q3467/report.txt`\n",
+        f"Project: {other}\nWrite evidence to `$OTHER_PROJECT/.artifacts/q3467/report.txt`\n",
         ref="Q-3470",
     )
     with pytest.raises(briefs.BriefError) as exc:
@@ -226,12 +234,12 @@ def test_unexpanded_or_wildcard_evidence_paths_are_explicitly_ambiguous(tmp_path
 
 def test_a_new_work_brief_without_any_project_declaration_is_refused(tmp_path: Path) -> None:
     herdr, _other = _pair(tmp_path)
-    path = _brief(herdr, "undeclared.md")
+    path = _brief(herdr, "undeclared.md", "Write evidence to `.artifacts/q3467/report.txt`\n")
     with pytest.raises(briefs.BriefError) as exc:
         briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
     message = str(exc.value)
     assert "names no clear Project line" in message
-    assert "Project: <absolute project checkout>" in message
+    assert "Project: <project-name-or-absolute-checkout>" in message
 
 
 def test_pre_cutover_existing_usage_is_preserved(tmp_path: Path) -> None:
@@ -256,8 +264,9 @@ AGENTS = {"result": {"agents": [
 ]}}
 
 
+@pytest.mark.parametrize("force", [False, True])
 def test_real_hx_say_invocation_refuses_wrong_folder_before_transport(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], force: bool,
 ) -> None:
     herdr, other = _pair(tmp_path)
     wrong = herdr / ".artifacts" / "q3467" / "report.txt"
@@ -283,10 +292,206 @@ def test_real_hx_say_invocation_refuses_wrong_folder_before_transport(
 
     monkeypatch.setattr(host.subprocess, "run", lambda argv, **_: sent.append(argv) or Done())
 
-    assert main(["say", "opencode", f"Read {path}"]) == 1
+    argv = ["say"] + (["--force"] if force else []) + ["opencode", f"Read {path}"]
+    assert main(argv) == 1
     error = capsys.readouterr().err
     assert "outside the declared project artifacts folder" in error
     assert str(other / ".artifacts") in error
     assert sent == []
     outbox = herdr / ".hx" / "outbox"
     assert not outbox.exists() or not list(outbox.rglob("*.json"))
+
+
+def test_forced_control_note_without_write_instructions_passes_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    herdr, _other = _pair(tmp_path)
+    path = _brief(
+        herdr,
+        "say-control.md",
+        "Read `../herdr-orchestration/.artifacts/old-report.txt`; no new evidence is needed.\n",
+    )
+    sent: list[list[str]] = []
+    monkeypatch.setenv("HERDR_ENV", "1")
+    monkeypatch.setenv("HX_PROJECT_ROOT", str(herdr))
+    monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
+    monkeypatch.setattr(host.HerdrHost, "all_members", lambda self: [host.member(a) for a in AGENTS["result"]["agents"]])
+    monkeypatch.setattr(say.context, "agent_info", lambda name: host.member({
+        "name": name, "agent": "opencode", "agent_session": {"value": "sid"},
+    }))
+    monkeypatch.setattr(say.context, "telemetry", lambda *args: {"session_id": "sid", "utilisation": None, "sampled_at": None})
+
+    class Done:
+        returncode = 0
+        stdout = '{"result":{"type":"agent_prompted","agent":{"agent_status":"working","turn":1}}}'
+        stderr = ""
+
+    monkeypatch.setattr(host.subprocess, "run", lambda argv, **_: sent.append(argv) or Done())
+
+    assert main(["say", "--force", "opencode", f"Read {path}"]) == 0
+    assert len(sent) == 1
+
+
+def _fake_project_home(tmp_path: Path) -> tuple[Path, Path]:
+    home = tmp_path / "home"
+    projects = home / "Documents" / "Projects"
+    projects.mkdir(parents=True)
+    return home, projects
+
+
+def test_named_project_resolves_unique_case_insensitive_documents_match(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    home, projects = _fake_project_home(tmp_path)
+    project = projects / "Living_WORLD"
+    project.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    herdr = tmp_path / "herdr-orchestration"
+    herdr.mkdir()
+    path = _brief(
+        herdr,
+        "named.md",
+        "Project: living_world\nWrite evidence to `.artifacts/q3467/report.txt`\n",
+        ref="Q-3473",
+    )
+
+    briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
+
+
+@pytest.mark.parametrize("kind", ["missing", "ambiguous"])
+def test_named_project_missing_or_ambiguous_matches_fail_visibly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str,
+) -> None:
+    home, projects = _fake_project_home(tmp_path)
+    if kind == "ambiguous":
+        (projects / "Living_world").mkdir()
+        (projects / "LIVING_WORLD").mkdir()
+    monkeypatch.setattr(Path, "home", lambda: home)
+    herdr = tmp_path / "herdr-orchestration"
+    herdr.mkdir()
+    path = _brief(
+        herdr,
+        f"named-{kind}.md",
+        "Project: Living_world\nWrite evidence to `.artifacts/q3467/report.txt`\n",
+        ref="Q-3474",
+    )
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
+    assert f"project named 'Living_world' is {kind}" in str(exc.value)
+
+
+def test_named_project_accepts_artifacts_inside_its_worktree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    home, projects = _fake_project_home(tmp_path)
+    (projects / "Living_world").mkdir()
+    worktree = home / ".worktrees" / "LIVING_WORLD" / "task-one"
+    worktree.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    herdr = tmp_path / "herdr-orchestration"
+    herdr.mkdir()
+    evidence = worktree / ".artifacts" / "q3467" / "report.txt"
+    path = _brief(
+        herdr,
+        "worktree.md",
+        f"Project: living_world\nWrite evidence to `{evidence}`\n",
+        ref="Q-3475",
+    )
+
+    briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
+
+
+def test_explicitly_reading_old_evidence_from_another_project_is_valid(tmp_path: Path) -> None:
+    herdr, other = _pair(tmp_path)
+    path = _brief(
+        herdr,
+        "read-only.md",
+        f"Project: {other}\nRead `../herdr-orchestration/.artifacts/q1258/report.txt` before editing.\n",
+        ref="Q-3476",
+    )
+    briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
+
+
+def test_mixed_read_write_line_is_refused_and_identifies_the_line(tmp_path: Path) -> None:
+    herdr, other = _pair(tmp_path)
+    instruction = "Read `../herdr-orchestration/.artifacts/old.txt`, then write `../herdr-orchestration/.artifacts/new.txt`."
+    path = _brief(
+        herdr,
+        "mixed.md",
+        f"Project: {other}\n{instruction}\n",
+        ref="Q-3477",
+    )
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
+    message = str(exc.value)
+    assert "line 6" in message
+    assert instruction in message
+    assert "outside the declared project artifacts folder" in message
+
+
+def test_quoted_prefixed_relative_write_destination_is_checked(tmp_path: Path) -> None:
+    herdr, other = _pair(tmp_path)
+    path = _brief(
+        herdr,
+        "prefixed.md",
+        f"Project: {other}\nWrite evidence to `other-project/.artifacts/q3467/report.txt`\n",
+        ref="Q-3481",
+    )
+    with pytest.raises(briefs.BriefError, match="outside the declared project artifacts folder"):
+        briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
+
+
+@pytest.mark.parametrize("verb", ["save", "create"])
+def test_save_and_create_instructions_are_write_destinations(tmp_path: Path, verb: str) -> None:
+    herdr, other = _pair(tmp_path)
+    path = _brief(
+        herdr,
+        f"{verb}.md",
+        f"Project: {other}\nPlease {verb} `../herdr-orchestration/.artifacts/q3467/report.txt`.\n",
+        ref="Q-3478",
+    )
+    with pytest.raises(briefs.BriefError, match="outside the declared project artifacts folder"):
+        briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
+
+
+def test_report_file_lines_are_write_destinations(tmp_path: Path) -> None:
+    herdr, other = _pair(tmp_path)
+    path = _brief(
+        herdr,
+        "report-file.md",
+        f"Project: {other}\nReport file: `../herdr-orchestration/.artifacts/q3467/report.txt`\n",
+        ref="Q-3479",
+    )
+    with pytest.raises(briefs.BriefError, match="outside the declared project artifacts folder"):
+        briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
+
+
+def test_a_control_note_without_write_instructions_needs_no_project(tmp_path: Path) -> None:
+    herdr, _other = _pair(tmp_path)
+    path = _brief(
+        herdr,
+        "control-note.md",
+        "Control note: no Progress or write instruction. Read `../herdr-orchestration/.artifacts/old-report.txt`; no new evidence is needed.\n",
+        ref="Q-3480",
+    )
+    briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
+
+
+def test_missing_project_error_uses_known_project_evidence(tmp_path: Path) -> None:
+    herdr = tmp_path / "herdr-orchestration"
+    path = herdr / ".hx" / "briefs" / "q1258-real-past.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(REAL_PAST_BRIEF, path)
+    path.write_text(
+        path.read_text(encoding="utf-8")
+        + "\nOutside check: focused tests pass.\n"
+        + "Invariants: existing valid briefs keep working.\n"
+        + "Blast radius: hx/briefs.py and its tests.\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(briefs.BriefError) as exc:
+        briefs.validate_message(f"Read {path}", path.parent)
+    assert "Project: todo-rpg" in str(exc.value)

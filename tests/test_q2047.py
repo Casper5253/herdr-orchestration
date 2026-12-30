@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from hx import briefs, host, say, say_intent, say_receipts, seat_memory, team_structure
+from hx.__main__ import main
 from screen_helpers import screen_text
 
 CODEX_EMPTY = "› \n\n  gpt-6.2-sol medium · 91% context left\n"
@@ -136,6 +137,28 @@ def test_wrong_project_evidence_folder_is_refused_before_any_outbox_effect(v1_ho
 
     with pytest.raises(briefs.BriefError, match="outside the declared project artifacts folder"):
         say.say("cloud1", f"New brief: read {brief} and do exactly that.")
+
+    assert v1_host.sent == []
+    outbox = tmp_path / ".hx" / "outbox"
+    if outbox.exists():
+        assert not list(outbox.rglob("*.json"))
+    preparing = outbox / ".preparing"
+    if preparing.exists():
+        assert not list(preparing.glob("*.request"))
+
+
+def test_forced_wrong_project_evidence_folder_is_refused_before_hc_effects(v1_host, tmp_path):
+    other = tmp_path / "todo-rpg"
+    other.mkdir()
+    brief = valid_brief(tmp_path, "Report: hx say sol1\n", name="Q-2047-forced-folder.md")
+    wrong = tmp_path / ".artifacts" / "q2047" / "report.txt"
+    brief.write_text(
+        brief.read_text(encoding="utf-8").replace(f"Project: {tmp_path}", f"Project: {other}")
+        + f"If hx say fails, write `{wrong}`.\n",
+        encoding="utf-8",
+    )
+
+    assert main(["say", "--force", "lead", f"New brief: read {brief} and do exactly that."]) == 1
 
     assert v1_host.sent == []
     outbox = tmp_path / ".hx" / "outbox"
