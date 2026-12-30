@@ -1766,18 +1766,12 @@ def test_q2406_stale_unconfirmed_lead_name_still_refused_before_mutation(tmp_pat
     assert not [c for c in calls if c[0] in {"run", "label", "do"}]
 
 
-def test_policy_codex_table_carries_the_present_auto_compact_limits():
+def test_every_managed_codex_role_has_a_usable_auto_compact_limit():
     policy = json.loads((REPO / "policy.json").read_text(encoding="utf-8"))
+    table = policy["codex"]["auto_compact_token_limit_by_role"]
 
-    assert {
-        role: policy["codex"]["auto_compact_token_limit_by_role"].get(role)
-        for role in ("sol-orch", "sol1", "sol2", "astra-deep")
-    } == {
-        "sol-orch": 80000,
-        "sol1": 80000,
-        "sol2": 160000,
-        "astra-deep": 160000,
-    }
+    assert set(table) == {"sol-orch", "sol1", "sol2", "astra-deep"}
+    assert all(type(value) is int and 40_000 <= value <= 400_000 for value in table.values())
 
 
 def _v1_auto_compact_policy(stage, *, omit=()):

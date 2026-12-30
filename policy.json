@@ -111,12 +111,12 @@
     "economy_model": "gpt-6-luna",
     "strong_model": "gpt-6.2-sol",
     "auto_compact_token_limit_by_role": {
-      "sol-orch": 80000,
-      "sol1": 80000,
+      "sol-orch": 160000,
+      "sol1": 160000,
       "sol2": 160000,
       "astra-deep": 160000
     },
-    "auto_compact_token_limit_by_role_note": "Managed Codex start limits per role. Values are the 30 December comparison settings: director and Sol 1 at 80k, Sol 2 and deep Astra at 160k; the comparison is still running. A role without a line starts without an override and the launcher reports it."
+    "auto_compact_token_limit_by_role_note": "Managed Codex start limits per role. All at 160k since the comparison of 30 December (Q-3463): about a third of the pauses for an estimated 23 percent more per call. Back to 80k when Codex pace says slow or hold."
   },
   "effort_by_kind": {
     "trivial": "low",
