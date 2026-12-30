@@ -1931,6 +1931,9 @@ class HcHost:
         ``entered`` means the key was attempted but its outcome stayed uncertain.
         """
         address = str(before["address"])
+        error_before = before.get("status") == "error"
+        if error_before and not _codex_empty_box(before_screen):
+            return None
         deadline = time.monotonic() + CODEX_ENTER_DEADLINE
         seen = _codex_own_inputs(before_screen, text, sender)
         queued_before = _codex_queued_preview_count(before_screen, text, sender)
@@ -1939,7 +1942,8 @@ class HcHost:
             try:
                 screen = self.read_address(address, 0)
                 live = self._member_at(address)
-                if (time.monotonic() > deadline or live["status"] in ("blocked", "error")
+                if (time.monotonic() > deadline or live["status"] == "blocked"
+                        or (live["status"] == "error" and not error_before)
                         or not live.get("pid") or not live.get("created_ms")
                         or not _same_terminal(before, live)):
                     return None
@@ -1950,7 +1954,7 @@ class HcHost:
                         return "entered"
                     if completed.returncode != 0:
                         return "entered"
-                    if before.get("status") not in {"idle", "done"}:
+                    if before.get("status") not in {"idle", "done", "error"}:
                         return "entered"
                     while time.monotonic() <= deadline:
                         try:

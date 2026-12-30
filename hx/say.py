@@ -1711,7 +1711,11 @@ def _deliver(
             refused = _composer_refusal(path, where, composer_kind, before_screen, before_staged, current_state)
             if refused is not None:
                 return refused
-        if steering and status_before not in {"working", "idle", "done"}:
+        ordinary_error_input = (status_before == "error" and composer_kind == "codex"
+                                and lead_seat and not explicit_now and not real_control
+                                and host._codex_empty_box(screen))
+        if (steering and status_before not in {"working", "idle", "done"}
+                and not ordinary_error_input):
             return _record_outcome(path, where, "pending", "Codex state unreadable before steer")
         steer_busy = steering and status_before == "working"
         if (steer_busy and destination.get("kind") in {"codex", "claude"}
@@ -1848,14 +1852,15 @@ def _deliver(
         except host.SendNotAttempted as exc:
             transport_started = False
             # Provably never sent (vanished target, missing hc): pending again.
+            note = str(exc)
             try:
-                _write_state(path, held, note=str(exc), batch_messages=None,
+                _write_state(path, held, note=note, batch_messages=None,
                              **({"carried_by": None, "proof": None} if carrier else {}))
                 for other_path in batch_paths:
-                    _write_state(other_path, "pending", note=str(exc), batch_id=None)
+                    _write_state(other_path, "pending", note=note, batch_id=None)
             except OSError:
                 pass
-            return "pending", str(exc), (where, "pending")
+            return "pending", say_replay.ProvablyUnsentReason(note), (where, "pending")
         except Exception:
             if intent:
                 raise

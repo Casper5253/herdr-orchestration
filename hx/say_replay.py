@@ -10,6 +10,10 @@ from pathlib import Path
 from hx import context, host, paths, say_intent, say_outbox, say_proof, say_routing
 
 
+class ProvablyUnsentReason(str):
+    """A transport failure after which replaying the record cannot duplicate it."""
+
+
 _IN_FLIGHT = ("delivery in flight", "older message delivery in flight")
 _WAIT_SECONDS = 45
 _POLL_SECONDS = 3
@@ -52,7 +56,8 @@ def deliver_with_wait(_deliver, detected, sender, target, body, path, *, force=F
 def print_result(message_id, where, word, outcome, reason, *, show_retry=True):
     suffix = f" ({reason})" if reason and outcome != "delivered" else ""
     print(f"{message_id} -> {where}: {word}{suffix}")
-    if show_retry and outcome == "pending" and reason in _IN_FLIGHT:
+    if show_retry and outcome == "pending" and (
+            reason in _IN_FLIGHT or isinstance(reason, ProvablyUnsentReason)):
         print(f"hx say --pending {message_id}")
 
 

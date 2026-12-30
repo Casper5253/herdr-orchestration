@@ -3053,3 +3053,189 @@ def test_q3484_drain_expires_an_old_waiting_control_without_transport(v1_steerin
     expired = say._read_record(path)
     assert expired["state"] == "expired"
     assert expired["expiry_notice"]["state"] == "needed"
+
+
+_Q3484_ERROR_EMPTY = (
+    "ⓘ This content can’t be shown\n"
+    "  Previous request ended in error.\n\n"
+    "› Ask Codex to do anything\n\n"
+    "  GPT-6.2 Sol medium · ~\\Documents\\Projects\\herdr-orchestration · Brief worker\n"
+    "  ← for agents · ? for shortcuts                  ⚠ 1 warning · f2 to view\n"
+)
+
+
+def _q3484_error_route(v1_steering, monkeypatch, target, sender):
+    hc = v1_steering
+    member = hc.members[target]
+    member.update(kind="codex", status="error", session_id="sid-error", session_reason=None, pid=4242, created_ms=123456)
+    hc.views[target] = _Q3484_ERROR_EMPTY
+    monkeypatch.setattr(hc, "own", lambda: hc.members[sender])
+    return hc, member
+
+
+def _q3484_accept_echo(hc, target, sender):
+    sender_member = hc.members[sender]
+
+    def accept(name):
+        text = hc.sent[-1][1]
+        hc.views[name] = (f'› <hc from="{sender_member["address"]}">{text}</hc>\n\n'
+                          + _Q3484_ERROR_EMPTY)
+        hc.members[name].update(status="working", turn=hc.members[name]["turn"] + 1)
+
+    hc.on_send = accept
+
+
+def test_q3484_error_codex_lead_accepts_one_ordinary_message(v1_steering, monkeypatch, capsys):
+    v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-lead", "dev-sol-orch")
+    _q3484_accept_echo(hc, "dev-lead", "dev-sol-orch")
+
+    assert say.say("lead", "ordinary lead note") == 0
+    assert len(hc.sent) == 1
+    assert hc.keys == []
+    assert "unreadable" not in capsys.readouterr().out
+
+
+def test_q3484_error_codex_worker_accepts_one_ordinary_message(v1_steering, monkeypatch, capsys):
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-sol2", "dev-lead")
+    _q3484_accept_echo(hc, "dev-sol2", "dev-lead")
+
+    assert say.say("sol2", "ordinary worker note") == 0
+    assert len(hc.sent) == 1
+    assert hc.keys == []
+    assert "unreadable" not in capsys.readouterr().out
+
+
+
+def test_q3484_error_codex_exact_staged_input_gets_one_enter(v1_steering, monkeypatch):
+    v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-lead", "dev-sol-orch")
+    sender = hc.members["dev-sol-orch"]
+
+    def stage(name):
+        text = hc.sent[-1][1]
+        draft = f'<hc from="{sender["address"]}">{text}</hc>\n'
+        hc.views[name] = _Q3484_ERROR_EMPTY.replace("› Ask Codex to do anything", f"› {draft}")
+
+    def press(member, *keys):
+        hc.keys.append(["keys", member["address"], *keys])
+        text = hc.sent[-1][1]
+        hc.views[member["name"]] = (f'› <hc from="{sender["address"]}">{text}</hc>\n\n'
+                                    + _Q3484_ERROR_EMPTY)
+        member.update(status="working", turn=member["turn"] + 1)
+        return True
+
+    def run(*args, timeout=None):
+        if args and args[0] == "keys":
+            press(hc.members["dev-lead"], *args[2:])
+            return subprocess.CompletedProcess(args, 0, "", "")
+        raise AssertionError(args)
+
+    hc.on_send = stage
+    monkeypatch.setattr(hc, "_run", run)
+    monkeypatch.setattr(hc, "read_address", lambda address, lines: hc.read("dev-lead", lines))
+    monkeypatch.setattr(hc, "_member_at", lambda address: hc.members["dev-lead"].copy())
+
+    assert say.say("lead", "ordinary lead note") == 0
+    assert len(hc.sent) == 1
+    assert hc.keys == [["keys", receiver["address"], "enter"]]
+
+
+@pytest.mark.parametrize("label,status,view,expected", [
+    ("unknown", "unknown", _Q3484_ERROR_EMPTY, "unreadable"),
+    ("draft", "error", _Q3484_ERROR_EMPTY.replace("Ask Codex to do anything", "existing draft"), "composer not empty"),
+    ("scrolled", "error", _Q3484_ERROR_EMPTY + "  esc latest\n", "scrolled up"),
+    ("unproven", "error", "Previous request ended in error.\n", "no composer identified"),
+])
+def test_q3484_error_codex_negative_composer_states_hold(
+        v1_steering, monkeypatch, capsys, label, status, view, expected):
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-sol2", "dev-lead")
+    hc.members["dev-sol2"]["status"] = status
+    hc.views["dev-sol2"] = view
+
+    assert say.say("sol2", "ordinary worker note") == 1
+    assert expected in capsys.readouterr().out
+    assert hc.sent == []
+    assert hc.keys == []
+
+
+def test_q3484_error_codex_incomplete_read_is_uncertain_without_transport(v1_steering, monkeypatch, capsys):
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-sol2", "dev-lead")
+    hc.views["dev-sol2"] = host.ReadText(_Q3484_ERROR_EMPTY, complete=False, how="screen")
+
+    assert say.say("sol2", "ordinary worker note") == 1
+    assert "composer read incomplete" in capsys.readouterr().out
+    assert hc.sent == []
+    assert hc.keys == []
+
+
+def test_q3484_error_codex_changed_process_gets_no_enter(v1_steering, monkeypatch):
+    v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-lead", "dev-sol-orch")
+
+    def restart(name):
+        _q3484_accept_echo(hc, name, "dev-sol-orch")
+        hc.members[name]["pid"] += 1
+
+    hc.on_send = restart
+    monkeypatch.setattr(hc, "read_address", lambda address, lines: hc.read("dev-lead", lines))
+    monkeypatch.setattr(hc, "_member_at", lambda address: hc.members["dev-lead"].copy())
+
+    assert say.say("lead", "ordinary lead note") == 1
+    assert len(hc.sent) == 1
+    assert hc.keys == []
+
+
+def test_q3484_error_codex_failed_transport_reports_reason_and_manual_next_step(
+        v1_steering, monkeypatch, capsys):
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-sol2", "dev-lead")
+    hc.attempt_error = host.SendNotAttempted("hc not found")
+
+    assert say.say("sol2", "ordinary worker note") == 1
+    out = capsys.readouterr().out
+    assert "hc not found" in out
+    assert "hx say --pending" in out
+    assert hc.sent == []
+
+
+def test_q3484_error_codex_uncertain_send_is_not_retried_automatically(v1_steering, monkeypatch):
+    v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-lead", "dev-sol-orch")
+    sender = hc.members["dev-sol-orch"]
+    monkeypatch.setattr(host, "CODEX_ENTER_DEADLINE", 0.01)
+    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+
+    def stage(name):
+        text = hc.sent[-1][1]
+        draft = f'<hc from="{sender["address"]}">{text}</hc>\n'
+        hc.views[name] = _Q3484_ERROR_EMPTY.replace("› Ask Codex to do anything", f"› {draft}")
+
+    def run(*args, timeout=None):
+        if args and args[0] == "keys":
+            hc.keys.append(["keys", args[1], *args[2:]])
+            return subprocess.CompletedProcess(args, 0, "", "")
+        raise AssertionError(args)
+
+    hc.on_send = stage
+    monkeypatch.setattr(hc, "_run", run)
+    monkeypatch.setattr(hc, "read_address", lambda address, lines: hc.read("dev-lead", lines))
+    monkeypatch.setattr(hc, "_member_at", lambda address: hc.members["dev-lead"].copy())
+
+    assert say.say("lead", "ordinary lead note") == 1
+    assert len(hc.sent) == 1
+    assert len(hc.keys) == 1
+    sent = len(hc.sent)
+    keys = len(hc.keys)
+    say.retry_pending()
+    assert len(hc.sent) == sent
+    assert len(hc.keys) == keys
+
+
+def test_q3484_explicit_steering_still_holds_on_error_status(v1_steering, monkeypatch, capsys):
+    v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-sol2", "dev-sol-orch")
+
+    assert say.say("sol2", "Stop now.", now=True, control=True) == 1
+    assert "unreadable" in capsys.readouterr().out
+    assert hc.sent == []
+    assert hc.keys == []
