@@ -362,10 +362,35 @@ def _v1_codex_lead(detected: host.Host, destination: host.Member, policy: dict,
             and bool(team_structure.v1_seats(policy, (m.get("role") for m in (roster or {}).values()))))
 
 
+def _correction_owner(destination: host.Member, policy: dict) -> str | None:
+    """The one team-v1 correction-owner table, keyed by the corrected seat."""
+    seats = policy.get("team_v1")
+    if not isinstance(seats, dict):
+        return None
+    coordinator_name = coordinator.coordinator_role(policy)
+    lead = str(policy.get("lead_role", "lead"))
+    target = str(destination.get("role") or "")
+    if target in {"sol1", "sol2", "astra-deep"}:
+        return coordinator_name
+    if target == coordinator_name:
+        return lead
+    parent = (seats.get(target) or {}).get("parent") if isinstance(seats.get(target), dict) else None
+    if isinstance(parent, str) and parent:
+        return parent
+    return lead if target in seats else None
+
+
 def _steering_refusal(detected: host.Host, sender: host.Member, destination: host.Member,
                       policy: dict, unverified: bool) -> str | None:
-    if unverified or not _is_lead(sender, policy):
-        return "--now requires the verified team lead"
-    if not isinstance(detected, host.HcHost) or destination["kind"] != "codex":
-        return "--now requires a Codex seat in the Herdr app"
+    if unverified:
+        return "--now requires the verified correction owner"
+    owner = _correction_owner(destination, policy)
+    if owner is None:
+        owner = str(policy.get("lead_role", "lead"))
+    if sender.get("role") != owner:
+        actual = sender.get("role") or sender.get("name")
+        return (f"unauthorized correction: {actual} cannot use --now for "
+                f"{destination.get('role') or destination['name']}; owner is {owner}")
+    if not isinstance(detected, host.HcHost) or destination["kind"] not in {"codex", "devin"}:
+        return "--now requires a Codex or Devin seat in the Herdr app"
     return None

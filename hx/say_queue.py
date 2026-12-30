@@ -91,7 +91,9 @@ class Index:
                 path, record = say_outbox.scan_entry(entry.path, info)
                 if not record:
                     continue
-                if say_outbox._record_state(record) not in {"queued-busy", "awaiting-input"}:
+                state = say_outbox._record_state(record)
+                if state not in {"queued-busy", "awaiting-input"} and not (
+                        state == "pending" and record.get("now") is True):
                     finished = _finished_at(record)
                     # Supersedes by ID applies regardless of creation order.
                     created = (context._timestamp(record.get("created_at"))

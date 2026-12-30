@@ -677,7 +677,7 @@ def drain_queued(*, _deliver) -> int:
                     or not isinstance(target, str) or not target.startswith(team + "-")
                     or not host.HC_LABEL.fullmatch(target[len(team)+1:])
                     or not isinstance(record.get("body"), str) or not record["body"]
-                    or not created or record.get("control") or record.get("now")
+                    or not created or (record.get("control") and not record.get("now"))
                     or record.get("unverified_sender") or record.get("batch_id") or record.get("batch_messages")):
                 index.hold(path, None, "invalid queued record")
                 continue
@@ -696,8 +696,10 @@ def drain_queued(*, _deliver) -> int:
             continue
         seen.add(target)
         member, receiver = roster.get(sender), roster.get(target)
-        if (not member or member["team"] != team or member["role"] != sender[len(team)+1:]
-                or not receiver or receiver["team"] != team or receiver["status"] not in host.SETTLED
+        role_changed = bool(member) and member["role"] != sender[len(team)+1:]
+        if (not member or (role_changed and not record.get("now"))
+                or not receiver or member["team"] != team or receiver["team"] != team
+                or receiver["status"] not in host.SETTLED
                 or not host._same_bound_member(receiver, receiver) or say_queue.gone(record, roster)):
             continue
         with paths.in_project(index.root.parent.parent):

@@ -188,6 +188,7 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
         **({"brief_fingerprints": brief_fingerprints} if brief_fingerprints else {}),
         "supersedes": supersedes,
         **({"now": True} if now else {}),
+        **({"waiting_since": created_at} if now else {}),
         **({"topic": topic} if topic else {}),
         **({"cloud_repo": cloud_repo} if cloud_repo else {}),
         "control": bool(control),
@@ -276,7 +277,14 @@ def _write_state(path: Path, state: str, *, history_extra: str | None = None,
     # Record that outcome once, even when the state word does not change.
     first_uncertain_receipt = (state == "uncertain" and fields.get("receipt") == "uncertain"
                                and record.get("receipt") != "uncertain")
+    prior_queued_at = record.get("queued_at")
+    prior_waiting_since = record.get("waiting_since")
     record.update(fields)
+    if prior_queued_at is not None:
+        record["queued_at"] = prior_queued_at
+    if record.get("now") is True and state in RETRYABLE_STATES:
+        record["waiting_since"] = (prior_waiting_since or record.get("waiting_since")
+                                   or prior_queued_at or record.get("created_at"))
     # Older senders treat unknown states as pending. They must also keep
     # an in-flight Codex paste out of replay during a rolling update.
     if state == "awaiting-input":

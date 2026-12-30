@@ -1361,7 +1361,7 @@ def _deliver(
         if current_state not in RETRYABLE_STATES:
             return current_state, current.get("note"), (where, _OUTCOME_WORDS.get(current_state, "uncertain"))
         held = "queued-busy" if current_state == "queued-busy" else "pending"
-        if carrier and (current_state != "queued-busy" or queued is None or any(
+        if carrier and (queued is None or any(
                 current.get(key) != queued.get(key) for key in (
                     "id", "sender_key", "target", "task_id", "created_at", "session_id",
                     "queued_receiver", "queued_sender", "control", "now", "unverified_sender",
@@ -1441,6 +1441,10 @@ def _deliver(
                 state, note = transition
                 _write_state(path, state, note=note)
                 return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
+        if explicit_now:
+            refusal = _steering_refusal(detected, sender_member, destination, policy, bool(marker))
+            if refusal:
+                return _record_outcome(path, where, "failed", refusal)
         route_refusal = _v1_route_refusal(
             sender_member, destination, body, policy, roster or {}, accepted=retry)
         if route_refusal:
@@ -1685,7 +1689,8 @@ def _deliver(
         if steering and status_before not in {"working", "idle", "done"}:
             return _record_outcome(path, where, "pending", "Codex state unreadable before steer")
         steer_busy = steering and status_before == "working"
-        if steer_busy and destination.get("session_reason") and not bound:
+        if (steer_busy and destination.get("kind") in {"codex", "claude"}
+                and destination.get("session_reason") and not bound):
             return _record_outcome(path, where, "pending", "busy steer requires a v2 binding")
         if lead_seat and brief and not explicit_now and status_before == "working":
             hold = "worker working; queued until idle"

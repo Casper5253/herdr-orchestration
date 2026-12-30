@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import subprocess
 import time
@@ -72,16 +73,64 @@ def fixture(tmp_path, screens=None):
     return fake, state, log
 
 
-def run(fake, state, log, now, *, policy=None, dry_run=False):
+def run(fake, state, log, now, *, policy=None, dry_run=False, outbox_root=None):
     return team_stalls.check(
         fake, team="dev", policy=policy or POLICY, now=now,
         state_path=state, log_path=log,
         incident_state_path=state.parent / "team-incidents.json",
+        outbox_root=outbox_root,
         dry_run=dry_run)
 
 
 def worker_row(rows, name="dev-devin"):
     return next(row for row in rows if row.get("name") == name)
+
+
+def _iso(seconds):
+    return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).isoformat()
+
+
+def _urgent_record(root, sender="dev-sol2", target="dev-devin", *, waiting_at=0.0):
+    directory = root / "dev__sol2"
+    directory.mkdir(parents=True)
+    record = {
+        "id": "a" * 32, "sender": sender, "sender_key": "dev__sol2", "target": target,
+        "body": "Correct course now.", "text": "Correct course now.",
+        "created_at": _iso(waiting_at), "updated_at": _iso(waiting_at),
+        "state": "queued-busy", "history": [{"state": "queued-busy", "at": _iso(waiting_at)}],
+        "delivered": False, "delivered_at": None, "task_id": "Q-3478", "session_id": "s1",
+        "expires_at": None, "supersedes": None, "now": True, "control": False,
+        "unverified_sender": None, "waiting_since": _iso(waiting_at),
+    }
+    (directory / ("a" * 32 + ".json")).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
+def test_an_urgent_wait_alerts_its_sender_once_at_five_minutes(tmp_path):
+    fake, state, log = fixture(tmp_path)
+    sol2 = member("dev-sol2", status="working", session="sol2", created=9)
+    fake.members[sol2["name"]] = sol2
+    outbox = tmp_path / "outbox"
+    _urgent_record(outbox, waiting_at=0.0)
+
+    before = run(fake, state, log, 5 * 60 - 1, outbox_root=outbox)
+    assert not any(row.get("type") == "urgent-wait" for row in before)
+    assert not fake.sent
+
+    due = run(fake, state, log, 5 * 60, outbox_root=outbox)
+    row = next(row for row in due if row.get("type") == "urgent-wait")
+    assert row["alert"] == "sent"
+    assert len(fake.sent) == 1
+    assert fake.sent[0][0] == "dev-sol2"
+    assert "dev-devin" in fake.sent[0][1]
+
+    repeat = run(fake, state, log, 6 * 60, outbox_root=outbox)
+    assert len(fake.sent) == 1
+    assert next(row for row in repeat if row.get("type") == "urgent-wait")["alert"] == "already"
+
+    restarted = FakeHost(list(fake.members.values()), fake.screens)
+    rerun = run(restarted, state, log, 7 * 60, outbox_root=outbox)
+    assert next(row for row in rerun if row.get("type") == "urgent-wait")["alert"] == "already"
+    assert restarted.sent == []
 
 
 def test_spinner_timers_and_counters_do_not_count_as_change():

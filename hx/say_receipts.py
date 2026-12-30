@@ -551,7 +551,13 @@ def _submission_evidence(
     if steer:
         if sender is None or receiver is None:
             return "uncertain", "no verified sender and receiver for this steer"
-        return _steering_receipt(detected, receiver, name, text, before_screen, sender)
+        if receiver["kind"] == "codex":
+            return _steering_receipt(detected, receiver, name, text, before_screen, sender)
+        if receiver["kind"] != "devin":
+            return "uncertain", "unsupported steering receiver"
+        # Devin uses its visible client-side queue. The ordinary composer
+        # evidence path proves the staged text, presses Enter at most once,
+        # and never mistakes a draft or foreign queued text for submission.
     if kind == "codex" and isinstance(detected, host.HcHost) and sender is not None and receiver is not None:
         return _codex_receipt(detected, name, receiver, sender, text, before_screen, evidence)
     queued_before = (status_before if status_before != "unknown" else result["status"]) == "working"

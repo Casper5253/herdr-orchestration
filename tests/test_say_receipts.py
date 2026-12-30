@@ -1418,7 +1418,7 @@ def test_now_steers_same_turn_and_receipts_exact_new_input(lead_steering, capsys
 
 def test_now_requires_team_lead(steering_host):
     for flags in ({}, {"force": True}, {"control": True}):
-        with pytest.raises(ValueError, match="requires the verified team lead"):
+        with pytest.raises(ValueError, match="unauthorized correction"):
             say.say("worker", "do this now", now=True, **flags)
     assert steering_host.sent == []
 
@@ -1866,17 +1866,91 @@ def test_v1_topic_supersession_cancels_only_held_followups_in_the_same_scope(v1_
     assert all(say._record_state(say._read_record(path)) == "delivered" for path in compatible)
 
 
-def test_team_lead_can_steer_a_brief_to_busy_sol2(v1_steering, monkeypatch, capsys):
+def test_q3478_director_can_correct_a_busy_pod_lead_now(v1_steering, monkeypatch, capsys):
+    # 30 Dec 11:24 fault reproduction: the director owned this correction, but
+    # --now admitted only the team lead.
+    hc = v1_steering
+    director = _member("dev-sol-orch", role="sol-orch", status="idle", address="t8m")
+    hc.members[director["name"]] = director
+    monkeypatch.setattr(hc, "own", lambda: director)
+    monkeypatch.setattr(say_routing, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
+    brief = "New brief: read .hx/briefs/example.md"
+    wire = f"[team from dev-sol-orch] {brief}"
+    hc.on_send = lambda name: hc.views.update({
+        name: f'\u203a <hc from="t8m">{wire}</hc>\n\n{_CODEX_IDLE_EMPTY}',
+    })
+
+    assert say.say("sol2", brief, now=True) == 0
+
+    assert hc.checked == [{"if_status": "working"}]
+    assert capsys.readouterr().out.endswith("steered\n")
+
+
+def test_q3478_team_lead_cannot_skip_the_director_for_a_pod_lead_correction(v1_steering, monkeypatch):
     hc = v1_steering
     monkeypatch.setattr(hc, "own", lambda: hc.members["dev-lead"])
     monkeypatch.setattr(say_routing, "_validate_brief_for_receiver", lambda *args, **kwargs: None)
-    brief = "New brief: read .hx/briefs/example.md"
-    hc.on_send = lambda name: hc.views.update({
-        name: f'\u203a <hc from="t24">[team from dev-lead] {brief}</hc>\n\n{_CODEX_IDLE_EMPTY}',
-    })
-    assert say.say("sol2", brief, now=True) == 0
-    assert hc.checked == [{"if_status": "working"}]
-    assert capsys.readouterr().out.endswith("steered\n")
+
+    with pytest.raises(ValueError, match="unauthorized correction"):
+        say.say("sol2", "New brief: read .hx/briefs/example.md", now=True)
+
+    assert hc.sent == []
+    assert hc.keys == []
+
+
+def test_q3478_pod_lead_can_queue_a_devin_correction_once_from_an_empty_input(v1_steering, monkeypatch, capsys):
+    hc = v1_steering
+    monkeypatch.setattr(say.team_structure, "cloud_pane_problem", lambda *args: None)
+    monkeypatch.setattr(say, "_denied_line_for", lambda destination: "")
+    sol2 = hc.members["dev-sol2"]
+    cloud2 = hc.members["dev-cloud2"]
+    cloud2.update(status="working", session_reason="agent_session")
+    monkeypatch.setattr(hc, "own", lambda: sol2)
+    busy = (Path(__file__).parent / "fixtures" / "q1858-devin-busy.txt").read_text(encoding="utf-8")
+    hc.views[cloud2["name"]] = busy
+    hc.advance = False
+    body = "Correct the current job now."
+    envelope = f'[team from dev-sol2] {body}'
+
+    def on_send(name):
+        hc.views[name] = (
+            "⠀⣠ Running tools · 17m 59s (esc twice to interrupt)\n"
+            f'❭ <hc from="t80">{envelope}</hc>\n'
+            + "─" * 20 + "\nSWE-2 High · bypass"
+        )
+
+    def press(member, *keys):
+        hc.keys.append(["keys", member["address"], *keys])
+        hc.views[member["name"]] = _DEVIN_EMPTY
+        return True
+
+    hc.on_send = on_send
+    hc.press = press
+
+    assert say.say("cloud2", body, now=True) == 0
+
+    assert len(hc.sent) == 1
+    assert hc.sent[0][0] == "dev-cloud2"
+    assert hc.keys == [["keys", "t84", "enter"]]
+    assert capsys.readouterr().out.endswith("queued\n")
+
+
+def test_q3478_devin_correction_preserves_a_draft_instead_of_sending(v1_steering, monkeypatch, capsys):
+    hc = v1_steering
+    monkeypatch.setattr(say.team_structure, "cloud_pane_problem", lambda *args: None)
+    monkeypatch.setattr(say, "_denied_line_for", lambda destination: "")
+    sol2 = hc.members["dev-sol2"]
+    cloud2 = hc.members["dev-cloud2"]
+    cloud2.update(status="working", session_id=None, session_reason=None)
+    monkeypatch.setattr(hc, "own", lambda: sol2)
+    busy = (Path(__file__).parent / "fixtures" / "q1858-devin-busy.txt").read_text(encoding="utf-8")
+    hc.views[cloud2["name"]] = busy.replace("Guide Devin while it works", "do not lose this draft")
+
+    assert say.say("cloud2", "Correct the current job now.", now=True) == 1
+
+    assert "composer not empty" in capsys.readouterr().out
+    assert hc.sent == []
+    assert hc.keys == []
 
 
 def test_v1_brief_stays_held_if_receiver_starts_work_before_transport(v1_steering, monkeypatch, capsys):
@@ -1949,6 +2023,91 @@ def _watch_round():
     from hx.__main__ import main
 
     assert main(["say", "--drain-queued"]) == 0
+
+
+def _hold_cloud2_now(v1_steering, monkeypatch, tmp_path, body, *, topic=None, control=False):
+    hc = v1_steering
+    monkeypatch.setattr(say.team_structure, "cloud_pane_problem", lambda *args: None)
+    monkeypatch.setattr(say, "_denied_line_for", lambda destination: "")
+    sol2 = hc.members["dev-sol2"]
+    cloud2 = hc.members["dev-cloud2"]
+    for index, member in enumerate(hc.members.values(), 1):
+        member.update(created_ms=index, pid=index + 100,
+                      session_id=member.get("session_id") or f"sid-{index}",
+                      cwd=str(tmp_path))
+    cloud2.update(status="working", session_reason=None)
+    hc.views[cloud2["name"]] = '❭ do not lose this draft\n' + "─" * 20 + "\nSWE-2 High"
+    monkeypatch.setattr(hc, "own", lambda: sol2)
+    assert say.say("cloud2", body, now=True, topic=topic, control=control) == 1
+    record = _record_for(tmp_path, body)
+    return hc, record
+
+
+def _cloud2_ready(hc):
+    cloud2 = hc.members["dev-cloud2"]
+    cloud2.update(status="idle", session_reason=None)
+    hc.views[cloud2["name"]] = _DEVIN_EMPTY
+    hc.advance = True
+    hc.own = lambda: hc.members["dev-lead"]
+
+
+def test_q3478_urgent_wait_start_is_written_once_and_never_advanced(v1_steering, monkeypatch, tmp_path):
+    hc, record = _hold_cloud2_now(
+        v1_steering, monkeypatch, tmp_path, "Correct course now.", topic="course")
+    assert record["now"] is True
+    assert record.get("waiting_since")
+
+    path = say._outbox_dir(record["sender_key"]) / (record["id"] + ".json")
+    original = "2026-12-30T10:46:00+00:00"
+    waiting = record["waiting_since"]
+    say._write_state(path, "queued-busy", queued_at=original, waiting_since="2026-12-30T11:30:00+00:00")
+    say._write_state(path, "queued-busy", queued_at="2026-12-30T11:31:00+00:00")
+    later = say._read_record(path)
+    assert later["queued_at"] == original
+    assert later["waiting_since"] == waiting
+
+
+def test_q3478_drain_recovers_an_urgent_devin_correction_when_the_input_clears(v1_steering, monkeypatch, tmp_path):
+    hc, record = _hold_cloud2_now(
+        v1_steering, monkeypatch, tmp_path, "Correct course now.", topic="course")
+    path = say._outbox_dir(record["sender_key"]) / (record["id"] + ".json")
+    say._write_state(path, "queued-busy", queued_at=record["waiting_since"])
+    _cloud2_ready(hc)
+
+    _watch_round()
+
+    assert len(hc.sent) == 1
+    assert hc.sent[0][0] == "dev-cloud2"
+    assert say._read_record(say._outbox_dir(record["sender_key"]) / (record["id"] + ".json"))["state"] == "delivered"
+
+
+def test_q3478_delivery_rechecks_correction_ownership(v1_steering, monkeypatch, tmp_path):
+    hc, record = _hold_cloud2_now(
+        v1_steering, monkeypatch, tmp_path, "Correct course now.", topic="course")
+    hc.members["dev-sol2"]["role"] = "cloud2"
+    _cloud2_ready(hc)
+
+    _watch_round()
+
+    path = say._outbox_dir(record["sender_key"]) / (record["id"] + ".json")
+    final = say._read_record(path)
+    assert hc.sent == []
+    assert final["state"] == "failed"
+    assert "unauthorized correction" in str(final.get("note"))
+
+
+def test_q3478_urgent_same_topic_replaces_the_older_control_without_duplication(v1_steering, monkeypatch, tmp_path):
+    hc, first = _hold_cloud2_now(
+        v1_steering, monkeypatch, tmp_path, "First correction.", topic="course", control=True)
+    hc.views["dev-cloud2"] = _DEVIN_EMPTY
+    hc.advance = True
+
+    assert say.say("cloud2", "Replacement correction.", now=True, topic="course", control=True) == 0
+
+    first_path = say._outbox_dir(first["sender_key"]) / (first["id"] + ".json")
+    assert say._read_record(first_path)["state"] == "cancelled"
+    assert len(hc.sent) == 1
+    assert "Replacement correction." in hc.sent[0][1]
 
 
 @pytest.fixture

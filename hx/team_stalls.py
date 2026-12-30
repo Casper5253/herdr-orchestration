@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from hx import host, ledger, paths, say, usage
+from hx import context, host, ledger, paths, say, say_outbox, say_queue, usage
 
 DEFAULT_STALL_MINUTES = 30
 SCREEN_LINES = 240
@@ -133,8 +133,10 @@ def _load_state(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         return {"version": STATE_VERSION, "workers": {}}
     workers = data.get("workers")
+    urgent = data.get("urgent")
     return {"version": STATE_VERSION,
-            "workers": workers if isinstance(workers, dict) else {}}
+            "workers": workers if isinstance(workers, dict) else {},
+            "urgent": urgent if isinstance(urgent, dict) else {}}
 
 
 def _save_state(path: Path, state: dict[str, Any]) -> None:
@@ -526,6 +528,80 @@ def _alert_text(name: str, minutes: float, line: str) -> str:
     return _SPACES.sub(" ", text.replace("\n", " ")).strip()
 
 
+URGENT_WAIT_SECONDS = 5 * 60
+
+
+def _iso_epoch(value) -> float | None:
+    parsed = context._timestamp(value)
+    return parsed.timestamp() if parsed is not None else None
+
+
+def _urgent_waiting_records(outbox_root: Path, clock: float) -> list[dict[str, Any]]:
+    """Held urgent records whose sender-visible wait began at least five minutes ago."""
+    rows = []
+    try:
+        paths_in = sorted(outbox_root.glob("*/*.json"))
+    except OSError:
+        return rows
+    for path in paths_in:
+        record = say_outbox._read_record(path)
+        if not isinstance(record, dict) or record.get("now") is not True:
+            continue
+        if say_outbox._record_state(record) not in say_outbox.RETRYABLE_STATES:
+            continue
+        sender = record.get("sender")
+        target = record.get("target")
+        record_id = record.get("id")
+        if (not isinstance(sender, str) or not sender or not isinstance(target, str) or not target
+                or not isinstance(record_id, str) or record_id != path.stem
+                or record.get("sender_key") != path.parent.name):
+            continue
+        waiting_raw = (record.get("waiting_since") or record.get("queued_at")
+                       or say_outbox._history_first_held(record) or record.get("created_at"))
+        waiting_at = _iso_epoch(waiting_raw)
+        if waiting_at is None:
+            continue
+        waited = clock - waiting_at
+        if waited >= URGENT_WAIT_SECONDS:
+            rows.append({"id": record_id, "sender": sender, "target": target,
+                         "waiting_at": waiting_at, "minutes": waited / 60.0})
+    return rows
+
+
+def _scan_urgent_waits(detected: host.Host, members: dict[str, host.Member], outbox_roots: list[Path],
+                       urgent_state: dict[str, Any], clock: float, *, dry_run: bool) -> list[dict[str, Any]]:
+    rows = []
+    waiting = [item for root in outbox_roots for item in _urgent_waiting_records(root, clock)]
+    for item in waiting:
+        key = item["id"]
+        entry = urgent_state.get(key) if isinstance(urgent_state.get(key), dict) else {}
+        row = {"type": "urgent-wait", "id": key, "sender": item["sender"],
+               "target": item["target"], "minutes": round(item["minutes"], 1),
+               "alerted": bool(entry.get("alerted"))}
+        if entry.get("alerted"):
+            row["alert"] = "already"
+        elif dry_run:
+            row["alert"] = "would-alert"
+        else:
+            member = members.get(item["sender"])
+            if member is None or member.get("name") != item["sender"]:
+                row.update(alert="pending", send_reason="sender seat missing or ambiguous")
+            else:
+                text = (f"[hx] urgent correction still waiting on {item['target']} "
+                        f"after {int(item['minutes'])}m; record {key}.")
+                outcome, reason = send_member_notice(detected, member, text)
+                row["alert"] = "sent" if outcome == "delivered" else outcome
+                if reason:
+                    row["send_reason"] = reason
+                if outcome in {"delivered", "accepted", "uncertain"}:
+                    urgent_state[key] = {"alerted": True, "alerted_at": clock,
+                                         "sender": item["sender"], "target": item["target"],
+                                         "outcome": outcome}
+                    row["alerted"] = True
+        rows.append(row)
+    return rows
+
+
 def check(
     detected: host.Host,
     *,
@@ -535,6 +611,7 @@ def check(
     state_path: Path | None = None,
     log_path: Path | None = None,
     incident_state_path: Path | None = None,
+    outbox_root: Path | None = None,
     dry_run: bool = False,
 ) -> list[dict[str, Any]]:
     policy = usage.load_policy() if policy is None else policy
@@ -547,7 +624,9 @@ def check(
     log_file = Path(log_path) if log_path is not None else _log_path()
     incident_file = (Path(incident_state_path) if incident_state_path is not None
                      else _incident_state_path())
-    previous = _load_state(state_file).get("workers") or {}
+    previous_state = _load_state(state_file)
+    previous = previous_state.get("workers") or {}
+    urgent_state = dict(previous_state.get("urgent") or {})
     members = detected.team(prefix)
     workers: dict[str, Any] = {}
     rows: list[dict[str, Any]] = []
@@ -720,8 +799,11 @@ def check(
                 "reason": incident_row.get("reason"),
             })
 
+    roots = ([Path(outbox_root)] if outbox_root is not None
+             else list(say_queue.roots(members)))
+    rows.extend(_scan_urgent_waits(detected, members, roots, urgent_state, clock, dry_run=dry_run))
     if not dry_run:
-        _save_state(state_file, {"version": STATE_VERSION, "workers": workers})
+        _save_state(state_file, {"version": STATE_VERSION, "workers": workers, "urgent": urgent_state})
     if not rows:
         rows.append({"team": prefix, "workers": 0, "note": "no live workers"})
     return rows
