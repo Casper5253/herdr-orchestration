@@ -1376,10 +1376,10 @@ def _same_path(left: Path, right: Path) -> bool:
     return os.path.normcase(os.path.abspath(str(left))) == os.path.normcase(os.path.abspath(str(right)))
 
 
-def _delete_command(path: Path) -> str:
-    if os.name == "nt":
-        return f'Remove-Item -Recurse -Force -LiteralPath "{path}"'
-    return f'rm -rf -- "{path}"'
+def _stray_folder_advice(path: Path) -> str:
+    # Never a delete command: on 30 Dec 2026 this line told every agent to wipe the creator's Briefs.
+    return (f'look inside "{path}" and ask the creator; when it stays, add its name to '
+            "policy.json projects.extra_folders")
 
 
 def _is_project_folder(path: Path) -> bool:
@@ -1471,7 +1471,7 @@ def _projects_check(policy: dict[str, Any]) -> dict[str, Any]:
                 or _is_readable_worktree(path)):
             row["fix"] = f'hx worktree remove "{path}"'
         elif not row["fix"]:
-            row["fix"] = _delete_command(path)
+            row["fix"] = _stray_folder_advice(path)
 
     for child in sorted(root.iterdir(), key=lambda item: item.name.casefold()):
         if not child.is_dir() or child.name.startswith("."):

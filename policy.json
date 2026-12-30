@@ -32,6 +32,7 @@
   "projects": {
     "root": "~/Documents/Projects",
     "extra_folders": [
+      "Briefs",
       "Exploration",
       "QuantLab",
       "algo-trading",

@@ -134,3 +134,12 @@ def test_doctor_wires_projects_drift_into_its_exit_code(
     assert "not a project folder" in doctor._summary(report)
     monkeypatch.setattr(doctor, "doctor", lambda: report)
     assert doctor.main([]) == 1
+
+
+def test_doctor_never_hands_out_a_delete_command_for_a_folder():
+    advice = doctor._stray_folder_advice(Path("C:/Users/x/Documents/Projects/Briefs"))
+    assert "ask the creator" in advice
+    source = Path(doctor.__file__).read_text(encoding="utf-8")
+    for command in ("Remove-Item", "rm -rf", "rmtree", "rmdir"):
+        assert command not in advice
+        assert f"f'{command}" not in source and f'f"{command}' not in source
