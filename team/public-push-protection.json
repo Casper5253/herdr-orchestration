@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "hook": {
+    "event": "pre-push",
+    "command": "python -I {home}/.agents/hooks/public_push_guard.py"
+  },
+  "script_source": "team/public_push_guard.py",
+  "allowed_branches": [
+    "main"
+  ],
+  "repositories": [
+    "herdr-orchestration",
+    "agent-memory",
+    "jotarium-website",
+    "Casper5253.github.io"
+  ],
+  "main_only_rule": {
+    "target": "branch",
+    "enforcement": "active",
+    "conditions": {
+      "ref_name": {
+        "include": [
+          "~ALL"
+        ],
+        "exclude": [
+          "~DEFAULT_BRANCH"
+        ]
+      }
+    }
+  }
+}

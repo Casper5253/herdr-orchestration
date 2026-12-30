@@ -587,3 +587,11 @@ def test_shared_deadline_includes_initial_discovery(tmp_path: Path) -> None:
     assert elapsed < 1
     assert check["github"]["status"] == "unknown"
     assert "deadline" in check["github"]["reason"] or "timed out" in check["github"]["reason"]
+
+
+def test_a_repository_is_judged_by_its_own_default_branch(tmp_path: Path) -> None:
+    rows = [{"name": "main"}], [{"name": "master"}], [{"name": "master"}, {"name": "cloud/x"}]
+    own = [doctor._repo_protection_problems("me/r", {"branches": [b["name"] for b in row], "rulesets": [EXPECTED_RULE]},
+                                            EXPECTED_RULE, default)
+           for row, default in zip(rows, ("main", "master", "master"))]
+    assert own == [[], [], [{"kind": "extra-public-branch", "repo": "me/r", "branch": "cloud/x"}]]

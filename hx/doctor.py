@@ -688,7 +688,9 @@ def _public_push_local_check(roots: dict[str, Path], reference: dict[str, Any],
                              reviewed_bytes: bytes, command_runner: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     problems: list[dict[str, Any]] = []
     unknowns: list[str] = []
-    hook = reference["hook"]
+    # ``{home}`` keeps a user folder out of the tracked reference.
+    hook = {key: value.replace("{home}", (roots.get("home") or Path.home()).as_posix())
+            for key, value in reference["hook"].items() if isinstance(value, str)}
     observed: dict[str, str | None] = {}
     missing_keys: list[str] = []
     changed_keys: list[dict[str, str]] = []
@@ -784,15 +786,16 @@ def _repo_protection_snapshot(full_name: str, command_runner: Any) -> dict[str, 
     return {"branches": branch_names, "rulesets": details}
 
 
-def _repo_protection_problems(full_name: str, snapshot: dict[str, Any], expected_rule: dict[str, Any]) -> list[dict[str, Any]]:
+def _repo_protection_problems(full_name: str, snapshot: dict[str, Any], expected_rule: dict[str, Any],
+                              default_branch: str = "main") -> list[dict[str, Any]]:
     problems: list[dict[str, Any]] = []
     branch_names = snapshot["branches"]
-    main_count = branch_names.count("main")
+    main_count = branch_names.count(default_branch)
     if main_count == 0:
         problems.append({"kind": "missing-main-branch", "repo": full_name})
     elif main_count > 1:
         problems.append({"kind": "duplicate-main-branch", "repo": full_name})
-    for branch in sorted({name for name in branch_names if name != "main"}):
+    for branch in sorted({name for name in branch_names if name != default_branch}):
         problems.append({"kind": "extra-public-branch", "repo": full_name, "branch": branch})
     if not any(_exact_subset(detail, expected_rule) for detail in snapshot["rulesets"]):
         problems.append({"kind": "missing-main-only-rule", "repo": full_name})
@@ -811,6 +814,7 @@ def _public_push_github_check(reference: dict[str, Any], command_runner: Any,
             raise _PublicPushUnknown("incomplete inventory: gh api user has no login")
         raw_repos = _gh_paginated(timed_runner, f"users/{login}/repos")
         repos: list[str] = []
+        default_branches: dict[str, str] = {}
         for item in raw_repos:
             if not isinstance(item, dict):
                 raise _PublicPushUnknown("incomplete inventory: malformed repository row")
@@ -821,6 +825,7 @@ def _public_push_github_check(reference: dict[str, Any], command_runner: Any,
                     or owner.get("login") != login):
                 raise _PublicPushUnknown("incomplete inventory: malformed or non-owned public repository row")
             repos.append(full_name)
+            default_branches[full_name] = item.get("default_branch") or "main"
         if not repos:
             return {
                 "status": "unknown",
@@ -845,7 +850,8 @@ def _public_push_github_check(reference: dict[str, Any], command_runner: Any,
 
         def evaluate(full_name: str) -> tuple[str, list[dict[str, Any]]]:
             snapshot = _repo_protection_snapshot(full_name, timed_runner)
-            return full_name, _repo_protection_problems(full_name, snapshot, expected_rule)
+            return full_name, _repo_protection_problems(
+                full_name, snapshot, expected_rule, default_branches[full_name])
 
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(repos)))
         futures = {executor.submit(evaluate, full_name): full_name for full_name in repos}
