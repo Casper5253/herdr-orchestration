@@ -218,7 +218,7 @@ _QUOTED_ARTIFACT = re.compile(
     r"""(?P<quote>[`'"])(?P<body>[^\r\n`'"]*?\.artifacts[^\r\n`'"]*?)(?P=quote)""",
     re.IGNORECASE,
 )
-_WRITE_INSTRUCTION = re.compile(r"\b(?:write|save|create)\b", re.IGNORECASE)
+_WRITE_INSTRUCTION = re.compile(r"\b(?:write|save|create|work\s+(?:only\s+)?in)\b", re.IGNORECASE)
 _REPORT_FILE_LINE = re.compile(r"^\s*Report(?:\s+(?:file|path))?\s*:\s*(?P<value>[^\r\n]+)", re.IGNORECASE)
 _ARM_LINE = re.compile(r"(?im)^[ \t]*Arm[ \t]*:[ \t]*(?P<value>[^\r\n]*?)[ \t]*$")
 _REFACTORING_PLAYBOOK = re.compile(r"(?i)\bRefactoring\s+playbook\b")
@@ -1013,11 +1013,15 @@ def project_folder_errors(path: Path, text: str) -> list[str]:
     displays = root.get("artifact_displays") or [str(root["display"])]
     artifact_root = str(displays[0])
     errors: list[str] = []
+    # A worker runs in the brief's own repository, so that is where a short path really lands.
+    here, _ = _native_project_root(path.parent.parent.parent, None)
+    at_home = here is not None and _inside_project_artifacts(
+        str(Path(str(here["display"])) / ".artifacts"), root)
     for entry in entries:
         token = str(entry["token"])
         line_text = str(entry["line"])
         location = f"line {entry['line_number']}: {line_text}"
-        resolved, problem = _resolve_evidence_path(token, root)
+        resolved, problem = _resolve_evidence_path(token, root if at_home or here is None else here)
         if problem is not None or resolved is None:
             errors.append(
                 f"Brief {path} write destination at {location} uses path {token}, which is ambiguous: {problem}. "
@@ -1027,7 +1031,7 @@ def project_folder_errors(path: Path, text: str) -> list[str]:
             errors.append(
                 f"Brief {path} write destination at {location} uses path {token}, which resolves to {resolved}, "
                 f"outside the declared project artifacts folder {artifact_root}. "
-                "To fix it, correct the path or the Project line before dispatch."
+                f"To fix it, write the path in full, starting with {artifact_root}, or correct the Project line."
             )
     return errors
 

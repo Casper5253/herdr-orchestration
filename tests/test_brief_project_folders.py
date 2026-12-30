@@ -69,7 +69,7 @@ def test_declared_project_artifacts_pass_direct_and_referenced(tmp_path: Path, r
     path = _brief(
         herdr,
         "ok.md",
-        f"Project: {other}\nWrite report evidence to `.artifacts/q3467/report.txt`.\n",
+        f"Project: {other}\nWrite report evidence to `{other}/.artifacts/q3467/report.txt`.\n",
     )
     if reference == "direct":
         message = f"Read {path}"
@@ -111,7 +111,7 @@ def test_relative_traversal_windows_separators_and_case_into_herdr_are_refused(
     message = str(exc.value)
     assert "outside the declared project artifacts folder" in message
     assert str(other / ".artifacts") in message
-    assert "correct the path or the Project line" in message
+    assert "or correct the Project line" in message
 
 
 def test_quoted_evidence_paths_may_contain_spaces(tmp_path: Path) -> None:
@@ -119,7 +119,7 @@ def test_quoted_evidence_paths_may_contain_spaces(tmp_path: Path) -> None:
     path = _brief(
         herdr,
         "spaced.md",
-        f"Project: {other}\nWrite evidence to `.artifacts/q3467 round/report final.txt`\n",
+        f"Project: {other}\nWrite evidence to `{other}/.artifacts/q3467 round/report final.txt`\n",
         ref="Q-3472",
     )
     briefs.validate_message(f"Read {path}", herdr / ".hx" / "briefs")
@@ -191,8 +191,9 @@ def test_ambiguous_project_declarations_are_explicit(tmp_path: Path, project_lin
 
 def test_absolute_project_paths_keep_display_capitals_in_messages(tmp_path: Path) -> None:
     herdr, _other = _pair(tmp_path)
-    project = tmp_path / "ToDo-RPG"
-    wrong_root = tmp_path / "HERDR-ORCHESTRATION"
+    # Own folder names: on Windows ToDo-RPG and the fixture's todo-rpg are one directory.
+    project = tmp_path / "Case-RPG"
+    wrong_root = tmp_path / "OTHER-TEAM"
     project.mkdir()
     (wrong_root / ".ARTIFACTS" / "q3467").mkdir(parents=True)
     wrong = wrong_root / ".ARTIFACTS" / "q3467" / "Report.TXT"
@@ -351,7 +352,7 @@ def test_named_project_resolves_unique_case_insensitive_documents_match(
     path = _brief(
         herdr,
         "named.md",
-        "Project: living_world\nWrite evidence to `.artifacts/q3467/report.txt`\n",
+        f"Project: living_world\nWrite evidence to `{project}/.artifacts/q3467/report.txt`\n",
         ref="Q-3473",
     )
 
@@ -365,6 +366,8 @@ def test_named_project_missing_or_ambiguous_matches_fail_visibly(
     home, projects = _fake_project_home(tmp_path)
     if kind == "ambiguous":
         (projects / "Living_world").mkdir()
+        if (projects / "LIVING_WORLD").exists():
+            pytest.skip("this file system cannot hold two names that differ only in capitals")
         (projects / "LIVING_WORLD").mkdir()
     monkeypatch.setattr(Path, "home", lambda: home)
     herdr = tmp_path / "herdr-orchestration"
@@ -495,3 +498,21 @@ def test_missing_project_error_uses_known_project_evidence(tmp_path: Path) -> No
     with pytest.raises(briefs.BriefError) as exc:
         briefs.validate_message(f"Read {path}", path.parent)
     assert "Project: todo-rpg" in str(exc.value)
+
+
+@pytest.mark.parametrize("line", [
+    "Progress: .artifacts/Q-3402/PROGRESS.md",
+    "Your role is dev-astra. Work only in {herdr}/.artifacts/Q-3402. All input is read-only.",
+])
+def test_29_december_folders_are_refused_with_the_right_project_named(tmp_path: Path, line: str) -> None:
+    """A worker runs in the brief's repository, so a short path lands there, not in the named project."""
+    herdr, other = _pair(tmp_path)
+    path = _brief(herdr, "short.md", f"Project: {other}\n{line.format(herdr=herdr.as_posix())}\n")
+    errors = briefs.project_folder_errors(path, path.read_text(encoding="utf-8"))
+    assert len(errors) == 1 and str(other / ".artifacts") in errors[0]
+
+
+def test_short_path_is_fine_in_the_projects_own_repository(tmp_path: Path) -> None:
+    herdr, _other = _pair(tmp_path)
+    path = _brief(herdr, "own.md", f"Project: {herdr}\nProgress: .artifacts/Q-3402/PROGRESS.md\n")
+    assert briefs.project_folder_errors(path, path.read_text(encoding="utf-8")) == []
