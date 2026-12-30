@@ -84,8 +84,13 @@ def _git(cwd: str | Path, *args: str) -> str:
     return result.stdout
 
 
+def brief_remote(cwd: str | Path) -> str:
+    """``private`` when the checkout has it: its origin is public, and briefs never go there."""
+    return "private" if "private" in _git(cwd, "remote").split() else "origin"
+
+
 def origin_url(cwd: str | Path) -> str:
-    raw = _git(cwd, "remote", "get-url", "origin").strip()
+    raw = _git(cwd, "remote", "get-url", brief_remote(cwd)).strip()
     match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+?)(?:\.git)?", raw)
     if not match or any(part in {".", ".."} for part in match.groups()):
         raise ValueError("cloud brief origin must be a credential-free GitHub repository URL")
@@ -94,7 +99,7 @@ def origin_url(cwd: str | Path) -> str:
 
 def remote_commit(cwd: str | Path, ref: str) -> str:
     ref = branch_ref(ref)
-    rows = _git(cwd, "ls-remote", "--exit-code", "origin", ref).splitlines()
+    rows = _git(cwd, "ls-remote", "--exit-code", brief_remote(cwd), ref).splitlines()
     if len(rows) != 1:
         raise ValueError("published cloud brief branch does not resolve uniquely")
     parts = rows[0].split("\t")

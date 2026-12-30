@@ -283,7 +283,7 @@ def test_cloud_published_pointer_and_policy_are_rechecked_on_retry(cloud_host, m
     assert counts["delivered"] == 1
     assert len(detected.sent) == 1
     assert len(detected.sent[0][1]) <= 280 and CLOUD_LINE not in detected.sent[0][1]
-    assert len(calls) == 8
+    assert len([call for call in calls if call != ["git", "remote"]]) == 8
 
 
 def test_local_devin_pane_gets_the_laptop_rules_pointer(cloud_host):
@@ -353,6 +353,8 @@ def _published_brief_git(monkeypatch, *, tip=_Q2089_SHA, policy=True, root=None,
         if argv in (["git", "ls-tree", "HEAD", "--", cloud_env.LOCK_PATH],
                     ["git", "ls-tree", _Q2089_SHA, "--", cloud_env.LOCK_PATH]):
             return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if argv == ["git", "remote"]:
+            return SimpleNamespace(returncode=0, stdout="origin\n", stderr="")
         if argv == ["git", "remote", "get-url", "origin"]:
             return SimpleNamespace(returncode=0, stdout=repo + "\n", stderr="")
         if argv == ["git", "ls-remote", "--exit-code", "origin", _Q2089_REF]:
@@ -390,8 +392,8 @@ def test_q2089_published_pointer_is_short_and_preserves_remote_brief(cloud_host,
     name, text, _ = cloud_host.host.sent[0]
     assert name == "dev-cloud2" and _Q2089_POINTER in text
     assert len(text) <= 280 and CLOUD_LINE not in text
-    assert calls == [["git", "remote", "get-url", "origin"],
-                     ["git", "ls-remote", "--exit-code", "origin", _Q2089_REF],
+    assert calls == [["git", "remote"], ["git", "remote", "get-url", "origin"],
+                     ["git", "remote"], ["git", "ls-remote", "--exit-code", "origin", _Q2089_REF],
                      ["git", "show", f"{_Q2089_SHA}:{_Q2089_PATH}"],
                      ["git", "ls-tree", _Q2089_SHA, "--", "requirements-test.txt"]]
 
