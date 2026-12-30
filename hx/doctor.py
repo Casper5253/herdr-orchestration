@@ -373,6 +373,141 @@ def _opencode_member_model(roots: dict[str, Path], sid: str, now: dt.datetime) -
     return _model_unknown(f"bound opencode session {sid} has no model row", str(db))
 
 
+_AUTO_COMPACT_KEY = "model_auto_compact_token_limit"
+def _positive_limit(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    if isinstance(value, str) and value.isdecimal() and int(value) > 0:
+        return int(value)
+    return None
+
+
+def _auto_compact_from_argv(argv: list[str]) -> int | None:
+    if host._foreground_kind({"argv": argv}) != "codex":
+        return None
+    value = None
+    for index, word in enumerate(argv[1:], start=1):
+        assignment = None
+        if word in {"-c", "--config"} and index + 1 < len(argv):
+            assignment = argv[index + 1]
+        elif word.startswith("-c="):
+            assignment = word[3:]
+        elif word.startswith("--config="):
+            assignment = word[len("--config="):]
+        if assignment is None:
+            continue
+        key, separator, raw = assignment.strip("\"'").partition("=")
+        if separator and key == _AUTO_COMPACT_KEY:
+            value = _positive_limit(raw)
+    return value
+
+
+def _member_process_compact_limit(detected: Any, member: dict[str, Any]) -> dict[str, Any]:
+    reader = getattr(detected, "_detail", None) or getattr(detected, "detail", None)
+    if not callable(reader):
+        return {"observed": None, "source": None, "reason": "host exposes no live process detail"}
+    try:
+        detail = reader(str(member.get("address") or ""))
+    except Exception as exc:
+        return {"observed": None, "source": None, "reason": f"live process detail unreadable: {exc}"}
+    foreground = detail.get("foreground") if isinstance(detail, dict) else None
+    argv = foreground.get("argv") if isinstance(foreground, dict) else None
+    if (not isinstance(argv, list) or not argv
+            or any(not isinstance(word, str) or not word for word in argv)):
+        return {"observed": None, "source": None, "reason": "live foreground process argv unreadable"}
+    source = "process argv"
+    observed = _auto_compact_from_argv(argv)
+    reason = None if observed is not None else "no auto-compact limit in the live process arguments"
+    return {"observed": observed, "source": source, "reason": reason}
+
+
+def _settings_compact_limit(settings: Any) -> int | None:
+    if not isinstance(settings, dict):
+        return None
+    for key in (_AUTO_COMPACT_KEY, "auto_compact_token_limit"):
+        value = _positive_limit(settings.get(key))
+        if value is not None:
+            return value
+    return None
+
+
+def _codex_session_compact_limit(session_id: Any) -> dict[str, Any]:
+    if not isinstance(session_id, str) or not session_id:
+        return {"observed": None, "source": None, "reason": "no bound session"}
+    sessions = usage.default_codex_sessions_dir()
+    best = None
+    order = 0
+    for path in context._codex_rollout_paths(sessions, session_id):
+        bound = False
+        records = []
+        try:
+            with path.open(encoding="utf-8") as stream:
+                for line in stream:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict):
+                        continue
+                    payload = event.get("payload")
+                    if not isinstance(payload, dict):
+                        continue
+                    if event.get("type") == "session_meta":
+                        bound = payload.get("id") == session_id
+                        continue
+                    settings = None
+                    if (event.get("type") == "event_msg"
+                            and payload.get("type") == "thread_settings_applied"):
+                        settings = payload.get("thread_settings")
+                    elif event.get("type") == "turn_context":
+                        settings = payload
+                    value = _settings_compact_limit(settings) if bound else None
+                    if value is not None:
+                        order += 1
+                        records.append(((str(event.get("timestamp") or ""), order), {
+                            "observed": value,
+                            "source": f"{path} rollout",
+                            "timestamp": str(event.get("timestamp") or "") or None,
+                        }))
+        except (OSError, UnicodeError):
+            continue
+        if bound and records:
+            key, newest = max(records, key=lambda item: item[0])
+            if best is None or key > best[0]:
+                best = (key, newest)
+    if best is None:
+        return {"observed": None, "source": str(sessions),
+                "reason": "bound session rollout carries no auto-compact limit"}
+    return {**best[1], "reason": None}
+
+
+def _member_compact_limit(member: dict[str, Any], policy: dict[str, Any], detected: Any) -> dict[str, Any]:
+    table = (policy.get("codex") or {}).get("auto_compact_token_limit_by_role") or {}
+    selected = _positive_limit(table.get(str(member.get("role") or ""))) if isinstance(table, dict) else None
+    session = _codex_session_compact_limit(member.get("session_id"))
+    process = _member_process_compact_limit(detected, member)
+    reading = session if session["observed"] is not None else process
+    observed = reading.get("observed")
+    if selected is None:
+        status = "unknown"
+        reason = "no policy line for the role auto-compact limit"
+    elif observed is None:
+        status = "unknown"
+        reason = reading.get("reason") or "no process or session auto-compact limit"
+    else:
+        status = "ok" if observed == selected else "drift"
+        reason = None
+    return {
+        "status": status,
+        "selected": selected,
+        "observed": observed,
+        "source": reading.get("source"),
+        "reason": reason,
+    }
+
+
 def _v1_model(member: host.Member, spec: dict, selected: dict,
               roots: dict, policy: dict, now: dt.datetime) -> tuple[dict, str | None]:
     model = _member_model(member, roots, policy, now)
@@ -427,6 +562,8 @@ def _check_members(policy: dict[str, Any], roots: dict[str, Path],
             "kind": member.get("kind"),
             "address": member.get("address"),
         }
+        if spec and member.get("kind") == "codex":
+            out[name]["compact_limit"] = _member_compact_limit(member, policy, detected)
     return {"status": "ok", "reason": None, "members": out}
 
 
@@ -1391,6 +1528,7 @@ def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None =
         for part in (worker["model"], worker["skills"], worker["deny_profile"])
     ) or any(
         member["model"].get("status") == "drift"
+        or member.get("compact_limit", {}).get("status") == "drift"
         for member in members.get("members", {}).values()
     ) or any(f.get("status") == "drift" for f in prose + installed) or (
         skill_shadow.get("status") == "drift" or policy_references.get("status") == "drift"
@@ -1429,6 +1567,14 @@ def _summary(report: dict[str, Any]) -> str:
         observed = model["observed"]
         detail = f"observed={observed} age={model['age_seconds']}s" if observed else model["reason"]
         lines.append(f"{name} model:{model['status']:7s} {detail} source={model['source']}")
+        compact = member.get("compact_limit")
+        if compact is not None:
+            if compact.get("observed") is not None:
+                compact_detail = f"selected={compact.get('selected')} observed={compact.get('observed')}"
+            else:
+                compact_detail = str(compact.get("reason"))
+            lines.append(
+                f"{name} compact_limit:{compact['status']:7s} {compact_detail} source={compact.get('source')}")
     if members.get("status") == "unknown":
         lines.append(f"team members: unknown ({members['reason']})")
     for check in report.get("installed_files", []):

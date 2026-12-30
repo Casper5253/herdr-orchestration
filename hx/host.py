@@ -692,6 +692,7 @@ class Member(TypedDict):
     pid: NotRequired[int | None]
     launch_model: NotRequired[str | None]
     process_mode: NotRequired[str]
+    permission_mode: NotRequired[str]
     devin_resume_fingerprint: NotRequired[str | None]
     title: NotRequired[str | None]
 
@@ -1377,21 +1378,33 @@ def argv_option(argv: list, *options: str) -> str | None:
     return result
 
 
-def _devin_process(raw: dict[str, Any]) -> tuple[str, str | None]:
-    """Read the live Devin mode and fingerprint an explicit cloud resume ID."""
+def _devin_permission_mode(argv: list[str]) -> str:
+    options = argv[1:argv.index("--")] if "--" in argv else argv[1:]
+    mode = argv_option(options, "--permission-mode")
+    if not isinstance(mode, str) or not mode:
+        return "unknown"
+    normalized = mode.strip().lower()
+    if normalized in {"dangerous", "bypass", "bypasspermissions"}:
+        return "bypass"
+    return normalized
+
+
+def _devin_process(raw: dict[str, Any]) -> tuple[str, str | None, str]:
+    """Read the live Devin modes and fingerprint an explicit cloud resume ID."""
     foreground = raw.get("foreground")
     if not isinstance(foreground, dict) or _foreground_kind(foreground) != "devin":
-        return "unknown", None
+        return "unknown", None, "unknown"
     argv = foreground.get("argv")
     if not isinstance(argv, list) or not argv or any(not isinstance(word, str) for word in argv):
-        return "unknown", None
+        return "unknown", None, "unknown"
+    permission_mode = _devin_permission_mode(argv)
     options = argv[1:argv.index("--")] if "--" in argv else argv[1:]
     if "--cloud" not in options:
-        return "local", None
+        return "local", None, permission_mode
     resume = argv_option(options, "-r", "--resume")
     if resume is None:
-        return "cloud", None
-    return "cloud", hashlib.sha256(resume.encode("utf-8")).hexdigest()
+        return "cloud", None, permission_mode
+    return "cloud", hashlib.sha256(resume.encode("utf-8")).hexdigest(), permission_mode
 
 
 def _hc_identity(raw: dict[str, Any]) -> tuple[str, str, str]:
@@ -1430,11 +1443,12 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
     model = argv_option(argv, "-m", "--model") if isinstance(argv, list) and kind in {"codex", "opencode"} else None
     if kind == "opencode" and model:
         model = model.removeprefix("opencode-go/")
-    process_mode, devin_resume_fingerprint = _devin_process(raw)
+    process_mode, devin_resume_fingerprint, permission_mode = _devin_process(raw)
     return Member(
         pid=_pid(raw.get("pid")),
         launch_model=model,
         process_mode=process_mode,
+        permission_mode=permission_mode,
         devin_resume_fingerprint=devin_resume_fingerprint,
         name=name,
         team=team,

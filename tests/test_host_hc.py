@@ -1132,3 +1132,21 @@ def test_process_mode_comes_only_from_a_dependable_devin_foreground(foreground, 
     member = host.hc_member(raw)
     assert member["process_mode"] == expected
     assert "secret-session" not in json.dumps(member)
+
+
+@pytest.mark.parametrize("argv,expected", [
+    (["devin.exe", "--permission-mode", "dangerous"], "bypass"),
+    (["devin.exe", "--permission-mode=dangerous"], "bypass"),
+    (["devin.exe", "--permission-mode", "accept-edits"], "accept-edits"),
+    (["devin.exe"], "unknown"),
+])
+def test_devin_permission_mode_comes_from_the_live_foreground(argv, expected):
+    raw = {
+        "address": "t81", "labels": {"team": "dev", "role": "devin1"},
+        "status": {"app": "devin", "state": "idle"},
+        "foreground": {"name": "devin.exe", "argv": argv},
+    }
+
+    member = host.hc_member(raw)
+
+    assert member["permission_mode"] == expected

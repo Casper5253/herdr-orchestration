@@ -410,10 +410,23 @@ $panes = @(Get-PanesFromState $appState)
 if ($lead -notin $panes) { throw "Lead $lead has no app pane." }
 
 if ($Structure -eq 'v1') {
+    $script:MissingAutoCompactLimitRoles = @{}
+    function Add-AutoCompactLimit([string]$Command, [string]$Role) {
+        $table = if ($policy.codex) { $policy.codex.auto_compact_token_limit_by_role } else { $null }
+        if ($null -eq $table -or -not $table.PSObject.Properties[$Role]) {
+            $script:MissingAutoCompactLimitRoles[$Role] = $true
+            return $Command
+        }
+        $value = $table.$Role
+        if (($value -isnot [int] -and $value -isnot [long]) -or $value -le 0) {
+            throw "codex.auto_compact_token_limit_by_role.$Role must be a positive integer."
+        }
+        return "$Command -c model_auto_compact_token_limit=$value"
+    }
     $leanFlags = '-c mcp_servers.codedb.enabled=false -c mcp_servers.davinci_resolve.enabled=false -c plugins.computer-use@openai-bundled.enabled=false -c plugins.unified-computer-use@openai-bundled.enabled=false'
-    $coordinatorCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.CoordinatorModel) -c model_reasoning_effort=$($v1Config.CoordinatorEffort) $leanFlags"
+    $coordinatorCommand = Add-AutoCompactLimit "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.CoordinatorModel) -c model_reasoning_effort=$($v1Config.CoordinatorEffort) $leanFlags" $coordinatorRole
     # Astra reads whole documents: at the shared 80K it compacted every 29 calls (25 Dec).
-    $deepAstraCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.DeepAstraModel) -c model_reasoning_effort=$($v1Config.DeepAstraEffort) -c model_auto_compact_token_limit=160000 $leanFlags"
+    $deepAstraCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.DeepAstraModel) -c model_reasoning_effort=$($v1Config.DeepAstraEffort) $leanFlags"
     $solCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.SolModel) $leanFlags"
     $roles = [ordered]@{}
     $roles[$coordinatorRole] = @{
@@ -423,7 +436,7 @@ if ($Structure -eq 'v1') {
     }
     $roles['sol1'] = @{
         Cwd = $Pod1Project
-        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $solCommand)
+        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', (Add-AutoCompactLimit $solCommand 'sol1'))
         Provider = 'codex'; Pod = '1'; Slot = $null; Space = $v1Config.Pod1Space; RootSpace = $true; Cloud = $false
     }
     $roles['cloud1'] = @{
@@ -432,7 +445,7 @@ if ($Structure -eq 'v1') {
     }
     $roles['sol2'] = @{
         Cwd = $Project
-        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $solCommand)
+        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', (Add-AutoCompactLimit $solCommand 'sol2'))
         Provider = 'codex'; Pod = '2'; Slot = $null; Space = $v1Config.Pod2Space; RootSpace = $true; Cloud = $false
     }
     $roles['cloud2'] = @{
@@ -442,7 +455,7 @@ if ($Structure -eq 'v1') {
     if ($DeepAstra) {
         $roles['astra-deep'] = @{
             Cwd = $Project
-            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $deepAstraCommand)
+            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', (Add-AutoCompactLimit $deepAstraCommand 'astra-deep'))
             Provider = 'codex'; Pod = $null; Slot = $null; Space = $v1Config.LeadsSpace; RootSpace = $false; Cloud = $false
         }
     }
@@ -908,6 +921,9 @@ if ($Structure -eq 'v1') {
         if ($live.ContainsKey($role)) {
             Write-Output "already live $($live[$role])"
             continue
+        }
+        if ($script:MissingAutoCompactLimitRoles.ContainsKey($role)) {
+            Write-Output "no auto-compact limit line for $role; starting with the Codex default"
         }
         if ($spec.Builder -and $spec.Provider -eq 'devin') {
             Invoke-Planned @('hx', 'devin-rules', 'init', $name) | Out-Null

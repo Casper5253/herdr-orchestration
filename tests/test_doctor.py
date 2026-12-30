@@ -843,3 +843,218 @@ def test_v1_roles_have_independent_models_and_cloud_free_readiness(monkeypatch):
     assert any("gpt-6.3-astra" in reason for reason in doctor.ready(policy, {}, detected=FakeHost(roster))["missing"])
     del roster["dev-cloud2"]
     assert "worker role missing from roster: cloud2" in doctor.ready(policy, {}, detected=FakeHost(roster))["missing"]
+
+
+def _compact_limit_policy(role="sol2", limit=160000):
+    policy = _policy()
+    policy["team_v1"] = {
+        "sol-orch": {"kind": "codex"},
+        "sol1": {"kind": "codex"},
+        role: {"kind": "codex"},
+    }
+    policy["codex"]["auto_compact_token_limit_by_role"] = {
+        "sol-orch": 80000,
+        "sol1": 80000,
+    }
+    if limit is None:
+        policy["codex"]["auto_compact_token_limit_by_role"].pop(role, None)
+    else:
+        policy["codex"]["auto_compact_token_limit_by_role"][role] = limit
+    return policy
+
+
+def _compact_detail(address, argv):
+    return {
+        "address": address,
+        "foreground": {"name": "codex.exe", "argv": argv},
+    }
+
+
+class CompactFakeHost(FakeHost):
+    def __init__(self, members, details=None):
+        super().__init__(members)
+        self.details = details or {}
+
+    def _detail(self, address):
+        if address not in self.details:
+            raise ValueError("no process detail")
+        return self.details[address]
+
+
+def _compact_check(*, argv=None, role="sol2", limit=160000, events=None,
+                   tmp_path=None, monkeypatch=None):
+    member = _member(f"dev-{role}", kind="codex", sid="s1", address=f"t-{role}")
+    details = {}
+    if argv is not None:
+        details[f"t-{role}"] = _compact_detail(f"t-{role}", argv)
+    if events is not None:
+        sessions = tmp_path / "codex-sessions"
+        _codex_rollout(sessions, "s1", events)
+        monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(sessions))
+    now = doctor.dt.datetime.now(doctor.dt.timezone.utc)
+    members = doctor._check_members(
+        _compact_limit_policy(role=role, limit=limit), {}, now,
+        detected=CompactFakeHost({f"dev-{role}": member}, details))
+    return members["members"][f"dev-{role}"]["compact_limit"]
+
+
+def test_doctor_compact_limit_reads_a_matching_fake_process():
+    check = _compact_check(argv=[
+        "codex", "--no-daemon", "-p", "trusted-dev",
+        "-c", "model_auto_compact_token_limit=160000",
+    ])
+
+    assert check["status"] == "ok"
+    assert check["selected"] == 160000
+    assert check["observed"] == 160000
+    assert "process" in check["source"]
+
+
+def test_doctor_compact_limit_names_a_wrong_fake_process():
+    check = _compact_check(argv=[
+        "codex", "--no-daemon", "-p", "trusted-dev",
+        "-c", "model_auto_compact_token_limit=80000",
+    ])
+
+    assert check["status"] == "drift"
+    assert check["selected"] == 160000
+    assert check["observed"] == 80000
+
+
+def test_doctor_compact_limit_is_unknown_when_the_process_is_unreadable():
+    check = _compact_check(argv=None)
+
+    assert check["status"] == "unknown"
+    assert check["observed"] is None
+
+
+def test_doctor_compact_limit_is_unknown_for_a_seat_restarted_by_hand():
+    check = _compact_check(argv=["codex", "--no-daemon", "-p", "trusted-dev"])
+
+    assert check["status"] == "unknown"
+    assert check["observed"] is None
+    assert "no auto-compact limit" in check["reason"]
+
+
+def test_doctor_compact_limit_reads_the_bound_session(tmp_path, monkeypatch):
+    events = [
+        _rollout_event("2026-11-22T02:44:37Z", "session_meta",
+                       {"id": "s1", "cwd": "C:\repo", "model": None}),
+        _rollout_event("2026-11-22T02:44:42Z", "event_msg", {
+            "type": "thread_settings_applied",
+            "thread_settings": {
+                "model": "gpt-6.2-sol",
+                "model_auto_compact_token_limit": 160000,
+            },
+        }),
+    ]
+
+    check = _compact_check(
+        argv=["codex", "--no-daemon", "-p", "trusted-dev"],
+        events=events, tmp_path=tmp_path, monkeypatch=monkeypatch)
+
+    assert check["status"] == "ok"
+    assert check["observed"] == 160000
+    assert "rollout" in check["source"]
+
+
+def test_doctor_compact_limit_reports_a_role_without_a_policy_line():
+    check = _compact_check(
+        argv=["codex", "--no-daemon", "-c", "model_auto_compact_token_limit=80000"],
+        role="sol1", limit=None)
+
+    assert check["status"] == "unknown"
+    assert check["selected"] is None
+    assert "no policy line" in check["reason"]
+
+
+def test_hx_doctor_names_a_seat_whose_running_compact_limit_differs(tmp_path, monkeypatch, capsys):
+    policy = _compact_limit_policy()
+    member = _member("dev-sol2", kind="codex", sid="s1", address="t-sol2")
+    detail = _compact_detail("t-sol2", [
+        "codex", "--no-daemon", "-c", "model_auto_compact_token_limit=80000"])
+    monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(tmp_path / "empty-sessions"))
+    monkeypatch.setattr(doctor.usage, "load_policy", lambda: policy)
+    monkeypatch.setattr(doctor, "_roots", lambda: _roots(tmp_path))
+    monkeypatch.setattr(doctor.host, "detect", lambda: CompactFakeHost(
+        {"dev-sol2": member}, {"t-sol2": detail}))
+
+    assert doctor.main([]) == 1
+    out = capsys.readouterr().out
+    assert "dev-sol2 compact_limit:drift" in out
+    assert "selected=160000 observed=80000" in out
+
+
+def test_auto_compact_ignores_prompt_text_after_the_real_limit():
+    argv = [
+        "codex", "-c", "model_auto_compact_token_limit=80000",
+        "Explain model_auto_compact_token_limit=160000",
+    ]
+
+    assert doctor._auto_compact_from_argv(argv) == 80000
+
+
+def test_auto_compact_ignores_a_prompt_that_only_mentions_the_setting():
+    argv = ["codex", "Explain model_auto_compact_token_limit=160000"]
+
+    assert doctor._auto_compact_from_argv(argv) is None
+
+
+def test_invalid_utf8_rollout_is_unavailable_and_process_evidence_survives(tmp_path, monkeypatch):
+    sessions = tmp_path / "codex-sessions"
+    path = _codex_rollout(sessions, "s1", [
+        _rollout_event("2026-11-22T02:44:37Z", "session_meta",
+                       {"id": "s1", "cwd": "C:\repo", "model": None}),
+    ])
+    with path.open("ab") as stream:
+        stream.write(b"\xff\xfe\n")
+    monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(sessions))
+    monkeypatch.setattr(doctor, "_member_model", lambda *args: {
+        "status": "unknown", "observed": None, "source": None, "reason": "test bypass"})
+
+    check = _compact_check(argv=[
+        "codex", "--no-daemon", "-c", "model_auto_compact_token_limit=160000"])
+
+    assert check["status"] == "ok"
+    assert check["observed"] == 160000
+    assert "process" in check["source"]
+
+
+def test_auto_compact_session_uses_only_the_requested_bound_session(tmp_path, monkeypatch):
+    sessions = tmp_path / "codex-sessions"
+    _codex_rollout(sessions, "other", [
+        _rollout_event("2026-11-22T02:44:37Z", "session_meta",
+                       {"id": "other", "cwd": "C:\repo", "model": None}),
+        _rollout_event("2026-11-22T02:44:42Z", "event_msg", {
+            "type": "thread_settings_applied",
+            "thread_settings": {"model_auto_compact_token_limit": 160000},
+        }),
+    ])
+    monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(sessions))
+
+    reading = doctor._codex_session_compact_limit("s1")
+
+    assert reading["observed"] is None
+
+
+def test_auto_compact_accepts_a_windows_absolute_codex_executable():
+    argv = [r"C:	ools\codex.exe", "-c", "model_auto_compact_token_limit=80000"]
+
+    assert doctor._auto_compact_from_argv(argv) == 80000
+
+
+def test_auto_compact_collects_settings_only_while_bound_to_the_session(tmp_path, monkeypatch):
+    sessions = tmp_path / "codex-sessions"
+    directory = sessions / "2026" / "11" / "22"
+    directory.mkdir(parents=True)
+    path = directory / "fake-s1.jsonl"
+    events = [
+        _rollout_event("2026-11-22T02:44:37Z", "session_meta", {"id": "s2"}),
+        _rollout_event("2026-11-22T02:44:38Z", "turn_context",
+                       {"model_auto_compact_token_limit": 160000}),
+        _rollout_event("2026-11-22T02:44:39Z", "session_meta", {"id": "s1"}),
+    ]
+    path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(sessions))
+
+    assert doctor._codex_session_compact_limit("s1")["observed"] is None

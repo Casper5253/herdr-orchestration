@@ -1764,3 +1764,71 @@ def test_q2406_stale_unconfirmed_lead_name_still_refused_before_mutation(tmp_pat
     proc, calls = stage.run(roster, structure=None, dry=False)
     assert proc.returncode != 0, proc.stdout
     assert not [c for c in calls if c[0] in {"run", "label", "do"}]
+
+
+def test_policy_codex_table_carries_the_present_auto_compact_limits():
+    policy = json.loads((REPO / "policy.json").read_text(encoding="utf-8"))
+
+    assert {
+        role: policy["codex"]["auto_compact_token_limit_by_role"].get(role)
+        for role in ("sol-orch", "sol1", "sol2", "astra-deep")
+    } == {
+        "sol-orch": 80000,
+        "sol1": 80000,
+        "sol2": 160000,
+        "astra-deep": 160000,
+    }
+
+
+def _v1_auto_compact_policy(stage, *, omit=()):
+    policy = json.loads(stage.policy.read_text(encoding="utf-8"))
+    policy["team_v1"] = {
+        "sol-orch": {"kind": "codex", "model": "gpt-6.3-astra", "space": "Leads"},
+        "astra-deep": {"kind": "codex", "model": "gpt-6.3-astra-deep", "effort": "high", "space": "Leads"},
+        "sol1": {"kind": "codex", "space": "Pod 1", "cloud": "cloud1"},
+        "cloud1": {"kind": "devin", "space": "Pod 1", "slot": "DEVIN-CLOUD-02", "parent": "sol1"},
+        "sol2": {"kind": "codex", "space": "Pod 2", "cloud": "cloud2"},
+        "cloud2": {"kind": "devin", "space": "Pod 2", "slot": "DEVIN-CLOUD-01", "parent": "sol2"},
+    }
+    policy.setdefault("codex", {})["auto_compact_token_limit_by_role"] = {
+        role: limit
+        for role, limit in {
+            "sol-orch": 80000,
+            "sol1": 80000,
+            "sol2": 160000,
+            "astra-deep": 160000,
+        }.items()
+        if role not in omit
+    }
+    stage.policy.write_text(json.dumps(policy), encoding="utf-8")
+
+
+def _run_line(lines, role):
+    return next(line for line in lines
+                if line.startswith(f"hc run --bg --outlive-parent --name dev-{role} "))
+
+
+def test_v1_launcher_passes_each_policy_auto_compact_limit(stage):
+    _v1_auto_compact_policy(stage)
+    stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
+
+    proc, _ = stage.run(_hc_ls(), structure="v1", deep_astra=True)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = proc.stdout.splitlines()
+    assert "-c model_auto_compact_token_limit=80000" in _run_line(lines, "sol-orch")
+    assert "-c model_auto_compact_token_limit=80000" in _run_line(lines, "sol1")
+    assert "-c model_auto_compact_token_limit=160000" in _run_line(lines, "sol2")
+    assert "-c model_auto_compact_token_limit=160000" in _run_line(lines, "astra-deep")
+
+
+def test_v1_launcher_reports_a_role_without_an_auto_compact_line(stage):
+    _v1_auto_compact_policy(stage, omit={"sol2"})
+    stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
+
+    proc, _ = stage.run(_hc_ls(), structure="v1")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    sol2 = _run_line(proc.stdout.splitlines(), "sol2")
+    assert "model_auto_compact_token_limit" not in sol2
+    assert "no auto-compact limit line for sol2" in proc.stdout

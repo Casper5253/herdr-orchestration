@@ -1061,9 +1061,11 @@ def write_scope_error(path: Path, text: str, receiver: dict | None) -> str | Non
         )
     writable = [_normal_path(Path.home())]
     capability = "Codex panes can write anywhere in the user profile"
+    devin_bypass = kind == "devin" and receiver.get("permission_mode") == "bypass"
     if kind in {"opencode", "devin"}:
-        writable = [cwd]
-        capability = f"{kind} panes can write only inside their cwd"
+        writable = [] if devin_bypass else [cwd]
+        capability = ("Devin panes in bypass permission mode can write outside their cwd"
+                      if devin_bypass else f"{kind} panes can write only inside their cwd")
     elif not _same_or_under(cwd, writable[0]):
         writable.append(cwd)
     try:
@@ -1074,7 +1076,7 @@ def write_scope_error(path: Path, text: str, receiver: dict | None) -> str | Non
             "To fix it, correct the paths that name write roots."
         )
     for root in roots:
-        if any(_same_or_under(root, allowed) for allowed in writable):
+        if devin_bypass or any(_same_or_under(root, allowed) for allowed in writable):
             continue
         worker = str(receiver.get("role") or receiver.get("name") or kind)
         return (

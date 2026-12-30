@@ -350,3 +350,29 @@ def test_general_write_scope_still_leaves_an_unknown_nonbuilder_cwd_unjudged(tmp
     receiver = {"kind": "devin", "role": "devin", "cwd": ""}
 
     assert briefs.write_scope_error(brief, text, receiver) is None
+
+
+def test_write_scope_devin_bypass_can_write_outside_cwd(tmp_path):
+    root = make_intended_root(tmp_path)
+    pane_cwd = tmp_path / "pane-cwd"
+    pane_cwd.mkdir()
+    brief = write_brief(root, "Q-3061")
+    receiver = {
+        "kind": "devin", "role": "devin1", "cwd": str(pane_cwd),
+        "permission_mode": "bypass",
+    }
+
+    assert briefs.write_scope_error(brief, brief.read_text(encoding="utf-8"), receiver) is None
+
+
+def test_write_scope_devin_unknown_permission_mode_keeps_the_cwd_refusal(tmp_path):
+    root = make_intended_root(tmp_path)
+    pane_cwd = tmp_path / "pane-cwd"
+    pane_cwd.mkdir()
+    brief = write_brief(root, "Q-3061")
+    receiver = {"kind": "devin", "role": "devin1", "cwd": str(pane_cwd)}
+
+    message = briefs.write_scope_error(brief, brief.read_text(encoding="utf-8"), receiver)
+
+    assert message is not None
+    assert "can write only inside their cwd" in message
