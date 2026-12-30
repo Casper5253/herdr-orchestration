@@ -631,8 +631,9 @@ def _scan_waiting_messages(detected: host.Host, members: dict[str, host.Member],
             state = say_outbox._record_state(record)
             if state not in {"pending", "queued-busy", "uncertain", "accepted", "awaiting-input"}:
                 continue
-            expiry_reason = (say_intent._record_expiry_reason(record)
-                             or say_intent._control_wait_expiry_reason(record))
+            scan_now = dt.datetime.fromtimestamp(clock, dt.timezone.utc)
+            expiry_reason = (say_intent._record_expiry_reason(record, now=scan_now)
+                             or say_intent._control_wait_expiry_reason(record, now=scan_now))
             if expiry_reason is not None and not _receiver_proved_arrival(detected, members, record):
                 if not dry_run and say_outbox._claim(path) == "claimed":
                     try:

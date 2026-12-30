@@ -215,6 +215,28 @@ def _codex_title_continues(status_line: str, rows: list[str], title: str | None)
     return _wraps_to([status_line.rsplit(" · ", 1)[-1].strip(), *rest], name)
 
 
+def _codex_wrapped_path_rows(status_line: str, rows: list[str]) -> int:
+    """Count path fragments wrapped below a Codex status line.
+
+    A narrow footer can put the separator at the end of the model row, then wrap
+    the working-folder path over several physical rows. Only a path-shaped first
+    row and whitespace-free continuation fragments qualify; arbitrary text under
+    the footer remains a dialog or other evidence and never authorizes Enter.
+    """
+    if not rows or not re.search(r"·\s*$", status_line.strip()):
+        return 0
+    first = rows[0].strip()
+    if not re.match(r"^(?:~[\\/]|[A-Za-z]:[\\/]|[\\/])", first):
+        return 0
+    count = 1
+    while count < len(rows):
+        text = rows[count].strip()
+        if not text or _CODEX_HINT_ROW.fullmatch(rows[count]) or re.search(r"\s", text):
+            break
+        count += 1
+    return count
+
+
 def _codex_holds_message(screen: str, text: str, sender: Member, *,
                          bare: bool = False, title: str | None = None) -> bool:
     """True when a complete screen's whole Codex composer is exactly our own message.
@@ -225,7 +247,7 @@ def _codex_holds_message(screen: str, text: str, sender: Member, *,
     screen without its status line is never ours. `bare` also takes the text
     alone, which is how hc types it with `notes = false`.
     """
-    if not _complete_screen(screen):
+    if not _complete_screen(screen) or _CODEX_SCROLL_HINT.search(str(screen)):
         return False
     lines = (screen or "").rstrip().splitlines()
     status = next((i for i in range(len(lines) - 1, -1, -1) if _CODEX_STATUS_LINE.search(lines[i])), None)
@@ -237,7 +259,10 @@ def _codex_holds_message(screen: str, text: str, sender: Member, *,
         rows += 1
     if any(line.strip() and not _CODEX_HINT_ROW.fullmatch(line) for line in tail[rows:]):
         return False
-    if rows and not _codex_title_continues(lines[status], tail[:rows], title):
+    continuation = tail[:rows]
+    path_rows = _codex_wrapped_path_rows(lines[status], continuation)
+    continuation = continuation[path_rows:]
+    if continuation and not _codex_title_continues(lines[status], continuation, title):
         return False
     start = next((i for i in range(status - 1, -1, -1) if lines[i].startswith("› ")), None)
     if start is None or any(line.strip() and not line.startswith("  ") for line in lines[start + 1:status]):
@@ -396,7 +421,9 @@ def _below_codex_status(text: str) -> str:
                    if _CODEX_STATUS_LINE.search(lines[index])), None)
     if status is None:
         return ""
-    return next((line.strip() for line in lines[status + 1:]
+    rest = lines[status + 1:]
+    skip = _codex_wrapped_path_rows(lines[status], rest)
+    return next((line.strip() for line in rest[skip:]
                  if line.strip() and not _CODEX_FOOTER_HINT.search(line)), "")
 
 

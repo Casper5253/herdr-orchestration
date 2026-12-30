@@ -238,6 +238,8 @@ def _classify_sweep(
     if state in RETRYABLE_STATES:
         if record.get("control") is True and not _control_message(record):
             return "keep", "legacy forced-control label; waiting for expiry"
+        if _control_message(record):
+            return "keep", "real control waiting; expires without automatic delivery"
         return "resend", state
     return "keep", state
 

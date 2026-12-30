@@ -273,8 +273,12 @@ def test_control_retry_waits_for_delivery_and_compaction(
     assert say.retry_pending() == 1
     assert fake.sent == []
     led.mutate_leases(lambda leases: leases["sessions"].pop(sid))
-    assert say.retry_pending() == 0
-    assert len(fake.sent) == 1
+    if mode == "control":
+        assert say.retry_pending() == 1
+        assert fake.sent == []
+    else:
+        assert say.retry_pending() == 0
+        assert len(fake.sent) == 1
     leases = led._load_leases()
     assert target not in leases.get("deliveries", {})
 

@@ -304,17 +304,17 @@ def test_idle_codex_checks_the_bound_visible_composer(scenario, case):
     proof = say_proof.capture(path, hc.sol_orch, hc.lead, TEXT)
     say_outbox._write_state(path, "uncertain", proof=proof)
     hc.draft = ENVELOPE + "\n"
-    # Q-2927, 80 columns. Page Up leaves the composer visible and the
-    # separator that introduces the title can wrap with the title itself.
+    # Q-2927, 80 columns. The separator that introduces the title can wrap
+    # with the title itself; scrollback evidence is covered separately.
     footer = ("  GPT-6.1 Terra low · ~\\Documents\\Projects\\herdr-orchestration\\.artifacts\\Q-2927\n"
               "  · Generate transport echo test\n"
-              "  esc latest                                          ⚠ 3 warnings · f2 to view")
+              "                                                    ⚠ 3 warnings · f2 to view")
     if case == "other title":
         hc.sol_orch["title"] = "Another title | herdr-orchestration"
     elif case == "dialog":
         footer += "\n  Allow this command?"
     elif case.startswith("slow"):
-        footer = "  GPT-6.1 Terra low · ~\\repo\n  esc latest"
+        footer = "  GPT-6.1 Terra low · ~\\repo"
 
     def lookup(name):
         if case == "slow roster" and hc.now < host.CODEX_ENTER_DEADLINE:
@@ -324,7 +324,7 @@ def test_idle_codex_checks_the_bound_visible_composer(scenario, case):
     def read(address, lines):
         if lines and case == "slow history":
             hc.sleep(11)
-        return host.ReadText(f"  ↓ Back to bottom · esc\n\n› {hc.draft}\n\n{footer}", complete=True, how="screen")
+        return host.ReadText(f"› {hc.draft}\n\n{footer}", complete=True, how="screen")
 
     def press(member, key):
         hc.press(member, key)
@@ -488,7 +488,9 @@ def test_a_second_look_never_reaches_a_replacement(scenario, options, moment, sw
     before = set(hc.outbox.parent.glob("*/*.json"))
     code = say.say("lead" if to_lead else "sol-orch", BODY, **options)
     path, = set(hc.outbox.parent.glob("*/*.json")) - before
-    assert len(looks) == (1 if moment == "before the second look" else 2)
+    real_control = bool(options.get("control") or options.get("now"))
+    expected_looks = 1 if moment == "before the second look" or real_control else 2
+    assert len(looks) == expected_looks
     assert code == 1 and not hc.calls and not hc.keys and record(path)["state"] == "pending"
 
 

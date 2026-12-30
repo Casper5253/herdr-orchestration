@@ -516,3 +516,38 @@ def test_q3484_every_waiting_kind_gets_the_five_minute_notice(tmp_path, state):
     row = next(row for row in rows if row.get("type") == "waiting-message")
     assert row["alert"] == "sent"
     assert len(fake.sent) == 1
+
+
+def test_q3484_control_expiry_notice_is_exactly_once_across_restart(tmp_path):
+    fake, state, log = fixture(tmp_path)
+    sol2 = member("dev-sol2", status="working", session="sol2", created=9)
+    fake.members[sol2["name"]] = sol2
+    outbox = tmp_path / "outbox"
+    path = _ordinary_record(outbox, waiting_at=0.0, state="queued-busy", record_id="f" * 32)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record.update({"body": "Control: stop Q-3484", "text": "[team from dev-sol2] Control: stop Q-3484",
+                   "control": True, "waiting_since": _iso(0.0), "queued_at": _iso(0.0)})
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+    before = run(fake, state, log, 599.0, outbox_root=outbox)
+    assert not any(row.get("type") in {"expired", "expiry-notice"} for row in before)
+    assert not any("was not delivered" in text for _, text in fake.sent)
+    fake.sent.clear()
+
+    due = run(fake, state, log, 600.0, outbox_root=outbox)
+    assert any(row.get("type") == "expired" for row in due)
+    notice = next(row for row in due if row.get("type") == "expiry-notice")
+    assert notice["alert"] == "sent"
+    assert len(fake.sent) == 1
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["state"] == "expired"
+    assert saved["expiry_notice"]["state"] == "sent"
+
+    repeat = run(fake, state, log, 601.0, outbox_root=outbox)
+    assert len(fake.sent) == 1
+    assert next(row for row in repeat if row.get("type") == "expiry-notice")["alert"] == "already"
+
+    restarted = FakeHost(list(fake.members.values()), fake.screens)
+    rerun = run(restarted, state, log, 602.0, outbox_root=outbox)
+    assert next(row for row in rerun if row.get("type") == "expiry-notice")["alert"] == "already"
+    assert restarted.sent == []

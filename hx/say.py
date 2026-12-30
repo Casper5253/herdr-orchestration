@@ -1435,6 +1435,7 @@ def _deliver(
                             expiry_notice=say_outbox._expiry_notice(expiry_reason))
                 output = _expiry_output(expiry_reason, lead_report)
                 return "expired", output, (name, "expired")
+        waiting_control = retry and real_control and action == "keep" and not force
         if retry and legacy_control and not force:
             note = "legacy forced-control label; waiting for expiry"
             _write_state(path, held, note=note)
@@ -1589,6 +1590,10 @@ def _deliver(
             return "pending", "pressure", (where, "pending")
         if work and not forced and not steering and not real_control and _over_pace(name, body):
             return _record_outcome(path, where, "failed", "refused: pool at pace ceiling")
+        if waiting_control:
+            note = expiry_reason or "real control waiting; expires without automatic delivery"
+            _write_state(path, held, note=note)
+            return held, note, (where, held)
         composer_kind = None
         screen = ""
         staged = None

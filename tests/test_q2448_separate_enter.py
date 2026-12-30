@@ -89,8 +89,8 @@ def test_our_staged_message_gets_exactly_one_enter(who):
     assert Pane(staged(who=who)).submit() == ONE_ENTER
 
 
-def test_a_scrolled_up_pane_still_gets_its_enter():
-    assert Pane(staged(footer="\n\n" + STATUS + "  esc latest      ⚠ 2 warnings · f2 to view\n")).submit() == ONE_ENTER
+def test_a_scrolled_up_pane_gets_no_enter():
+    assert Pane(staged(footer="\n\n" + STATUS + "  esc latest      ⚠ 2 warnings · f2 to view\n")).submit() == []
 
 
 def test_an_empty_composer_is_no_proof_the_message_went_in():
@@ -484,3 +484,40 @@ def test_a_punctuation_prefix_on_the_title_gets_no_enter():
     pane = Pane(LIVE_SCREEN, live=seat(title="! Read Q-2441 session brief | herdr-orchestration"))
     pane.submit_staged(seat(), LIVE_SENDER, LIVE_TEXT)
     assert pane.keys == []
+
+
+NARROW_CODEX_FOOTER = (
+    "\n\n"
+    "  GPT-6.2 Sol medium ·\n"
+    "  ~\\Documents\\Projects\\herdr-\n"
+    "  orchestration\n"
+    "               ⚠ 2 warnings · f2 to view\n"
+)
+
+
+def test_q3484_exact_staged_draft_in_narrow_codex_footer_gets_one_enter():
+    assert Pane(staged(footer=NARROW_CODEX_FOOTER)).submit() == ONE_ENTER
+
+
+def test_q3484_narrow_footer_mismatched_draft_gets_no_enter():
+    assert Pane(staged(text="Another instruction entirely", footer=NARROW_CODEX_FOOTER)).submit() == []
+
+
+def test_q3484_narrow_footer_without_a_visible_cursor_gets_no_enter():
+    screen = "transcript without a composer prompt\n" + NARROW_CODEX_FOOTER
+    assert Pane(screen).submit() == []
+
+
+def test_q3484_narrow_footer_changed_process_gets_no_enter():
+    assert Pane(staged(footer=NARROW_CODEX_FOOTER), live=seat(pid=999, created_ms=999)).submit() == []
+
+
+def test_q3484_scrolled_up_esc_latest_gets_no_enter_even_with_exact_draft():
+    footer = NARROW_CODEX_FOOTER.replace(
+        "               ⚠ 2 warnings · f2 to view\n",
+        "  esc latest                                    ⚠ 2 warnings · f2 to view\n")
+    assert Pane(staged(footer=footer)).submit() == []
+
+
+def test_q3484_narrow_footer_already_proven_input_gets_no_second_enter():
+    assert Pane(staged(footer="\n\n") + EMPTY).submit() == []

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import briefs, devin, host, ledger, say, say_intent, say_receipts, say_replay, say_routing
+from hx import briefs, devin, host, ledger, say, say_intent, say_outbox, say_receipts, say_replay, say_routing
 
 
 _Q572 = Path(__file__).parent / "fixtures" / "q572"
@@ -2072,7 +2072,7 @@ def test_q3478_urgent_wait_start_is_written_once_and_never_advanced(v1_steering,
     assert later["waiting_since"] == waiting
 
 
-def test_q3478_drain_recovers_an_urgent_devin_correction_when_the_input_clears(v1_steering, monkeypatch, tmp_path):
+def test_q3484_drain_never_recovers_a_waiting_real_control_when_the_input_clears(v1_steering, monkeypatch, tmp_path):
     hc, record = _hold_cloud2_now(
         v1_steering, monkeypatch, tmp_path, "Correct course now.", topic="course")
     path = say._outbox_dir(record["sender_key"]) / (record["id"] + ".json")
@@ -2081,9 +2081,10 @@ def test_q3478_drain_recovers_an_urgent_devin_correction_when_the_input_clears(v
 
     _watch_round()
 
-    assert len(hc.sent) == 1
-    assert hc.sent[0][0] == "dev-cloud2"
-    assert say._read_record(say._outbox_dir(record["sender_key"]) / (record["id"] + ".json"))["state"] == "delivered"
+    assert hc.sent == []
+    saved = say._read_record(say._outbox_dir(record["sender_key"]) / (record["id"] + ".json"))
+    assert saved["state"] == "queued-busy"
+    assert "expiry_notice" not in saved
 
 
 def test_q3478_delivery_rechecks_correction_ownership(v1_steering, monkeypatch, tmp_path):
@@ -2180,10 +2181,7 @@ def test_watch_respects_report_bounds(reporting_pod, tmp_path, change):
     hc.views["dev-sol-orch"] = _CODEX_IDLE_EMPTY
     _watch_round()
     _watch_round()
-    if change == "control":
-        assert hc.sent == [("dev-sol-orch", report)]
-    else:
-        assert not hc.sent and not hc.keys
+    assert not hc.sent and not hc.keys
 
 
 def test_watch_does_not_repeat_a_lead_report_without_a_receipt(reporting_pod, monkeypatch, tmp_path):
@@ -2926,3 +2924,132 @@ def test_q3484_manual_pending_force_is_durable_for_later_delivery(fake, monkeypa
     fake.views[worker["name"]] = _OPENCODE_EMPTY
     assert say.retry_pending_for(fake, worker["name"])["delivered"] == 1
     assert [name for name, _text in fake.sent] == [worker["name"]]
+
+
+@pytest.mark.parametrize("state", ["queued-busy", "pending"])
+@pytest.mark.parametrize("age_seconds", [10, 590, 600, 601])
+def test_q3484_waiting_real_control_never_auto_transports_and_expires_at_ten_minutes(
+        fake, tmp_path, state, age_seconds):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    fake.views[target["name"]] = _OPENCODE_EMPTY
+    created = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(seconds=age_seconds)).isoformat()
+    path = _q3484_control_record(tmp_path, sender, target, created_at=created)
+    if state == "pending":
+        say._write_state(path, "pending", note="composer not empty")
+
+    counts = say.retry_pending_for(fake, target["name"])
+
+    assert fake.sent == []
+    assert fake.keys == []
+    saved = say._read_record(path)
+    if age_seconds < 600:
+        assert counts["expired"] == 0
+        assert saved["state"] == state
+        assert "expiry_notice" not in saved
+    else:
+        assert counts["expired"] == 1
+        assert saved["state"] == "expired"
+        assert saved["expiry_notice"]["state"] == "needed"
+
+
+def test_q3484_pending_retry_and_explicit_sweep_keep_a_young_waiting_control(fake, capsys, tmp_path):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    fake.views[target["name"]] = _OPENCODE_EMPTY
+    created = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(seconds=10)).isoformat()
+    path = _q3484_control_record(tmp_path, sender, target, created_at=created)
+    say._write_state(path, "pending", note="composer not empty")
+
+    assert say.retry_pending(record_id=path.stem) == 1
+    assert fake.sent == []
+    assert say._read_record(path)["state"] == "pending"
+    assert "expiry_notice" not in say._read_record(path)
+    capsys.readouterr()
+
+
+def test_q3484_busy_claim_never_falls_through_and_expires_after_release(fake, tmp_path):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    fake.views[target["name"]] = _OPENCODE_EMPTY
+    created = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(seconds=601)).isoformat()
+    path = _q3484_control_record(tmp_path, sender, target, created_at=created)
+    claim = say_outbox._claim_path(path)
+    claim.parent.mkdir(parents=True, exist_ok=True)
+    claim.write_text('{"pid": 123, "at": "synthetic"}', encoding="utf-8")
+
+    first = say.retry_pending_for(fake, target["name"])
+    assert first["expired"] == 0
+    assert fake.sent == []
+    assert say._read_record(path)["state"] == "queued-busy"
+
+    claim.unlink()
+    second = say.retry_pending_for(fake, target["name"])
+    assert second["expired"] == 1
+    assert fake.sent == []
+    saved = say._read_record(path)
+    assert saved["state"] == "expired"
+    assert saved["expiry_notice"]["state"] == "needed"
+
+
+def test_q3484_earlier_explicit_expiry_wins_for_a_waiting_control(fake, tmp_path):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    fake.views[target["name"]] = _OPENCODE_EMPTY
+    now = datetime.datetime.now(datetime.timezone.utc)
+    created = (now - datetime.timedelta(seconds=10)).isoformat()
+    path = _q3484_control_record(tmp_path, sender, target, created_at=created)
+    record = say._read_record(path)
+    record["expires_at"] = (now - datetime.timedelta(seconds=1)).isoformat()
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+    counts = say.retry_pending_for(fake, target["name"])
+
+    assert counts["expired"] == 1
+    assert fake.sent == []
+    saved = say._read_record(path)
+    assert saved["state"] == "expired"
+    assert saved["expiry_notice"]["state"] == "needed"
+
+
+def test_q3484_sweep_classifies_waiting_control_keep_then_expire_without_transport(fake, capsys, tmp_path):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    start = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=10)
+    path = _q3484_control_record(tmp_path, sender, target, created_at=start.isoformat())
+    root = tmp_path / ".hx" / "outbox"
+
+    young = say_replay.dry_run_outbox(root, now=start + datetime.timedelta(seconds=10))
+    old = say_replay.dry_run_outbox(root, now=start + datetime.timedelta(seconds=600))
+    capsys.readouterr()
+
+    assert young["keep"] == 1 and young["resend"] == 0 and young["expire"] == 0
+    assert old["expire"] == 1 and old["resend"] == 0
+    assert fake.sent == []
+    assert say._read_record(path)["state"] == "queued-busy"
+
+
+def test_q3484_drain_expires_an_old_waiting_control_without_transport(v1_steering, monkeypatch, tmp_path):
+    hc, record = _hold_cloud2_now(
+        v1_steering, monkeypatch, tmp_path, "Control: stop Q-3484", topic="course", control=True)
+    path = say._outbox_dir(record["sender_key"]) / (record["id"] + ".json")
+    saved = say._read_record(path)
+    old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=601)).isoformat()
+    saved.update({"created_at": old, "queued_at": old, "waiting_since": old})
+    path.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
+    _cloud2_ready(hc)
+
+    _watch_round()
+
+    assert hc.sent == []
+    expired = say._read_record(path)
+    assert expired["state"] == "expired"
+    assert expired["expiry_notice"]["state"] == "needed"
