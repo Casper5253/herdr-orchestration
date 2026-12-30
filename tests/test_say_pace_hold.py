@@ -12,32 +12,32 @@ POSIX_BRIEF = "New brief: read /repo/.hx/briefs/Q-1.md and do exactly that."
 
 
 def test_posix_pointer_is_a_brief_too(monkeypatch):
-    _pools(monkeypatch, "ahead")
+    _pools(monkeypatch, "hold")
     assert say._over_pace("dev-codex", POSIX_BRIEF)
 
 
-def _pools(monkeypatch, codex, opencode="underused", hold=True):
+def _pools(monkeypatch, codex, opencode="go", hold=True):
     monkeypatch.setattr(usage, "load_policy", lambda: {"pace": {"hold_briefs": hold}})
     monkeypatch.setattr(usage, "usage_snapshot", lambda policy: {})
     monkeypatch.setattr(pace, "build", lambda snapshot, policy: {"pools": {
-        "codex": {"status": codex, "reason": "ahead on 5h: defer optional work"},
+        "codex": {"status": codex, "reason": "hold on 5h: wait for the next share or reset"},
         "opencode": {"status": opencode}, "devin": {"status": "free"}, "claude": {"status": "on_pace"}}})
 
 
-def test_brief_to_pool_ahead_of_pace_is_held_and_names_room(monkeypatch, capsys):
-    _pools(monkeypatch, "ahead")
+def test_brief_to_pool_at_ceiling_is_held_and_names_room(monkeypatch, capsys):
+    _pools(monkeypatch, "hold")
     assert say._over_pace("dev-codex", BRIEF)
     err = capsys.readouterr().err
-    assert "ahead of pace" in err and "opencode" in err and "devin" in err
+    assert "pace ceiling" in err and "opencode" in err and "devin" in err
 
 
 def test_brief_to_pool_on_pace_is_sent(monkeypatch):
-    _pools(monkeypatch, "on_pace")
+    _pools(monkeypatch, "go")
     assert not say._over_pace("dev-codex", BRIEF)
 
 
 def test_plain_message_is_never_held(monkeypatch):
-    _pools(monkeypatch, "ahead")
+    _pools(monkeypatch, "hold")
     assert not say._over_pace("dev-codex", "Change of order: pause now.")
 
 
@@ -124,7 +124,7 @@ def test_stale_short_window_does_not_hide_a_valid_weekly_window(tmp_path, monkey
 
     assert pace.command() == 0
     out = capsys.readouterr().out
-    assert "codex underused (7d 20% used" in out
+    assert "codex go (7d 20% used" in out
     assert "95%" not in out
     assert say._over_pace("dev-codex", BRIEF) is False
 
@@ -155,8 +155,8 @@ def test_weekly_only_rollout_paces_briefs_on_weekly_reset(tmp_path, monkeypatch,
         rollout.write_text(json.dumps(event), encoding="utf-8")
 
         assert pace.command() == 0
-        assert f"codex {'ahead' if held else 'on_pace'} (7d" in capsys.readouterr().out
+        assert f"codex {'hold' if held else 'go'} (7d" in capsys.readouterr().out
         assert say._over_pace(worker, BRIEF) is held
         stderr = capsys.readouterr().err
-        assert ("ahead on 7d" in stderr) is held
+        assert ("hold on 7d" in stderr) is held
         assert "5h" not in stderr

@@ -7,7 +7,12 @@ import math
 import os
 import re
 import sqlite3
+import shutil
+import signal
+import subprocess
 import sys
+import threading
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -551,7 +556,7 @@ def _codex_tail_sample(
     return last_token_count, last_sample_ts, None
 
 
-def codex_usage(
+def _codex_usage_session_log(
     policy: dict[str, Any],
     sessions_dir: Path | None = None,
     now: datetime.datetime | None = None,
@@ -702,6 +707,362 @@ def codex_usage(
         result["error"] = "; ".join(problems)
     return result
 
+
+
+# The live Codex reading is local JSON-RPC against `codex app-server`; it spends no model tokens.
+CODEX_LIVE_TIMEOUT_SECONDS = 8
+CODEX_LIVE_CACHE_SECONDS = 300
+CODEX_LIVE_FAILURE_SECONDS = 60
+_CODEX_LIVE_CACHE = None
+_CODEX_LIVE_FAILURE = None
+_CODEX_LIVE_LOCK = threading.Lock()
+_CODEX_NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
+
+
+def clear_codex_live_cache():
+    global _CODEX_LIVE_CACHE, _CODEX_LIVE_FAILURE
+    with _CODEX_LIVE_LOCK:
+        _CODEX_LIVE_CACHE = None
+        _CODEX_LIVE_FAILURE = None
+
+
+def _copy_json(value):
+    return json.loads(json.dumps(value))
+
+
+def _codex_live_paths():
+    state = _claude_state_dir()
+    return {
+        "cache": state / "codex-live-usage.json",
+        "failure": state / "codex-live-failure.json",
+        "lock": state / "codex-live-usage.lock",
+    }
+
+
+def _write_live_json(path, payload):
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _read_live_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _terminate_process_tree(proc):
+    """End only the process tree rooted at the process this call started."""
+    if proc.poll() is not None:
+        return
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=_CODEX_NO_WINDOW, timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
+def _reap_process_tree(proc, seconds=2):
+    try:
+        proc.wait(seconds)
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(proc)
+        try:
+            proc.wait(2)
+        except Exception:
+            pass
+
+
+def _codex_live_request(timeout=CODEX_LIVE_TIMEOUT_SECONDS):
+    exe = shutil.which("codex.cmd") or shutil.which("codex.exe") or shutil.which("codex")
+    if not exe:
+        raise RuntimeError("codex is not installed")
+    proc = subprocess.Popen(
+        [exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True, encoding="utf-8", creationflags=_CODEX_NO_WINDOW,
+        start_new_session=True)
+    got, done = [], threading.Event()
+
+    def send(obj):
+        proc.stdin.write(json.dumps(obj) + "\n")
+        proc.stdin.flush()
+
+    def read():
+        try:
+            for line in proc.stdout:
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if obj.get("id") == 1:
+                    send({"method": "initialized"})
+                    send({"id": 2, "method": "account/rateLimits/read"})
+                elif obj.get("id") == 2:
+                    got.append(obj)
+                    done.set()
+                    return
+        finally:
+            done.set()
+
+    threading.Thread(target=read, daemon=True).start()
+    try:
+        send({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "hx", "version": "1"}}})
+        answered = done.wait(timeout)
+        if not answered:
+            raise RuntimeError("the Codex server did not answer")
+    finally:
+        try:
+            proc.stdin.close()
+        except Exception:
+            pass
+        _reap_process_tree(proc, 1 if done.is_set() else 0)
+    limits = ((got[0].get("result") or {}).get("rateLimits") or {}) if got else {}
+    if not isinstance(limits, dict) or not any(isinstance(limits.get(name), dict) for name in ("primary", "secondary")):
+        raise RuntimeError("the Codex server gave no reading")
+    return limits
+
+
+def _live_window(raw):
+    if not isinstance(raw, dict):
+        return None
+    used = raw.get("usedPercent", raw.get("used_percent"))
+    minutes = raw.get("windowDurationMins", raw.get("window_minutes"))
+    reset = raw.get("resetsAt", raw.get("resets_at"))
+    if isinstance(used, bool) or not isinstance(used, (int, float)) or not 0 <= used <= 100:
+        return None
+    if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0:
+        return None
+    return {"used_percent": float(used), "window_minutes": minutes, "resets_at": reset}
+
+
+def _current_live_windows(windows, now):
+    if not isinstance(windows, dict):
+        return None
+    checked = {}
+    current = 0
+    for name, win in windows.items():
+        if not isinstance(win, dict):
+            continue
+        win = _copy_json(win)
+        minutes = win.get("window_minutes")
+        reset = _reset_instant(win.get("resets_at"))
+        if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or minutes <= 0 or reset is None:
+            state = "unknown"
+        elif now >= reset:
+            state = "stale"
+        elif now < reset - datetime.timedelta(minutes=float(minutes)):
+            state = "unknown"
+        else:
+            state = "current"
+        if state == "current":
+            current += 1
+            win.pop("tag", None)
+        else:
+            win["tag"] = state
+        checked[name] = win
+    return checked if current else None
+
+
+def _live_reading_from_payload(payload, now):
+    if not isinstance(payload, dict):
+        return None
+    try:
+        taken_at = float(payload.get("at"))
+    except (TypeError, ValueError):
+        return None
+    age = now.timestamp() - taken_at
+    if age < -5 or age >= CODEX_LIVE_CACHE_SECONDS:
+        return None
+    windows = _current_live_windows(payload.get("windows"), now)
+    if windows is None:
+        return None
+    return {
+        "windows": windows,
+        "sampled_at": datetime.datetime.fromtimestamp(taken_at, datetime.timezone.utc).isoformat(),
+        "sample_age_seconds": max(0, int(age)),
+        "taken_at": taken_at,
+    }
+
+
+def _saved_live_reading(now):
+    return _live_reading_from_payload(_read_live_json(_codex_live_paths()["cache"]), now)
+
+
+def _failure_from_payload(payload, now):
+    if not isinstance(payload, dict):
+        return None
+    try:
+        taken_at = float(payload.get("at"))
+    except (TypeError, ValueError):
+        return None
+    age = now.timestamp() - taken_at
+    if age < -5 or age >= CODEX_LIVE_FAILURE_SECONDS:
+        return None
+    return str(payload.get("error") or "live reading failed")
+
+
+def _remember_failure(error, stamp):
+    global _CODEX_LIVE_FAILURE
+    with _CODEX_LIVE_LOCK:
+        _CODEX_LIVE_FAILURE = {"at": stamp, "error": error}
+    _write_live_json(_codex_live_paths()["failure"], {"at": stamp, "error": error})
+
+
+def _try_live_lock(path):
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    except OSError:
+        return True
+    try:
+        os.write(fd, str(os.getpid()).encode("ascii"))
+    finally:
+        os.close(fd)
+    return True
+
+
+def _codex_live_reading(now=None, timeout=CODEX_LIVE_TIMEOUT_SECONDS):
+    """One live Codex rate-limit reading, shared by every hx caller in this state directory."""
+    global _CODEX_LIVE_CACHE
+    now = now or _utcnow()
+    stamp = now.timestamp()
+    monotonic_start = time.monotonic()
+    with _CODEX_LIVE_LOCK:
+        if _CODEX_LIVE_CACHE:
+            reading = _live_reading_from_payload(_CODEX_LIVE_CACHE, now)
+            if reading is not None:
+                return reading
+        if _CODEX_LIVE_FAILURE:
+            error = _failure_from_payload(_CODEX_LIVE_FAILURE, now)
+            if error is not None:
+                raise RuntimeError(error)
+
+    paths = _codex_live_paths()
+    reading = _saved_live_reading(now)
+    if reading is not None:
+        with _CODEX_LIVE_LOCK:
+            _CODEX_LIVE_CACHE = {"at": reading["taken_at"], "windows": _copy_json(reading["windows"])}
+        return reading
+    error = _failure_from_payload(_read_live_json(paths["failure"]), now)
+    if error is not None:
+        raise RuntimeError(error)
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if paths["lock"].exists() and time.time() - paths["lock"].stat().st_mtime > 20:
+                paths["lock"].unlink()
+        except OSError:
+            pass
+        if _try_live_lock(paths["lock"]):
+            try:
+                reading = _saved_live_reading(now)
+                if reading is not None:
+                    return reading
+                error = _failure_from_payload(_read_live_json(paths["failure"]), now)
+                if error is not None:
+                    raise RuntimeError(error)
+                try:
+                    raw = _codex_live_request(timeout=timeout)
+                    normalized = {name: _live_window(raw.get(name)) for name in ("primary", "secondary")}
+                    windows = {name: win for name, win in normalized.items() if win is not None}
+                    if not windows:
+                        raise RuntimeError("the Codex server gave no usable window")
+                    elapsed = max(0.0, time.monotonic() - monotonic_start)
+                    taken_stamp = stamp + elapsed
+                    payload = {"at": taken_stamp, "windows": windows}
+                    reading_now = now + datetime.timedelta(seconds=elapsed)
+                    reading = _live_reading_from_payload(payload, reading_now)
+                    if reading is None:
+                        raise RuntimeError("the Codex server reading is outside its window")
+                    with _CODEX_LIVE_LOCK:
+                        _CODEX_LIVE_CACHE = _copy_json(payload)
+                    _write_live_json(paths["cache"], payload)
+                    return reading
+                except Exception as exc:
+                    error = str(exc) or "live reading failed"
+                    failed_stamp = stamp + max(0.0, time.monotonic() - monotonic_start)
+                    _remember_failure(error, failed_stamp)
+                    raise RuntimeError(error) from None
+            finally:
+                try:
+                    paths["lock"].unlink()
+                except OSError:
+                    pass
+        time.sleep(0.05)
+        reading = _saved_live_reading(now)
+        if reading is not None:
+            return reading
+        error = _failure_from_payload(_read_live_json(paths["failure"]), now)
+        if error is not None:
+            raise RuntimeError(error)
+    raise RuntimeError("another live Codex reading did not finish")
+
+
+def _codex_live_rate_limits(now=None):
+    return _codex_live_reading(now)["windows"]
+
+def codex_usage(
+    policy: dict[str, Any],
+    sessions_dir: Path | None = None,
+    now: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    now = now or _utcnow()
+    fallback = _codex_usage_session_log(policy, sessions_dir=sessions_dir, now=now)
+    fallback["source"] = "codex session log"
+    fallback["reading_age_seconds"] = fallback.get("sample_age_seconds")
+    try:
+        live = _codex_live_reading(now)
+        live_windows = live["windows"]
+    except Exception as exc:
+        fallback["live_error"] = str(exc)
+        return fallback
+    rate_limits = dict(fallback.get("rate_limits") or {})
+    rate_limits.update(live_windows)
+    weekly = codex_weekly_window(rate_limits)
+    percent_windows = (weekly,) if weekly is not None else tuple(rate_limits.get(k) for k in ("primary", "secondary"))
+    percents = [(window or {}).get("used_percent") for window in percent_windows]
+    numeric = [
+        isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 100
+        for value in percents
+    ]
+    current = [
+        isinstance(window, dict) and _codex_window_state(window, now, now)[0] == "current"
+        for window in percent_windows
+    ]
+    complete = bool(percent_windows) and all(numeric) and all(current)
+    soft_limit = policy.get("thresholds", {}).get("pool_soft_limit", 0.85)
+    result = {
+        "tag": "measured" if any(current) else "unknown",
+        "sample_age_seconds": live["sample_age_seconds"],
+        "sampled_at": live["sampled_at"],
+        "source": "codex app-server",
+        "rate_limits": rate_limits,
+        "context": fallback.get("context"),
+        "available": max(percents) < soft_limit * 100 if complete else "unknown",
+        "fallback": fallback,
+    }
+    return result
 
 def claude_usage(
     policy: dict[str, Any],

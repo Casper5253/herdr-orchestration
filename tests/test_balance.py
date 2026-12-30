@@ -185,7 +185,7 @@ def pace_report(statuses):
     return {"pools": pools, "line": "pace: fixture"}
 
 
-def test_underused_codex_gets_the_review_unit_first(tmp_path):
+def test_go_codex_gets_the_review_unit_first(tmp_path):
     policy = json.loads(json.dumps(POLICY))
     policy["next"]["worker_assignment_rules"] = {
         "codex": {"allow_if_any": [{"title_contains_any": ["review"]}]}
@@ -200,10 +200,10 @@ def test_underused_codex_gets_the_review_unit_first(tmp_path):
         policy=policy, now=NOW, free_gb=32, oneoff_count=0, next_unit=next_unit,
         read_screen=lambda n, lines=240: "", report_time=lambda w, l: None,
         state_path=tmp_path / "state.json",
-        pace_report=pace_report({"codex": "underused", "claude": "ahead"}))
+        pace_report=pace_report({"codex": "go", "claude": "hold"}))
     assert [row["worker"] for row in rows["assignments"]] == ["dev-codex"]
-    assert rows["assignments"][0]["pace"]["status"] == "underused"
-    assert "underused" in rows["assignments"][0]["pace"]["reason"]
+    assert rows["assignments"][0]["pace"]["status"] == "go"
+    assert "go" in rows["assignments"][0]["pace"]["reason"]
 
 
 def test_over_pace_pool_is_held_when_another_worker_can_take_the_unit(tmp_path):
@@ -213,7 +213,7 @@ def test_over_pace_pool_is_held_when_another_worker_can_take_the_unit(tmp_path):
         next_unit=lambda **kw: unit("light", "codex", "review-1"),
         read_screen=lambda n, lines=240: "", report_time=lambda w, l: None,
         state_path=tmp_path / "state.json",
-        pace_report=pace_report({"codex": "ahead"}))
+        pace_report=pace_report({"codex": "hold"}))
     assert [row["worker"] for row in rows["assignments"]] == ["dev-opencode"]
 
 
@@ -308,7 +308,7 @@ def test_codex_rule_matches_policy_named_kind_or_label(tmp_path):
         assert len(rows["assignments"]) == 1
 
 
-@pytest.mark.parametrize("status", ["ahead", "on_pace"])
+@pytest.mark.parametrize("status", ["hold", "go"])
 def test_q1086_balance_finds_suitable_review_below_first_unit(tmp_path, monkeypatch, capsys, status):
     policy = json.loads(json.dumps(POLICY))
     policy["next"]["worker_assignment_rules"] = {
@@ -327,7 +327,7 @@ def test_q1086_balance_finds_suitable_review_below_first_unit(tmp_path, monkeypa
         return {}
 
     workers = [member("dev-codex")]
-    if status == "on_pace":
+    if status == "go":
         workers.append(member("dev-opencode"))
     monkeypatch.setattr(balance.usage, "load_policy", lambda: policy)
     monkeypatch.setattr(balance.usage, "usage_snapshot", lambda policy: {})
@@ -344,7 +344,7 @@ def test_q1086_balance_finds_suitable_review_below_first_unit(tmp_path, monkeypa
     assert balance.command(as_json=True) == 0
     assignments = json.loads(capsys.readouterr().out)["assignments"]
     expected = [("dev-codex", "Q-12")]
-    if status == "on_pace":
+    if status == "go":
         expected.append(("dev-opencode", "Q-11"))
     assert [(row["worker"], row["unit"]["ref"]) for row in assignments] == expected
 
@@ -367,7 +367,7 @@ def test_q1086_detected_codex_role_inherits_pool_pace(tmp_path):
     specialist = member("dev-specialist")
     specialist["kind"] = "codex"
     rows = snap(tmp_path, members=[specialist, member("dev-opencode")],
-                pace_report=pace_report({"codex": "underused", "opencode": "on_pace"}))
+                pace_report=pace_report({"codex": "go", "opencode": "slow"}))
 
     assert [(row["worker"], row["pace"]["pool"]) for row in rows["assignments"]] == [
         ("dev-specialist", "codex"), ("dev-opencode", "opencode"),

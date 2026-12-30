@@ -65,22 +65,22 @@ def snapshot(codex_primary=5.0, codex_secondary=34.0, devin_active=True):
     }
 
 
-def test_underused_codex_when_far_under_with_a_near_reset():
+def test_go_codex_when_far_under_with_a_near_reset():
     report = pace.build(snapshot(), POLICY, NOW)
     pool = report["pools"]["codex"]
-    assert pool["status"] == "underused"
+    assert pool["status"] == "go"
     window = pool["windows"][0]
     assert window["name"] == "5h"
     assert round(window["used"], 2) == 0.05
     assert round(window["elapsed"], 2) == 0.80
     assert round(window["pace"], 2) == -0.75
-    assert "underused" in report["line"]
+    assert "codex go" in report["line"]
 
 
-def test_pool_over_pace_is_ahead():
+def test_short_window_over_ceiling_is_hold():
     report = pace.build(snapshot(codex_primary=95.0), POLICY, NOW)
-    assert report["pools"]["codex"]["status"] == "ahead"
-    assert "ahead" in report["line"]
+    assert report["pools"]["codex"]["status"] == "hold"
+    assert "hold" in report["line"]
 
 
 def test_unknown_is_not_exhausted():
@@ -129,8 +129,8 @@ def test_q1086_untrusted_window_does_not_override_a_trusted_window():
 
     pool = pace.build(snap, POLICY, NOW)["pools"]["codex"]
 
-    assert [window["status"] for window in pool["windows"]] == ["unknown", "underused"]
-    assert pool["status"] == "underused"
+    assert [window["status"] for window in pool["windows"]] == ["unknown", "go"]
+    assert pool["status"] == "go"
 
 
 def test_q1086_untrusted_opencode_pool_cannot_decide_pace():
@@ -143,7 +143,7 @@ def test_q1086_untrusted_opencode_pool_cannot_decide_pace():
     assert pool["status"] == "unknown"
 
 
-@pytest.mark.parametrize("seconds", [-1, 5 * 3600 + 1])
+@pytest.mark.parametrize("seconds", [-1, 5 * 3600 + 121])
 def test_q1086_reset_outside_window_is_unknown(seconds):
     snap = snapshot(codex_primary=60.0)
     del snap["codex"]["rate_limits"]["secondary"]
@@ -169,18 +169,18 @@ def test_q1086_pace_rechecks_devin_cutoff_on_an_old_sample(monkeypatch, capsys):
     assert "devin free" not in capsys.readouterr().out
 
 
-def test_weekly_overrun_alone_does_not_hold_the_pool():
+def test_weekly_over_ceiling_holds_the_pool():
     report = pace.build(snapshot(codex_primary=5.0, codex_secondary=95.0), POLICY, NOW)
     codex = report["pools"]["codex"]
-    assert codex["status"] != "ahead"
+    assert codex["status"] == "hold"
     weekly = [w for w in codex["windows"] if w["name"] == "7d"][0]
-    assert weekly["status"] == "on_pace"
+    assert weekly["status"] == "hold"
 
 
 def test_policy_can_hold_on_the_weekly_window_again():
     policy = dict(POLICY, pace=dict(POLICY.get("pace") or {}, hold_windows=["5h", "7d"]))
     report = pace.build(snapshot(codex_primary=5.0, codex_secondary=95.0), policy, NOW)
-    assert report["pools"]["codex"]["status"] == "ahead"
+    assert report["pools"]["codex"]["status"] == "hold"
 
 
 def test_v1_seats_use_the_correct_quota_pools():

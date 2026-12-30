@@ -160,7 +160,7 @@ def test_pace_does_not_call_an_explicitly_disabled_devin_free(policy: dict) -> N
 
     report = pace.build({"devin": block}, changed, BEFORE)
 
-    assert report["pools"]["devin"]["status"] == "on_pace"
+    assert report["pools"]["devin"]["status"] == "go"
     assert "no free promotion" in report["pools"]["devin"]["reason"]
 
 

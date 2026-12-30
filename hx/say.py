@@ -101,22 +101,30 @@ def _under_pressure(name: str) -> bool:
         return False
 
 
+_ALWAYS_PASS_PACE_MESSAGE = re.compile(
+    r"(?:\bSTATUS\s*:|\[team report\b|\breport from\b|\bcorrection\b|\bControl\s*:)",
+    re.IGNORECASE,
+)
+
+
 def _over_pace(name: str, body: str) -> bool:
-    if pace.pool_for_worker(name) == "cloud" or not _BRIEF_POINTER.search(body or ""):
+    text = body or ""
+    if (pace.pool_for_worker(name) == "cloud" or not _BRIEF_POINTER.search(text)
+            or _ALWAYS_PASS_PACE_MESSAGE.search(text)):
         return False
     try:
         policy = usage.load_policy()
         if not (policy.get("pace") or {}).get("hold_briefs", True):
             return False
         report = pace.build(usage.usage_snapshot(policy), policy)
-        if pace.status_for(report, name) != "ahead":
+        if pace.status_for(report, name) != "hold":
             return False
         room = [pool for pool, entry in (report.get("pools") or {}).items()
-                if entry.get("status") in ("underused", "free")]
+                if entry.get("status") in ("go", "free")]
         print(
-            f"Held: {name} draws on a pool that is ahead of pace ({pace.reason_for(report, name)}). "
+            f"Held: {name} draws on a pool at its pace ceiling ({pace.reason_for(report, name)}). "
             f"Pools with room: {', '.join(room) or 'none'}. Give the brief to one of them, "
-            "or wait for the reset. Use --force only when this pool is the only one that fits.",
+            "or wait for the next share or reset. Use --force only when this pool is the only one that fits.",
             file=sys.stderr,
         )
         return True
@@ -1556,7 +1564,7 @@ def _deliver(
         if not force and not steering and _under_pressure(name):
             return "pending", "pressure", (where, "pending")
         if work and not force and not steering and not current.get("control") and _over_pace(name, body):
-            return _record_outcome(path, where, "failed", "refused: pool ahead of pace")
+            return _record_outcome(path, where, "failed", "refused: pool at pace ceiling")
         composer_kind = None
         screen = ""
         staged = None

@@ -917,7 +917,9 @@ def test_codex_usage_null_last_token_usage_is_unknown_not_a_crash(tmp_path):
                                  "output_tokens": None, "model_context_window": None}
 
 
-def test_codex_usage_null_rate_limits_stays_unknown(tmp_path):
+def test_codex_usage_null_rate_limits_stays_unknown(tmp_path, monkeypatch):
+    monkeypatch.setattr(usage, "_codex_live_request", lambda timeout=25: (_ for _ in ()).throw(RuntimeError("no live server")))
+    usage.clear_codex_live_cache()
     sessions = _codex_rollout(tmp_path, {"type": "token_count",
         "info": {"last_token_usage": {"input_tokens": 1}}, "rate_limits": None})
     result = codex_usage({}, sessions_dir=sessions)
@@ -944,3 +946,104 @@ def test_opencode_usage_rejects_non_numeric_cost_strings(tmp_path, policy, now):
             "role": "assistant", "modelID": "test-model", "cost": "true",
         })))
     assert opencode_usage(policy, db_path=db, now=now)["tag"] == "unknown"
+
+
+def test_live_codex_reading_wins_over_old_session_log(tmp_path, policy, now, monkeypatch):
+    rollout = tmp_path / "rollout.jsonl"
+    _write_codex_weekly(rollout, _iso_z(now), 99.0, now + datetime.timedelta(days=6))
+
+    def live_request(timeout=25):
+        return {
+            "primary": {"usedPercent": 0.0, "windowDurationMins": 300, "resetsAt": int((now + datetime.timedelta(hours=2)).timestamp())},
+            "secondary": {"usedPercent": 0.0, "windowDurationMins": 10080, "resetsAt": int((now + datetime.timedelta(days=6)).timestamp())},
+        }
+
+    monkeypatch.setattr(usage, "_codex_live_request", live_request)
+    usage.clear_codex_live_cache()
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["tag"] == "measured"
+    assert result["source"] == "codex app-server"
+    assert result["rate_limits"]["secondary"]["used_percent"] == 0.0
+    assert result["fallback"]["tag"] == "measured"
+    assert result["fallback"]["rate_limits"]["primary"]["used_percent"] == 99.0
+
+
+def test_live_codex_cache_is_shared_for_five_minutes(policy, now, monkeypatch):
+    calls = []
+
+    def live_request(timeout=25):
+        calls.append(1)
+        return {"primary": {"usedPercent": 3.0, "windowDurationMins": 300, "resetsAt": int((now + datetime.timedelta(hours=2)).timestamp())}}
+
+    monkeypatch.setattr(usage, "_codex_live_request", live_request)
+    usage.clear_codex_live_cache()
+
+    first = usage._codex_live_rate_limits(now)
+    second = usage._codex_live_rate_limits(now + datetime.timedelta(minutes=4, seconds=59))
+    usage._codex_live_rate_limits(now + datetime.timedelta(minutes=5, seconds=1))
+
+    assert first == second
+    assert len(calls) == 2
+
+
+def test_live_codex_failure_falls_back_to_session_log_with_age(tmp_path, policy, now, monkeypatch):
+    rollout = tmp_path / "rollout.jsonl"
+    _write_codex_weekly(rollout, _iso_z(now - datetime.timedelta(hours=2)), 40.0, now + datetime.timedelta(days=6))
+
+    def live_request(timeout=25):
+        raise RuntimeError("server unreadable")
+
+    monkeypatch.setattr(usage, "_codex_live_request", live_request)
+    usage.clear_codex_live_cache()
+
+    result = codex_usage(policy, sessions_dir=tmp_path, now=now)
+
+    assert result["source"] == "codex session log"
+    assert result["tag"] == "measured"
+    assert result["sample_age_seconds"] == 7200
+    assert result["live_error"] == "server unreadable"
+
+
+def test_codex_usage_reports_true_live_cache_age_and_window_states(tmp_path, policy, now, monkeypatch):
+    rollout = tmp_path / "rollout.jsonl"
+    _write_codex_weekly(rollout, _iso_z(now), 99.0, now + datetime.timedelta(days=6))
+
+    def live_request(timeout=8):
+        return {
+            "primary": {"usedPercent": 7.0, "windowDurationMins": 300, "resetsAt": int((now + datetime.timedelta(seconds=60)).timestamp())},
+            "secondary": {"usedPercent": 3.0, "windowDurationMins": 10080, "resetsAt": int((now + datetime.timedelta(days=6)).timestamp())},
+        }
+
+    monkeypatch.setattr(usage, "_codex_live_request", live_request)
+    usage.clear_codex_live_cache()
+    first = codex_usage(policy, sessions_dir=tmp_path, now=now)
+    later = codex_usage(policy, sessions_dir=tmp_path, now=now + datetime.timedelta(seconds=120))
+
+    assert first["sample_age_seconds"] == 0
+    assert later["sample_age_seconds"] == 120
+    assert later["sampled_at"] == first["sampled_at"]
+    assert later["rate_limits"]["primary"]["tag"] == "stale"
+    assert later["rate_limits"]["secondary"]["used_percent"] == 3.0
+    assert "tag" not in later["rate_limits"]["secondary"]
+
+
+def test_negative_live_failure_cache_uses_log_without_repeating_server_call(tmp_path, policy, now, monkeypatch):
+    rollout = tmp_path / "rollout.jsonl"
+    _write_codex_weekly(rollout, _iso_z(now), 40.0, now + datetime.timedelta(days=6))
+    calls = []
+
+    def live_request(timeout=8):
+        calls.append(1)
+        raise RuntimeError("server unreadable")
+
+    monkeypatch.setattr(usage, "_codex_live_request", live_request)
+    usage.clear_codex_live_cache()
+    first = codex_usage(policy, sessions_dir=tmp_path, now=now)
+    second = codex_usage(policy, sessions_dir=tmp_path, now=now + datetime.timedelta(seconds=30))
+
+    assert len(calls) == 1
+    assert first["source"] == second["source"] == "codex session log"
+    assert first["tag"] == second["tag"] == "measured"
+    assert second["live_error"] == "server unreadable"

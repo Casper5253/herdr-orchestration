@@ -14,7 +14,7 @@ from hx import context, devin, host, jotarium, ledger as ledger_mod, next as nex
 
 ACTIVE_STATUSES = {"assigned", "in_progress", "review"}
 WEIGHTS = {"heavy", "light"}
-PACE_ORDER = {"underused": 0, "free": 1, "on_pace": 2, "unknown": 3, "ahead": 4}
+PACE_ORDER = {"go": 0, "free": 1, "slow": 2, "unknown": 3, "hold": 4}
 DEFAULT_STUCK_MINUTES = 45
 
 
@@ -352,7 +352,7 @@ def snapshot(*, ledger: Any, members: list[host.Member], policy: dict[str, Any],
     idle.sort(key=lambda worker: (PACE_ORDER.get(worker[2]["status"], 2), worker[0]))
 
     for index, (name, role, detail) in enumerate(idle):
-        alternatives = idle[index + 1:] if detail["status"] == "ahead" else []
+        alternatives = idle[index + 1:] if detail["status"] == "hold" else []
 
         def eligible(unit):
             return _assignment_allowed(role, unit, policy, detail["pool"]) and not any(

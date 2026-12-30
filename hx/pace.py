@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -107,43 +108,65 @@ def _window(
     *,
     trusted: bool,
 ) -> dict[str, Any]:
+    """The pace-skill level of one window: go, slow, hold or unknown.
+
+    Short windows keep the skill's five-hour rules. Long windows receive one
+    equal share per day started, with unused earlier shares carried forward.
+    """
     used_share = _share(used)
     reset = _instant(reset_at)
     remaining: float | None = None
     elapsed: float | None = None
+    pace_value: float | None = None
+    ceiling: float | None = None
+    room_points: float | None = None
+    status = "unknown"
     if trusted and reset is not None and length_seconds > 0:
         seconds_to_reset = (reset - now).total_seconds()
-        if 0 <= seconds_to_reset <= length_seconds:
+        if 0 < seconds_to_reset <= length_seconds + 120:
             remaining = seconds_to_reset
-            elapsed = 1.0 - remaining / length_seconds
-    pace = (
-        used_share - elapsed
-        if used_share is not None and elapsed is not None
-        else None
-    )
+            gone = max(0.0, length_seconds - seconds_to_reset)
+            elapsed = gone / length_seconds
+            if used_share is not None:
+                used_percent = used_share * 100.0
+                elapsed_percent = round(100.0 * gone / length_seconds, 1)
+                if length_seconds < 24 * 3600:
+                    if used_percent >= 92.0:
+                        status = "hold"
+                    elif used_percent >= 75.0 and used_percent > elapsed_percent + 5.0:
+                        status = "slow"
+                    else:
+                        status = "go"
+                    pace_value = used_share - elapsed
+                else:
+                    days = length_seconds / (24 * 3600)
+                    ceiling = min(100.0, (math.floor(gone / (24 * 3600)) + 1) * 100.0 / days) - 1.3
+                    room_points = ceiling - used_percent
+                    if room_points <= 0:
+                        status = "hold"
+                    elif room_points <= 3.0:
+                        status = "slow"
+                    else:
+                        status = "go"
+                    pace_value = -room_points / 100.0
     reset_soon = (
         remaining is not None
         and length_seconds > 0
         and remaining <= length_seconds * thresholds["reset_soon"]
     )
-    if pace is None:
-        status = "unknown"
-    elif pace <= -thresholds["under"] and reset_soon:
-        status = "underused"
-    elif pace >= thresholds["over"]:
-        status = "ahead"
-    else:
-        status = "on_pace"
     return {
         "name": name,
         "used": used_share,
         "elapsed": elapsed,
-        "pace": pace,
+        "pace": pace_value,
+        "ceiling": None if ceiling is None else ceiling / 100.0,
+        "room_points": room_points,
         "reset_at": reset.isoformat() if reset is not None else None,
         "remaining_seconds": int(remaining) if remaining is not None else None,
         "reset_soon": bool(reset_soon),
         "status": status,
     }
+
 
 
 def _windows(
@@ -225,16 +248,15 @@ def _windows(
         return rows
     return []
 
-
 def _reason(status: str, windows: list[dict[str, Any]]) -> str:
-    if status == "underused":
-        names = ", ".join(w["name"] for w in windows if w["status"] == "underused")
-        return f"underused on {names}: give it work"
-    if status == "ahead":
-        names = ", ".join(w["name"] for w in windows if w["status"] == "ahead")
-        return f"ahead on {names}: defer optional work"
-    if status == "on_pace":
-        return "on pace"
+    if status == "hold":
+        names = ", ".join(w["name"] for w in windows if w["status"] == "hold")
+        return f"hold on {names}: wait for the next share or reset"
+    if status == "slow":
+        names = ", ".join(w["name"] for w in windows if w["status"] == "slow")
+        return f"slow on {names}: finish running units, start nothing optional"
+    if status == "go":
+        return "go"
     return "usage unknown; not treated as exhausted"
 
 
@@ -252,18 +274,13 @@ def _pool(
     source: Any,
     holds: tuple[str, ...] = None,
 ) -> dict[str, Any]:
-    holds = DEFAULT_HOLD_WINDOWS if holds is None else holds
-    windows = [
-        dict(w, status="on_pace") if w["status"] == "ahead" and w["name"] not in holds else w
-        for w in windows
-    ]
     statuses = [window["status"] for window in windows]
-    if "ahead" in statuses:
-        status = "ahead"
-    elif "underused" in statuses:
-        status = "underused"
-    elif "on_pace" in statuses:
-        status = "on_pace"
+    if "hold" in statuses:
+        status = "hold"
+    elif "slow" in statuses:
+        status = "slow"
+    elif "go" in statuses:
+        status = "go"
     else:
         status = "unknown"
     return {
@@ -303,7 +320,7 @@ def _devin(
         "pool": "devin",
         "label": POOL_LABELS["devin"],
         "source": block.get("tag"),
-        "status": "on_pace",
+        "status": "go",
         "reason": "no free promotion; outside the quota pools",
         "windows": [],
     }
@@ -401,9 +418,10 @@ def _best_window(
     ]
     if not scored:
         return None
-    if status == "underused":
-        return min(scored, key=lambda window: window["pace"])
-    if status == "ahead":
+    if status in {"hold", "slow"}:
+        with_room = [window for window in scored if window.get("room_points") is not None]
+        if with_room:
+            return min(with_room, key=lambda window: window["room_points"])
         return max(scored, key=lambda window: window["pace"])
     return max(scored, key=lambda window: abs(window["pace"]))
 
@@ -492,7 +510,7 @@ def status_for(report: dict[str, Any] | None, worker: Any, kind: str | None = No
     if pool == "cloud":
         return "free"
     if not report or not pool:
-        return "on_pace"
+        return "go"
     entry = (report.get("pools") or {}).get(pool) or {}
     return str(entry.get("status") or "unknown")
 
