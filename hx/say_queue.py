@@ -35,6 +35,10 @@ def _archive(path, cutoff):
         finished = _finished_at(current) if current else None
         if finished is None or finished >= cutoff or current.get("id") != path.stem:
             return False
+        notice = current.get("expiry_notice")
+        if (say_outbox._record_state(current) == "expired"
+                and isinstance(notice, dict) and notice.get("state") != "sent"):
+            return False
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists():
             return False
@@ -92,8 +96,7 @@ class Index:
                 if not record:
                     continue
                 state = say_outbox._record_state(record)
-                if state not in {"queued-busy", "awaiting-input"} and not (
-                        state == "pending" and record.get("now") is True):
+                if state not in {"pending", "queued-busy", "awaiting-input"}:
                     finished = _finished_at(record)
                     # Supersedes by ID applies regardless of creation order.
                     created = (context._timestamp(record.get("created_at"))
@@ -246,7 +249,7 @@ def expire_gone(detected, lead, roster, queue):
         for path, record, reason in claimed:
             if gone(record, fresh) != reason or say_outbox._read_record(path) != record:
                 continue
-            say_outbox._write_state(path, "expired", note=reason)
+            say_outbox._write_state(path, "expired", note=reason, expiry_notice=say_outbox._expiry_notice(reason))
             expired.add(path)
             print(f"Expired {path.stem} -> {record['target']}: {reason}")
     return expired

@@ -321,6 +321,7 @@ def test_say_records_task_ref_from_a_brief_pointer(fake, capsys, tmp_path):
         "\nBlast radius: hx/say.py.\n",
         encoding="utf-8",
     )
+    fake.members["dev-opencode"]["cwd"] = str(tmp_path)
     assert say.say("opencode", f"Read {brief}", force=True) == 0
     records = list((tmp_path / ".hx" / "outbox").rglob("*.json"))
     record = next(
@@ -374,13 +375,14 @@ def test_the_same_arm_brief_passes_to_the_named_worker(fake, capsys, tmp_path):
     assert fake.sent and fake.sent[0][0] == "dev-sol-orch"
 
 
-def test_force_still_bypasses_arm_validation_as_before(fake, capsys, tmp_path):
+def test_force_does_not_bypass_arm_validation(fake, capsys, tmp_path):
     brief = _arm_brief(tmp_path, "Arm: sol-orch")
     fake.own = lambda: fake.members["dev-lead"]
 
-    assert say.say("codex", f"New brief: read {brief} and do exactly that.", force=True) == 0
+    with pytest.raises(briefs.BriefError):
+        say.say("codex", f"New brief: read {brief} and do exactly that.", force=True)
 
-    assert fake.sent and fake.sent[0][0] == "dev-codex"
+    assert fake.sent == []
 
 
 def test_a_brief_without_an_arm_line_is_unaffected(fake, capsys, tmp_path):
@@ -1219,12 +1221,15 @@ def test_queued_busy_delivery_never_types_into_a_draft(fake, capsys, tmp_path):
     assert _record_for(tmp_path)["state"] == "queued-busy"
 
 
-def test_forced_message_to_a_working_worker_is_typed(fake, capsys, tmp_path):
+def test_forced_message_to_a_working_worker_waits(fake, capsys, tmp_path):
     fake.members["dev-opencode"]["status"] = "working"
 
     assert say.say("opencode", "stop now", force=True) == 0
-    assert len(fake.sent) == 1
-    assert _record_for(tmp_path, "stop now")["state"] == "delivered"
+    assert fake.sent == []
+    record = _record_for(tmp_path, "stop now")
+    assert record["state"] == "queued-busy"
+    assert record["forced"] is True
+    assert record["control"] is False
 
 
 def test_queued_busy_survives_the_short_pending_age(fake, capsys, tmp_path):
@@ -2175,7 +2180,10 @@ def test_watch_respects_report_bounds(reporting_pod, tmp_path, change):
     hc.views["dev-sol-orch"] = _CODEX_IDLE_EMPTY
     _watch_round()
     _watch_round()
-    assert not hc.sent and not hc.keys
+    if change == "control":
+        assert hc.sent == [("dev-sol-orch", report)]
+    else:
+        assert not hc.sent and not hc.keys
 
 
 def test_watch_does_not_repeat_a_lead_report_without_a_receipt(reporting_pod, monkeypatch, tmp_path):
@@ -2280,6 +2288,17 @@ def test_watch_archives_finished_only_once_an_hour(queued_team, tmp_path):
     os.utime(tmp_path / ".hx" / "drain-dev.archive", (past, past))
     _watch_round()
     assert (archive / arrived.name).exists()
+
+
+def test_q3484_unnotified_expiry_is_not_archived(queued_team, tmp_path):
+    path = _finished_record(state="expired")
+    row = dict(say._read_record(path))
+    row["expiry_notice"] = {"state": "needed", "reason": "expired test"}
+    path.write_text(json.dumps(row), encoding="utf-8")
+
+    _watch_round()
+
+    assert path.exists()
 
 
 def test_watch_archive_skips_claims_and_collisions(queued_team, tmp_path):
@@ -2700,3 +2719,210 @@ def test_v1_batch_the_host_refused_stays_pending_and_arrives_later(v1_steering, 
         name: f'\u203a <hc from="t24">{hc.sent[-1][1]}</hc>\n\n{_CODEX_IDLE_EMPTY}'})
     say.retry_pending()
     assert hc.sent == [("dev-sol2", expected)]
+
+
+def test_q3484_forced_ordinary_message_waits_for_idle_then_arrives_once(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "working"
+    fake.views[worker["name"]] = (Path(__file__).parent / "fixtures" / "q1858-opencode-busy.txt").read_text(
+        encoding="utf-8")
+
+    assert say.say("opencode", "ordinary forced instruction", force=True) == 0
+
+    assert fake.sent == []
+    record = _record_for(tmp_path, "ordinary forced instruction")
+    assert record["state"] == "queued-busy"
+    assert record["forced"] is True
+    assert record["control"] is False
+
+    worker["status"] = "idle"
+    fake.views[worker["name"]] = _OPENCODE_EMPTY
+    assert say.retry_pending_for(fake, worker["name"])["delivered"] == 1
+    assert [name for name, _text in fake.sent] == [worker["name"]]
+    assert _record_for(tmp_path, "ordinary forced instruction")["state"] == "delivered"
+    say.retry_pending_for(fake, worker["name"])
+    assert len(fake.sent) == 1
+
+
+def test_q3484_two_forced_waiting_messages_arrive_oldest_first(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "working"
+    fake.views[worker["name"]] = (Path(__file__).parent / "fixtures" / "q1858-opencode-busy.txt").read_text(
+        encoding="utf-8")
+    assert say.say("opencode", "first forced ordinary", force=True) == 0
+    assert say.say("opencode", "second forced ordinary", force=True) == 0
+    assert fake.sent == []
+
+    worker["status"] = "idle"
+    fake.views[worker["name"]] = _OPENCODE_EMPTY
+    assert say.retry_pending_for(fake, worker["name"])["delivered"] == 2
+
+    bodies = [text for _name, text in fake.sent]
+    assert bodies == ["[team from dev-codex] first forced ordinary",
+                      "[team from dev-codex] second forced ordinary"]
+
+
+def test_q3484_crash_between_send_and_receipt_never_resends(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "idle"
+    fake.views[worker["name"]] = _OPENCODE_EMPTY
+
+    def interrupted(name, text, **kwargs):
+        fake.sent.append((name, text))
+        raise TimeoutError("transport reply lost")
+
+    fake.send_checked = interrupted
+    with pytest.raises(TimeoutError, match="transport reply lost"):
+        say.say("opencode", "send once only", force=True)
+    assert _record_for(tmp_path, "send once only")["state"] == "uncertain"
+    assert len(fake.sent) == 1
+
+    assert say.retry_pending_for(fake, worker["name"])["uncertain"] == 0
+    assert len(fake.sent) == 1
+
+
+def _q3484_control_record(tmp_path, sender, target, *, created_at, control=True, now=False):
+    body = "Control: stop Q-3484"
+    path = say._write_outbox(
+        say._sender_key(sender), sender["name"], target["name"], body,
+        say.with_header(sender["name"], body), session_id=target.get("session_id"),
+        control=control, now=now)
+    say._write_state(path, "queued-busy", created_at=created_at,
+                     queued_at=created_at, waiting_since=created_at,
+                     queued_receiver=say._queued_identity(target),
+                     queued_sender=say._queued_identity(sender))
+    return path
+
+
+def test_q3484_late_control_expires_instead_of_arriving(fake, tmp_path):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    fake.views[target["name"]] = _OPENCODE_EMPTY
+    created = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(minutes=10)).isoformat()
+    path = _q3484_control_record(tmp_path, sender, target, created_at=created)
+
+    counts = say.retry_pending_for(fake, target["name"])
+
+    assert counts["expired"] == 1
+    assert fake.sent == []
+    record = say._read_record(path)
+    assert record["state"] == "expired"
+    assert "control" in record["note"]
+
+
+def test_q3484_receiver_replacement_gets_no_old_session_message(queued_team, tmp_path):
+    queued_team.members["dev-opencode"]["session_id"] = "replacement-session"
+
+    _watch_round()
+
+    assert queued_team.sent == queued_team.keys == []
+    assert _record_for(tmp_path)["state"] == "expired"
+
+
+def test_q3484_narrow_wrapped_devin_bottom_rule_is_the_same_text_box(fake, capsys, monkeypatch):
+    full = _DEVIN_FULL_234
+    bottom = next(line for line in full.splitlines() if line and set(line.strip()) == {"─"})
+    width = 20
+    wrapped_bottom = "\n".join(bottom[index:index + width] for index in range(0, len(bottom), width))
+    narrow = full.replace(bottom, wrapped_bottom, 1)
+    fake.members["dev-lead"]["kind"] = "devin"
+    fake.views["dev-lead"] = _DEVIN_IDLE_234
+    fake.advance = False
+    body = ("Please use the synthetic worktree to review the requested fix, run the "
+            "existing local checks, and report the exact outcome with the path to the "
+            "saved evidence. Keep this fixture local.")
+    denied = ("Denied for you (a denied call cancels your turn): sample-deploy, "
+              "sample-push, sample-upload, sample-publish, sample-admin, "
+              "sample-install, sample-release, sample-reset, sample-remove")
+    monkeypatch.setattr(devin, "pane_denied_line", lambda name: denied)
+    fake.on_send = lambda name: fake.views.update({name: narrow})
+    def press(member, *keys):
+        fake.keys.append(list(keys))
+        fake.views["dev-lead"] = _DEVIN_IDLE_234
+        return True
+    fake.press = press
+    assert say.say("lead", body) == 0
+    assert fake.keys == [["enter"]]
+    assert capsys.readouterr().out.endswith("submitted\n")
+
+
+def test_q3484_legacy_forced_control_label_never_arrives_automatically(fake, tmp_path):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    fake.views[target["name"]] = _OPENCODE_EMPTY
+    body = "ordinary instruction written before the fix"
+    path = say._write_outbox(
+        say._sender_key(sender), sender["name"], target["name"], body,
+        say.with_header(sender["name"], body), session_id=target.get("session_id"),
+        control=True)
+    say._write_state(path, "queued-busy",
+                     queued_receiver=say._queued_identity(target),
+                     queued_sender=say._queued_identity(sender))
+
+    counts = say.retry_pending_for(fake, target["name"])
+
+    assert fake.sent == []
+    assert counts["delivered"] == 0
+    assert say._read_record(path)["state"] == "queued-busy"
+
+    record = say._read_record(path)
+    record["expires_at"] = (datetime.datetime.now(datetime.timezone.utc)
+                            - datetime.timedelta(seconds=1)).isoformat()
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    counts = say.retry_pending_for(fake, target["name"])
+    assert counts["expired"] == 1
+    assert fake.sent == []
+    saved = say._read_record(path)
+    assert saved["state"] == "expired"
+    assert saved["expiry_notice"]["state"] == "needed"
+
+
+def test_q3484_a_still_waiting_older_message_blocks_a_younger_one(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "idle"
+    fake.views[worker["name"]] = _OPENCODE_EMPTY
+    sender = fake.members["dev-codex"]
+    older = say._write_outbox(
+        say._sender_key(sender), sender["name"], worker["name"], "older held ordinary",
+        say.with_header(sender["name"], "older held ordinary"), session_id=worker.get("session_id"))
+    newer = say._write_outbox(
+        say._sender_key(sender), sender["name"], worker["name"], "newer ordinary",
+        say.with_header(sender["name"], "newer ordinary"), session_id=worker.get("session_id"))
+    say._write_state(older, "pending", note="composer not empty")
+    say._write_state(newer, "queued-busy", note="worker working; queued until idle",
+                     queued_receiver=say._queued_identity(worker),
+                     queued_sender=say._queued_identity(sender))
+
+    def held_send(name, text, **kwargs):
+        return host.SendResult(started=False, status="blocked", turn=None,
+                               ended=False, reason="still blocked")
+
+    fake.send_checked = held_send
+    counts = say.retry_pending_for(fake, worker["name"])
+
+    assert counts["delivered"] == 0
+    assert say._read_record(newer)["state"] == "queued-busy"
+
+
+def test_q3484_manual_pending_force_is_durable_for_later_delivery(fake, monkeypatch, tmp_path):
+    worker = fake.members["dev-opencode"]
+    monkeypatch.setattr(say, "_under_pressure", lambda name: True)
+    assert say.say("opencode", "manually forced ordinary instruction") == 1
+    record = _record_for(tmp_path, "manually forced ordinary instruction")
+    assert record["forced"] is False
+
+    worker["status"] = "working"
+    fake.views[worker["name"]] = (Path(__file__).parent / "fixtures" / "q1858-opencode-busy.txt").read_text(
+        encoding="utf-8")
+    say.retry_pending(record_id=record["id"], force=True)
+    queued = _record_for(tmp_path, "manually forced ordinary instruction")
+    assert queued["state"] == "queued-busy"
+    assert queued["forced"] is True
+
+    worker["status"] = "idle"
+    fake.views[worker["name"]] = _OPENCODE_EMPTY
+    assert say.retry_pending_for(fake, worker["name"])["delivered"] == 1
+    assert [name for name, _text in fake.sent] == [worker["name"]]

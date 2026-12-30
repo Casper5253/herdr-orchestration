@@ -156,14 +156,14 @@ def _record(tmp_path: Path) -> dict:
     return json.loads(paths[0].read_text(encoding="utf-8"))
 
 
-def test_forced_message_is_stored_as_control(fake: FakeHc, led: ledger.Ledger,
+def test_forced_message_is_not_stored_as_control(fake: FakeHc, led: ledger.Ledger,
                                              tmp_path: Path) -> None:
     fake.fail_once = True
     assert say.say("opencode", "recovery instructions", force=True) == 1
     record = _record(tmp_path)
     assert record["state"] == "pending"
-    assert record["control"] is True, (
-        "a forced control message must stay control in the outbox")
+    assert record["control"] is False
+    assert record["forced"] is True
 
 
 def test_forced_pending_retry_waits_for_compaction(fake: FakeHc, led: ledger.Ledger) -> None:

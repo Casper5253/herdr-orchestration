@@ -258,7 +258,8 @@ def flat_send(hc, on_send, status="working"):
         return subprocess.CompletedProcess(args, 0, f'{{"started":false,"status":"{status}","turn":7}}')
 
     hc._run = reply
-    code = say.say("codex", "Continue with unit two.", force=True)
+    hc.sol_orch["status"] = "idle"
+    code = say.say("codex", "Continue with unit two.")
     (path,) = hc.outbox.glob("*.json")
     return code, record(path)
 

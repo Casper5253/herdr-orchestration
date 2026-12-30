@@ -57,7 +57,7 @@ def test_bound_flat_q2448_echo_needs_provider_input(scenario, status):
         hc.sol_orch["status"] = "working"
 
     code, row = flat_send(hc, took, status)
-    assert (hc.keys, code, row["receipt"], row["delivered"]) == ([], 1, "uncertain", False)
+    assert (hc.keys, code, row["receipt"], row["delivered"]) == ([], 1, "awaiting-input", False)
     hc.accept(f'<hc from="t24 dev-lead">{hc.calls[0]}</hc>')
     say.retry_pending(record_id=row["id"])
     assert record(next(hc.outbox.glob("*.json")))["delivered"] and len(hc.calls) == 1 and not hc.keys

@@ -232,7 +232,7 @@ def test_recover_holds_obsolete_op_when_live_session_unknown(
         f"obsolete operation on ses-old was released while live sid is unknown: {result}")
 
 
-def test_pending_force_reuses_exact_held_reset_record(fake, led):
+def test_pending_force_does_not_bypass_a_held_reset_record(fake, led):
     from hx.__main__ import main
 
     _seed_reset_hold(led)
@@ -241,10 +241,10 @@ def test_pending_force_reuses_exact_held_reset_record(fake, led):
     records = say.records_for("dev__codex")
     first = next(record for _, record, _ in records if record["body"] == "original recovery instructions")
     second = next(record for _, record, _ in records if record["body"] == "other held work")
-    assert main(["say", "--pending", first["id"], "--force"]) == 0
-    assert len(fake.sent) == 1 and "original recovery instructions" in fake.sent[0][1]
+    assert main(["say", "--pending", first["id"], "--force"]) == 1
+    assert fake.sent == []
     all_records = {record["id"]: record for record in say._all_records("dev__codex")}
-    assert all_records[first["id"]]["state"] == "delivered"
+    assert all_records[first["id"]]["state"] == "pending"
     assert all_records[second["id"]]["state"] == "pending"
     assert "reset:dev-opencode" in json.loads(led.leases_path.read_text(encoding="utf-8"))["sessions"]
 

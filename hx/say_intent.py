@@ -16,6 +16,8 @@ from hx.say_outbox import (
     _record_project_root,
     _record_state,
     _task_from_brief_pointer,
+    _control_message,
+    _history_first_held,
 )
 from hx.say_routing import (
     _is_brief_pointer_message,
@@ -26,6 +28,7 @@ from hx.say_routing import (
 RESUBMIT_WAIT_SECONDS = 15.0
 BRIEF_POINTER_MAX_AGE_S = 24 * 3600.0
 LEAD_REPORT_MAX_AGE_S = 2 * 3600.0
+CONTROL_WAIT_SECONDS = 10 * 60.0
 JOTARIUM_DONE_STATUSES = frozenset({"done", "cancelled", "canceled"})
 
 _BRIEF_POINTER_FILE = re.compile(
@@ -150,6 +153,26 @@ def _pending_age_expiry_reason(
     return f"age {int(age_s)}s"
 
 
+def _control_wait_expiry_reason(
+    record: dict,
+    *,
+    now: datetime.datetime | None = None,
+) -> str | None:
+    """A real steering control is harmful late; it lives at most ten minutes in a queue."""
+    if not _control_message(record):
+        return None
+    start = context._timestamp(
+        record.get("waiting_since") or record.get("queued_at")
+        or _history_first_held(record) or record.get("created_at"))
+    if start is None:
+        return None
+    current = now or datetime.datetime.now(datetime.timezone.utc)
+    waited = (current - start).total_seconds()
+    if waited >= CONTROL_WAIT_SECONDS:
+        return f"control waited {int(waited)}s"
+    return None
+
+
 def _record_expiry_reason(record: dict, *, now: datetime.datetime | None = None) -> str | None:
     expires_at = record.get("expires_at")
     if expires_at is None:
@@ -179,17 +202,18 @@ def _classify_sweep(
     """The read-only sweep decision for one unresolved outbox record."""
     if lead_target is None:
         lead_target = _record_targets_lead(record, team=team, policy=policy)
-    reason = _retry_expiry_reason(
-        path, record, lead_target=lead_target, team=team, policy=policy,
-        now=now, status_lookup=status_lookup)
+    reason = _record_expiry_reason(record, now=now)
+    if reason is None:
+        reason = _retry_expiry_reason(
+            path, record, lead_target=lead_target, team=team, policy=policy,
+            now=now, status_lookup=status_lookup)
     queued_after_hold = state == "queued-busy" and record.get("queued_after_hold")
-    if reason is None and queued_after_hold:
-        reason = _record_expiry_reason(record, now=now)
+    if reason is None and state in RETRYABLE_STATES:
+        reason = _control_wait_expiry_reason(record, now=now)
     if reason is None and (state == "pending" or queued_after_hold):
         reason = _pending_age_expiry_reason(record, policy or {}, now=now)
     if reason is None and not lead_target and state == "uncertain":
-        reason = _record_expiry_reason(record, now=now)
-        if reason is None and _task_closed(record.get("task_id")):
+        if _task_closed(record.get("task_id")):
             reason = f"task {record.get('task_id')} is closed"
     if reason is not None:
         return "expire", reason
@@ -212,6 +236,8 @@ def _classify_sweep(
         if problem is not None:
             return "keep", problem
     if state in RETRYABLE_STATES:
+        if record.get("control") is True and not _control_message(record):
+            return "keep", "legacy forced-control label; waiting for expiry"
         return "resend", state
     return "keep", state
 
@@ -456,14 +482,14 @@ def _obsolete_state(
         elif ttl is not None:
             expires = created + datetime.timedelta(seconds=ttl)
     if expires is not None and expires <= datetime.datetime.now(datetime.timezone.utc):
-        return "cancelled", f"expired {expires.isoformat()}"
+        return "expired", f"expired {expires.isoformat()}"
     task_id = record.get("task_id")
     if _task_closed(task_id):
         return "cancelled", f"task {task_id} is closed"
     old_session = str(record.get("session_id") or "")
     new_session = str(destination.get("session_id") or "")
     if old_session and new_session and old_session != new_session:
-        return "cancelled", f"destination session changed from {old_session} to {new_session}"
+        return "expired", f"destination session changed from {old_session} to {new_session}"
     record_id = str(record.get("id") or path.stem)
     target = str(record.get("target") or "")
     briefs_directory = _briefs_directory_for_record_path(path)

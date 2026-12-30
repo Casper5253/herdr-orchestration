@@ -424,13 +424,15 @@ def _retry_expiry_reason(
 def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: str,
                   *, task_id: str | None = None, session_id: str | None = None,
                   expires_at: str | None = None, supersedes: str | None = None,
-                  control: bool = False, unverified_sender: str | None = None,
+                  control: bool = False, forced: bool = False, control_declared: bool = False,
+                  unverified_sender: str | None = None,
                   now: bool = False, topic: str | None = None,
                   message_id: str | None = None, cloud_repo: str | None = None,
                   preparing: Path | None = None) -> Path:
     return say_outbox._write_outbox(
         sender_key, sender, target, body, text, task_id=task_id, session_id=session_id,
         expires_at=expires_at, supersedes=supersedes, control=control,
+        forced=forced, control_declared=control_declared,
         unverified_sender=unverified_sender, now=now, topic=topic,
         message_id=message_id, cloud_repo=cloud_repo, preparing=preparing)
 
@@ -914,6 +916,13 @@ def _drop_codex_followup(detected: host.Host, sender: host.Member, destination: 
 OPENCODE_WARNING_REFUSAL_KIND = "opencode-warning-hides-composer"
 
 
+def _write_terminal_state(path: Path, state: str, note: str | None) -> None:
+    if state == "expired":
+        _write_state(path, state, note=note, expiry_notice=say_outbox._expiry_notice(note))
+    else:
+        _write_state(path, state, note=note)
+
+
 def _composer_refusal(path: Path, where: str, kind: str, screen: str, staged: str | None,
                       current_state: str) -> tuple[str, str | None, tuple[str, str]] | None:
     if kind == "codex" and host._CODEX_SCROLL_HINT.search(screen):
@@ -945,7 +954,7 @@ def _composer_refusal(path: Path, where: str, kind: str, screen: str, staged: st
 def _record_outcome(path: Path, where: str, state: str,
                     note: str | None) -> tuple[str, str | None, tuple[str, str]]:
     """Persist a simple delivery outcome whose display word is the state itself."""
-    _write_state(path, state, note=note)
+    _write_terminal_state(path, state, note)
     return state, note, (where, state)
 
 
@@ -954,7 +963,7 @@ def _batchable(record: dict, sender: host.Member) -> bool:
     return (record.get("sender") == sender["name"]
             and record.get("sender_key") == _sender_key(sender)
             and not any(record.get(field) for field in
-                        ("supersedes", "now", "control", "unverified_sender", "batch_messages"))
+                        ("supersedes", "now", "control", "forced", "unverified_sender", "batch_messages"))
             and _ordinary_followup(body) and _purpose(body, sender) == "ordinary")
 
 
@@ -1356,15 +1365,21 @@ def _deliver(
         if current is None:
             return "uncertain", "record unreadable under claim", (where, "uncertain")
         current_state = _record_state(current)
+        forced = bool(force or current.get("forced") is True)
+        real_control = say_outbox._control_message(current)
+        legacy_control = current.get("control") is True and not real_control
         if current_state == "expired":
             return "expired", None, (where, "expired")
         if current_state not in RETRYABLE_STATES:
             return current_state, current.get("note"), (where, _OUTCOME_WORDS.get(current_state, "uncertain"))
+        if force and current.get("forced") is not True:
+            _write_state(path, current_state, forced=True)
+            current = _read_record(path) or dict(current, forced=True)
         held = "queued-busy" if current_state == "queued-busy" else "pending"
         if carrier and (queued is None or any(
                 current.get(key) != queued.get(key) for key in (
                     "id", "sender_key", "target", "task_id", "created_at", "session_id",
-                    "queued_receiver", "queued_sender", "control", "now", "unverified_sender",
+                    "queued_receiver", "queued_sender", "control", "forced", "now", "unverified_sender",
                     "batch_id", "batch_messages"))):
             return held, "queue changed under claim", (where, held)
         if current_state == "queued-busy" and (
@@ -1416,9 +1431,14 @@ def _deliver(
                 path, current, current_state, lead_target=not work,
                 policy=policy, status_lookup=status_lookup)
             if action == "expire":
-                _write_state(path, "expired", note=expiry_reason)
+                _write_state(path, "expired", note=expiry_reason,
+                            expiry_notice=say_outbox._expiry_notice(expiry_reason))
                 output = _expiry_output(expiry_reason, lead_report)
                 return "expired", output, (name, "expired")
+        if retry and legacy_control and not force:
+            note = "legacy forced-control label; waiting for expiry"
+            _write_state(path, held, note=note)
+            return held, note, (where, held)
         if retry and current_state != "queued-busy":
             if work and (created is None or created > datetime.datetime.now(datetime.timezone.utc)):
                 note = "missing or invalid created_at; reconcile before resend"
@@ -1439,7 +1459,7 @@ def _deliver(
             transition = _obsolete_state(path, sender_key, current, destination, policy)
             if transition is not None:
                 state, note = transition
-                _write_state(path, state, note=note)
+                _write_terminal_state(path, state, note)
                 return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
         if explicit_now:
             refusal = _steering_refusal(detected, sender_member, destination, policy, bool(marker))
@@ -1466,7 +1486,7 @@ def _deliver(
         brief = _is_brief_pointer_message(body)
         if (work and isinstance(detected, host.HcHost) and destination.get("kind") == "codex"
                 and destination.get("session_reason") == "v2 binding" and not marker
-                and type(destination.get("turn")) is int and not (force or control or current.get("control"))
+                and type(destination.get("turn")) is int and not real_control
                 and not explicit_now and (not carrier or host._same_terminal(sender_member, carrier))
                 and (destination["status"] in host.SETTLED or brief)):
             from hx import say_composer
@@ -1480,11 +1500,11 @@ def _deliver(
         if marker and work:
             return _record_outcome(path, where, "failed", "unverified sender may only report to the lead")
         admission = _v1_admission(sender_member, destination, body, policy, roster or {},
-                                  (ram or {}).get("free_gb"), control=bool(force or control or current.get("control")))
+                                  (ram or {}).get("free_gb"), control=bool(steering or real_control))
         if admission:
             state, note = admission
             return _record_outcome(path, where, held if state == "pending" else state, note)
-        if work and not force and not current.get("control"):
+        if work and not real_control:
             try:
                 _validate_brief_for_receiver(body, destination, policy, detected,
                                              emit_notes=retry and not carrier, roster=roster)
@@ -1501,7 +1521,7 @@ def _deliver(
                 transition = "cancelled", f"superseded by {replacement['id']}"
         if transition is not None:
             state, note = transition
-            _write_state(path, state, note=note)
+            _write_terminal_state(path, state, note)
             return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
         reason = None
         spec = (policy.get("team_v1") or {}).get(destination.get("role"), {})
@@ -1510,7 +1530,7 @@ def _deliver(
                 reason = "cloud role is not a Devin pane"
             else:
                 reason = team_structure.cloud_pane_problem(detected, destination, spec, roster)
-        elif (work and not force and not current.get("control")
+        elif (work and not real_control
               and destination.get("kind") == devin.PROVIDER):
             usability = devin.devin_usable(policy)
             reason = None if usability["usable"] else usability["reason"]
@@ -1547,7 +1567,7 @@ def _deliver(
                 if cloud_brief.too_long(body):
                     raise ValueError("cloud message too long; prepare and publish a brief, then use hx cloud worker send --published-ref")
                 if attached_cloud:
-                    if (force or control or current.get("control")) and not brief:
+                    if real_control and not brief:
                         if retry and not current.get("cloud_control_receipt"):
                             raise ValueError("pending cloud control has no original published brief receipt binding")
                         compact_task, receipt_id, binding = _bound_cloud_control(sender_member, destination, body, current)
@@ -1565,9 +1585,9 @@ def _deliver(
         except (ValueError, KeyError) as exc:
             note = f"refused: {exc}"
             return _record_outcome(path, where, "failed", note)
-        if not force and not steering and _under_pressure(name):
+        if not forced and not steering and _under_pressure(name):
             return "pending", "pressure", (where, "pending")
-        if work and not force and not steering and not current.get("control") and _over_pace(name, body):
+        if work and not forced and not steering and not real_control and _over_pace(name, body):
             return _record_outcome(path, where, "failed", "refused: pool at pace ceiling")
         composer_kind = None
         screen = ""
@@ -1587,7 +1607,7 @@ def _deliver(
                 else:
                     screen, staged = _read_composer(detected, name, composer_kind)
         screen_state = host.pane_state(screen, composer_kind) if composer_kind else "unknown"
-        ordinary_worker_delivery = work and not force and not current.get("control")
+        ordinary_worker_delivery = work and not real_control
         if not steering and (ordinary_worker_delivery or (lead_seat and brief)):
             worker_status = str(destination["status"])
             busy = (screen_state == "busy"
@@ -1638,10 +1658,9 @@ def _deliver(
                 path, _sender_key(sender_member), current, destination, policy)
             if transition is not None:
                 state, note = transition
-                _write_state(path, state, note=note)
+                _write_terminal_state(path, state, note)
                 return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
-        message_control = steering or force or (not retry and bool(
-            (current.get("control") if control is None else control) or not work))
+        message_control = steering or (not retry and (real_control or not work))
         holder = str(current.get("id") or path.stem)
         admitted, reason = _admit_delivery(name, holder, destination, control=message_control, poll=poll)
         bound = (isinstance(detected, host.HcHost) and not marker
@@ -1672,7 +1691,8 @@ def _deliver(
                 path, current, current_state, lead_target=not work,
                 policy=policy, status_lookup=status_lookup)
             if action == "expire":
-                _write_state(path, "expired", note=expiry_reason)
+                _write_state(path, "expired", note=expiry_reason,
+                            expiry_notice=say_outbox._expiry_notice(expiry_reason))
                 output = _expiry_output(expiry_reason, lead_report)
                 return "expired", output, (name, "expired")
         # Q-1746: a report to the lead is at-least-once. Mark the intent to
@@ -1738,9 +1758,9 @@ def _deliver(
             transition = _obsolete_state(path, sender_key, current, destination, policy)
             if transition is not None:
                 state, note = transition
-                _write_state(path, state, note=note)
+                _write_terminal_state(path, state, note)
                 return state, note, (where, _OUTCOME_WORDS.get(state, "uncertain"))
-        if lead_seat and steering and not force and not control and not line and not marker:
+        if lead_seat and steering and not forced and not real_control and not line and not marker:
             if ordered_retry:
                 blocker, ordered_retry_skipped = _ordered_retry_blocker(
                     path, current, sender_member, policy, work)
@@ -2357,7 +2377,7 @@ def say(target: str | None, message: str, *, force: bool = False,
     key = _sender_key(sender_member)
     lead_seat = _v1_codex_lead(detected, destination, policy, roster)
     _validate_report_owner(message, destination, policy, roster)
-    if not force and not _is_lead(destination, policy):
+    if not (control or now or say_outbox._control_text(message)) and not _is_lead(destination, policy):
         _validate_brief_for_receiver(message, destination, policy, detected, roster=roster)
     lifetime = ttl
     if lifetime is None and not _is_lead(destination, policy):
@@ -2395,7 +2415,9 @@ def say(target: str | None, message: str, *, force: bool = False,
         path = _write_outbox(key, sender, name, message, text,
                              task_id=task, session_id=destination.get("session_id"),
                              expires_at=expires_at, supersedes=supersedes,
-                             control=bool(control or force), unverified_sender=marker,
+                             control=bool(control or now or say_outbox._control_text(message)),
+                             forced=force, control_declared=control,
+                             unverified_sender=marker,
                              message_id=delivery_id, now=now, topic=topic,
                              cloud_repo=cloud_repo, preparing=preparing)
     if supersedes:

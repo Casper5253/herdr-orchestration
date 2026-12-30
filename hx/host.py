@@ -40,26 +40,50 @@ _COMPOSER_KINDS = frozenset({"codex", "devin", "opencode"})
 def _composer_text(text: str, kind: str, *, allow_full_devin: bool = False) -> str | None:
     lines = (text or "").rstrip().splitlines()
     if kind == "devin":
+        border_fragment = re.compile(r"[─—\-=]+")
         rule = next((index for index in range(len(lines) - 1, -1, -1)
-                     if _DEVIN_FOOTER_RULE.fullmatch(lines[index].strip())), None)
+                     if _DEVIN_FOOTER_RULE.fullmatch(lines[index].strip())
+                     and not (index > 0 and border_fragment.fullmatch(lines[index - 1].strip()))
+                     and not (index + 1 < len(lines) and border_fragment.fullmatch(lines[index + 1].strip()))), None)
+        rule_start = rule
+        bottom_text = lines[rule].strip() if rule is not None else ""
+        if rule is None:
+            # A narrow pane wraps the bottom border over several physical rows.
+            # Rejoin only adjacent rows made solely of border glyphs; text rows
+            # remain separate evidence and never become part of the rule.
+            border_row = re.compile(r"[─—\-=]+")
+            for index in range(len(lines) - 1, -1, -1):
+                if not border_row.fullmatch(lines[index].strip()):
+                    continue
+                start = index
+                while start - 1 >= 0 and border_row.fullmatch(lines[start - 1].strip()):
+                    start -= 1
+                if start == index:
+                    continue
+                joined = "".join(row.strip() for row in lines[start:index + 1])
+                if _DEVIN_FOOTER_RULE.fullmatch(joined):
+                    rule = index
+                    rule_start = start
+                    bottom_text = joined
+                    break
         if rule is None:
             return None
         for index in range(rule - 1, -1, -1):
             line = lines[index]
             if line.lstrip().startswith("❭"):
                 rows = [line.lstrip()[1:]]
-                rows.extend(row for row in lines[index + 1:rule] if row.strip())
+                rows.extend(row for row in lines[index + 1:rule_start] if row.strip())
                 return "".join(row.strip() for row in rows)
             if line.strip() and not line.startswith((" ", "\t")):
                 break
-        bottom = lines[rule].strip()
+        bottom = bottom_text
         if (allow_full_devin and len(bottom) >= 3 and bottom.strip("─") == ""
                 and rule + 1 < len(lines)
                 and _DEVIN_STATUS_LINE.fullmatch(lines[rule + 1].strip())):
             for top in range(rule - 1, -1, -1):
                 line = lines[top].strip()
                 if len(line) == len(bottom) and _DEVIN_COMPOSER_TOP.fullmatch(line):
-                    return "".join(row.strip() for row in lines[top + 1:rule]) or None
+                    return "".join(row.strip() for row in lines[top + 1:rule_start]) or None
         return None
     if kind == "opencode":
         border = next((match for line in reversed(lines)
