@@ -111,12 +111,12 @@
     "economy_model": "gpt-6-luna",
     "strong_model": "gpt-6.2-sol",
     "auto_compact_token_limit_by_role": {
-      "sol-orch": 160000,
+      "sol-orch": 80000,
       "sol1": 160000,
-      "sol2": 160000,
+      "sol2": 80000,
       "astra-deep": 160000
     },
-    "auto_compact_token_limit_by_role_note": "Managed Codex start limits per role. All at 160k since the comparison of 30 December (Q-3463): about a third of the pauses for an estimated 23 percent more per call. Back to 80k when Codex pace says slow or hold."
+    "auto_compact_token_limit_by_role_note": "Managed Codex start limits per role. Block 2 of the crossover of Q-3463: Sol 1 and Sol 2 swap. The director keeps 80k until it has its own comparison; a pod result is never transferred to it (CE-03)."
   },
   "effort_by_kind": {
     "trivial": "low",
