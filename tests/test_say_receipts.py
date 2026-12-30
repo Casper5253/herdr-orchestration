@@ -3375,6 +3375,7 @@ def test_q3484_bound_error_codex_ambiguous_transport_keeps_proof_and_gives_safe_
     record = json.loads(_q3484_only_record_path(tmp_path).read_text(encoding="utf-8"))
     assert record["state"] == "uncertain"
     assert record["delivered"] is False
+    assert len(checked) == 1
 
 
 @pytest.mark.parametrize("target,sender", [
