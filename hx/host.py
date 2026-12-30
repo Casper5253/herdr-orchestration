@@ -229,7 +229,7 @@ def _codex_wrapped_path_rows(status_line: str, rows: list[str]) -> int:
     if not re.match(r"^(?:~[\\/]|[A-Za-z]:[\\/]|[\\/])", first):
         return 0
     count = 1
-    while count < len(rows):
+    while count < len(rows) and rows[count - 1].strip().endswith(("-", "/", "\\")):
         text = rows[count].strip()
         if not text or _CODEX_HINT_ROW.fullmatch(rows[count]) or re.search(r"\s", text):
             break
