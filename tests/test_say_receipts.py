@@ -4,6 +4,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -3239,3 +3240,56 @@ def test_q3484_explicit_steering_still_holds_on_error_status(v1_steering, monkey
     assert "unreadable" in capsys.readouterr().out
     assert hc.sent == []
     assert hc.keys == []
+
+
+def _q3484_uncertain_record(tmp_path: Path) -> dict:
+    records = list((tmp_path / ".hx" / "outbox").rglob("*.json"))
+    assert len(records) == 1
+    return json.loads(records[0].read_text(encoding="utf-8"))
+
+
+def _assert_q3484_ambiguous_oserror_diagnostic(
+        v1_steering, monkeypatch, tmp_path: Path, capsys, target: str, sender: str) -> None:
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, target, sender)
+    hc.attempt_error = OSError("ambiguous pipe")
+    from hx.__main__ import main
+
+    assert main(["say", target.rsplit("-", 1)[-1], "ordinary", "error", "note"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    lines = captured.out.splitlines()
+    assert len(lines) == 1
+    line = lines[0]
+    assert re.search(r"\b[0-9a-f]{32}\b", line)
+    assert "uncertain" in line
+    assert "ambiguous pipe" in line
+    assert "do not retry" in line
+    assert "receiver history" in line
+    assert "hx say --pending --list" in line
+    assert not re.search(r"hx say --pending (?!--list\b)", line)
+
+    record = _q3484_uncertain_record(tmp_path)
+    assert record["state"] == "uncertain"
+    assert record["delivered"] is False
+    assert "ambiguous pipe" in str(record.get("note"))
+    capsys.readouterr()
+    assert say.retry_pending() == 1
+    assert say.retry_pending() == 1
+    assert len(hc.sent) == 0
+    assert len(hc.keys) == 0
+    record = _q3484_uncertain_record(tmp_path)
+    assert record["state"] == "uncertain"
+    assert record["delivered"] is False
+
+
+def test_q3484_error_codex_lead_ambiguous_transport_has_one_safe_cli_diagnostic(
+        v1_steering, monkeypatch, tmp_path, capsys):
+    v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    _assert_q3484_ambiguous_oserror_diagnostic(
+        v1_steering, monkeypatch, tmp_path, capsys, "dev-lead", "dev-sol-orch")
+
+
+def test_q3484_error_codex_worker_ambiguous_transport_has_one_safe_cli_diagnostic(
+        v1_steering, monkeypatch, tmp_path, capsys):
+    _assert_q3484_ambiguous_oserror_diagnostic(
+        v1_steering, monkeypatch, tmp_path, capsys, "dev-sol2", "dev-lead")

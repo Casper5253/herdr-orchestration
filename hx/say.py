@@ -1861,6 +1861,16 @@ def _deliver(
             except OSError:
                 pass
             return "pending", say_replay.ProvablyUnsentReason(note), (where, "pending")
+        except OSError as exc:
+            if intent or not (isinstance(detected, host.HcHost) and destination["kind"] == "codex"):
+                raise
+            note = (f"transport result is uncertain: {exc}; do not retry. "
+                    "Inspect receiver history first, then use `hx say --pending --list` to reconcile.")
+            try:
+                _write_state(path, "uncertain", note=note)
+            except OSError:
+                pass
+            return "uncertain", note, (where, "uncertain")
         except Exception:
             if intent:
                 raise
