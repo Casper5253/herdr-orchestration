@@ -725,8 +725,10 @@ def _pointer_message(sender: str, path: Path, *, marker: str | None = None,
         record = path.resolve()
     except OSError:
         return None
-    text = (f"{marker} Read {record}." if marker
-            else with_header(sender, f"Long report ready {record.stem}. Read {record}."))
+    # Codex renders "\." as ".", so a backslash path never matches its own receipt on screen.
+    where = record.as_posix()
+    text = (f"{marker} Read {where}." if marker
+            else with_header(sender, f"Long report ready {record.stem}. Read {where}."))
     if len(text) > POINTER_MAX_CHARS:
         return None
     if title and not marker:
@@ -1617,7 +1619,8 @@ def _deliver(
         pointer = (
             isinstance(detected, host.HcHost)
             and destination["kind"] == "codex"
-            and len(body) > CODEX_TYPED_MAX_CHARS
+            # Without paste-burst detection Codex drops line breaks, so several lines go as a file.
+            and (len(body) > CODEX_TYPED_MAX_CHARS or "\n" in body.strip())
         )
         if pointer:
             short = _pointer_message(sender, path, marker=marker, title=body.splitlines()[0])
@@ -1625,7 +1628,7 @@ def _deliver(
                 return _record_outcome(path, where, "pending", "pointer too long")
             text = short
         if not work and (advisory := _report_advisory(sender_member, destination, body)):
-            text += f"\n{advisory}"
+            text += (" " if destination["kind"] == "codex" else "\n") + advisory
         if carrier and current.get("text") not in (original_text, text):
             return held, "queued text or sender header changed", (where, held)
         _write_state(path, held, body=body, target=name, text=text,

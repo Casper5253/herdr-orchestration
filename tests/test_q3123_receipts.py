@@ -544,7 +544,7 @@ def test_truncated_long_batch_pointer_stays_pending_and_preserves_bodies(v1_stee
     title = "2 queued messages. Read batch_messages in order. " + bodies[0]
     probe = say._pointer_message(sender["name"], old, title=title)
     assert probe is not None
-    assert f"Long report ready {old.stem}" in probe and str(old.resolve()) in probe
+    assert f"Long report ready {old.stem}" in probe and old.resolve().as_posix() in probe
     assert "batch_messages" not in probe
 
     assert say.say("sol2", bodies[1], topic="stall:cloud2") == 1
@@ -572,7 +572,7 @@ def test_long_report_pointer_keeps_prefix_title_size_and_unique_early_id():
 
         assert one is not None and two is not None and one != two
         assert one.startswith(f"[team from dev-lead] Long report ready {first.stem}")
-        assert "same report title" in one and str(first.resolve()) in one
+        assert "same report title" in one and first.resolve().as_posix() in one
         assert len(one) <= say.POINTER_MAX_CHARS and len(two) <= say.POINTER_MAX_CHARS
 
 

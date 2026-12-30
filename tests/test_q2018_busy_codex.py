@@ -366,9 +366,11 @@ def test_one_fresh_bound_input_proves_one_intent(scenario):
 
     hc = scenario("multiline")
     body = BODY + "\n  Line two."
-    hc.on_transport = lambda: hc.user_message(ENVELOPE.replace(BODY, body))
+    # Several lines go as a file: Codex drops line breaks when paste-burst detection is off (Q-3461).
+    hc.on_transport = lambda: hc.user_message(ENVELOPE.replace(TEXT, hc.calls[-1]))
     code, path = hc.dispatch(body)
-    assert hc.calls == [TEXT.replace(BODY, body)] and not hc.keys
+    assert len(hc.calls) == 1 and "\n" not in hc.calls[0] and path.as_posix() in hc.calls[0] and not hc.keys
+    assert record(path)["body"].endswith(body)
     outcomes["multiline"] = (code, record(path)["delivered"])
     required["multiline"] = (0, True)
     expect(outcomes, required)

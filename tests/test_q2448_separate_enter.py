@@ -222,7 +222,7 @@ def test_a_long_message_is_typed_as_a_pointer_to_its_record(scenario):  # noqa: 
     body = "STATUS: done. WHY: " + "every finding is written out here. " * 10 + "END"
     _, path = hc.dispatch(body)
     typed, = hc.calls
-    assert len(typed) <= say.POINTER_MAX_CHARS and str(path.resolve()) in typed
+    assert len(typed) <= say.POINTER_MAX_CHARS and path.resolve().as_posix() in typed
     assert record(path)["body"] == body
 
 

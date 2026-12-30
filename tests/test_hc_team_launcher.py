@@ -1826,3 +1826,18 @@ def test_v1_launcher_reports_a_role_without_an_auto_compact_line(stage):
     sol2 = _run_line(proc.stdout.splitlines(), "sol2")
     assert "model_auto_compact_token_limit" not in sol2
     assert "no auto-compact limit line for sol2" in proc.stdout
+
+
+@pytest.mark.parametrize("on", [[], ["astra-deep"], ["sol-orch", "sol1", "sol2", "astra-deep"]])
+def test_v1_launcher_sets_paste_burst_only_for_the_named_roles(stage, on):
+    _v1_auto_compact_policy(stage)
+    policy = json.loads(stage.policy.read_text(encoding="utf-8"))
+    policy["codex"]["disable_paste_burst_roles"] = on
+    stage.policy.write_text(json.dumps(policy), encoding="utf-8")
+    stage.app_ls.write_text(json.dumps(_v1_fresh_app(stage)))
+
+    proc, _ = stage.run(_hc_ls(), structure="v1", deep_astra=True)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for role in ("sol-orch", "sol1", "sol2", "astra-deep"):
+        assert ("-c tui.disable_paste_burst=true" in _run_line(proc.stdout.splitlines(), role)) == (role in on)

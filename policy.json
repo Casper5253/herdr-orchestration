@@ -110,6 +110,7 @@
   "codex": {
     "economy_model": "gpt-6-luna",
     "strong_model": "gpt-6.2-sol",
+    "disable_paste_burst_roles": ["astra-deep"],
     "auto_compact_token_limit_by_role": {
       "sol-orch": 80000,
       "sol1": 160000,

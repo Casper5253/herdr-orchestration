@@ -423,8 +423,15 @@ if ($Structure -eq 'v1') {
         }
         return "$Command -c model_auto_compact_token_limit=$value"
     }
+    # Codex reads a pasted message plus Enter as one paste, and the text stays in the box (Q-3461).
+    function Add-PasteSetting([string]$Command, [string]$Role) {
+        if ($policy.codex -and @($policy.codex.disable_paste_burst_roles) -contains $Role) {
+            return "$Command -c tui.disable_paste_burst=true"
+        }
+        return $Command
+    }
     $leanFlags = '-c mcp_servers.codedb.enabled=false -c mcp_servers.davinci_resolve.enabled=false -c plugins.computer-use@openai-bundled.enabled=false -c plugins.unified-computer-use@openai-bundled.enabled=false'
-    $coordinatorCommand = Add-AutoCompactLimit "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.CoordinatorModel) -c model_reasoning_effort=$($v1Config.CoordinatorEffort) $leanFlags" $coordinatorRole
+    $coordinatorCommand = Add-PasteSetting (Add-AutoCompactLimit "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.CoordinatorModel) -c model_reasoning_effort=$($v1Config.CoordinatorEffort) $leanFlags" $coordinatorRole) $coordinatorRole
     # Astra reads whole documents: at the shared 80K it compacted every 29 calls (25 Dec).
     $deepAstraCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.DeepAstraModel) -c model_reasoning_effort=$($v1Config.DeepAstraEffort) $leanFlags"
     $solCommand = "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev -m $($v1Config.SolModel) $leanFlags"
@@ -436,7 +443,7 @@ if ($Structure -eq 'v1') {
     }
     $roles['sol1'] = @{
         Cwd = $Pod1Project
-        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', (Add-AutoCompactLimit $solCommand 'sol1'))
+        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', (Add-PasteSetting (Add-AutoCompactLimit $solCommand 'sol1') 'sol1'))
         Provider = 'codex'; Pod = '1'; Slot = $null; Space = $v1Config.Pod1Space; RootSpace = $true; Cloud = $false
     }
     $roles['cloud1'] = @{
@@ -445,7 +452,7 @@ if ($Structure -eq 'v1') {
     }
     $roles['sol2'] = @{
         Cwd = $Project
-        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', (Add-AutoCompactLimit $solCommand 'sol2'))
+        Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', (Add-PasteSetting (Add-AutoCompactLimit $solCommand 'sol2') 'sol2'))
         Provider = 'codex'; Pod = '2'; Slot = $null; Space = $v1Config.Pod2Space; RootSpace = $true; Cloud = $false
     }
     $roles['cloud2'] = @{
@@ -455,7 +462,7 @@ if ($Structure -eq 'v1') {
     if ($DeepAstra) {
         $roles['astra-deep'] = @{
             Cwd = $Project
-            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', (Add-AutoCompactLimit $deepAstraCommand 'astra-deep'))
+            Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', (Add-PasteSetting (Add-AutoCompactLimit $deepAstraCommand 'astra-deep') 'astra-deep'))
             Provider = 'codex'; Pod = $null; Slot = $null; Space = $v1Config.LeadsSpace; RootSpace = $false; Cloud = $false
         }
     }

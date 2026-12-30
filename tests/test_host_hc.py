@@ -927,7 +927,7 @@ def test_a_long_report_to_an_hc_codex_lead_sends_a_short_pointer(
     assert address == "t7"
     assert len(transport) <= say.POINTER_MAX_CHARS
     record_path = _outbox(tmp_path, "dev__opencode")[0].resolve()
-    assert str(record_path) in transport
+    assert record_path.as_posix() in transport
     record = json.loads(record_path.read_text(encoding="utf-8"))
     assert record["body"] == body
     assert record["text"] == transport
