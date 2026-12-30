@@ -24,16 +24,18 @@ Team seats run Codex without the `codedb` and `davinci_resolve` MCP servers (`-c
 
 Opus sets portfolio priorities with Casper. Each lead chooses outcomes, order and acceptance within that scope for one pod. Each Sol decides how to deliver them.
 
-### Who talks to whom (creator, 18 Dec)
+### Who talks to whom (creator, 18 Dec, tightened 30 Dec)
+
+Creator, 30 Dec: "You are the chief of staff, you talk to me and the director (sol), director handles the pod leads, pod leads handle the pod workers". The rows for Opus and Sol 2 below follow this. Where another line in this document still sends Opus to a pod or a pod to Opus, this rule wins and the message goes through Sol Orch.
 
 Creator, 18 Dec: "Leads (opus, sol-orch) can communicate with eachother but not excessively. Leads talk to pod leads. Pod leads talk to workers (devin). Pod workers ONLY talk to pod leads. Pod leads report to leads."
 
 | From | May message | Never |
 |---|---|---|
-| Opus | Sol Orch (`sol-orch`), Sol 1, Sol 2 | a worker |
-| Sol Orch (`sol-orch`) | Opus, Sol 1, Sol 2 | a worker |
+| Opus | the creator, Sol Orch (`sol-orch`) | a pod lead, a worker, Deep Astra |
+| Sol Orch (`sol-orch`) | Opus, Sol 1, Sol 2, Deep Astra | a worker |
 | Sol 1 | Cloud 1, Devin Builder 1, OpenCode Builder 1; Sol Orch (`sol-orch` for reports, merge requests, RAM); Sol 2 only for `DEFECT` | Cloud 2, Pod 2 builders, ordinary coordination with Sol 2, Opus |
-| Sol 2 | Cloud 2, Devin Builder 2, OpenCode Builder 2; Sol Orch (`sol-orch` for reports, merge requests, RAM); Opus only for reserved merge/publication | Cloud 1, Pod 1 builders, ordinary coordination with Sol 1, ordinary Opus messages |
+| Sol 2 | Cloud 2, Devin Builder 2, OpenCode Builder 2; Sol Orch (`sol-orch` for reports, merge requests, RAM) | Cloud 1, Pod 1 builders, ordinary coordination with Sol 1, Opus |
 | Cloud 1, Cloud 2, Devin Builder 1/2, OpenCode Builder 1/2 | their own Sol | anyone else |
 | Deep Astra | Sol Orch (`sol-orch`) | anyone else |
 
