@@ -24,6 +24,7 @@ import os
 import re
 import sqlite3
 import stat
+import subprocess
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -530,6 +531,260 @@ def ready(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = 
     return {"ready": not missing, "missing": missing}
 
 
+class _PublicPushUnknown(Exception):
+    pass
+
+
+def _capture_command(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=20,
+    )
+
+
+def _run_public_push_command(args: list[str], command_runner: Any) -> Any:
+    try:
+        return command_runner(args)
+    except FileNotFoundError as exc:
+        raise _PublicPushUnknown(f"missing client: {args[0]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise _PublicPushUnknown(f"timed out executing {args[0]}") from exc
+    except OSError as exc:
+        raise _PublicPushUnknown(f"could not execute {args[0]}") from exc
+
+
+def _config_output(raw: str) -> str:
+    value = raw[:-1] if raw.endswith("\n") else raw
+    return value[:-1] if value.endswith("\r") else value
+
+
+def _git_config_global(command_runner: Any, key: str) -> str | None:
+    args = ["git", "config", "--global", "--get", key]
+    completed = _run_public_push_command(args, command_runner)
+    if completed.returncode == 0:
+        return _config_output(completed.stdout)
+    if completed.returncode == 1 and not completed.stderr:
+        return None
+    raise _PublicPushUnknown(f"git config query failed for {key}")
+
+
+def _gh_json(command_runner: Any, endpoint: str) -> Any:
+    completed = _run_public_push_command(["gh", "api", endpoint], command_runner)
+    if completed.returncode != 0:
+        raise _PublicPushUnknown(f"gh api query failed: {endpoint}")
+    try:
+        return json.loads(completed.stdout)
+    except ValueError as exc:
+        raise _PublicPushUnknown(f"gh api returned invalid JSON: {endpoint}") from exc
+
+
+def _gh_paginated(command_runner: Any, endpoint: str) -> list[Any]:
+    out: list[Any] = []
+    separator = "&" if "?" in endpoint else "?"
+    for page in range(1, 1001):
+        value = _gh_json(command_runner, f"{endpoint}{separator}per_page=100&page={page}")
+        if not isinstance(value, list):
+            raise _PublicPushUnknown(f"incomplete inventory: non-list page from {endpoint}")
+        out.extend(value)
+        if len(value) < 100:
+            return out
+    raise _PublicPushUnknown(f"incomplete inventory: pagination did not terminate for {endpoint}")
+
+
+def _exact_subset(observed: Any, expected: Any) -> bool:
+    if isinstance(expected, dict):
+        return isinstance(observed, dict) and all(
+            key in observed and _exact_subset(observed[key], value)
+            for key, value in expected.items()
+        )
+    return observed == expected
+
+
+def _public_push_reference(roots: dict[str, Path]) -> tuple[dict[str, Any] | None, bytes | None, list[str], Path | None]:
+    """Load the reviewed protection evidence; never supply a default baseline.
+
+    The optional tracked JSON names the exact hook event/command, the tracked
+    script copy, allowed public branches, and canonical main-only ruleset
+    subset. This checkout currently may omit it; in that case the protection
+    check is deliberately unknown rather than guessed.
+    """
+    repo = roots.get("repo")
+    if repo is None:
+        return None, None, ["repo root for team/public-push-protection.json"], None
+    path = roots.get("public_push_reference") or repo / "team" / "public-push-protection.json"
+    try:
+        reference = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, None, ["team/public-push-protection.json"], path
+    except (OSError, ValueError):
+        return None, None, ["readable valid team/public-push-protection.json"], path
+    missing: list[str] = []
+    if not isinstance(reference, dict) or reference.get("version") != 1:
+        missing.append("reference version 1")
+    hook = reference.get("hook") if isinstance(reference, dict) else None
+    if not isinstance(hook, dict) or not isinstance(hook.get("event"), str) or not hook.get("event"):
+        missing.append("reference hook.event")
+    if not isinstance(hook, dict) or not isinstance(hook.get("command"), str) or not hook.get("command"):
+        missing.append("reference hook.command")
+    source_value = reference.get("script_source") if isinstance(reference, dict) else None
+    source_path = None
+    if not isinstance(source_value, str) or not source_value:
+        missing.append("reference script_source")
+    else:
+        relative = Path(source_value)
+        if relative.is_absolute() or ".." in relative.parts:
+            missing.append("safe reference script_source")
+        else:
+            source_path = repo / relative
+    allowed = reference.get("allowed_branches") if isinstance(reference, dict) else None
+    if (not isinstance(allowed, list) or not allowed
+            or not all(isinstance(branch, str) and branch for branch in allowed)
+            or "main" not in allowed):
+        missing.append("reference allowed_branches including main")
+    rule = reference.get("main_only_rule") if isinstance(reference, dict) else None
+    if (not isinstance(rule, dict) or not rule
+            or rule.get("target") != "branch" or rule.get("enforcement") != "active"):
+        missing.append("reference active branch main_only_rule")
+    script_bytes = None
+    if source_path is not None:
+        if source_path.is_symlink():
+            missing.append(f"non-symlink tracked reviewed copy {source_value}")
+            script_bytes = None
+        else:
+            try:
+                script_bytes = source_path.read_bytes()
+            except (OSError, ValueError):
+                missing.append(f"tracked reviewed copy {source_value}")
+    if missing:
+        return None, None, missing, path
+    return reference, script_bytes, [], path
+
+
+def _public_push_local_check(roots: dict[str, Path], reference: dict[str, Any],
+                             reviewed_bytes: bytes, command_runner: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    problems: list[dict[str, Any]] = []
+    unknowns: list[str] = []
+    hook = reference["hook"]
+    observed: dict[str, str | None] = {}
+    missing_keys: list[str] = []
+    changed_keys: list[dict[str, str]] = []
+    for key, expected in (("hook.public-guard.event", hook["event"]),
+                          ("hook.public-guard.command", hook["command"])):
+        query_failed = False
+        try:
+            value = _git_config_global(command_runner, key)
+        except _PublicPushUnknown as exc:
+            unknowns.append(str(exc))
+            value = None
+            query_failed = True
+        observed[key] = value
+        if value is None and not query_failed:
+            missing_keys.append(key)
+        elif value is not None and value != expected:
+            changed_keys.append({"key": key, "expected": expected, "observed": value})
+    if missing_keys:
+        problems.append({"kind": "missing-hook-config", "keys": missing_keys})
+    if changed_keys:
+        problems.append({"kind": "changed-hook-config", "keys": changed_keys})
+
+    home = roots.get("home")
+    target = (home / ".agents" / "hooks" / "public_push_guard.py") if home else None
+    script: dict[str, Any] = {"path": str(target) if target else None}
+    if target is None:
+        unknowns.append("home root unavailable for ~/.agents/hooks/public_push_guard.py")
+    else:
+        try:
+            actual = target.read_bytes()
+        except FileNotFoundError:
+            script["status"] = "missing"
+            problems.append({"kind": "missing-hook-script", "path": str(target)})
+        except OSError:
+            script["status"] = "unknown"
+            unknowns.append("could not read ~/.agents/hooks/public_push_guard.py")
+        else:
+            if actual == reviewed_bytes:
+                script["status"] = "ok"
+            else:
+                script["status"] = "changed"
+                problems.append({"kind": "changed-hook-script", "path": str(target)})
+    status = "drift" if problems else ("unknown" if unknowns else "ok")
+    return {"status": status, "hook": observed, "script": script, "unknown": unknowns}, problems
+
+
+def _public_push_github_check(reference: dict[str, Any], command_runner: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    problems: list[dict[str, Any]] = []
+    try:
+        user = _gh_json(command_runner, "user")
+        login = user.get("login") if isinstance(user, dict) else None
+        if not isinstance(login, str) or not login:
+            raise _PublicPushUnknown("incomplete inventory: gh api user has no login")
+        raw_repos = _gh_paginated(command_runner, f"users/{login}/repos")
+        repos: list[str] = []
+        for item in raw_repos:
+            if not isinstance(item, dict):
+                raise _PublicPushUnknown("incomplete inventory: malformed repository row")
+            full_name = item.get("full_name")
+            owner = item.get("owner") if isinstance(item.get("owner"), dict) else {}
+            if not isinstance(full_name, str) or not full_name or owner.get("login") != login:
+                raise _PublicPushUnknown("incomplete inventory: malformed or non-owned public repository row")
+            repos.append(full_name)
+
+        allowed = set(reference["allowed_branches"])
+        expected_rule = reference["main_only_rule"]
+        checked: list[str] = []
+        for full_name in repos:
+            branches = _gh_paginated(command_runner, f"repos/{full_name}/branches")
+            branch_names: list[str] = []
+            for branch in branches:
+                name = branch.get("name") if isinstance(branch, dict) else None
+                if not isinstance(name, str) or not name:
+                    raise _PublicPushUnknown(f"incomplete inventory: malformed branch row for {full_name}")
+                branch_names.append(name)
+            for branch in sorted(set(branch_names) - allowed):
+                problems.append({"kind": "extra-public-branch", "repo": full_name, "branch": branch})
+
+            summaries = _gh_paginated(command_runner, f"repos/{full_name}/rulesets")
+            details = []
+            for summary in summaries:
+                ruleset_id = summary.get("id") if isinstance(summary, dict) else None
+                if not isinstance(ruleset_id, int) or isinstance(ruleset_id, bool):
+                    raise _PublicPushUnknown(f"incomplete inventory: malformed ruleset row for {full_name}")
+                details.append(_gh_json(command_runner, f"repos/{full_name}/rulesets/{ruleset_id}"))
+            if not any(_exact_subset(detail, expected_rule) for detail in details):
+                problems.append({"kind": "missing-main-only-rule", "repo": full_name})
+            checked.append(full_name)
+        return {"status": "ok", "repositories": checked, "reason": None}, problems
+    except _PublicPushUnknown as exc:
+        return {"status": "unknown", "repositories": [], "reason": str(exc)}, problems
+
+
+def _public_push_protection_check(roots: dict[str, Path], command_runner: Any = None) -> dict[str, Any]:
+    command_runner = command_runner or _capture_command
+    reference, reviewed_bytes, missing, reference_path = _public_push_reference(roots)
+    if reference is None or reviewed_bytes is None:
+        return {
+            "status": "unknown",
+            "reference": str(reference_path) if reference_path else None,
+            "missing": missing,
+            "local": {"status": "unknown"},
+            "github": {"status": "unknown", "reason": "trusted reference unavailable"},
+            "problems": [],
+        }
+    local, local_problems = _public_push_local_check(roots, reference, reviewed_bytes, command_runner)
+    github, github_problems = _public_push_github_check(reference, command_runner)
+    problems = local_problems + github_problems
+    unknown = bool(local.get("unknown")) or github.get("status") == "unknown"
+    status = "drift" if problems else ("unknown" if unknown else "ok")
+    return {
+        "status": status,
+        "reference": str(reference_path),
+        "missing": [],
+        "local": local,
+        "github": github,
+        "problems": problems,
+    }
+
+
 def _skills_check(target: Path | None) -> dict[str, Any]:
     if target is None or not target.is_dir():
         return {"status": "unknown", "target": str(target) if target else None, "missing": []}
@@ -958,7 +1213,8 @@ def _projects_check(policy: dict[str, Any]) -> dict[str, Any]:
             "offenders": result}
 
 
-def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = None) -> dict[str, Any]:
+def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None = None,
+           command_runner: Any = None) -> dict[str, Any]:
     if policy is None:
         from hx.usage import load_policy
 
@@ -976,6 +1232,7 @@ def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None =
     skill_shadow = _skill_shadow_check(roots)
     policy_references = _policy_references_check(policy, roots)
     projects = _projects_check(policy)
+    public_push = _public_push_protection_check(roots, command_runner=command_runner)
     # Runtime drift is informational: a newer main than the pinned build is
     drift = any(
         part.get("status") == "drift"
@@ -986,7 +1243,7 @@ def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None =
         for member in members.get("members", {}).values()
     ) or any(f.get("status") == "drift" for f in prose + installed) or (
         skill_shadow.get("status") == "drift" or policy_references.get("status") == "drift"
-        or projects.get("status") == "drift"
+        or projects.get("status") == "drift" or public_push.get("status") == "drift"
     )
     return {"workers": workers, "members": members, "prose": prose,
             "installed_files": installed, "runtime": runtime_check,
@@ -994,6 +1251,7 @@ def doctor(policy: dict[str, Any] | None = None, roots: dict[str, Path] | None =
             "skill_shadow": skill_shadow,
             "policy_references": policy_references,
             "projects": projects,
+            "public_push_protection": public_push,
             "creator_names": _creator_names_check(roots), "drift": drift}
 
 
@@ -1065,6 +1323,21 @@ def _summary(report: dict[str, Any]) -> str:
             f"drift  {finding['file']}:{finding['line']} {finding['kind']} "
             f"{finding['value']} is not in policy.json"
         )
+    public_push = report.get("public_push_protection") or {}
+    if public_push.get("status") not in (None, "ok"):
+        lines.append(f"public push protection: {public_push.get('status')}")
+        for item in public_push.get("missing", []):
+            lines.append(f"unknown public push protection reference missing {item}")
+        for problem in public_push.get("problems", []):
+            key_rows = problem.get("keys", [])
+            key_text = ", ".join(
+                row.get("key", "") if isinstance(row, dict) else str(row) for row in key_rows
+            )
+            detail = problem.get("repo") or problem.get("path") or key_text
+            lines.append(f"drift  public push protection {problem['kind']} {detail}")
+        github = public_push.get("github") or {}
+        if github.get("status") == "unknown":
+            lines.append(f"unknown public push protection github ({github.get('reason')})")
     projects = report.get("projects") or {}
     for offender in projects.get("offenders", []):
         lines.append(
