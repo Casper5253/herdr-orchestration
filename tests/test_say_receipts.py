@@ -338,6 +338,7 @@ def _arm_brief(tmp_path: Path, arm: str | None = None) -> Path:
     brief.write_text(
         "Jotarium: Q-1709\n"
         "Outside check: focused tests pass.\n"
+        f"Project: {tmp_path}\n"
         "Invariants: existing armless briefs pass.\n"
         "Blast radius: hx/say.py.\n"
         + (arm + "\n" if arm else ""),
@@ -1327,6 +1328,7 @@ def _cross_repo_brief(tmp_path: Path, worktree_line: str = "") -> tuple[Path, Pa
     brief.write_text(
         "Jotarium: Q-1816\n"
         "Outside check: replay passes.\n"
+        f"Project: {sg_repo}\n"
         "Invariants: output byte-identical.\n"
         "Blast radius: rain/job.py, rain/calibrate.py, rain/publish.py and their tests only.\n"
         + worktree_line,

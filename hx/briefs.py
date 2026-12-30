@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import datetime as dt
 import json
+import ntpath
 import os
 import re
 from pathlib import Path
@@ -210,6 +211,13 @@ _BLAST_RADIUS_LINE = re.compile(r"(?im)^\s*Blast\s+radius\s*:\s*\S")
 _GOLDEN_FIRST_LINE = re.compile(r"(?im)^\s*Golden\s+first\s*:\s*\S")
 _LONG_RUN_LINE = re.compile(r"(?im)^\s*Long\s+run\s*:\s*\S")
 _PROGRESS_LINE = re.compile(r"(?im)^\s*Progress\s*:\s*(?P<value>[^\r\n]+)")
+_PROJECT_LINE = re.compile(r"^\s*Project\s*:\s*(?P<value>\S.*?)\s*$", re.IGNORECASE)
+_ARTIFACT_SEGMENT = re.compile(r"(?:^|[\\/])\.artifacts(?:[\\/]|$)", re.IGNORECASE)
+_ARTIFACT_TEXT = re.compile(r"\.artifacts(?:[\\/]|$)", re.IGNORECASE)
+_QUOTED_ARTIFACT = re.compile(
+    r"""(?P<quote>[`'"])(?P<body>[^\r\n`'"]*?\.artifacts[^\r\n`'"]*?)(?P=quote)""",
+    re.IGNORECASE,
+)
 _ARM_LINE = re.compile(r"(?im)^[ \t]*Arm[ \t]*:[ \t]*(?P<value>[^\r\n]*?)[ \t]*$")
 _REFACTORING_PLAYBOOK = re.compile(r"(?i)\bRefactoring\s+playbook\b")
 _REF = re.compile(r"\b([PFQ]-\d+)\b", re.IGNORECASE)
@@ -309,6 +317,7 @@ _SCRIPTLESS_NPM = frozenset(
 OUTSIDE_CHECK_CUTOVER = dt.datetime(2026, 11, 30, 5, 30, tzinfo=dt.timezone.utc).timestamp()
 BRIEF_LINES_CUTOVER = dt.datetime(2026, 12, 5, 10, 6, tzinfo=dt.timezone.utc).timestamp()
 TERMS_CUTOVER = dt.datetime(2026, 12, 26, 16, 0, tzinfo=dt.timezone.utc).timestamp()
+PROJECT_CHECK_CUTOVER = dt.datetime(2026, 12, 30, 9, 0, tzinfo=dt.timezone.utc).timestamp()
 
 
 class BriefError(ValueError):
@@ -633,8 +642,30 @@ def _absolute_tokens(line: str) -> list[str]:
     return tokens
 
 
-def write_scope_roots(path: Path, text: str) -> list[str]:
-    """Folders the brief asks its worker to write; the brief's own repo when none is named."""
+def scan_project_declarations(text: str) -> list[str]:
+    """Active ``Project:`` declarations, ignoring fenced and indented examples."""
+    lines = text.splitlines()
+    declarations: list[str] = []
+    for cls in classify_lines(lines):
+        if cls.in_fence or cls.fence_marker or cls.indented:
+            continue
+        match = _PROJECT_LINE.match(cls.text)
+        if match is not None:
+            value = match.group("value").strip()
+            if len(value) >= 2 and value[0] in "`'\"" and value[-1] == value[0]:
+                value = value[1:-1]
+            declarations.append(value)
+    return declarations
+
+
+def project_check_required(path: Path) -> bool:
+    try:
+        return path.stat().st_mtime > PROJECT_CHECK_CUTOVER
+    except OSError as exc:
+        raise BriefError(f"cannot stat brief {path}: {exc}") from exc
+
+
+def _explicit_write_roots(text: str) -> list[str]:
     lines = text.splitlines()
     roots: list[str] = []
     blast = next((line for line in lines if "blast radius" in line.lower()), "")
@@ -646,8 +677,211 @@ def write_scope_roots(path: Path, text: str) -> list[str]:
     for line in lines:
         if line.strip().lower().startswith(("work in ", "use ")):
             roots.extend(_absolute_tokens(line))
+    return roots
+
+
+def write_scope_roots(path: Path, text: str) -> list[str]:
+    """Folders the brief asks its worker to write; the brief's own repo when none is named."""
+    roots = _explicit_write_roots(text) or scan_project_declarations(text)
     unique = list(dict.fromkeys(_normal_path(root) for root in roots))
     return unique or [_normal_path(path.parent.parent.parent)]
+
+
+def _clean_path_token(raw: str) -> str:
+    token = raw.strip(" \t\r\n`'\"<>()[]{}")
+    token = token.rstrip(".,;:!?)]}")
+    return token.rstrip("`'\"")
+
+
+def _evidence_path_tokens(text: str) -> list[str]:
+    tokens: list[str] = []
+    masked = list(text)
+    for quoted in _QUOTED_ARTIFACT.finditer(text):
+        token = quoted.group("body").strip()
+        path_start = token.startswith((".", "/", "\\", "~")) or _WINDOWS_ABS.match(token) is not None
+        if token and path_start and _ARTIFACT_SEGMENT.search(token):
+            tokens.append(token)
+            for index in range(quoted.start(), quoted.end()):
+                masked[index] = " "
+    unquoted = "".join(masked)
+    for match in _ARTIFACT_TEXT.finditer(unquoted):
+        start = match.start()
+        if (start and unquoted[start - 1] not in "/\\"
+                and unquoted[start - 1] not in _DELIMITERS and not unquoted[start - 1].isspace()):
+            continue
+        left = start
+        while left > 0 and unquoted[left - 1] not in _DELIMITERS and not unquoted[left - 1].isspace():
+            left -= 1
+        right = match.end()
+        while right < len(unquoted) and unquoted[right] not in _DELIMITERS and not unquoted[right].isspace():
+            right += 1
+        token = _clean_path_token(unquoted[left:right])
+        if token and _ARTIFACT_SEGMENT.search(token):
+            tokens.append(token)
+    progress = declared_progress_path(text)
+    if progress is not None and progress not in tokens:
+        tokens.append(progress)
+    return list(dict.fromkeys(tokens))
+
+
+def _windows_absolute(value: str) -> bool:
+    return _WINDOWS_ABS.match(value) is not None
+
+
+def _canonical_windows(value: str) -> str:
+    return ntpath.normcase(ntpath.normpath(value.replace("/", "\\")))
+
+
+def _project_root(value: str) -> tuple[dict[str, object] | None, str | None]:
+    raw = _clean_path_token(value)
+    if not raw:
+        return None, "empty"
+    expanded = os.path.expanduser(raw)
+    if _windows_absolute(expanded):
+        if os.name == "nt":
+            try:
+                resolved_windows = Path(expanded).resolve()
+            except (OSError, RuntimeError, ValueError) as exc:
+                return None, f"invalid: {exc}"
+            if not resolved_windows.is_dir():
+                return None, "missing or not a directory"
+            expanded = str(resolved_windows)
+        canonical = _canonical_windows(expanded)
+        return {"kind": "windows", "canonical": canonical, "display": expanded}, None
+    if not os.path.isabs(expanded):
+        return None, "relative"
+    try:
+        resolved = Path(expanded).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        return None, f"invalid: {exc}"
+    if not resolved.is_dir():
+        return None, "missing or not a directory"
+    return {"kind": "posix", "canonical": os.path.normcase(str(resolved)), "display": str(resolved), "path": resolved}, None
+
+
+def _single_project_root(text: str) -> tuple[dict[str, object] | None, str | None, str | None]:
+    declarations = scan_project_declarations(text)
+    source = "Project line"
+    if not declarations:
+        declarations = list(dict.fromkeys(_explicit_write_roots(text)))
+        source = "write-root declaration"
+    if not declarations:
+        return None, None, "missing"
+    if len(declarations) != 1 and source == "write-root declaration":
+        normalized = list(dict.fromkeys(_normal_path(root) for root in declarations))
+        containers = [
+            root for root in normalized
+            if all(_same_or_under(other, root) for other in normalized)
+        ]
+        if len(containers) == 1:
+            declarations = containers
+    if len(declarations) != 1:
+        return None, source, f"ambiguous: {len(declarations)} declarations"
+    root, problem = _project_root(declarations[0])
+    if problem is not None:
+        label = "intended root" if source == "write-root declaration" else "project root"
+        return None, source, f"{label} {declarations[0]!r} is {problem}"
+    return root, source, None
+
+
+def _resolve_evidence_path(token: str, project: dict[str, object]) -> tuple[str | None, str | None]:
+    raw = os.path.expanduser(_clean_path_token(token))
+    if not raw:
+        return None, "empty path"
+    if raw.startswith("~"):
+        return None, "the home directory could not be expanded"
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*://", raw):
+        return None, "URL-like evidence locations are not local paths"
+    if "$" in raw or "%" in raw or "*" in raw or "?" in raw:
+        return None, "it contains an unexpanded variable or wildcard"
+    kind = str(project["kind"])
+    try:
+        if _windows_absolute(raw):
+            if kind != "windows":
+                return None, "a Windows absolute path cannot be compared with this POSIX project root"
+            if os.name == "nt":
+                return str(Path(raw).resolve()), None
+            return _canonical_windows(raw), None
+        if os.path.isabs(raw):
+            if kind == "windows":
+                return None, "a POSIX absolute path cannot be compared with this Windows project root"
+            resolved = Path(raw.replace("\\", "/")).resolve()
+            return str(resolved), None
+        if kind == "windows":
+            joined = ntpath.join(str(project["canonical"]), raw.replace("/", "\\"))
+            if os.name == "nt":
+                return str(Path(joined).resolve()), None
+            return _canonical_windows(joined), None
+        project_path = project.get("path")
+        if not isinstance(project_path, Path):
+            return None, "project root is not a native filesystem path"
+        resolved = (project_path / Path(raw.replace("\\", "/"))).resolve()
+        return str(resolved), None
+    except (OSError, RuntimeError, ValueError) as exc:
+        return None, f"invalid path: {exc}"
+
+
+def _inside_project_artifacts(resolved: str, project: dict[str, object]) -> bool:
+    if str(project["kind"]) == "windows":
+        root = str(project["canonical"])
+        candidate = _canonical_windows(resolved)
+        try:
+            relative = ntpath.relpath(candidate, root)
+        except ValueError:
+            return False
+        if relative in ("", ".") or relative == ".." or relative.startswith("..\\") or ntpath.isabs(relative):
+            return False
+        first = re.split(r"[\\/]", relative, maxsplit=1)[0]
+        return first.casefold() == ".artifacts"
+    root = project.get("path")
+    if not isinstance(root, Path):
+        return False
+    candidate = Path(resolved)
+    try:
+        relative = candidate.relative_to(root)
+    except ValueError:
+        return False
+    return bool(relative.parts) and relative.parts[0].casefold() == ".artifacts"
+
+
+def project_folder_errors(path: Path, text: str) -> list[str]:
+    """Evidence-folder errors for a brief, or an empty list.
+
+    A new work brief names exactly one absolute project checkout. A relative
+    Progress/report/evidence path is meaningful only against that checkout, and
+    artifact evidence must resolve under its own ``.artifacts`` folder;
+    ambiguity is a refusal, never a guess.
+    """
+    tokens = _evidence_path_tokens(text)
+    root, source, declaration_problem = _single_project_root(text)
+    if declaration_problem is not None or root is None:
+        if declaration_problem == "missing" and not project_check_required(path):
+            return []
+        if declaration_problem == "missing":
+            used = f" uses evidence path {tokens[0]} but" if tokens else ""
+            return [
+                f"Brief {path}{used} names no clear Project line. "
+                "To fix it, add `Project: <absolute project checkout>` so Progress, report and evidence paths resolve in the intended project."
+            ]
+        return [
+            f"Brief {path} has an invalid project declaration from its {source}: {declaration_problem}. "
+            "To fix it, use exactly one `Project: <absolute existing project checkout>` line."
+        ]
+    artifact_root = str(root["canonical"]) + ("\\.artifacts" if root["kind"] == "windows" else "/.artifacts")
+    errors: list[str] = []
+    for token in tokens:
+        resolved, problem = _resolve_evidence_path(token, root)
+        if problem is not None or resolved is None:
+            errors.append(
+                f"Brief {path} evidence path {token} is ambiguous: {problem}. "
+                "To fix it, use a relative path or a native absolute path inside the declared project."
+            )
+        elif not _inside_project_artifacts(resolved, root):
+            errors.append(
+                f"Brief {path} evidence path {token} resolves to {resolved}, outside the declared project artifacts folder {artifact_root}. "
+                "To fix it, correct the path or the Project line before dispatch."
+            )
+    return errors
 
 
 def write_scope_error(path: Path, text: str, receiver: dict | None) -> str | None:
@@ -799,6 +1033,7 @@ def validate_message(
     for path in pointers:
         text = _brief_text(path)
         errors.extend(_npm_script_errors(path, text))
+        errors.extend(project_folder_errors(path, text))
         if outside_check_required(path) and _OUTSIDE_CHECK_LINE.search(text) is None:
             errors.append(
                 f"Brief {path} names no Outside check. "

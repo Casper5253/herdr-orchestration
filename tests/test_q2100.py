@@ -113,6 +113,7 @@ def make_brief(tmp_path: Path, name: str, *, ref: str, report: str = "sol2",
     brief.write_text(
         f"Jotarium: {ref}\n"
         "Outside check: synthetic fixture passes.\n"
+        f"Project: {tmp_path}\n"
         "Invariants: existing safeguards hold.\n"
         f"Blast radius: {blast}\n"
         f"Report: hx say {report}\n",

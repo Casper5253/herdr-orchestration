@@ -311,6 +311,7 @@ def _drain_incident(hc, monkeypatch, *, acknowledge=True):
     brief.parent.mkdir(parents=True, exist_ok=True)
     brief.write_text("Jotarium: Q-3140\nGoal: do the drain work.\n"
                         "Outside check: synthetic fake-host transport assertions.\n"
+                        f"Project: {hc.root}\n"
                         "Invariants: no live sends.\n"
                         "Blast radius: synthetic fixtures only.\n", encoding="utf-8")
     monkeypatch.setattr(_say_intent, "_jotarium_status", lambda ref: "in_progress")

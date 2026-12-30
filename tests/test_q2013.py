@@ -242,6 +242,7 @@ def valid_brief(tmp_path, report_line, *, name="Q-2013.md", ref="Q-2013"):
     brief.write_text(
         f"Jotarium: {ref}\n"
         "Outside check: focused tests pass.\n"
+        f"Project: {tmp_path}\n"
         "Invariants: existing safeguards pass.\n"
         "Blast radius: hx/say.py.\n"
         + report_line,

@@ -281,6 +281,7 @@ def _brief(tmp_path, name: str, line: str) -> Path:
     path.write_text(
         line
         + "\nOutside check: the focused tests pass."
+        + f"\nProject: {tmp_path}"
         + "\nInvariants: existing tests pass."
         + "\nBlast radius: hx/say.py and its tests.\n",
         encoding="utf-8",

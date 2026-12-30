@@ -101,6 +101,7 @@ def valid_brief(tmp_path, report_text, *, name="Q-2047.md"):
     brief.write_text(
         "Jotarium: Q-2047\n"
         "Outside check: focused tests pass.\n"
+        f"Project: {tmp_path}\n"
         "Invariants: existing safeguards pass.\n"
         "Blast radius: hx/say.py.\n"
         + report_text,
@@ -120,6 +121,29 @@ def test_report_heading_and_quoted_owner_pass_real_entry(v1_host, tmp_path, repo
     brief = valid_brief(tmp_path, report_text)
     assert say.say("cloud1", f"New brief: read {brief} and do exactly that.") == 0
     assert [name for name, _ in v1_host.sent] == ["dev-cloud1"]
+
+
+def test_wrong_project_evidence_folder_is_refused_before_any_outbox_effect(v1_host, tmp_path):
+    other = tmp_path / "todo-rpg"
+    other.mkdir()
+    brief = valid_brief(tmp_path, "Report: hx say sol1\n", name="Q-2047-folder.md")
+    wrong = tmp_path / ".artifacts" / "q2047" / "report.txt"
+    brief.write_text(
+        brief.read_text(encoding="utf-8").replace(f"Project: {tmp_path}", f"Project: {other}")
+        + f"If hx say fails, write `{wrong}`.\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(briefs.BriefError, match="outside the declared project artifacts folder"):
+        say.say("cloud1", f"New brief: read {brief} and do exactly that.")
+
+    assert v1_host.sent == []
+    outbox = tmp_path / ".hx" / "outbox"
+    if outbox.exists():
+        assert not list(outbox.rglob("*.json"))
+    preparing = outbox / ".preparing"
+    if preparing.exists():
+        assert not list(preparing.glob("*.request"))
 
 
 def test_conflicting_report_owner_forms_are_rejected_before_delivery(v1_host, tmp_path):

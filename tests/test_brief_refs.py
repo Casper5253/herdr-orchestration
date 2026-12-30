@@ -25,6 +25,7 @@ def _brief(
     path.parent.mkdir(parents=True, exist_ok=True)
     body = (line + "\n") if line else "# Brief\n"
     body += "Outside check: the focused tests pass.\n"
+    body += f"Project: {directory}\n"
     if invariants is not None:
         body += invariants + "\n"
     if blast_radius is not None:
@@ -193,7 +194,10 @@ def test_a_long_run_brief_with_a_progress_line_passes(tmp_path: Path) -> None:
         tmp_path,
         "long-progress.md",
         "Jotarium: Q-701",
-        extra="Long run: this sweep may take hours.\nProgress: docs/PROGRESS.md\n",
+        extra=(
+            "Long run: this sweep may take hours.\n"
+            "Progress: .artifacts/q701/PROGRESS.md\n"
+        ),
     )
 
     briefs.validate_message(f"Read {path}", path.parent)
