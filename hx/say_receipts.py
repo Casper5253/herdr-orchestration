@@ -400,6 +400,7 @@ def _steering_receipt(detected: host.Host, member: host.Member, name: str,
 def _exact_codex_draft(screen: str, text: str, sender: host.Member) -> bool:
     """Match the full Herdr envelope on a complete screen, preserving row spaces."""
     if (getattr(screen, "complete", None) is not True or not text or "\n" in text
+            or host._CODEX_SCROLL_HINT.search(str(screen))
             or "Queued follow-up inputs" in screen or host._below_codex_status(screen)):
         return False
     lines = screen.splitlines()

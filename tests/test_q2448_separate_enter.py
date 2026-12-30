@@ -521,3 +521,20 @@ def test_q3484_scrolled_up_esc_latest_gets_no_enter_even_with_exact_draft():
 
 def test_q3484_narrow_footer_already_proven_input_gets_no_second_enter():
     assert Pane(staged(footer="\n\n") + EMPTY).submit() == []
+
+
+def test_q3484_idle_exact_proof_accepts_the_narrow_footer_without_scrollback():
+    from hx import say_receipts
+
+    screen = host.ReadText(staged(footer=NARROW_CODEX_FOOTER), complete=True, how="screen")
+    assert say_receipts._exact_codex_draft(screen, TEXT, SENDER) is True
+
+
+def test_q3484_idle_exact_proof_never_enters_out_of_esc_latest_scrollback():
+    from hx import say_receipts
+
+    footer = NARROW_CODEX_FOOTER.replace(
+        "               ⚠ 2 warnings · f2 to view\n",
+        "  esc latest                                    ⚠ 2 warnings · f2 to view\n")
+    screen = host.ReadText(staged(footer=footer), complete=True, how="screen")
+    assert say_receipts._exact_codex_draft(screen, TEXT, SENDER) is False
