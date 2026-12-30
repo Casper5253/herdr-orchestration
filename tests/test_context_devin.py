@@ -427,3 +427,17 @@ def test_recover_never_advises_a_task_release_for_another_context_operation(cont
     reason = controller.recover("dev-devin")["reason"]
     assert "task release" not in reason
     assert "another reservation (older)" in reason
+
+
+@pytest.mark.parametrize("tip", context._DEVIN_TIPS)
+def test_every_tip_of_devin_is_a_notice_and_not_a_blocker(tip):
+    assert context._DEVIN_NOTICE.fullmatch(tip)
+    assert context._DEVIN_NOTICE.fullmatch(f"{tip} Update v3000.18.13 available!")
+
+
+@pytest.mark.parametrize("row", [
+    "Session compacted", "Compacting…", "Thinking · 12s (esc twice to interrupt)",
+    "Use /clear to start a fresh conversation and then deploy", "please go on",
+])
+def test_unknown_text_under_the_footer_still_holds_the_seat(row):
+    assert not context._DEVIN_NOTICE.fullmatch(row)

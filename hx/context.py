@@ -390,8 +390,27 @@ def empty_composer(screen: host.ReadText, kind: str) -> bool:
 # Age makes an unknown result eligible for inspection, never for expiry.
 IDLE_PROOF_DELAY = 60
 _DEVIN_COMPACTING = re.compile(r"\s*[\u2800-\u28ff]+\s+Compacting\b")
+# The rotating tips of Devin 3000.18, read from the program itself. Unknown text still holds the seat.
+_DEVIN_TIPS = (
+    'Use Shift+Tab to cycle permission modes, and /plan and /ask to switch profiles',
+    'Type @ to mention files and add them as context',
+    'Press Ctrl+O to view the full thinking trace',
+    'Use /clear to start a fresh conversation',
+    'Use /help to see all available slash commands',
+    'Use /bug to report a bug to the Devin CLI developers',
+    'Press Ctrl+L to clear the screen, Ctrl+Shift+L to redraw',
+    'See all keyboard shortcuts: /shortcuts',
+    'Type while the agent works to queue messages; press Enter on an empty input to send them now',
+    'See usage and cost: /session-stats',
+    'Set "show_hints": false in your config to hide these tips',
+    'Alt+Enter for multiline prompts',
+    'Run in Devin Cloud: /cloud',
+    'Choose a different Fusion pairing: /fusion',
+)
 _DEVIN_NOTICE = re.compile(
-    r"(?:Use Shift\+Tab to cycle permission modes, and /plan and /ask to switch profiles)?"
+    "(?:" + "|".join(map(re.escape, _DEVIN_TIPS))
+    + r"|Press \S+ to (?:cycle thinking levels|cycle Fusion lead models|switch between available models"
+      r"|rate a response \(thumbs up/down\)))?"
     r" ?(?:Update v\S+ available!)?")
 
 
