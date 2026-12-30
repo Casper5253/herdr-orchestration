@@ -168,18 +168,20 @@ def _record(tmp_path: Path) -> dict:
     return json.loads(paths[0].read_text(encoding="utf-8"))
 
 
-def test_forced_pending_after_blocked_destination_retains_control_flag(
+def test_forced_pending_after_blocked_destination_keeps_control_false(
     fake: FakeHc, led: ledger.Ledger, tmp_path: Path
 ) -> None:
     fake.members["dev-opencode"]["status"] = "blocked"
     assert say.say("opencode", "recovery instructions", force=True) == 1
     record = _record(tmp_path)
     assert record["state"] == "pending"
-    assert record["control"] is True
+    assert record["control"] is False
+    assert record["forced"] is True
     fake.members["dev-opencode"]["status"] = "idle"
     assert say.retry_pending() == 0
     assert len(fake.sent) == 1
-    assert _record(tmp_path)["control"] is True
+    assert _record(tmp_path)["control"] is False
+    assert _record(tmp_path)["forced"] is True
 
 
 def test_ordinary_pending_message_is_still_held_by_compaction(
@@ -271,8 +273,12 @@ def test_control_retry_waits_for_delivery_and_compaction(
     assert say.retry_pending() == 1
     assert fake.sent == []
     led.mutate_leases(lambda leases: leases["sessions"].pop(sid))
-    assert say.retry_pending() == 0
-    assert len(fake.sent) == 1
+    if mode == "control":
+        assert say.retry_pending() == 1
+        assert fake.sent == []
+    else:
+        assert say.retry_pending() == 0
+        assert len(fake.sent) == 1
     leases = led._load_leases()
     assert target not in leases.get("deliveries", {})
 

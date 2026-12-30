@@ -298,8 +298,8 @@ def test_say_refuses_a_brief_pointer_without_its_own_item(
     assert main(["say", "opencode", f"Read {path}"]) == 1
     assert sent == []
     assert "Create a child item for this round" in capsys.readouterr().err
-    assert main(["say", "--force", "opencode", f"Read {path}"]) == 0
-    assert len(sent) == 1
+    assert main(["say", "--force", "opencode", f"Read {path}"]) == 1
+    assert sent == []
 
 
 def test_say_refuses_a_brief_pointer_with_no_item(
@@ -373,7 +373,9 @@ def test_say_report_brief_coverage(monkeypatch, sent, tmp_path, brief_goal, ment
     monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
     path = tmp_path / ".hx" / "briefs" / "round.md"
     if brief_goal is None:
-        assert main(["say", "--force", "codex", f"Read {path}"]) == 0
+        body = f"Read {path}"
+        missing_read = say._write_outbox("dev__claude", "dev-claude", "dev-codex", body, body)
+        say._write_state(missing_read, "delivered")
     else:
         _brief(tmp_path, path.name, f"Jotarium: Q-1420\n{brief_goal}")
         assert main(["say", "codex", f"Read {path}"]) == 0
@@ -546,6 +548,8 @@ def test_a_busy_worker_records_queued_busy_then_submitted(
     line = capsys.readouterr().out
     assert "queued-busy since" in line
     assert "first held" in line
+    assert "waiting for worker working; queued until idle" in line
+    assert "next: delivered when the receiver is idle, oldest first" in line
 
     monkeypatch.setattr(host.HerdrHost, "all_members", lambda self: idle)
     assert say.retry_pending() == 0

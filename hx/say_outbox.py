@@ -17,6 +17,7 @@ CLAIM_STALE_SECONDS = 120
 RETRYABLE_STATES = frozenset({"pending", "queued-busy"})
 FINISHED_STATES = frozenset({"delivered", "swept", "failed", "cancelled", "expired"})
 _BRIEF_POINTER = re.compile(r"\.hx[\\/]briefs[\\/]", re.IGNORECASE)
+_CONTROL_TEXT = re.compile(r"^\s*Control\s*:", re.IGNORECASE)
 
 _OUTCOME_WORDS = {
     "delivered": "submitted",
@@ -155,10 +156,28 @@ def prepare_brief(target: str, body: str) -> Path:
     return path
 
 
+def _control_text(body: object) -> bool:
+    return isinstance(body, str) and bool(_CONTROL_TEXT.match(body))
+
+
+def _control_message(record: dict) -> bool:
+    """Whether a stored control label means real steering, not a legacy forced send."""
+    if record.get("control") is not True:
+        return False
+    return bool(record.get("now") is True or record.get("control_declared") is True
+                or _control_text(record.get("body"))
+                or record.get("cloud_control_receipt") or record.get("cloud_control_binding"))
+
+
+def _expiry_notice(reason: str | None) -> dict:
+    return {"state": "needed", "reason": reason or "expired", "at": _now()}
+
+
 def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: str,
                   *, task_id: str | None = None, session_id: str | None = None,
                   expires_at: str | None = None, supersedes: str | None = None,
-                  control: bool = False, unverified_sender: str | None = None,
+                  control: bool = False, forced: bool = False, control_declared: bool = False,
+                  unverified_sender: str | None = None,
                   now: bool = False, topic: str | None = None,
                   message_id: str | None = None, cloud_repo: str | None = None,
                   preparing: Path | None = None) -> Path:
@@ -192,6 +211,8 @@ def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: st
         **({"topic": topic} if topic else {}),
         **({"cloud_repo": cloud_repo} if cloud_repo else {}),
         "control": bool(control),
+        "forced": bool(forced),
+        **({"control_declared": True} if control_declared else {}),
         "unverified_sender": unverified_sender,
     }
     path = directory / f"{message_id}.json"
@@ -253,11 +274,40 @@ def _history_line(record: dict) -> str:
     return ", ".join(parts)
 
 
+def _next_step(record: dict) -> str:
+    state = _record_state(record)
+    receipt = record.get("receipt")
+    if state == "queued-busy":
+        return "delivered when the receiver is idle, oldest first"
+    if state == "pending":
+        return "retried after its current hold clears"
+    if state == "awaiting-input":
+        return "the original session is watched; nothing is resent"
+    if state == "accepted":
+        return "the lead sweep reads it; nothing is resent"
+    if state == "uncertain" and receipt == "staged":
+        return "check the receiver composer and history; no automatic key or resend"
+    if state == "uncertain" and receipt == "queued":
+        return "the receiver queue is checked; nothing is resent"
+    if state == "uncertain":
+        return "reconcile the receiver history before any resend"
+    return "no automatic send"
+
+
 def _state_line(record: dict) -> str:
     last, at = _history_last(record)
     line = f"{last} since {at}; first held {_history_first_held(record)}"
     history = _history_line(record)
-    return f"{line}; history: {history}" if history else line
+    if history:
+        line = f"{line}; history: {history}"
+    waiting = record.get("note")
+    if not waiting:
+        for entry in reversed(_history_entries(record)):
+            if isinstance(entry, dict) and entry.get("note"):
+                waiting = entry["note"]
+                break
+    waiting = waiting or _record_state(record)
+    return f"{line}; waiting for {waiting}; next: {_next_step(record)}"
 
 
 def _write_state(path: Path, state: str, *, history_extra: str | None = None,

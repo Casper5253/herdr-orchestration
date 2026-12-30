@@ -40,26 +40,50 @@ _COMPOSER_KINDS = frozenset({"codex", "devin", "opencode"})
 def _composer_text(text: str, kind: str, *, allow_full_devin: bool = False) -> str | None:
     lines = (text or "").rstrip().splitlines()
     if kind == "devin":
+        border_fragment = re.compile(r"[─—\-=]+")
         rule = next((index for index in range(len(lines) - 1, -1, -1)
-                     if _DEVIN_FOOTER_RULE.fullmatch(lines[index].strip())), None)
+                     if _DEVIN_FOOTER_RULE.fullmatch(lines[index].strip())
+                     and not (index > 0 and border_fragment.fullmatch(lines[index - 1].strip()))
+                     and not (index + 1 < len(lines) and border_fragment.fullmatch(lines[index + 1].strip()))), None)
+        rule_start = rule
+        bottom_text = lines[rule].strip() if rule is not None else ""
+        if rule is None:
+            # A narrow pane wraps the bottom border over several physical rows.
+            # Rejoin only adjacent rows made solely of border glyphs; text rows
+            # remain separate evidence and never become part of the rule.
+            border_row = re.compile(r"[─—\-=]+")
+            for index in range(len(lines) - 1, -1, -1):
+                if not border_row.fullmatch(lines[index].strip()):
+                    continue
+                start = index
+                while start - 1 >= 0 and border_row.fullmatch(lines[start - 1].strip()):
+                    start -= 1
+                if start == index:
+                    continue
+                joined = "".join(row.strip() for row in lines[start:index + 1])
+                if _DEVIN_FOOTER_RULE.fullmatch(joined):
+                    rule = index
+                    rule_start = start
+                    bottom_text = joined
+                    break
         if rule is None:
             return None
         for index in range(rule - 1, -1, -1):
             line = lines[index]
             if line.lstrip().startswith("❭"):
                 rows = [line.lstrip()[1:]]
-                rows.extend(row for row in lines[index + 1:rule] if row.strip())
+                rows.extend(row for row in lines[index + 1:rule_start] if row.strip())
                 return "".join(row.strip() for row in rows)
             if line.strip() and not line.startswith((" ", "\t")):
                 break
-        bottom = lines[rule].strip()
+        bottom = bottom_text
         if (allow_full_devin and len(bottom) >= 3 and bottom.strip("─") == ""
                 and rule + 1 < len(lines)
                 and _DEVIN_STATUS_LINE.fullmatch(lines[rule + 1].strip())):
             for top in range(rule - 1, -1, -1):
                 line = lines[top].strip()
                 if len(line) == len(bottom) and _DEVIN_COMPOSER_TOP.fullmatch(line):
-                    return "".join(row.strip() for row in lines[top + 1:rule]) or None
+                    return "".join(row.strip() for row in lines[top + 1:rule_start]) or None
         return None
     if kind == "opencode":
         border = next((match for line in reversed(lines)
@@ -191,6 +215,28 @@ def _codex_title_continues(status_line: str, rows: list[str], title: str | None)
     return _wraps_to([status_line.rsplit(" · ", 1)[-1].strip(), *rest], name)
 
 
+def _codex_wrapped_path_rows(status_line: str, rows: list[str]) -> int:
+    """Count path fragments wrapped below a Codex status line.
+
+    A narrow footer can put the separator at the end of the model row, then wrap
+    the working-folder path over several physical rows. Only a path-shaped first
+    row and whitespace-free continuation fragments qualify; arbitrary text under
+    the footer remains a dialog or other evidence and never authorizes Enter.
+    """
+    if not rows or not re.search(r"·\s*$", status_line.strip()):
+        return 0
+    first = rows[0].strip()
+    if not re.match(r"^(?:~[\\/]|[A-Za-z]:[\\/]|[\\/])", first):
+        return 0
+    count = 1
+    while count < len(rows) and rows[count - 1].strip().endswith(("-", "/", "\\")):
+        text = rows[count].strip()
+        if not text or _CODEX_HINT_ROW.fullmatch(rows[count]) or re.search(r"\s", text):
+            break
+        count += 1
+    return count
+
+
 def _codex_holds_message(screen: str, text: str, sender: Member, *,
                          bare: bool = False, title: str | None = None) -> bool:
     """True when a complete screen's whole Codex composer is exactly our own message.
@@ -201,7 +247,7 @@ def _codex_holds_message(screen: str, text: str, sender: Member, *,
     screen without its status line is never ours. `bare` also takes the text
     alone, which is how hc types it with `notes = false`.
     """
-    if not _complete_screen(screen):
+    if not _complete_screen(screen) or _CODEX_SCROLL_HINT.search(str(screen)):
         return False
     lines = (screen or "").rstrip().splitlines()
     status = next((i for i in range(len(lines) - 1, -1, -1) if _CODEX_STATUS_LINE.search(lines[i])), None)
@@ -213,7 +259,10 @@ def _codex_holds_message(screen: str, text: str, sender: Member, *,
         rows += 1
     if any(line.strip() and not _CODEX_HINT_ROW.fullmatch(line) for line in tail[rows:]):
         return False
-    if rows and not _codex_title_continues(lines[status], tail[:rows], title):
+    continuation = tail[:rows]
+    path_rows = _codex_wrapped_path_rows(lines[status], continuation)
+    continuation = continuation[path_rows:]
+    if continuation and not _codex_title_continues(lines[status], continuation, title):
         return False
     start = next((i for i in range(status - 1, -1, -1) if lines[i].startswith("› ")), None)
     if start is None or any(line.strip() and not line.startswith("  ") for line in lines[start + 1:status]):
@@ -372,7 +421,9 @@ def _below_codex_status(text: str) -> str:
                    if _CODEX_STATUS_LINE.search(lines[index])), None)
     if status is None:
         return ""
-    return next((line.strip() for line in lines[status + 1:]
+    rest = lines[status + 1:]
+    skip = _codex_wrapped_path_rows(lines[status], rest)
+    return next((line.strip() for line in rest[skip:]
                  if line.strip() and not _CODEX_FOOTER_HINT.search(line)), "")
 
 
@@ -1880,6 +1931,9 @@ class HcHost:
         ``entered`` means the key was attempted but its outcome stayed uncertain.
         """
         address = str(before["address"])
+        error_before = before.get("status") == "error"
+        if error_before and not _codex_empty_box(before_screen):
+            return None
         deadline = time.monotonic() + CODEX_ENTER_DEADLINE
         seen = _codex_own_inputs(before_screen, text, sender)
         queued_before = _codex_queued_preview_count(before_screen, text, sender)
@@ -1888,7 +1942,8 @@ class HcHost:
             try:
                 screen = self.read_address(address, 0)
                 live = self._member_at(address)
-                if (time.monotonic() > deadline or live["status"] in ("blocked", "error")
+                if (time.monotonic() > deadline or live["status"] == "blocked"
+                        or (live["status"] == "error" and not error_before)
                         or not live.get("pid") or not live.get("created_ms")
                         or not _same_terminal(before, live)):
                     return None
@@ -1899,7 +1954,7 @@ class HcHost:
                         return "entered"
                     if completed.returncode != 0:
                         return "entered"
-                    if before.get("status") not in {"idle", "done"}:
+                    if before.get("status") not in {"idle", "done", "error"}:
                         return "entered"
                     while time.monotonic() <= deadline:
                         try:

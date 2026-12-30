@@ -268,10 +268,11 @@ def test_a_pending_brief_for_a_closed_task_is_cancelled(fake, tmp_path):
     assert fake.sent == []
 
 
-def test_an_expired_brief_is_cancelled(fake, tmp_path):
+def test_an_expired_brief_expires_without_delivery(fake, tmp_path):
     path = _record(tmp_path, target="dev-opencode", expires_at=_ago(minutes=1))
     assert say.retry_pending() == 0
-    assert _state(path) == "cancelled"
+    assert _state(path) == "expired"
+    assert json.loads(path.read_text(encoding="utf-8"))["expiry_notice"]["state"] == "needed"
     assert fake.sent == []
 
 
@@ -292,6 +293,7 @@ def test_an_uncertain_record_expires_at_original_expiry_without_resend(fake, tmp
     record = json.loads(path.read_text(encoding="utf-8"))
     assert "expired" in record["history"][-1]["note"]
     assert record["history"][0]["state"] == "uncertain"
+    assert record["expiry_notice"]["state"] == "needed"
 
 
 def test_a_superseded_brief_is_cancelled(fake, tmp_path):
@@ -366,7 +368,7 @@ def test_a_first_send_lead_report_is_not_cancelled_by_task_metadata(fake, tmp_pa
     assert fake.sent == [("dev-lead", "[team report from dev-codex] STATUS: done")]
 
 
-def test_a_lead_report_ignores_task_expiry_and_supersession(fake, tmp_path):
+def test_a_lead_report_expires_by_its_own_expiry(fake, tmp_path):
     """The destination role, not the metadata, makes this a durable report."""
     _ledger(tmp_path, **{"q-289": "done"})
     report = _record(
@@ -385,11 +387,11 @@ def test_a_lead_report_ignores_task_expiry_and_supersession(fake, tmp_path):
         supersedes=report_id,
     )
     assert say.retry_pending() == 0
-    assert fake.sent == [("dev-lead", "[team report from dev-codex] STATUS: done")]
-    assert _state(report) == "delivered"
+    assert fake.sent == []
+    assert _state(report) == "expired"
 
 
-def test_a_changed_worker_session_cancels_a_queued_brief(fake, tmp_path):
+def test_a_changed_worker_session_expires_a_queued_brief(fake, tmp_path):
     path = _record(
         tmp_path,
         target="dev-opencode",
@@ -399,8 +401,9 @@ def test_a_changed_worker_session_cancels_a_queued_brief(fake, tmp_path):
     assert say.retry_pending() == 0
     assert fake.sent == []
     record = json.loads(path.read_text(encoding="utf-8"))
-    assert record["state"] == "cancelled"
+    assert record["state"] == "expired"
     assert "session" in record["note"]
+    assert record["expiry_notice"]["state"] == "needed"
 
 
 def test_a_task_closing_during_resolution_cancels_before_transport(fake, tmp_path, monkeypatch):
@@ -544,4 +547,17 @@ def test_cancel_refuses_a_report_to_the_lead(fake, tmp_path, capsys):
 
     assert "lead report" in capsys.readouterr().err
     assert _state(path) == "queued-busy"
+    assert fake.sent == []
+
+
+def test_awaiting_input_expires_by_its_own_expiry(fake, tmp_path):
+    path = _record(
+        tmp_path, body="staged instruction", target="dev-opencode",
+        state="awaiting-input", expires_at=_ago(minutes=1))
+
+    assert say.retry_pending() == 0
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["state"] == "expired"
+    assert data["expiry_notice"]["state"] == "needed"
     assert fake.sent == []

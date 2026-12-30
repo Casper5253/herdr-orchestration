@@ -10,6 +10,10 @@ from pathlib import Path
 from hx import context, host, paths, say_intent, say_outbox, say_proof, say_routing
 
 
+class ProvablyUnsentReason(str):
+    """A transport failure after which replaying the record cannot duplicate it."""
+
+
 _IN_FLIGHT = ("delivery in flight", "older message delivery in flight")
 _WAIT_SECONDS = 45
 _POLL_SECONDS = 3
@@ -52,7 +56,8 @@ def deliver_with_wait(_deliver, detected, sender, target, body, path, *, force=F
 def print_result(message_id, where, word, outcome, reason, *, show_retry=True):
     suffix = f" ({reason})" if reason and outcome != "delivered" else ""
     print(f"{message_id} -> {where}: {word}{suffix}")
-    if show_retry and outcome == "pending" and reason in _IN_FLIGHT:
+    if show_retry and outcome == "pending" and (
+            reason in _IN_FLIGHT or isinstance(reason, ProvablyUnsentReason)):
         print(f"hx say --pending {message_id}")
 
 
@@ -62,6 +67,7 @@ def _expire_record_under_claim(
     team: str,
     policy: dict,
     status_lookup=None,
+    shallow: bool = False,
 ) -> tuple[str, str | None]:
     """Expire one record only after re-reading it under the delivery claim."""
     claimed = say_outbox._claim(path)
@@ -74,11 +80,17 @@ def _expire_record_under_claim(
         state = say_outbox._record_state(record)
         if state in ("delivered", "swept", "failed", "cancelled", "expired"):
             return "terminal", None
-        action, reason = say_intent._classify_sweep(
-            path, record, state, team=team, policy=policy, status_lookup=status_lookup)
+        if shallow:
+            action = "expire" if (say_intent._record_expiry_reason(record)
+                                  or say_intent._control_wait_expiry_reason(record)) else "keep"
+            reason = (say_intent._record_expiry_reason(record)
+                      or say_intent._control_wait_expiry_reason(record))
+        else:
+            action, reason = say_intent._classify_sweep(
+                path, record, state, team=team, policy=policy, status_lookup=status_lookup)
         if action != "expire":
             return "kept", None
-        say_outbox._write_state(path, "expired", note=reason)
+        say_outbox._write_state(path, "expired", note=reason, expiry_notice=say_outbox._expiry_notice(reason))
         return "expired", reason
     finally:
         say_outbox._release_claim(path)
@@ -221,8 +233,7 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
         action, detail = say_intent._classify_sweep(
             path, record, state, lead_target=lead_target, policy=policy,
             status_lookup=status_lookup, scan_cache=scan_cache, scan_root=scan_root)
-        if (not list_only and action != "expire"
-                and say_proof.late(detected, path, record, dry_run=dry_run)):
+        if not list_only and say_proof.late(detected, path, record, dry_run=dry_run):
             print(f"{'Would confirm' if dry_run else 'Confirmed'} {message_id} -> {target}: submitted")
             continue
         if action == "expire" and dry_run:
@@ -234,21 +245,28 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
             counts["keep"] += 1
             continue
         if action == "keep" and state in say_outbox.RETRYABLE_STATES and list_only:
-            print(f"Held {message_id} -> {target}: {detail}")
+            print(f"Held {message_id} -> {target}: {say_outbox._state_line(record)}; {detail}")
             continue
         if state == "awaiting-input":
-            print(f"Watching {message_id} -> {target}: awaiting session input, do not retry")
+            if action == "expire" and not list_only:
+                expired, expiry_reason = _expire_record_under_claim(
+                    path, team=str(sender_member.get("team") or ""), policy=policy,
+                    status_lookup=status_lookup)
+                if expired == "expired":
+                    print(f"Expired {message_id} -> {target}: {expiry_reason}")
+                    continue
+            print(f"Watching {message_id} -> {target}: {say_outbox._state_line(record)}; awaiting session input, do not retry")
             counts["keep"] += 1
             unresolved += 1
             continue
         if state in ("uncertain", "accepted"):
             if record.get("receipt") == "staged" and action != "expire":
-                print(f"Staged {message_id} -> {target}: last seen in composer, do not retry")
+                print(f"Staged {message_id} -> {target}: {say_outbox._state_line(record)}; last seen in composer, do not retry")
                 counts["keep"] += 1
                 unresolved += 1
                 continue
             if record.get("receipt") == "queued" and action != "expire":
-                print(f"Queued {message_id} -> {target}: awaiting submission, do not retry")
+                print(f"Queued {message_id} -> {target}: {say_outbox._state_line(record)}; awaiting submission, do not retry")
                 counts["keep"] += 1
                 continue
             if dry_run:
@@ -268,7 +286,7 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
                 kept_uncertain.append((message_id, target, record))
                 unresolved += 1
             else:
-                print(f"Kept {message_id} -> {target}: the lead sweep reads it; not resending")
+                print(f"Kept {message_id} -> {target}: {say_outbox._state_line(record)}; the lead sweep reads it; not resending")
             continue
         pending_line = f"Pending {message_id} -> {target}: {say_outbox._state_line(record)}"
         if dry_run:
@@ -439,7 +457,7 @@ def _drain_reports_for_lead(detected: host.Host, lead_member: host.Member) -> in
             sender = str(record.get("sender") or "")
             expiry_reason = _lead_report_expiry_reason(record)
             if expiry_reason is not None:
-                say_outbox._write_state(path, "expired", note=expiry_reason)
+                say_outbox._write_state(path, "expired", note=expiry_reason, expiry_notice=say_outbox._expiry_notice(expiry_reason))
                 print(f"Expired {message_id} -> {lead_member['name']}: {expiry_reason}", flush=True)
                 continue
             try:
@@ -556,6 +574,8 @@ def retry_pending_for(detected: host.Host, worker: str, *, _deliver) -> dict[str
             counts[outcome] += 1
         else:
             counts["unresolved"] += 1
+        if outcome in {"pending", "queued-busy", "uncertain", "unresolved"}:
+            break
     return counts
 
 
@@ -617,7 +637,7 @@ def _reconcile_one(detected, lead, roster, path, record, dry_run):
         if (not host._same_terminal(lead, fresh.get(lead["name"]))
                 or _missing_reason(record, fresh) != reason or say_outbox._read_record(path) != record):
             return "keep", "roster or record changed"
-        say_outbox._write_state(path, "expired", note=reason)
+        say_outbox._write_state(path, "expired", note=reason, expiry_notice=say_outbox._expiry_notice(reason))
         return "expire", reason
     finally:
         say_outbox._release_claim(path)
@@ -660,6 +680,31 @@ def _team_records(team, state, *, index=None):
             yield path, record, bool(valid)
 
 
+def _invalid_queued_reason(path: Path, record: dict | None, valid: bool, team: str) -> str | None:
+    if record is None:
+        return "record is unreadable"
+    if not valid:
+        return "sender identity does not match the outbox directory"
+    if record.get("id") != path.stem:
+        return "record id does not match its filename"
+    if not re.fullmatch("[0-9a-f]{32}", path.stem):
+        return "outbox filename is not a durable hex id"
+    target = record.get("target")
+    if not isinstance(target, str) or not target.startswith(team + "-"):
+        return "target is outside this team"
+    if not host.HC_LABEL.fullmatch(target[len(team)+1:]):
+        return "target role is not a valid hc label"
+    if not isinstance(record.get("body"), str) or not record["body"]:
+        return "record has no message body"
+    if context._timestamp(record.get("created_at")) is None:
+        return "record has no valid created_at"
+    if record.get("unverified_sender"):
+        return "sender identity is unverified"
+    if record.get("batch_id") or record.get("batch_messages"):
+        return "batch member is owned by its batch leader"
+    return None
+
+
 @say_outbox.command_reads()
 def drain_queued(*, _deliver) -> int:
     """One watch tick. Only a terminal disposition can let a younger brief pass."""
@@ -671,15 +716,11 @@ def drain_queued(*, _deliver) -> int:
     queue = []
     for index in indexes:
         for path, record, valid in _team_records(team, None, index=index):
-            target = record.get("target")
-            created = context._timestamp(record.get("created_at"))
-            if (not valid or record.get("id") != path.stem or not re.fullmatch("[0-9a-f]{32}", path.stem)
-                    or not isinstance(target, str) or not target.startswith(team + "-")
-                    or not host.HC_LABEL.fullmatch(target[len(team)+1:])
-                    or not isinstance(record.get("body"), str) or not record["body"]
-                    or not created or (record.get("control") and not record.get("now"))
-                    or record.get("unverified_sender") or record.get("batch_id") or record.get("batch_messages")):
-                index.hold(path, None, "invalid queued record")
+            target = record.get("target") if record else None
+            created = context._timestamp(record.get("created_at")) if record else None
+            invalid_reason = _invalid_queued_reason(path, record, valid, team)
+            if invalid_reason is not None:
+                index.hold(path, None, invalid_reason)
                 continue
             if say_outbox._record_state(record) == "awaiting-input":
                 from hx import say_composer
@@ -687,6 +728,21 @@ def drain_queued(*, _deliver) -> int:
                     say_composer.watch(detected, path, record, roster)
             else:
                 queue.append((created, path, record, index))
+
+    unexpired = []
+    for created, path, record, index in queue:
+        outcome, expiry_reason = "kept", None
+        if (say_intent._record_expiry_reason(record)
+                or say_intent._control_wait_expiry_reason(record)):
+            with paths.in_project(index.root.parent.parent):
+                outcome, expiry_reason = _expire_record_under_claim(
+                    path, team=team, policy=say_routing._policy(),
+                    status_lookup=say_intent._cached_status_lookup(), shallow=True)
+        if outcome == "expired":
+            print(f"Expired {path.stem} -> {record['target']}: {expiry_reason}")
+            continue
+        unexpired.append((created, path, record, index))
+    queue = unexpired
 
     expired = say_queue.expire_gone(detected, lead, roster, queue)
     seen = set()

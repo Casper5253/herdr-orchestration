@@ -519,21 +519,19 @@ def test_receipt_and_role_proof_cases_do_not_equate(env, variant):
     assert _data(old)["state"] == "delivered"
 
 
-def test_lead_report_sweep_with_unresolved_role_is_not_expired_as_worker_record(env, capsys):
+def test_lead_report_sweep_expires_by_its_own_expiry(env, capsys):
     _ledger(env.tmp, **{"Q-2004": "done"})
     path = _write_record(
         env.tmp, body="[team report from dev-codex] STATUS: done. WHY: fixture.", sender="dev-codex",
         target="dev-lead", state="uncertain", created_at=iso(-300), expires_at=iso(-60),
         task_id="Q-2004", session_id="ses-dev-lead", message_id="lead-report-unresolved",
         receipt_evidence={"sent_turn": None, "samples": []})
-    before = path.read_bytes()
-    assert say.retry_pending() == 1
+    assert say.retry_pending() == 0
     assert env.hc.sent == []
-    assert _data(path)["state"] == "uncertain"
-    assert path.read_bytes() == before
+    assert _data(path)["state"] == "expired"
+    assert _data(path)["expiry_notice"]["state"] == "needed"
     output = capsys.readouterr().out
-    assert "1 older uncertain records kept" in output
-    assert "Expired " not in output
+    assert "Expired lead-report-unresolved" in output
 
 def test_missing_brief_file_holds_equivalent_old_without_replay(env):
     brief = _real_brief(env, "q2004.md")

@@ -345,7 +345,7 @@ def test_pending_replay_respects_replaced_session_before_warning_refusal(fake, t
     output = capsys.readouterr().out
     assert "destination session changed" in output
     record = _only_record(tmp_path)
-    assert record["state"] == "cancelled"
+    assert record["state"] == "expired"
     assert "destination session changed" in record["note"]
 
 

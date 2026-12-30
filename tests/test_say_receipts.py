@@ -4,6 +4,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import briefs, devin, host, ledger, say, say_intent, say_receipts, say_replay, say_routing
+from hx import briefs, devin, host, ledger, say, say_intent, say_outbox, say_receipts, say_replay, say_routing
 
 
 _Q572 = Path(__file__).parent / "fixtures" / "q572"
@@ -321,6 +322,7 @@ def test_say_records_task_ref_from_a_brief_pointer(fake, capsys, tmp_path):
         "\nBlast radius: hx/say.py.\n",
         encoding="utf-8",
     )
+    fake.members["dev-opencode"]["cwd"] = str(tmp_path)
     assert say.say("opencode", f"Read {brief}", force=True) == 0
     records = list((tmp_path / ".hx" / "outbox").rglob("*.json"))
     record = next(
@@ -374,13 +376,14 @@ def test_the_same_arm_brief_passes_to_the_named_worker(fake, capsys, tmp_path):
     assert fake.sent and fake.sent[0][0] == "dev-sol-orch"
 
 
-def test_force_still_bypasses_arm_validation_as_before(fake, capsys, tmp_path):
+def test_force_does_not_bypass_arm_validation(fake, capsys, tmp_path):
     brief = _arm_brief(tmp_path, "Arm: sol-orch")
     fake.own = lambda: fake.members["dev-lead"]
 
-    assert say.say("codex", f"New brief: read {brief} and do exactly that.", force=True) == 0
+    with pytest.raises(briefs.BriefError):
+        say.say("codex", f"New brief: read {brief} and do exactly that.", force=True)
 
-    assert fake.sent and fake.sent[0][0] == "dev-codex"
+    assert fake.sent == []
 
 
 def test_a_brief_without_an_arm_line_is_unaffected(fake, capsys, tmp_path):
@@ -1219,12 +1222,15 @@ def test_queued_busy_delivery_never_types_into_a_draft(fake, capsys, tmp_path):
     assert _record_for(tmp_path)["state"] == "queued-busy"
 
 
-def test_forced_message_to_a_working_worker_is_typed(fake, capsys, tmp_path):
+def test_forced_message_to_a_working_worker_waits(fake, capsys, tmp_path):
     fake.members["dev-opencode"]["status"] = "working"
 
     assert say.say("opencode", "stop now", force=True) == 0
-    assert len(fake.sent) == 1
-    assert _record_for(tmp_path, "stop now")["state"] == "delivered"
+    assert fake.sent == []
+    record = _record_for(tmp_path, "stop now")
+    assert record["state"] == "queued-busy"
+    assert record["forced"] is True
+    assert record["control"] is False
 
 
 def test_queued_busy_survives_the_short_pending_age(fake, capsys, tmp_path):
@@ -2067,7 +2073,7 @@ def test_q3478_urgent_wait_start_is_written_once_and_never_advanced(v1_steering,
     assert later["waiting_since"] == waiting
 
 
-def test_q3478_drain_recovers_an_urgent_devin_correction_when_the_input_clears(v1_steering, monkeypatch, tmp_path):
+def test_q3484_drain_never_recovers_a_waiting_real_control_when_the_input_clears(v1_steering, monkeypatch, tmp_path):
     hc, record = _hold_cloud2_now(
         v1_steering, monkeypatch, tmp_path, "Correct course now.", topic="course")
     path = say._outbox_dir(record["sender_key"]) / (record["id"] + ".json")
@@ -2076,9 +2082,10 @@ def test_q3478_drain_recovers_an_urgent_devin_correction_when_the_input_clears(v
 
     _watch_round()
 
-    assert len(hc.sent) == 1
-    assert hc.sent[0][0] == "dev-cloud2"
-    assert say._read_record(say._outbox_dir(record["sender_key"]) / (record["id"] + ".json"))["state"] == "delivered"
+    assert hc.sent == []
+    saved = say._read_record(say._outbox_dir(record["sender_key"]) / (record["id"] + ".json"))
+    assert saved["state"] == "queued-busy"
+    assert "expiry_notice" not in saved
 
 
 def test_q3478_delivery_rechecks_correction_ownership(v1_steering, monkeypatch, tmp_path):
@@ -2280,6 +2287,17 @@ def test_watch_archives_finished_only_once_an_hour(queued_team, tmp_path):
     os.utime(tmp_path / ".hx" / "drain-dev.archive", (past, past))
     _watch_round()
     assert (archive / arrived.name).exists()
+
+
+def test_q3484_unnotified_expiry_is_not_archived(queued_team, tmp_path):
+    path = _finished_record(state="expired")
+    row = dict(say._read_record(path))
+    row["expiry_notice"] = {"state": "needed", "reason": "expired test"}
+    path.write_text(json.dumps(row), encoding="utf-8")
+
+    _watch_round()
+
+    assert path.exists()
 
 
 def test_watch_archive_skips_claims_and_collisions(queued_team, tmp_path):
@@ -2700,3 +2718,731 @@ def test_v1_batch_the_host_refused_stays_pending_and_arrives_later(v1_steering, 
         name: f'\u203a <hc from="t24">{hc.sent[-1][1]}</hc>\n\n{_CODEX_IDLE_EMPTY}'})
     say.retry_pending()
     assert hc.sent == [("dev-sol2", expected)]
+
+
+def test_q3484_forced_ordinary_message_waits_for_idle_then_arrives_once(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "working"
+    fake.views[worker["name"]] = (Path(__file__).parent / "fixtures" / "q1858-opencode-busy.txt").read_text(
+        encoding="utf-8")
+
+    assert say.say("opencode", "ordinary forced instruction", force=True) == 0
+
+    assert fake.sent == []
+    record = _record_for(tmp_path, "ordinary forced instruction")
+    assert record["state"] == "queued-busy"
+    assert record["forced"] is True
+    assert record["control"] is False
+
+    worker["status"] = "idle"
+    fake.views[worker["name"]] = _OPENCODE_EMPTY
+    assert say.retry_pending_for(fake, worker["name"])["delivered"] == 1
+    assert [name for name, _text in fake.sent] == [worker["name"]]
+    assert _record_for(tmp_path, "ordinary forced instruction")["state"] == "delivered"
+    say.retry_pending_for(fake, worker["name"])
+    assert len(fake.sent) == 1
+
+
+def test_q3484_two_forced_waiting_messages_arrive_oldest_first(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "working"
+    fake.views[worker["name"]] = (Path(__file__).parent / "fixtures" / "q1858-opencode-busy.txt").read_text(
+        encoding="utf-8")
+    assert say.say("opencode", "first forced ordinary", force=True) == 0
+    assert say.say("opencode", "second forced ordinary", force=True) == 0
+    assert fake.sent == []
+
+    worker["status"] = "idle"
+    fake.views[worker["name"]] = _OPENCODE_EMPTY
+    assert say.retry_pending_for(fake, worker["name"])["delivered"] == 2
+
+    bodies = [text for _name, text in fake.sent]
+    assert bodies == ["[team from dev-codex] first forced ordinary",
+                      "[team from dev-codex] second forced ordinary"]
+
+
+def test_q3484_crash_between_send_and_receipt_never_resends(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "idle"
+    fake.views[worker["name"]] = _OPENCODE_EMPTY
+
+    def interrupted(name, text, **kwargs):
+        fake.sent.append((name, text))
+        raise TimeoutError("transport reply lost")
+
+    fake.send_checked = interrupted
+    with pytest.raises(TimeoutError, match="transport reply lost"):
+        say.say("opencode", "send once only", force=True)
+    assert _record_for(tmp_path, "send once only")["state"] == "uncertain"
+    assert len(fake.sent) == 1
+
+    assert say.retry_pending_for(fake, worker["name"])["uncertain"] == 0
+    assert len(fake.sent) == 1
+
+
+def _q3484_control_record(tmp_path, sender, target, *, created_at, control=True, now=False):
+    body = "Control: stop Q-3484"
+    path = say._write_outbox(
+        say._sender_key(sender), sender["name"], target["name"], body,
+        say.with_header(sender["name"], body), session_id=target.get("session_id"),
+        control=control, now=now)
+    say._write_state(path, "queued-busy", created_at=created_at,
+                     queued_at=created_at, waiting_since=created_at,
+                     queued_receiver=say._queued_identity(target),
+                     queued_sender=say._queued_identity(sender))
+    return path
+
+
+def test_q3484_late_control_expires_instead_of_arriving(fake, tmp_path):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    fake.views[target["name"]] = _OPENCODE_EMPTY
+    created = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(minutes=10)).isoformat()
+    path = _q3484_control_record(tmp_path, sender, target, created_at=created)
+
+    counts = say.retry_pending_for(fake, target["name"])
+
+    assert counts["expired"] == 1
+    assert fake.sent == []
+    record = say._read_record(path)
+    assert record["state"] == "expired"
+    assert "control" in record["note"]
+
+
+def test_q3484_receiver_replacement_gets_no_old_session_message(queued_team, tmp_path):
+    queued_team.members["dev-opencode"]["session_id"] = "replacement-session"
+
+    _watch_round()
+
+    assert queued_team.sent == queued_team.keys == []
+    assert _record_for(tmp_path)["state"] == "expired"
+
+
+def test_q3484_narrow_wrapped_devin_bottom_rule_is_the_same_text_box(fake, capsys, monkeypatch):
+    full = _DEVIN_FULL_234
+    bottom = next(line for line in full.splitlines() if line and set(line.strip()) == {"─"})
+    width = 20
+    wrapped_bottom = "\n".join(bottom[index:index + width] for index in range(0, len(bottom), width))
+    narrow = full.replace(bottom, wrapped_bottom, 1)
+    fake.members["dev-lead"]["kind"] = "devin"
+    fake.views["dev-lead"] = _DEVIN_IDLE_234
+    fake.advance = False
+    body = ("Please use the synthetic worktree to review the requested fix, run the "
+            "existing local checks, and report the exact outcome with the path to the "
+            "saved evidence. Keep this fixture local.")
+    denied = ("Denied for you (a denied call cancels your turn): sample-deploy, "
+              "sample-push, sample-upload, sample-publish, sample-admin, "
+              "sample-install, sample-release, sample-reset, sample-remove")
+    monkeypatch.setattr(devin, "pane_denied_line", lambda name: denied)
+    fake.on_send = lambda name: fake.views.update({name: narrow})
+    def press(member, *keys):
+        fake.keys.append(list(keys))
+        fake.views["dev-lead"] = _DEVIN_IDLE_234
+        return True
+    fake.press = press
+    assert say.say("lead", body) == 0
+    assert fake.keys == [["enter"]]
+    assert capsys.readouterr().out.endswith("submitted\n")
+
+
+def test_q3484_legacy_forced_control_label_never_arrives_automatically(fake, tmp_path):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    fake.views[target["name"]] = _OPENCODE_EMPTY
+    body = "ordinary instruction written before the fix"
+    path = say._write_outbox(
+        say._sender_key(sender), sender["name"], target["name"], body,
+        say.with_header(sender["name"], body), session_id=target.get("session_id"),
+        control=True)
+    say._write_state(path, "queued-busy",
+                     queued_receiver=say._queued_identity(target),
+                     queued_sender=say._queued_identity(sender))
+
+    counts = say.retry_pending_for(fake, target["name"])
+
+    assert fake.sent == []
+    assert counts["delivered"] == 0
+    assert say._read_record(path)["state"] == "queued-busy"
+
+    record = say._read_record(path)
+    record["expires_at"] = (datetime.datetime.now(datetime.timezone.utc)
+                            - datetime.timedelta(seconds=1)).isoformat()
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    counts = say.retry_pending_for(fake, target["name"])
+    assert counts["expired"] == 1
+    assert fake.sent == []
+    saved = say._read_record(path)
+    assert saved["state"] == "expired"
+    assert saved["expiry_notice"]["state"] == "needed"
+
+
+def test_q3484_a_still_waiting_older_message_blocks_a_younger_one(fake, capsys, tmp_path):
+    worker = fake.members["dev-opencode"]
+    worker["status"] = "idle"
+    fake.views[worker["name"]] = _OPENCODE_EMPTY
+    sender = fake.members["dev-codex"]
+    older = say._write_outbox(
+        say._sender_key(sender), sender["name"], worker["name"], "older held ordinary",
+        say.with_header(sender["name"], "older held ordinary"), session_id=worker.get("session_id"))
+    newer = say._write_outbox(
+        say._sender_key(sender), sender["name"], worker["name"], "newer ordinary",
+        say.with_header(sender["name"], "newer ordinary"), session_id=worker.get("session_id"))
+    say._write_state(older, "pending", note="composer not empty")
+    say._write_state(newer, "queued-busy", note="worker working; queued until idle",
+                     queued_receiver=say._queued_identity(worker),
+                     queued_sender=say._queued_identity(sender))
+
+    def held_send(name, text, **kwargs):
+        return host.SendResult(started=False, status="blocked", turn=None,
+                               ended=False, reason="still blocked")
+
+    fake.send_checked = held_send
+    counts = say.retry_pending_for(fake, worker["name"])
+
+    assert counts["delivered"] == 0
+    assert say._read_record(newer)["state"] == "queued-busy"
+
+
+def test_q3484_manual_pending_force_is_durable_for_later_delivery(fake, monkeypatch, tmp_path):
+    worker = fake.members["dev-opencode"]
+    monkeypatch.setattr(say, "_under_pressure", lambda name: True)
+    assert say.say("opencode", "manually forced ordinary instruction") == 1
+    record = _record_for(tmp_path, "manually forced ordinary instruction")
+    assert record["forced"] is False
+
+    worker["status"] = "working"
+    fake.views[worker["name"]] = (Path(__file__).parent / "fixtures" / "q1858-opencode-busy.txt").read_text(
+        encoding="utf-8")
+    say.retry_pending(record_id=record["id"], force=True)
+    queued = _record_for(tmp_path, "manually forced ordinary instruction")
+    assert queued["state"] == "queued-busy"
+    assert queued["forced"] is True
+
+    worker["status"] = "idle"
+    fake.views[worker["name"]] = _OPENCODE_EMPTY
+    assert say.retry_pending_for(fake, worker["name"])["delivered"] == 1
+    assert [name for name, _text in fake.sent] == [worker["name"]]
+
+
+@pytest.mark.parametrize("state", ["queued-busy", "pending"])
+@pytest.mark.parametrize("age_seconds", [10, 590, 600, 601])
+def test_q3484_waiting_real_control_never_auto_transports_and_expires_at_ten_minutes(
+        fake, tmp_path, state, age_seconds):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    fake.views[target["name"]] = _OPENCODE_EMPTY
+    created = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(seconds=age_seconds)).isoformat()
+    path = _q3484_control_record(tmp_path, sender, target, created_at=created)
+    if state == "pending":
+        say._write_state(path, "pending", note="composer not empty")
+
+    counts = say.retry_pending_for(fake, target["name"])
+
+    assert fake.sent == []
+    assert fake.keys == []
+    saved = say._read_record(path)
+    if age_seconds < 600:
+        assert counts["expired"] == 0
+        assert saved["state"] == state
+        assert "expiry_notice" not in saved
+    else:
+        assert counts["expired"] == 1
+        assert saved["state"] == "expired"
+        assert saved["expiry_notice"]["state"] == "needed"
+
+
+def test_q3484_pending_retry_and_explicit_sweep_keep_a_young_waiting_control(fake, capsys, tmp_path):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    fake.views[target["name"]] = _OPENCODE_EMPTY
+    created = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(seconds=10)).isoformat()
+    path = _q3484_control_record(tmp_path, sender, target, created_at=created)
+    say._write_state(path, "pending", note="composer not empty")
+
+    assert say.retry_pending(record_id=path.stem) == 1
+    assert fake.sent == []
+    assert say._read_record(path)["state"] == "pending"
+    assert "expiry_notice" not in say._read_record(path)
+    capsys.readouterr()
+
+
+def test_q3484_busy_claim_never_falls_through_and_expires_after_release(fake, tmp_path):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    fake.views[target["name"]] = _OPENCODE_EMPTY
+    created = (datetime.datetime.now(datetime.timezone.utc)
+               - datetime.timedelta(seconds=601)).isoformat()
+    path = _q3484_control_record(tmp_path, sender, target, created_at=created)
+    claim = say_outbox._claim_path(path)
+    claim.parent.mkdir(parents=True, exist_ok=True)
+    claim.write_text('{"pid": 123, "at": "synthetic"}', encoding="utf-8")
+
+    first = say.retry_pending_for(fake, target["name"])
+    assert first["expired"] == 0
+    assert fake.sent == []
+    assert say._read_record(path)["state"] == "queued-busy"
+
+    claim.unlink()
+    second = say.retry_pending_for(fake, target["name"])
+    assert second["expired"] == 1
+    assert fake.sent == []
+    saved = say._read_record(path)
+    assert saved["state"] == "expired"
+    assert saved["expiry_notice"]["state"] == "needed"
+
+
+def test_q3484_earlier_explicit_expiry_wins_for_a_waiting_control(fake, tmp_path):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    fake.views[target["name"]] = _OPENCODE_EMPTY
+    now = datetime.datetime.now(datetime.timezone.utc)
+    created = (now - datetime.timedelta(seconds=10)).isoformat()
+    path = _q3484_control_record(tmp_path, sender, target, created_at=created)
+    record = say._read_record(path)
+    record["expires_at"] = (now - datetime.timedelta(seconds=1)).isoformat()
+    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+    counts = say.retry_pending_for(fake, target["name"])
+
+    assert counts["expired"] == 1
+    assert fake.sent == []
+    saved = say._read_record(path)
+    assert saved["state"] == "expired"
+    assert saved["expiry_notice"]["state"] == "needed"
+
+
+def test_q3484_sweep_classifies_waiting_control_keep_then_expire_without_transport(fake, capsys, tmp_path):
+    sender = fake.members["dev-codex"]
+    target = fake.members["dev-opencode"]
+    target["status"] = "idle"
+    start = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=10)
+    path = _q3484_control_record(tmp_path, sender, target, created_at=start.isoformat())
+    root = tmp_path / ".hx" / "outbox"
+
+    young = say_replay.dry_run_outbox(root, now=start + datetime.timedelta(seconds=10))
+    old = say_replay.dry_run_outbox(root, now=start + datetime.timedelta(seconds=600))
+    capsys.readouterr()
+
+    assert young["keep"] == 1 and young["resend"] == 0 and young["expire"] == 0
+    assert old["expire"] == 1 and old["resend"] == 0
+    assert fake.sent == []
+    assert say._read_record(path)["state"] == "queued-busy"
+
+
+def test_q3484_drain_expires_an_old_waiting_control_without_transport(v1_steering, monkeypatch, tmp_path):
+    hc, record = _hold_cloud2_now(
+        v1_steering, monkeypatch, tmp_path, "Control: stop Q-3484", topic="course", control=True)
+    path = say._outbox_dir(record["sender_key"]) / (record["id"] + ".json")
+    saved = say._read_record(path)
+    old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=601)).isoformat()
+    saved.update({"created_at": old, "queued_at": old, "waiting_since": old})
+    path.write_text(json.dumps(saved, indent=2) + "\n", encoding="utf-8")
+    _cloud2_ready(hc)
+
+    _watch_round()
+
+    assert hc.sent == []
+    expired = say._read_record(path)
+    assert expired["state"] == "expired"
+    assert expired["expiry_notice"]["state"] == "needed"
+
+
+_Q3484_ERROR_EMPTY = (
+    "ⓘ This content can’t be shown\n"
+    "  Previous request ended in error.\n\n"
+    "› Ask Codex to do anything\n\n"
+    "  GPT-6.2 Sol medium · ~\\Documents\\Projects\\herdr-orchestration · Brief worker\n"
+    "  ← for agents · ? for shortcuts                  ⚠ 1 warning · f2 to view\n"
+)
+
+
+def _q3484_error_route(v1_steering, monkeypatch, target, sender):
+    hc = v1_steering
+    member = hc.members[target]
+    member.update(kind="codex", status="error", session_id="sid-error", session_reason=None, pid=4242, created_ms=123456)
+    hc.views[target] = _Q3484_ERROR_EMPTY
+    monkeypatch.setattr(hc, "own", lambda: hc.members[sender])
+    return hc, member
+
+
+def _q3484_accept_echo(hc, target, sender):
+    sender_member = hc.members[sender]
+
+    def accept(name):
+        text = hc.sent[-1][1]
+        hc.views[name] = (f'› <hc from="{sender_member["address"]}">{text}</hc>\n\n'
+                          + _Q3484_ERROR_EMPTY)
+        hc.members[name].update(status="working", turn=hc.members[name]["turn"] + 1)
+
+    hc.on_send = accept
+
+
+def test_q3484_error_codex_lead_accepts_one_ordinary_message(v1_steering, monkeypatch, capsys):
+    v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-lead", "dev-sol-orch")
+    _q3484_accept_echo(hc, "dev-lead", "dev-sol-orch")
+
+    assert say.say("lead", "ordinary lead note") == 0
+    assert len(hc.sent) == 1
+    assert hc.keys == []
+    assert "unreadable" not in capsys.readouterr().out
+
+
+def test_q3484_error_codex_worker_accepts_one_ordinary_message(v1_steering, monkeypatch, capsys):
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-sol2", "dev-lead")
+    _q3484_accept_echo(hc, "dev-sol2", "dev-lead")
+
+    assert say.say("sol2", "ordinary worker note") == 0
+    assert len(hc.sent) == 1
+    assert hc.keys == []
+    assert "unreadable" not in capsys.readouterr().out
+
+
+
+def test_q3484_error_codex_exact_staged_input_gets_one_enter(v1_steering, monkeypatch):
+    v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-lead", "dev-sol-orch")
+    sender = hc.members["dev-sol-orch"]
+
+    def stage(name):
+        text = hc.sent[-1][1]
+        draft = f'<hc from="{sender["address"]}">{text}</hc>\n'
+        hc.views[name] = _Q3484_ERROR_EMPTY.replace("› Ask Codex to do anything", f"› {draft}")
+
+    def press(member, *keys):
+        hc.keys.append(["keys", member["address"], *keys])
+        text = hc.sent[-1][1]
+        hc.views[member["name"]] = (f'› <hc from="{sender["address"]}">{text}</hc>\n\n'
+                                    + _Q3484_ERROR_EMPTY)
+        member.update(status="working", turn=member["turn"] + 1)
+        return True
+
+    def run(*args, timeout=None):
+        if args and args[0] == "keys":
+            press(hc.members["dev-lead"], *args[2:])
+            return subprocess.CompletedProcess(args, 0, "", "")
+        raise AssertionError(args)
+
+    hc.on_send = stage
+    monkeypatch.setattr(hc, "_run", run)
+    monkeypatch.setattr(hc, "read_address", lambda address, lines: hc.read("dev-lead", lines))
+    monkeypatch.setattr(hc, "_member_at", lambda address: hc.members["dev-lead"].copy())
+
+    assert say.say("lead", "ordinary lead note") == 0
+    assert len(hc.sent) == 1
+    assert hc.keys == [["keys", receiver["address"], "enter"]]
+
+
+@pytest.mark.parametrize("label,status,view,expected", [
+    ("unknown", "unknown", _Q3484_ERROR_EMPTY, "unreadable"),
+    ("draft", "error", _Q3484_ERROR_EMPTY.replace("Ask Codex to do anything", "existing draft"), "composer not empty"),
+    ("scrolled", "error", _Q3484_ERROR_EMPTY + "  esc latest\n", "scrolled up"),
+    ("unproven", "error", "Previous request ended in error.\n", "no composer identified"),
+])
+def test_q3484_error_codex_negative_composer_states_hold(
+        v1_steering, monkeypatch, capsys, label, status, view, expected):
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-sol2", "dev-lead")
+    hc.members["dev-sol2"]["status"] = status
+    hc.views["dev-sol2"] = view
+
+    assert say.say("sol2", "ordinary worker note") == 1
+    assert expected in capsys.readouterr().out
+    assert hc.sent == []
+    assert hc.keys == []
+
+
+def test_q3484_error_codex_incomplete_read_is_uncertain_without_transport(v1_steering, monkeypatch, capsys):
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-sol2", "dev-lead")
+    hc.views["dev-sol2"] = host.ReadText(_Q3484_ERROR_EMPTY, complete=False, how="screen")
+
+    assert say.say("sol2", "ordinary worker note") == 1
+    assert "composer read incomplete" in capsys.readouterr().out
+    assert hc.sent == []
+    assert hc.keys == []
+
+
+def test_q3484_error_codex_changed_process_gets_no_enter(v1_steering, monkeypatch):
+    v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-lead", "dev-sol-orch")
+
+    def restart(name):
+        _q3484_accept_echo(hc, name, "dev-sol-orch")
+        hc.members[name]["pid"] += 1
+
+    hc.on_send = restart
+    monkeypatch.setattr(hc, "read_address", lambda address, lines: hc.read("dev-lead", lines))
+    monkeypatch.setattr(hc, "_member_at", lambda address: hc.members["dev-lead"].copy())
+
+    assert say.say("lead", "ordinary lead note") == 1
+    assert len(hc.sent) == 1
+    assert hc.keys == []
+
+
+def test_q3484_error_codex_failed_transport_reports_reason_and_manual_next_step(
+        v1_steering, monkeypatch, capsys):
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-sol2", "dev-lead")
+    hc.attempt_error = host.SendNotAttempted("hc not found")
+
+    assert say.say("sol2", "ordinary worker note") == 1
+    out = capsys.readouterr().out
+    assert "hc not found" in out
+    assert "hx say --pending" in out
+    assert hc.sent == []
+
+
+def test_q3484_error_codex_uncertain_send_is_not_retried_automatically(v1_steering, monkeypatch):
+    v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-lead", "dev-sol-orch")
+    sender = hc.members["dev-sol-orch"]
+    monkeypatch.setattr(host, "CODEX_ENTER_DEADLINE", 0.01)
+    monkeypatch.setattr(host.time, "sleep", lambda seconds: None)
+
+    def stage(name):
+        text = hc.sent[-1][1]
+        draft = f'<hc from="{sender["address"]}">{text}</hc>\n'
+        hc.views[name] = _Q3484_ERROR_EMPTY.replace("› Ask Codex to do anything", f"› {draft}")
+
+    def run(*args, timeout=None):
+        if args and args[0] == "keys":
+            hc.keys.append(["keys", args[1], *args[2:]])
+            return subprocess.CompletedProcess(args, 0, "", "")
+        raise AssertionError(args)
+
+    hc.on_send = stage
+    monkeypatch.setattr(hc, "_run", run)
+    monkeypatch.setattr(hc, "read_address", lambda address, lines: hc.read("dev-lead", lines))
+    monkeypatch.setattr(hc, "_member_at", lambda address: hc.members["dev-lead"].copy())
+
+    assert say.say("lead", "ordinary lead note") == 1
+    assert len(hc.sent) == 1
+    assert len(hc.keys) == 1
+    sent = len(hc.sent)
+    keys = len(hc.keys)
+    say.retry_pending()
+    assert len(hc.sent) == sent
+    assert len(hc.keys) == keys
+
+
+def test_q3484_explicit_steering_still_holds_on_error_status(v1_steering, monkeypatch, capsys):
+    v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, "dev-sol2", "dev-sol-orch")
+
+    assert say.say("sol2", "Stop now.", now=True, control=True) == 1
+    assert "unreadable" in capsys.readouterr().out
+    assert hc.sent == []
+    assert hc.keys == []
+
+
+def _q3484_uncertain_record(tmp_path: Path) -> dict:
+    records = list((tmp_path / ".hx" / "outbox").rglob("*.json"))
+    assert len(records) == 1
+    return json.loads(records[0].read_text(encoding="utf-8"))
+
+
+def _assert_q3484_ambiguous_oserror_diagnostic(
+        v1_steering, monkeypatch, tmp_path: Path, capsys, target: str, sender: str) -> None:
+    hc, _receiver = _q3484_error_route(v1_steering, monkeypatch, target, sender)
+    hc.attempt_error = OSError("ambiguous pipe")
+    from hx.__main__ import main
+
+    assert main(["say", target.rsplit("-", 1)[-1], "ordinary", "error", "note"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    lines = captured.out.splitlines()
+    assert len(lines) == 1
+    line = lines[0]
+    assert re.search(r"\b[0-9a-f]{32}\b", line)
+    assert "uncertain" in line
+    assert "ambiguous pipe" in line
+    assert "do not retry" in line
+    assert "receiver history" in line
+    assert "hx say --pending --list" in line
+    assert not re.search(r"hx say --pending (?!--list\b)", line)
+
+    record = _q3484_uncertain_record(tmp_path)
+    assert record["state"] == "uncertain"
+    assert record["delivered"] is False
+    assert "ambiguous pipe" in str(record.get("note"))
+    capsys.readouterr()
+    assert say.retry_pending() == 1
+    assert say.retry_pending() == 1
+    assert len(hc.sent) == 0
+    assert len(hc.keys) == 0
+    record = _q3484_uncertain_record(tmp_path)
+    assert record["state"] == "uncertain"
+    assert record["delivered"] is False
+
+
+def test_q3484_error_codex_lead_ambiguous_transport_has_one_safe_cli_diagnostic(
+        v1_steering, monkeypatch, tmp_path, capsys):
+    v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    _assert_q3484_ambiguous_oserror_diagnostic(
+        v1_steering, monkeypatch, tmp_path, capsys, "dev-lead", "dev-sol-orch")
+
+
+def test_q3484_error_codex_worker_ambiguous_transport_has_one_safe_cli_diagnostic(
+        v1_steering, monkeypatch, tmp_path, capsys):
+    _assert_q3484_ambiguous_oserror_diagnostic(
+        v1_steering, monkeypatch, tmp_path, capsys, "dev-sol2", "dev-lead")
+
+
+def _q3484_bound_error_route(v1_steering, monkeypatch, tmp_path: Path, target: str, sender: str):
+    hc, member = _q3484_error_route(v1_steering, monkeypatch, target, sender)
+    sid = "11111111-2222-4333-8444-555555555555"
+    member.update(session_id=sid, session_reason="v2 binding", pid=5150, created_ms=123456)
+    root = tmp_path / "codex-sessions"
+    log = root / "rollout-11111111-2222-4333-8444-555555555555.jsonl"
+    log.parent.mkdir(parents=True)
+    row = {
+        "type": "session_meta",
+        "timestamp": "2026-12-30T14:44:00+00:00",
+        "payload": {"id": sid},
+    }
+    log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    monkeypatch.setattr(say.say_proof.usage, "default_codex_sessions_dir", lambda: root)
+    return hc, member, sid, log
+
+
+def _q3484_only_record_path(tmp_path: Path) -> Path:
+    records = list((tmp_path / ".hx" / "outbox").rglob("*.json"))
+    assert len(records) == 1
+    return records[0]
+
+
+def _assert_q3484_bound_proof(record: dict, member: dict, sid: str) -> None:
+    proof = record.get("proof")
+    assert isinstance(proof, dict)
+    assert isinstance(proof.get("cursor"), dict)
+    assert proof["recipient"]["session_id"] == sid
+    assert proof["recipient"]["pid"] == member["pid"] > 0
+    assert proof["recipient"]["created_ms"] == member["created_ms"] > 0
+    assert proof["recipient"]["address"] == member["address"]
+
+
+@pytest.mark.parametrize("target,sender", [
+    ("dev-lead", "dev-sol-orch"),
+    ("dev-sol2", "dev-lead"),
+])
+def test_q3484_bound_error_codex_ambiguous_transport_keeps_proof_and_gives_safe_cli_diagnostic(
+        v1_steering, monkeypatch, tmp_path, capsys, target, sender):
+    if sender == "dev-sol-orch":
+        v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, member, sid, _log = _q3484_bound_error_route(
+        v1_steering, monkeypatch, tmp_path, target, sender)
+    checked = []
+
+    def fail_transport(name, text, **kwargs):
+        path = _q3484_only_record_path(tmp_path)
+        record = json.loads(path.read_text(encoding="utf-8"))
+        _assert_q3484_bound_proof(record, member, sid)
+        checked.append(path.stem)
+        raise OSError("ambiguous bound pipe")
+
+    monkeypatch.setattr(hc, "send_checked", fail_transport)
+    from hx.__main__ import main
+
+    assert main(["say", target.rsplit("-", 1)[-1], "ordinary", "bound", "note"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    lines = captured.out.splitlines()
+    assert len(lines) == 1
+    line = lines[0]
+    assert checked and checked[0] in line
+    assert "ambiguous bound pipe" in line
+    assert "uncertain" in line
+    assert "do not retry" in line
+    assert "receiver history" in line
+    assert "hx say --pending --list" in line
+    assert not re.search(r"hx say --pending (?!--list\b)", line)
+    record = json.loads(_q3484_only_record_path(tmp_path).read_text(encoding="utf-8"))
+    assert record["state"] == "uncertain"
+    assert record["delivered"] is False
+    _assert_q3484_bound_proof(record, member, sid)
+
+    assert say.retry_pending() == 1
+    assert say.retry_pending() == 1
+    assert len(hc.sent) == 0
+    assert len(hc.keys) == 0
+    record = json.loads(_q3484_only_record_path(tmp_path).read_text(encoding="utf-8"))
+    assert record["state"] == "uncertain"
+    assert record["delivered"] is False
+    assert len(checked) == 1
+
+
+@pytest.mark.parametrize("target,sender", [
+    ("dev-lead", "dev-sol-orch"),
+    ("dev-sol2", "dev-lead"),
+])
+def test_q3484_bound_error_codex_exact_successful_proof(
+        v1_steering, monkeypatch, tmp_path, target, sender):
+    if sender == "dev-sol-orch":
+        v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, member, sid, log = _q3484_bound_error_route(
+        v1_steering, monkeypatch, tmp_path, target, sender)
+    sender_member = hc.members[sender]
+    original_send = hc.send_checked
+    checked = []
+
+    def send_with_proof_check(name, text, **kwargs):
+        record = json.loads(_q3484_only_record_path(tmp_path).read_text(encoding="utf-8"))
+        _assert_q3484_bound_proof(record, member, sid)
+        checked.append(record["id"])
+        return original_send(name, text, **kwargs)
+
+    def append_receipt(name):
+        text = hc.sent[-1][1]
+        envelope = f'<hc from="{sender_member["address"]}">{text}</hc>'
+        row = {
+            "type": "event_msg",
+            "timestamp": "2026-12-30T14:44:01+00:00",
+            "payload": {"type": "user_message", "message": envelope},
+        }
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row) + "\n")
+
+    monkeypatch.setattr(hc, "send_checked", send_with_proof_check)
+    hc.on_send = append_receipt
+
+    assert say.say(target.rsplit("-", 1)[-1], "ordinary bound note") == 0
+    assert len(checked) == 1
+    assert len(hc.sent) == 1
+    assert hc.keys == []
+    record = json.loads(_q3484_only_record_path(tmp_path).read_text(encoding="utf-8"))
+    assert record["state"] == "delivered"
+    assert record["delivered"] is True
+    _assert_q3484_bound_proof(record, member, sid)
+
+
+@pytest.mark.parametrize("target,sender", [
+    ("dev-lead", "dev-sol-orch"),
+    ("dev-sol2", "dev-lead"),
+])
+def test_q3484_bound_error_codex_proven_no_send_keeps_manual_pending_path(
+        v1_steering, monkeypatch, tmp_path, capsys, target, sender):
+    if sender == "dev-sol-orch":
+        v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, member, sid, _log = _q3484_bound_error_route(
+        v1_steering, monkeypatch, tmp_path, target, sender)
+    hc.attempt_error = host.SendNotAttempted("hc not found")
+
+    assert say.say(target.rsplit("-", 1)[-1], "ordinary bound note") == 1
+    out = capsys.readouterr().out
+    record_id = _q3484_only_record_path(tmp_path).stem
+    assert record_id in out
+    assert "hc not found" in out
+    assert f"hx say --pending {record_id}" in out
+    assert hc.sent == []
+    assert hc.keys == []
+    record = json.loads(_q3484_only_record_path(tmp_path).read_text(encoding="utf-8"))
+    assert record["state"] == "pending"
+    assert record["delivered"] is False
+    _assert_q3484_bound_proof(record, member, sid)
