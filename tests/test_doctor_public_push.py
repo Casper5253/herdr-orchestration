@@ -11,6 +11,12 @@ from hx import doctor
 
 
 HOOK_BYTES = b"echo reviewed guard\n"
+REQUIRED_REPOSITORIES = [
+    "herdr-orchestration",
+    "agent-memory",
+    "jotarium-website",
+    "Casper5253.github.io",
+]
 EXPECTED_RULE = {
     "target": "branch",
     "enforcement": "active",
@@ -32,6 +38,7 @@ def _write_fixture(tmp_path: Path) -> tuple[dict[str, Path], Path]:
         "hook": {"event": "pre-push", "command": "python -m public_push_guard"},
         "script_source": "hooks/public_push_guard.py",
         "allowed_branches": ["main"],
+        "repositories": REQUIRED_REPOSITORIES,
         "main_only_rule": EXPECTED_RULE,
     }
     path = repo / "team" / "public-push-protection.json"
@@ -110,19 +117,25 @@ def _repo(name: str) -> dict:
 def _add_github_repo(fake: FakeCommands, name: str, *, rule: dict | None = None,
                      branches: list[str] | None = None) -> None:
     fake.repos_pages.setdefault(1, []).append(_repo(name))
-    fake.branches[f"me/{name}"] = {1: [{"name": branch} for branch in (branches or ["main"])]}
+    fake.branches[f"me/{name}"] = {1: [{"name": branch} for branch in (["main"] if branches is None else branches)]}
     fake.rulesets[f"me/{name}"] = {1: [{"id": 7}]}
     detail = dict(EXPECTED_RULE if rule is None else rule)
     detail.update({"id": 7, "name": "reviewed copy", "created_at": "volatile"})
     fake.ruleset_details[(f"me/{name}", 7)] = detail
 
 
+def _add_reference_inventory(fake: FakeCommands) -> None:
+    for name in REQUIRED_REPOSITORIES:
+        _add_github_repo(fake, name)
+
+
 def test_public_push_protection_healthy_fixture(tmp_path: Path) -> None:
     roots, _ = _write_fixture(tmp_path)
     fake = FakeCommands()
+    _add_reference_inventory(fake)
     _add_github_repo(fake, "one")
 
-    check = doctor._public_push_protection_check(roots, command_runner=fake)
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
 
     assert check["status"] == "ok"
     assert check["local"]["status"] == "ok"
@@ -135,9 +148,10 @@ def test_public_push_protection_changed_hook_command_and_script(tmp_path: Path) 
     fake = FakeCommands()
     fake.git_values["hook.public-guard.command"] = "python -m changed_guard"
     (roots["home"] / ".agents" / "hooks" / "public_push_guard.py").write_bytes(b"changed\n")
+    _add_reference_inventory(fake)
     _add_github_repo(fake, "one")
 
-    check = doctor._public_push_protection_check(roots, command_runner=fake)
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
 
     assert check["status"] == "drift"
     kinds = {row["kind"] for row in check["problems"]}
@@ -150,9 +164,10 @@ def test_public_push_protection_missing_hook_values_and_script(tmp_path: Path) -
     fake = FakeCommands()
     fake.git_values.clear()
     (roots["home"] / ".agents" / "hooks" / "public_push_guard.py").unlink()
+    _add_reference_inventory(fake)
     _add_github_repo(fake, "one")
 
-    check = doctor._public_push_protection_check(roots, command_runner=fake)
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
 
     assert check["status"] == "drift"
     kinds = {row["kind"] for row in check["problems"]}
@@ -165,9 +180,10 @@ def test_public_push_protection_inactive_rule_is_drift(tmp_path: Path) -> None:
     fake = FakeCommands()
     inactive = dict(EXPECTED_RULE)
     inactive["enforcement"] = "evaluate"
+    _add_reference_inventory(fake)
     _add_github_repo(fake, "one", rule=inactive)
 
-    check = doctor._public_push_protection_check(roots, command_runner=fake)
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
 
     assert check["status"] == "drift"
     assert {row["kind"] for row in check["problems"]} == {"missing-main-only-rule"}
@@ -176,9 +192,10 @@ def test_public_push_protection_inactive_rule_is_drift(tmp_path: Path) -> None:
 def test_public_push_protection_extra_public_branch_is_drift(tmp_path: Path) -> None:
     roots, _ = _write_fixture(tmp_path)
     fake = FakeCommands()
+    _add_reference_inventory(fake)
     _add_github_repo(fake, "one", branches=["main", "feature"])
 
-    check = doctor._public_push_protection_check(roots, command_runner=fake)
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
 
     assert check["status"] == "drift"
     row = next(row for row in check["problems"] if row["kind"] == "extra-public-branch")
@@ -207,7 +224,7 @@ def test_public_push_protection_paginates_inventory_and_branches(tmp_path: Path)
     detail["id"] = 7
     fake.ruleset_details[("me/target", 7)] = detail
 
-    check = doctor._public_push_protection_check(roots, command_runner=fake)
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
 
     calls = [call[2] for call in fake.calls if call[:2] == ["gh", "api"]]
     assert "users/me/repos?per_page=100&page=2" in calls
@@ -220,7 +237,7 @@ def test_public_push_protection_missing_reference_is_unknown(tmp_path: Path) -> 
     reference.unlink()
 
     fake = FakeCommands()
-    check = doctor._public_push_protection_check(roots, command_runner=fake)
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
 
     assert check["status"] == "unknown"
     assert "team/public-push-protection.json" in check["missing"]
@@ -233,7 +250,7 @@ def test_public_push_protection_incomplete_reference_is_unknown(tmp_path: Path) 
     del data["main_only_rule"]
     reference.write_text(json.dumps(data), encoding="utf-8")
 
-    check = doctor._public_push_protection_check(roots, command_runner=FakeCommands())
+    check = doctor._public_push_protection_check(roots, command_runner=FakeCommands(), network=True)
 
     assert check["status"] == "unknown"
     assert "reference active branch main_only_rule" in check["missing"]
@@ -243,9 +260,10 @@ def test_public_push_protection_incomplete_inventory_is_unknown(tmp_path: Path) 
     roots, _ = _write_fixture(tmp_path)
     fake = FakeCommands()
     fake.malformed_repo_row = True
+    _add_reference_inventory(fake)
     _add_github_repo(fake, "one")
 
-    check = doctor._public_push_protection_check(roots, command_runner=fake)
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
 
     assert check["status"] == "unknown"
     assert "incomplete inventory" in check["github"]["reason"]
@@ -256,9 +274,10 @@ def test_public_push_protection_invalid_inventory_json_is_unknown(tmp_path: Path
     fake = FakeCommands()
     endpoint = "users/me/repos?per_page=100&page=1"
     fake.invalid_json_on = endpoint
+    _add_reference_inventory(fake)
     _add_github_repo(fake, "one")
 
-    check = doctor._public_push_protection_check(roots, command_runner=fake)
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
 
     assert check["status"] == "unknown"
     assert "invalid JSON" in check["github"]["reason"]
@@ -268,6 +287,7 @@ def test_public_push_protection_invalid_inventory_json_is_unknown(tmp_path: Path
 def test_public_push_protection_github_failures_are_unknown(tmp_path: Path, failure: str) -> None:
     roots, _ = _write_fixture(tmp_path)
     fake = FakeCommands()
+    _add_reference_inventory(fake)
     _add_github_repo(fake, "one")
     if failure == "missing-gh":
         fake.missing_gh = True
@@ -278,7 +298,7 @@ def test_public_push_protection_github_failures_are_unknown(tmp_path: Path, fail
     else:
         fake.fail_on = ("repos/me/one/rulesets",)
 
-    check = doctor._public_push_protection_check(roots, command_runner=fake)
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
 
     assert check["status"] == "unknown"
     assert check["github"]["status"] == "unknown"
@@ -293,6 +313,7 @@ def test_doctor_wires_public_push_protection_into_report_and_summary(
     roots, _ = _write_fixture(tmp_path)
     fake = FakeCommands()
     fake.git_values["hook.public-guard.event"] = "changed"
+    _add_reference_inventory(fake)
     _add_github_repo(fake, "one")
     monkeypatch.setattr(doctor, "_check_workers", lambda policy, roots: {})
     monkeypatch.setattr(doctor, "_check_members",
@@ -316,3 +337,253 @@ def test_doctor_wires_public_push_protection_into_report_and_summary(
     assert report["public_push_protection"]["status"] == "drift"
     assert report["drift"] is True
     assert "public push protection: drift" in doctor._summary(report)
+
+
+def test_allowed_branches_reference_must_be_exactly_main(tmp_path: Path) -> None:
+    roots, reference = _write_fixture(tmp_path)
+    data = json.loads(reference.read_text(encoding="utf-8"))
+    data["allowed_branches"] = ["main", "release"]
+    reference.write_text(json.dumps(data), encoding="utf-8")
+
+    check = doctor._public_push_protection_check(roots, command_runner=FakeCommands(), network=True)
+
+    assert check["status"] == "unknown"
+    assert any("allowed_branches" in item and "exactly" in item for item in check["missing"])
+
+
+def test_reference_must_name_the_known_public_repositories(tmp_path: Path) -> None:
+    roots, reference = _write_fixture(tmp_path)
+    data = json.loads(reference.read_text(encoding="utf-8"))
+    data["repositories"].remove("agent-memory")
+    reference.write_text(json.dumps(data), encoding="utf-8")
+
+    check = doctor._public_push_protection_check(roots, command_runner=FakeCommands(), network=True)
+
+    assert check["status"] == "unknown"
+    assert any("repositories" in item and "agent-memory" in item for item in check["missing"])
+
+
+def test_successfully_queried_empty_public_inventory_is_unknown(tmp_path: Path) -> None:
+    roots, _ = _write_fixture(tmp_path)
+    fake = FakeCommands()
+
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
+
+    assert check["status"] == "unknown"
+    assert check["github"]["status"] == "unknown"
+    assert "empty public inventory" in check["github"]["reason"]
+
+
+def test_missing_and_additional_public_repositories_are_reported(tmp_path: Path) -> None:
+    roots, _ = _write_fixture(tmp_path)
+    fake = FakeCommands()
+    for name in REQUIRED_REPOSITORIES:
+        if name != "agent-memory":
+            _add_github_repo(fake, name)
+    _add_github_repo(fake, "new-public")
+
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
+
+    assert check["status"] == "drift"
+    row = next(row for row in check["problems"] if row["kind"] == "missing-known-repository")
+    assert row["repository"] == "agent-memory"
+    assert "me/new-public" in check["github"]["additional_repositories"]
+    assert f"repos/me/new-public/branches?per_page=100&page=1" in [
+        call[2] for call in fake.calls if call[:2] == ["gh", "api"]
+    ]
+
+
+@pytest.mark.parametrize("branches,expected_kinds", [
+    ([], {"missing-main-branch"}),
+    (["wrong"], {"missing-main-branch", "extra-public-branch"}),
+])
+def test_empty_or_wrong_sole_public_branch_is_drift(
+    tmp_path: Path, branches: list[str], expected_kinds: set[str]
+) -> None:
+    roots, _ = _write_fixture(tmp_path)
+    fake = FakeCommands()
+    _add_reference_inventory(fake)
+    fake.branches["me/herdr-orchestration"] = {1: [{"name": branch} for branch in branches]}
+
+    check = doctor._public_push_protection_check(roots, command_runner=fake, network=True)
+
+    assert check["status"] == "drift"
+    kinds = {row["kind"] for row in check["problems"] if row.get("repo") == "me/herdr-orchestration"}
+    assert expected_kinds <= kinds
+
+
+def test_plain_public_push_check_keeps_local_results_without_network(tmp_path: Path) -> None:
+    roots, _ = _write_fixture(tmp_path)
+    fake = FakeCommands()
+    _add_reference_inventory(fake)
+
+    check = doctor._public_push_protection_check(roots, command_runner=fake)
+
+    assert check["local"]["status"] == "ok"
+    assert check["github"]["status"] == "unknown"
+    assert "--ready" in check["github"]["reason"]
+    assert [call for call in fake.calls if call[:2] == ["gh", "api"]] == []
+
+
+def test_plain_doctor_with_a_valid_reference_does_no_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+
+    roots, _ = _write_fixture(tmp_path)
+    fake = FakeCommands()
+    monkeypatch.setattr(doctor, "_check_workers", lambda policy, roots: {})
+    monkeypatch.setattr(doctor, "_check_members", lambda policy, roots, now: {"status": "ok", "members": {}})
+    monkeypatch.setattr(doctor, "_scan_prose", lambda policy, roots: [])
+    monkeypatch.setattr(doctor, "_installed_files", lambda roots: [])
+    monkeypatch.setattr(doctor, "runtime", types.SimpleNamespace(status=lambda repo: {"mode": "test", "status": "ok"}))
+    monkeypatch.setattr(doctor, "_skill_eval_check", lambda policy, roots: {"status": "ok", "missing": []})
+    monkeypatch.setattr(doctor, "_skill_shadow_check", lambda roots: {"status": "ok", "skills": []})
+    monkeypatch.setattr(doctor, "_policy_references_check", lambda policy, roots: {"status": "ok", "findings": [], "missing": []})
+    monkeypatch.setattr(doctor, "_projects_check", lambda policy: {"status": "ok", "offenders": []})
+    monkeypatch.setattr(doctor, "_creator_names_check", lambda roots: {"status": "ok"})
+
+    report = doctor.doctor({}, roots, command_runner=fake)
+
+    assert report["public_push_protection"]["github"]["status"] == "unknown"
+    assert [call for call in fake.calls if call[:2] == ["gh", "api"]] == []
+
+
+def test_ready_entry_point_runs_the_network_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    roots, _ = _write_fixture(tmp_path)
+    fake = FakeCommands()
+    _add_reference_inventory(fake)
+    monkeypatch.setattr(doctor, "ready", lambda: {"ready": True, "missing": []})
+    monkeypatch.setattr(doctor, "_roots", lambda: roots)
+    monkeypatch.setattr(doctor, "_capture_command", fake)
+
+    assert doctor.main(["--ready", "--json"]) == 0
+    assert any(call[:2] == ["gh", "api"] for call in fake.calls)
+
+
+class ConcurrentFakeCommands(FakeCommands):
+    def __init__(self) -> None:
+        super().__init__()
+        import threading
+        self.lock = threading.Lock()
+        self.active = 0
+        self.max_active = 0
+
+    def __call__(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["gh", "api"] and args[2] != "user" and not args[2].startswith("users/me/repos?"):
+            with self.lock:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+            try:
+                import time
+                time.sleep(0.05)
+                return super().__call__(args)
+            finally:
+                with self.lock:
+                    self.active -= 1
+        return super().__call__(args)
+
+
+def test_ready_network_checks_repositories_concurrently(tmp_path: Path) -> None:
+    roots, _ = _write_fixture(tmp_path)
+    fake = ConcurrentFakeCommands()
+    _add_reference_inventory(fake)
+
+    check = doctor._public_push_protection_check(
+        roots, command_runner=fake, network=True, deadline_seconds=10
+    )
+
+    assert check["status"] == "ok"
+    assert fake.max_active >= 2
+
+
+class BlockingFakeCommands(FakeCommands):
+    def __init__(self) -> None:
+        super().__init__()
+        import threading
+        self.entered_blocking_query = threading.Event()
+        self.release = threading.Event()
+
+    def __call__(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["gh", "api"] and "/branches?" in args[2]:
+            self.entered_blocking_query.set()
+            self.release.wait(2)
+        return super().__call__(args)
+
+
+def test_shared_deadline_is_unknown_without_waiting_for_unfinished_workers(tmp_path: Path) -> None:
+    roots, _ = _write_fixture(tmp_path)
+    fake = BlockingFakeCommands()
+    _add_reference_inventory(fake)
+
+    import time
+    start = time.monotonic()
+    check = doctor._public_push_protection_check(
+        roots, command_runner=fake, network=True, deadline_seconds=0.15
+    )
+    elapsed = time.monotonic() - start
+    fake.release.set()
+
+    assert elapsed < 1
+    assert check["github"]["status"] == "unknown"
+    assert "deadline" in check["github"]["reason"] or "timed out" in check["github"]["reason"]
+
+
+def test_plain_main_entry_point_does_no_network_with_a_valid_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import types
+
+    roots, _ = _write_fixture(tmp_path)
+    fake = FakeCommands()
+    monkeypatch.setattr(doctor, "_roots", lambda: roots)
+    monkeypatch.setattr(doctor, "_capture_command", fake)
+    monkeypatch.setattr(doctor, "_check_workers", lambda policy, roots: {})
+    monkeypatch.setattr(doctor, "_check_members", lambda policy, roots, now: {"status": "ok", "members": {}})
+    monkeypatch.setattr(doctor, "_scan_prose", lambda policy, roots: [])
+    monkeypatch.setattr(doctor, "_installed_files", lambda roots: [])
+    monkeypatch.setattr(doctor, "runtime", types.SimpleNamespace(status=lambda repo: {"mode": "test", "status": "ok"}))
+    monkeypatch.setattr(doctor, "_skill_eval_check", lambda policy, roots: {"status": "ok", "missing": []})
+    monkeypatch.setattr(doctor, "_skill_shadow_check", lambda roots: {"status": "ok", "skills": []})
+    monkeypatch.setattr(doctor, "_policy_references_check", lambda policy, roots: {"status": "ok", "findings": [], "missing": []})
+    monkeypatch.setattr(doctor, "_projects_check", lambda policy: {"status": "ok", "offenders": []})
+    monkeypatch.setattr(doctor, "_creator_names_check", lambda roots: {"status": "ok"})
+
+    assert doctor.main([]) == 0
+    assert [call for call in fake.calls if call[:2] == ["gh", "api"]] == []
+
+
+def test_ready_entry_point_preserves_confirmed_network_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    roots, _ = _write_fixture(tmp_path)
+    fake = FakeCommands()
+    _add_reference_inventory(fake)
+    fake.branches["me/herdr-orchestration"] = {1: [{"name": "main"}, {"name": "extra"}]}
+    monkeypatch.setattr(doctor, "ready", lambda: {"ready": True, "missing": []})
+    monkeypatch.setattr(doctor, "_roots", lambda: roots)
+    monkeypatch.setattr(doctor, "_capture_command", fake)
+
+    assert doctor.main(["--ready", "--json"]) == 1
+
+
+def test_shared_deadline_includes_initial_discovery(tmp_path: Path) -> None:
+    roots, _ = _write_fixture(tmp_path)
+
+    class SlowDiscovery(FakeCommands):
+        def __call__(self, args: list[str]) -> subprocess.CompletedProcess[str]:
+            if args[:2] == ["gh", "api"] and args[2] == "user":
+                import time
+                time.sleep(2)
+            return super().__call__(args)
+
+    import time
+    start = time.monotonic()
+    check = doctor._public_push_protection_check(
+        roots, command_runner=SlowDiscovery(), network=True, deadline_seconds=0.15
+    )
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 1
+    assert check["github"]["status"] == "unknown"
+    assert "deadline" in check["github"]["reason"] or "timed out" in check["github"]["reason"]

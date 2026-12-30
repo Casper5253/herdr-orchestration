@@ -10,14 +10,16 @@ policy, from a small table of rules rather than ad hoc checks. The install
 manifest drives byte comparisons between every copied file and its repo source.
 
 Every value is ``ok``, ``drift`` (with both values) or ``unknown``. Doctor
-never probes the network and never guesses: an unreadable source is unknown,
-not assumed. ``main`` prints a human summary, or JSON with ``--json``, and
+never guesses: an unreadable source is unknown,
+not assumed. Plain doctor performs no network work; ``--ready`` is the explicit
+networked readiness path. ``main`` prints a human summary, or JSON with ``--json``, and
 exits 1 when any drift is found so it can gate later steps.
 """
 
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime as dt
 import json
 import os
@@ -25,6 +27,8 @@ import re
 import sqlite3
 import stat
 import subprocess
+import threading
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -535,11 +539,23 @@ class _PublicPushUnknown(Exception):
     pass
 
 
-def _capture_command(args: list[str]) -> subprocess.CompletedProcess[str]:
+REQUIRED_PUBLIC_REPOSITORIES = (
+    "herdr-orchestration",
+    "agent-memory",
+    "jotarium-website",
+    "Casper5253.github.io",
+)
+PUBLIC_PUSH_DEADLINE_SECONDS = 10.0
+
+
+def _capture_command(args: list[str], timeout: float = 20) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         args, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=20,
+        timeout=timeout,
     )
+
+
+_capture_command._hx_public_capture = True
 
 
 def _run_public_push_command(args: list[str], command_runner: Any) -> Any:
@@ -604,7 +620,8 @@ def _public_push_reference(roots: dict[str, Path]) -> tuple[dict[str, Any] | Non
     """Load the reviewed protection evidence; never supply a default baseline.
 
     The optional tracked JSON names the exact hook event/command, the tracked
-    script copy, allowed public branches, and canonical main-only ruleset
+    script copy, exactly ``["main"]`` as allowed public branches, the reviewed
+    public repository names in ``repositories``, and canonical main-only ruleset
     subset. This checkout currently may omit it; in that case the protection
     check is deliberately unknown rather than guessed.
     """
@@ -637,10 +654,17 @@ def _public_push_reference(roots: dict[str, Path]) -> tuple[dict[str, Any] | Non
         else:
             source_path = repo / relative
     allowed = reference.get("allowed_branches") if isinstance(reference, dict) else None
-    if (not isinstance(allowed, list) or not allowed
-            or not all(isinstance(branch, str) and branch for branch in allowed)
-            or "main" not in allowed):
-        missing.append("reference allowed_branches including main")
+    if allowed != ["main"]:
+        missing.append("reference allowed_branches exactly [main]")
+    repositories = reference.get("repositories") if isinstance(reference, dict) else None
+    required = set(REQUIRED_PUBLIC_REPOSITORIES)
+    if (not isinstance(repositories, list)
+            or not all(isinstance(name, str) and name for name in repositories)
+            or len(set(repositories)) != len(repositories)
+            or not required.issubset(set(repositories))):
+        missing.append(
+            "reference repositories naming " + ", ".join(REQUIRED_PUBLIC_REPOSITORIES)
+        )
     rule = reference.get("main_only_rule") if isinstance(reference, dict) else None
     if (not isinstance(rule, dict) or not rule
             or rule.get("target") != "branch" or rule.get("enforcement") != "active"):
@@ -711,54 +735,164 @@ def _public_push_local_check(roots: dict[str, Path], reference: dict[str, Any],
     return {"status": status, "hook": observed, "script": script, "unknown": unknowns}, problems
 
 
-def _public_push_github_check(reference: dict[str, Any], command_runner: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def _deadline_public_push_runner(command_runner: Any, deadline: float) -> Any:
+    def run(args: list[str]) -> Any:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _PublicPushUnknown("public push protection deadline expired")
+        if getattr(command_runner, "_hx_public_capture", False):
+            completed = command_runner(args, timeout=max(remaining, 0.001))
+        else:
+            box: dict[str, Any] = {}
+
+            def call() -> None:
+                try:
+                    box["completed"] = command_runner(args)
+                except BaseException as exc:
+                    box["error"] = exc
+
+            worker = threading.Thread(target=call, daemon=True)
+            worker.start()
+            worker.join(remaining)
+            if worker.is_alive():
+                raise _PublicPushUnknown("public push protection deadline expired")
+            if "error" in box:
+                raise box["error"]
+            completed = box.get("completed")
+        if time.monotonic() > deadline:
+            raise _PublicPushUnknown("public push protection deadline expired")
+        return completed
+    return run
+
+
+def _repo_protection_snapshot(full_name: str, command_runner: Any) -> dict[str, Any]:
+    branches = _gh_paginated(command_runner, f"repos/{full_name}/branches")
+    branch_names: list[str] = []
+    for branch in branches:
+        name = branch.get("name") if isinstance(branch, dict) else None
+        if not isinstance(name, str) or not name:
+            raise _PublicPushUnknown(f"incomplete inventory: malformed branch row for {full_name}")
+        branch_names.append(name)
+
+    summaries = _gh_paginated(command_runner, f"repos/{full_name}/rulesets")
+    details = []
+    for summary in summaries:
+        ruleset_id = summary.get("id") if isinstance(summary, dict) else None
+        if not isinstance(ruleset_id, int) or isinstance(ruleset_id, bool):
+            raise _PublicPushUnknown(f"incomplete inventory: malformed ruleset row for {full_name}")
+        details.append(_gh_json(command_runner, f"repos/{full_name}/rulesets/{ruleset_id}"))
+    return {"branches": branch_names, "rulesets": details}
+
+
+def _repo_protection_problems(full_name: str, snapshot: dict[str, Any], expected_rule: dict[str, Any]) -> list[dict[str, Any]]:
     problems: list[dict[str, Any]] = []
+    branch_names = snapshot["branches"]
+    main_count = branch_names.count("main")
+    if main_count == 0:
+        problems.append({"kind": "missing-main-branch", "repo": full_name})
+    elif main_count > 1:
+        problems.append({"kind": "duplicate-main-branch", "repo": full_name})
+    for branch in sorted({name for name in branch_names if name != "main"}):
+        problems.append({"kind": "extra-public-branch", "repo": full_name, "branch": branch})
+    if not any(_exact_subset(detail, expected_rule) for detail in snapshot["rulesets"]):
+        problems.append({"kind": "missing-main-only-rule", "repo": full_name})
+    return problems
+
+
+def _public_push_github_check(reference: dict[str, Any], command_runner: Any,
+                              deadline_seconds: float = PUBLIC_PUSH_DEADLINE_SECONDS) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    problems: list[dict[str, Any]] = []
+    deadline = time.monotonic() + deadline_seconds
+    timed_runner = _deadline_public_push_runner(command_runner, deadline)
     try:
-        user = _gh_json(command_runner, "user")
+        user = _gh_json(timed_runner, "user")
         login = user.get("login") if isinstance(user, dict) else None
         if not isinstance(login, str) or not login:
             raise _PublicPushUnknown("incomplete inventory: gh api user has no login")
-        raw_repos = _gh_paginated(command_runner, f"users/{login}/repos")
+        raw_repos = _gh_paginated(timed_runner, f"users/{login}/repos")
         repos: list[str] = []
         for item in raw_repos:
             if not isinstance(item, dict):
                 raise _PublicPushUnknown("incomplete inventory: malformed repository row")
+            name = item.get("name")
             full_name = item.get("full_name")
             owner = item.get("owner") if isinstance(item.get("owner"), dict) else {}
-            if not isinstance(full_name, str) or not full_name or owner.get("login") != login:
+            if (not isinstance(name, str) or not name or full_name != f"{login}/{name}"
+                    or owner.get("login") != login):
                 raise _PublicPushUnknown("incomplete inventory: malformed or non-owned public repository row")
             repos.append(full_name)
+        if not repos:
+            return {
+                "status": "unknown",
+                "repositories": [],
+                "missing_repositories": sorted(reference["repositories"]),
+                "additional_repositories": [],
+                "reason": "empty public inventory cannot prove protection",
+            }, problems
 
-        allowed = set(reference["allowed_branches"])
+        expected_names = set(reference["repositories"])
+        discovered_names = {full_name.split("/", 1)[1] for full_name in repos}
+        missing_repositories = sorted(expected_names - discovered_names)
+        additional_repositories = sorted(
+            full_name for full_name in repos if full_name.split("/", 1)[1] not in expected_names
+        )
+        for repository in missing_repositories:
+            problems.append({"kind": "missing-known-repository", "repository": repository})
+
         expected_rule = reference["main_only_rule"]
         checked: list[str] = []
-        for full_name in repos:
-            branches = _gh_paginated(command_runner, f"repos/{full_name}/branches")
-            branch_names: list[str] = []
-            for branch in branches:
-                name = branch.get("name") if isinstance(branch, dict) else None
-                if not isinstance(name, str) or not name:
-                    raise _PublicPushUnknown(f"incomplete inventory: malformed branch row for {full_name}")
-                branch_names.append(name)
-            for branch in sorted(set(branch_names) - allowed):
-                problems.append({"kind": "extra-public-branch", "repo": full_name, "branch": branch})
+        unknowns: list[str] = []
 
-            summaries = _gh_paginated(command_runner, f"repos/{full_name}/rulesets")
-            details = []
-            for summary in summaries:
-                ruleset_id = summary.get("id") if isinstance(summary, dict) else None
-                if not isinstance(ruleset_id, int) or isinstance(ruleset_id, bool):
-                    raise _PublicPushUnknown(f"incomplete inventory: malformed ruleset row for {full_name}")
-                details.append(_gh_json(command_runner, f"repos/{full_name}/rulesets/{ruleset_id}"))
-            if not any(_exact_subset(detail, expected_rule) for detail in details):
-                problems.append({"kind": "missing-main-only-rule", "repo": full_name})
-            checked.append(full_name)
-        return {"status": "ok", "repositories": checked, "reason": None}, problems
+        def evaluate(full_name: str) -> tuple[str, list[dict[str, Any]]]:
+            snapshot = _repo_protection_snapshot(full_name, timed_runner)
+            return full_name, _repo_protection_problems(full_name, snapshot, expected_rule)
+
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(repos)))
+        futures = {executor.submit(evaluate, full_name): full_name for full_name in repos}
+        try:
+            remaining = max(0.0, deadline - time.monotonic())
+            done, pending = concurrent.futures.wait(set(futures), timeout=remaining)
+            for future in done:
+                full_name = futures[future]
+                try:
+                    checked_name, repo_problems = future.result()
+                except _PublicPushUnknown as exc:
+                    unknowns.append(f"{full_name}: {exc}")
+                except Exception as exc:
+                    unknowns.append(f"{full_name}: query failed ({exc})")
+                else:
+                    checked.append(checked_name)
+                    problems.extend(repo_problems)
+            if pending:
+                for future in pending:
+                    future.cancel()
+                unknowns.append("public push protection deadline expired with unfinished repositories")
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+        checked.sort()
+        status = "unknown" if unknowns else "ok"
+        reason = "; ".join(unknowns) if unknowns else None
+        return {
+            "status": status,
+            "repositories": checked,
+            "missing_repositories": missing_repositories,
+            "additional_repositories": additional_repositories,
+            "reason": reason,
+        }, problems
     except _PublicPushUnknown as exc:
-        return {"status": "unknown", "repositories": [], "reason": str(exc)}, problems
+        return {
+            "status": "unknown",
+            "repositories": [],
+            "missing_repositories": [],
+            "additional_repositories": [],
+            "reason": str(exc),
+        }, problems
 
 
-def _public_push_protection_check(roots: dict[str, Path], command_runner: Any = None) -> dict[str, Any]:
+def _public_push_protection_check(roots: dict[str, Path], command_runner: Any = None,
+                                  network: bool = False,
+                                  deadline_seconds: float = PUBLIC_PUSH_DEADLINE_SECONDS) -> dict[str, Any]:
     command_runner = command_runner or _capture_command
     reference, reviewed_bytes, missing, reference_path = _public_push_reference(roots)
     if reference is None or reviewed_bytes is None:
@@ -771,7 +905,18 @@ def _public_push_protection_check(roots: dict[str, Path], command_runner: Any = 
             "problems": [],
         }
     local, local_problems = _public_push_local_check(roots, reference, reviewed_bytes, command_runner)
-    github, github_problems = _public_push_github_check(reference, command_runner)
+    if network:
+        github, github_problems = _public_push_github_check(
+            reference, command_runner, deadline_seconds=deadline_seconds
+        )
+    else:
+        github, github_problems = {
+            "status": "unknown",
+            "repositories": [],
+            "missing_repositories": [],
+            "additional_repositories": [],
+            "reason": "network checks run only with hx doctor --ready",
+        }, []
     problems = local_problems + github_problems
     unknown = bool(local.get("unknown")) or github.get("status") == "unknown"
     status = "drift" if problems else ("unknown" if unknown else "ok")
@@ -1333,9 +1478,11 @@ def _summary(report: dict[str, Any]) -> str:
             key_text = ", ".join(
                 row.get("key", "") if isinstance(row, dict) else str(row) for row in key_rows
             )
-            detail = problem.get("repo") or problem.get("path") or key_text
+            detail = problem.get("repo") or problem.get("repository") or problem.get("path") or key_text
             lines.append(f"drift  public push protection {problem['kind']} {detail}")
         github = public_push.get("github") or {}
+        for repo in github.get("additional_repositories", []):
+            lines.append(f"info   public push protection additional public repository {repo}")
         if github.get("status") == "unknown":
             lines.append(f"unknown public push protection github ({github.get('reason')})")
     projects = report.get("projects") or {}
@@ -1358,15 +1505,27 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.ready:
         verdict = ready()
+        protection = _public_push_protection_check(_roots(), network=True)
+        protection_ok = protection.get("status") != "drift"
         if args.json:
-            print(json.dumps(verdict, indent=2))
+            payload = dict(verdict)
+            payload["public_push_protection"] = protection
+            print(json.dumps(payload, indent=2))
         elif verdict["ready"]:
             print("ready")
         else:
             print("not ready:")
             for piece in verdict["missing"]:
                 print(f"  - {piece}")
-        return 0 if verdict["ready"] else 1
+        if not args.json and protection.get("status") != "ok":
+            print(f"public push protection: {protection.get('status')}")
+            for problem in protection.get("problems", []):
+                detail = problem.get("repo") or problem.get("repository") or problem.get("path") or problem.get("kind")
+                print(f"  - {problem.get('kind')} {detail}")
+            github = protection.get("github") or {}
+            if github.get("status") == "unknown":
+                print(f"  - github unknown: {github.get('reason')}")
+        return 0 if verdict["ready"] and protection_ok else 1
     report = doctor()
     print(json.dumps(report, indent=2) if args.json else _summary(report))
     return 1 if report["drift"] else 0
