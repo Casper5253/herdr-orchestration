@@ -3293,3 +3293,155 @@ def test_q3484_error_codex_worker_ambiguous_transport_has_one_safe_cli_diagnosti
         v1_steering, monkeypatch, tmp_path, capsys):
     _assert_q3484_ambiguous_oserror_diagnostic(
         v1_steering, monkeypatch, tmp_path, capsys, "dev-sol2", "dev-lead")
+
+
+def _q3484_bound_error_route(v1_steering, monkeypatch, tmp_path: Path, target: str, sender: str):
+    hc, member = _q3484_error_route(v1_steering, monkeypatch, target, sender)
+    sid = "11111111-2222-4333-8444-555555555555"
+    member.update(session_id=sid, session_reason="v2 binding", pid=5150, created_ms=123456)
+    root = tmp_path / "codex-sessions"
+    log = root / "rollout-11111111-2222-4333-8444-555555555555.jsonl"
+    log.parent.mkdir(parents=True)
+    row = {
+        "type": "session_meta",
+        "timestamp": "2026-12-30T14:44:00+00:00",
+        "payload": {"id": sid},
+    }
+    log.write_text(json.dumps(row) + "\n", encoding="utf-8")
+    monkeypatch.setattr(say.say_proof.usage, "default_codex_sessions_dir", lambda: root)
+    return hc, member, sid, log
+
+
+def _q3484_only_record_path(tmp_path: Path) -> Path:
+    records = list((tmp_path / ".hx" / "outbox").rglob("*.json"))
+    assert len(records) == 1
+    return records[0]
+
+
+def _assert_q3484_bound_proof(record: dict, member: dict, sid: str) -> None:
+    proof = record.get("proof")
+    assert isinstance(proof, dict)
+    assert isinstance(proof.get("cursor"), dict)
+    assert proof["recipient"]["session_id"] == sid
+    assert proof["recipient"]["pid"] == member["pid"] > 0
+    assert proof["recipient"]["created_ms"] == member["created_ms"] > 0
+    assert proof["recipient"]["address"] == member["address"]
+
+
+@pytest.mark.parametrize("target,sender", [
+    ("dev-lead", "dev-sol-orch"),
+    ("dev-sol2", "dev-lead"),
+])
+def test_q3484_bound_error_codex_ambiguous_transport_keeps_proof_and_gives_safe_cli_diagnostic(
+        v1_steering, monkeypatch, tmp_path, capsys, target, sender):
+    if sender == "dev-sol-orch":
+        v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, member, sid, _log = _q3484_bound_error_route(
+        v1_steering, monkeypatch, tmp_path, target, sender)
+    checked = []
+
+    def fail_transport(name, text, **kwargs):
+        path = _q3484_only_record_path(tmp_path)
+        record = json.loads(path.read_text(encoding="utf-8"))
+        _assert_q3484_bound_proof(record, member, sid)
+        checked.append(path.stem)
+        raise OSError("ambiguous bound pipe")
+
+    monkeypatch.setattr(hc, "send_checked", fail_transport)
+    from hx.__main__ import main
+
+    assert main(["say", target.rsplit("-", 1)[-1], "ordinary", "bound", "note"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    lines = captured.out.splitlines()
+    assert len(lines) == 1
+    line = lines[0]
+    assert checked and checked[0] in line
+    assert "ambiguous bound pipe" in line
+    assert "uncertain" in line
+    assert "do not retry" in line
+    assert "receiver history" in line
+    assert "hx say --pending --list" in line
+    assert not re.search(r"hx say --pending (?!--list\b)", line)
+    record = json.loads(_q3484_only_record_path(tmp_path).read_text(encoding="utf-8"))
+    assert record["state"] == "uncertain"
+    assert record["delivered"] is False
+    _assert_q3484_bound_proof(record, member, sid)
+
+    assert say.retry_pending() == 1
+    assert say.retry_pending() == 1
+    assert len(hc.sent) == 0
+    assert len(hc.keys) == 0
+    record = json.loads(_q3484_only_record_path(tmp_path).read_text(encoding="utf-8"))
+    assert record["state"] == "uncertain"
+    assert record["delivered"] is False
+
+
+@pytest.mark.parametrize("target,sender", [
+    ("dev-lead", "dev-sol-orch"),
+    ("dev-sol2", "dev-lead"),
+])
+def test_q3484_bound_error_codex_exact_successful_proof(
+        v1_steering, monkeypatch, tmp_path, target, sender):
+    if sender == "dev-sol-orch":
+        v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, member, sid, log = _q3484_bound_error_route(
+        v1_steering, monkeypatch, tmp_path, target, sender)
+    sender_member = hc.members[sender]
+    original_send = hc.send_checked
+    checked = []
+
+    def send_with_proof_check(name, text, **kwargs):
+        record = json.loads(_q3484_only_record_path(tmp_path).read_text(encoding="utf-8"))
+        _assert_q3484_bound_proof(record, member, sid)
+        checked.append(record["id"])
+        return original_send(name, text, **kwargs)
+
+    def append_receipt(name):
+        text = hc.sent[-1][1]
+        envelope = f'<hc from="{sender_member["address"]}">{text}</hc>'
+        row = {
+            "type": "event_msg",
+            "timestamp": "2026-12-30T14:44:01+00:00",
+            "payload": {"type": "user_message", "message": envelope},
+        }
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row) + "\n")
+
+    monkeypatch.setattr(hc, "send_checked", send_with_proof_check)
+    hc.on_send = append_receipt
+
+    assert say.say(target.rsplit("-", 1)[-1], "ordinary bound note") == 0
+    assert len(checked) == 1
+    assert len(hc.sent) == 1
+    assert hc.keys == []
+    record = json.loads(_q3484_only_record_path(tmp_path).read_text(encoding="utf-8"))
+    assert record["state"] == "delivered"
+    assert record["delivered"] is True
+    _assert_q3484_bound_proof(record, member, sid)
+
+
+@pytest.mark.parametrize("target,sender", [
+    ("dev-lead", "dev-sol-orch"),
+    ("dev-sol2", "dev-lead"),
+])
+def test_q3484_bound_error_codex_proven_no_send_keeps_manual_pending_path(
+        v1_steering, monkeypatch, tmp_path, capsys, target, sender):
+    if sender == "dev-sol-orch":
+        v1_steering.members["dev-sol-orch"] = _member("dev-sol-orch", status="working", address="t8m")
+    hc, member, sid, _log = _q3484_bound_error_route(
+        v1_steering, monkeypatch, tmp_path, target, sender)
+    hc.attempt_error = host.SendNotAttempted("hc not found")
+
+    assert say.say(target.rsplit("-", 1)[-1], "ordinary bound note") == 1
+    out = capsys.readouterr().out
+    record_id = _q3484_only_record_path(tmp_path).stem
+    assert record_id in out
+    assert "hc not found" in out
+    assert f"hx say --pending {record_id}" in out
+    assert hc.sent == []
+    assert hc.keys == []
+    record = json.loads(_q3484_only_record_path(tmp_path).read_text(encoding="utf-8"))
+    assert record["state"] == "pending"
+    assert record["delivered"] is False
+    _assert_q3484_bound_proof(record, member, sid)
