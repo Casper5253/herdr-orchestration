@@ -1,7 +1,9 @@
 [
   {"source": "team/Start-HerdrTeam.ps1", "target": ".herdr-team/Start-HerdrTeam.ps1"},
   {"source": "team/Start-HerdrAppTeam.ps1", "target": ".herdr-team/Start-HerdrAppTeam.ps1"},
+  {"source": "team/cpu_limit.py", "target": ".herdr-team/cpu_limit.py"},
   {"source": "team/DevinModelGate.ps1", "target": ".herdr-team/DevinModelGate.ps1"},
+  {"source": "team/stall_watch.py", "target": ".herdr-team/stall_watch.py"},
   {"source": "team/Set-HerdrLead.ps1", "target": ".herdr-team/Set-HerdrLead.ps1"},
   {"source": "team/Resolve-HxPolicy.ps1", "target": ".herdr-team/Resolve-HxPolicy.ps1"},
   {"source": "team/claude-settings.json", "target": ".herdr-team/claude-settings.json"},

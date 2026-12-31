@@ -6,12 +6,13 @@ import json
 import os
 import time
 import types
+import time
 import uuid
 from pathlib import Path
 
 import pytest
 
-from hx import host, say, say_intent, say_outbox, say_routing
+from hx import host, notice_summary, say, say_intent, say_outbox, say_routing
 from screen_helpers import screen_text
 from hx.__main__ import main
 
@@ -313,9 +314,11 @@ def test_fresh_and_unexpired_uncertain_records_are_preserved_until_proof_or_expi
         env.tmp, body="fresh pending", state="pending", created_at=iso(-300),
         expires_at=iso(3600), session_id="ses-opencode", message_id="fresh-pending")
     all_before = {path: path.read_bytes() for path in (fresh_uncertain, old_unexpired, fresh_pending)}
+    directory = env.tmp / ".hx"
+    notice_summary.scan(directory, "dev", [directory / "outbox"], time.time(), dry_run=False)
     assert say.retry_pending(list_only=True) == 1
     assert env.hc.sent == []
-    assert "Pending fresh-pending" in capsys.readouterr().out
+    assert "fresh-pending" in capsys.readouterr().out
     assert all(path.read_bytes() == all_before[path] for path in all_before)
 
 

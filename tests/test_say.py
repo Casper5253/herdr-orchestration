@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from hx import host, say, say_outbox, usage
+from hx import host, notice_summary, say, say_outbox, usage
 from hx.__main__ import main
 
 AGENTS = {"result": {"agents": [
@@ -158,8 +158,10 @@ def test_say_force_delivers_the_89_percent_replay(monkeypatch, sent):
     assert len(sent) == 1
 
 
-@pytest.mark.parametrize('value, timestamp', [(.749, 'fresh'), (.89, 'stale')])
-def test_say_below_pressure_or_stale_sample_still_sends(monkeypatch, sent, value, timestamp):
+@pytest.mark.parametrize('value, timestamp, expected, sent_count', [
+    (.749, 'fresh', 0, 1), (.89, 'stale', 1, 0),
+])
+def test_say_uses_the_last_measurement_even_when_old(monkeypatch, sent, value, timestamp, expected, sent_count):
     monkeypatch.setenv('HERDR_PANE_ID', 'w8:p2')
     monkeypatch.setattr(usage, 'load_policy', lambda: {
         'team_prefix': 'dev-', 'context': {'pressure_threshold': .75},
@@ -168,8 +170,8 @@ def test_say_below_pressure_or_stale_sample_still_sends(monkeypatch, sent, value
         'session_id': 'sid', 'utilisation': value,
         'sampled_at': say.context._now().isoformat() if timestamp == 'fresh' else '2000-01-01T00:00:00Z',
     })
-    assert main(['say', 'opencode', 'continue']) == 0
-    assert len(sent) == 1
+    assert main(['say', 'opencode', 'continue']) == expected
+    assert len(sent) == sent_count
 
 
 def test_say_unknown_telemetry_does_not_warn_or_block(monkeypatch: pytest.MonkeyPatch, sent: list[list[str]], capsys: pytest.CaptureFixture[str]) -> None:
@@ -435,6 +437,12 @@ def test_pending_retries_and_prints_only_the_sent_records(
     assert len(sent) == 1
 
 
+def _scan(tmp_path):
+    directory = tmp_path / ".hx"
+    notice_summary.scan(directory, "dev", [directory / "outbox"],
+                        datetime.datetime.now(datetime.timezone.utc).timestamp(), dry_run=False)
+
+
 def test_pending_list_shows_the_kept_uncertain_records(
     monkeypatch: pytest.MonkeyPatch, sent: list[list[str]], tmp_path,
     capsys: pytest.CaptureFixture[str],
@@ -442,10 +450,13 @@ def test_pending_list_shows_the_kept_uncertain_records(
     monkeypatch.setenv("HERDR_PANE_ID", "w8:p2")
     _record(tmp_path, "uncertain-1", "dev-codex", "dev__codex", "dev-opencode",
             "2026-11-13T00:00:00+00:00")
+    _scan(tmp_path)
     assert main(["say", "--pending", "--list"]) == 1
     output = capsys.readouterr().out
-    assert "uncertain-1 -> dev-opencode" in output
-    assert "uncertain delivery" in output
+    row = json.loads(output)
+    assert row["target"] == "dev-opencode"
+    assert row["entries"][0]["id"] == "uncertain-1"
+    assert row["entries"][0]["state"] == "uncertain"
 
 
 @pytest.mark.parametrize("flags", [["--pending", "--list"], ["--list"]])
@@ -458,12 +469,13 @@ def test_pending_list_leaves_held_messages_untouched(monkeypatch, sent, tmp_path
             (now - datetime.timedelta(hours=5)).isoformat(), state="pending")
     before = {path.name: path.read_bytes() for path in fresh.parent.iterdir()}
 
+    _scan(tmp_path)
     assert main(["say", *flags]) == 0
     assert sent == []
     assert {path.name: path.read_bytes() for path in fresh.parent.iterdir()} == before
     output = capsys.readouterr().out
-    assert "Pending fresh -> dev-opencode" in output
-    assert "Pending stale -> dev-claude" in output
+    assert [(row["entries"][0]["id"], row["target"]) for row in map(json.loads, output.splitlines())] == [
+        ("fresh", "dev-opencode"), ("stale", "dev-claude")]
 
 
 
@@ -544,6 +556,7 @@ def test_a_busy_worker_records_queued_busy_then_submitted(
     assert all(entry.get("at") for entry in record["history"])
 
     capsys.readouterr()
+    _scan(tmp_path)
     assert say.retry_pending(list_only=True) == 0
     line = capsys.readouterr().out
     assert "queued-busy since" in line
@@ -569,9 +582,11 @@ def test_an_old_record_without_history_still_lists(
     _record(tmp_path, "old-1", "dev-codex", "dev__codex", "dev-opencode",
             created, state="pending")
 
+    _scan(tmp_path)
     assert main(["say", "--pending", "--list"]) == 0
     output = capsys.readouterr().out
-    assert "old-1 -> dev-opencode" in output
+    assert json.loads(output)["target"] == "dev-opencode"
+    assert "old-1" in output
     assert "held since" in output
     assert f"first held {created}" in output
 
@@ -597,6 +612,7 @@ def test_pending_list_shows_every_transition_with_its_reason(
         "state": "pending", "delivered": False, "history": history,
     }), encoding="utf-8")
 
+    _scan(tmp_path)
     assert main(["say", "--pending", "--list"]) == 0
     output = capsys.readouterr().out
     positions = [output.find(f"{entry['state']} {entry['at']}") for entry in history]
@@ -883,11 +899,12 @@ def test_pending_list_shows_aged_inbound_accepted_reports(monkeypatch, sent, tmp
     path.write_text(json.dumps(record), encoding="utf-8")
 
     monkeypatch.setenv("HERDR_PANE_ID", "w8:p1")
+    _scan(tmp_path)
     assert main(["say", "--pending", "--list"]) == 0
     output = capsys.readouterr().out
     assert path.stem in output
     assert "dev-codex" in output
-    assert "3d" in output
+    assert json.loads(output)["entries"][0]["created"] == datetime.datetime.fromisoformat(old).timestamp()
     assert "WHY: aged" not in output
     assert "No pending messages" not in output
     assert say._record_state(say._read_record(path)) == "accepted"

@@ -8,6 +8,8 @@
 # Existing panes are not moved. -DevinCwd defaults to -Project. -Lead (the grid anchor that gets role=<policy
 # lead_role>) defaults to this terminal. -DryRun prints every hc and herdr-app command
 # it would run and runs none of them (roster queries still run).
+# Non-dry exit codes: 0 when every seat is model-verified, 3 when the team is ready but one or
+# more seats are unverified, and 1 for a wrong model, model-policy fault, or hard error.
 param(
     [Parameter(Mandatory)][string]$Project,
     [ValidateSet('dev')][string]$Team = 'dev',
@@ -110,6 +112,9 @@ if ($PSBoundParameters.ContainsKey('DeepAstraEffort')) { $v1Config.DeepAstraEffo
 if ($v1Config.DeepAstraEffort -notin @('medium','high','xhigh')) {
     throw 'team_v1.astra-deep.effort must be medium, high, or xhigh.'
 }
+$flatCodexModel = if ($policy.codex -and $policy.codex.strong_model) { [string]$policy.codex.strong_model } else { $null }
+$flatCodexModelFlag = if ($flatCodexModel) { " -m $flatCodexModel" } else { '' }
+$codexModelFault = if ($flatCodexModel) { $null } else { 'policy.codex.strong_model is not set' }
 
 $v1Builders = [ordered]@{}
 if ($policy.team_v1) {
@@ -204,6 +209,85 @@ function Get-SessionSecrets([string[]]$Argv, [switch]$RedactSession) {
     return @($secrets | Select-Object -Unique)
 }
 
+function Resolve-CloseGatePython {
+    $command = Get-Command python -ErrorAction SilentlyContinue
+    if ($command) {
+        if ($command.CommandType -in @('Function', 'Filter', 'Alias')) { return 'python' }
+        return $command.Source
+    }
+    throw 'No Python executable found for the shared close gate.'
+}
+
+function Get-RealSeatArgv($Argv) {
+    $parts = @($Argv | ForEach-Object { [string]$_ })
+    for ($index = 0; $index -lt $parts.Count; $index++) {
+        if ($parts[$index] -ne '--' -or $index -eq 0) { continue }
+        $before = @($parts[0..($index - 1)])
+        $helper = @($before | Where-Object { $_.ToLowerInvariant().EndsWith('cpu_limit.py') }).Count -gt 0 -and $before -contains 'start'
+        if ($helper -and $index + 1 -lt $parts.Count) { return @($parts[($index + 1)..($parts.Count - 1)]) }
+    }
+    return $parts
+}
+
+$script:CpuLimitLaunchCount = 0
+function Get-CpuLimitedStart([string]$Name, [object[]]$Command) {
+    $helper = Join-Path $dir 'cpu_limit.py'
+    if (-not (Test-Path -LiteralPath $helper -PathType Leaf)) {
+        throw "cpu limit helper is missing beside the launcher at '$helper'; install team/cpu_limit.py before starting seats."
+    }
+    $python = Resolve-CloseGatePython
+    $script:CpuLimitLaunchCount += 1
+    $safeName = ($Name -replace '[^A-Za-z0-9_.-]', '-')
+    $stateDir = Join-Path $Project '.hx\cpu-limit'
+    $record = Join-Path $stateDir ("launcher-{0}-{1}-{2}.json" -f $safeName, $PID, $script:CpuLimitLaunchCount)
+    $argv = @($python, $helper, '--state', $stateDir, 'start', '--record', $record, '--') + @($Command)
+    return [pscustomobject]@{ Argv = $argv; Record = $record }
+}
+
+function Write-CpuLimitStartOutcome([string]$Name, [string]$RecordPath) {
+    if ($DryRun) { return }
+    $deadline = [DateTime]::UtcNow.AddSeconds(3)
+    while (-not (Test-Path -LiteralPath $RecordPath -PathType Leaf) -and [DateTime]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not (Test-Path -LiteralPath $RecordPath -PathType Leaf)) {
+        Write-Output "$Name cpu limit membership is unknown: the helper wrote no start record"
+        return
+    }
+    $record = try { Get-Content -LiteralPath $RecordPath -Raw | ConvertFrom-Json } catch { $null }
+    if (-not $record) {
+        Write-Output "$Name cpu limit membership is unknown: the helper start record is unreadable"
+        return
+    }
+    if ($record.warning) {
+        Write-Output "$Name cpu limit: $($record.warning)"
+    } elseif ($record.status -eq 'inside') {
+        Write-Output "$Name inside shared 70 percent CPU job"
+    } else {
+        Write-Output "$Name cpu limit membership is $($record.status)"
+    }
+}
+
+function Invoke-SharedCloseGate([string]$Address, [string]$Reason) {
+    $python = Resolve-CloseGatePython
+    $gate = Resolve-CloseGate
+    $gateArgv = @($gate, 'close-address', '--address', $Address, '--reason', $Reason, '--json', '--hc', [string]$hostTools.hc)
+    if ($DryRun) { $gateArgv += '--pretend' }
+    if ($DryRun -and $Address -like 't-new-*') {
+        [Console]::WriteLine((Format-Command (@('python') + $gateArgv)))
+        return [pscustomobject]@{ outcome = 'pretend'; address = $Address }
+    }
+    $out = & $python @gateArgv | Out-String
+    $exitCode = $LASTEXITCODE
+    $result = try { $out | ConvertFrom-Json } catch { $null }
+    if ($exitCode -ne 0 -or -not $result -or $result.outcome -notin @('closed', 'pretend')) {
+        $field = if ($result -and $result.refusal_field) { $result.refusal_field } else { 'gate' }
+        $detail = if ($result -and $result.detail) { $result.detail } else { $out.Trim() }
+        throw "shared close gate refused $Address at ${field}: $detail"
+    }
+    return $result
+}
+
 function Invoke-Planned([string[]]$Argv, [switch]$RedactSession) {
     if ($DryRun) { [Console]::WriteLine((Format-Command $Argv -RedactSession:$RedactSession)); return }
     $rest = @($Argv | Select-Object -Skip 1)
@@ -253,6 +337,14 @@ function Get-MuseWatcherStatus {
         throw 'hx muse status --json returned no watcher state.'
     }
     return $status
+}
+
+function Resolve-CloseGate {
+    $gate = Join-Path (Resolve-HxRuntime) 'hx\close_seat.py'
+    if (-not (Test-Path -LiteralPath $gate -PathType Leaf)) {
+        throw "shared close gate is missing from the pinned hx runtime at '$gate'; repair or roll back the hx runtime."
+    }
+    return $gate
 }
 
 function Resolve-HxRuntime {
@@ -397,6 +489,8 @@ function Wait-AppPane([string]$Terminal) {
     }
 }
 
+# Fail before any launch or cleanup if the installed runtime cannot close seats.
+Resolve-CloseGate | Out-Null
 $lsOut = & $hostTools.hc ls --json
 if ($LASTEXITCODE -ne 0) { throw 'hc ls --json failed.' }
 $roster = try { $lsOut | Out-String | ConvertFrom-Json } catch { throw 'hc ls --json returned no JSON.' }
@@ -440,30 +534,38 @@ if ($Structure -eq 'v1') {
         Cwd = $Project
         Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', $coordinatorCommand)
         Provider = 'codex'; Pod = $null; Slot = $null; Space = $v1Config.LeadsSpace; RootSpace = $false; Cloud = $false
+        ExpectedModel = $v1Config.CoordinatorModel
+        ExpectedModelFault = if ($coordinatorSpec -and $coordinatorSpec.model) { $null } else { "policy.team_v1.$coordinatorRole.model is not set" }
     }
     $roles['sol1'] = @{
         Cwd = $Pod1Project
         Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', (Add-PasteSetting (Add-AutoCompactLimit $solCommand 'sol1') 'sol1'))
         Provider = 'codex'; Pod = '1'; Slot = $null; Space = $v1Config.Pod1Space; RootSpace = $true; Cloud = $false
+        ExpectedModel = $v1Config.SolModel; ExpectedModelFault = $codexModelFault
     }
     $roles['cloud1'] = @{
         Cwd = $Pod1Project; Argv = $null
         Provider = 'devin'; Pod = '1'; Slot = $v1Config.Cloud1Slot; Space = $v1Config.Pod1Space; RootSpace = $false; Cloud = $true; Parent = 'sol1'
+        ExpectedModel = $null; ExpectedModelFault = $null
     }
     $roles['sol2'] = @{
         Cwd = $Project
         Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', (Add-PasteSetting (Add-AutoCompactLimit $solCommand 'sol2') 'sol2'))
         Provider = 'codex'; Pod = '2'; Slot = $null; Space = $v1Config.Pod2Space; RootSpace = $true; Cloud = $false
+        ExpectedModel = $v1Config.SolModel; ExpectedModelFault = $codexModelFault
     }
     $roles['cloud2'] = @{
         Cwd = $Project; Argv = $null
         Provider = 'devin'; Pod = '2'; Slot = $v1Config.Cloud2Slot; Space = $v1Config.Pod2Space; RootSpace = $false; Cloud = $true; Parent = 'sol2'
+        ExpectedModel = $null; ExpectedModelFault = $null
     }
     if ($DeepAstra) {
         $roles['astra-deep'] = @{
             Cwd = $Project
             Argv = @('powershell', '-NoLogo', '-NoExit', '-Command', (Add-PasteSetting (Add-AutoCompactLimit $deepAstraCommand 'astra-deep') 'astra-deep'))
             Provider = 'codex'; Pod = $null; Slot = $null; Space = $v1Config.LeadsSpace; RootSpace = $false; Cloud = $false
+            ExpectedModel = $v1Config.DeepAstraModel
+            ExpectedModelFault = if ($policy.team_v1 -and $policy.team_v1.'astra-deep' -and $policy.team_v1.'astra-deep'.model) { $null } else { 'policy.team_v1.astra-deep.model is not set' }
         }
     }
     $v1DevinBuilderRoles = @($v1Builders.Keys | Where-Object { $v1Builders[$_].Kind -eq 'devin' })
@@ -501,10 +603,13 @@ if ($Structure -eq 'v1') {
                 ("`$env:OPENCODE_DB=(hx opencode-db $builderRole); if (`$LASTEXITCODE -or -not `$env:OPENCODE_DB) { throw 'no database for $builderRole' }; " +
                     "`$env:OPENCODE_CONFIG='$opencodeConfig'; opencode -m $opencodeModel"))
         }
+        $builderExpected = if ($builder.Kind -eq 'devin') { $devinModel } else { $opencodeModel }
+        $builderFault = if ($builder.Kind -eq 'devin' -and -not $devinModel) { 'policy.devin.models.medium is not set' } else { $null }
         $roles[$builderRole] = @{
             Cwd = $builderCwd; Argv = $builderArgv; Provider = $builder.Kind; Pod = $builder.Pod
             Slot = $null; Space = $builder.Space; RootSpace = $false; Cloud = $false
             Parent = $builder.Parent; Builder = $true; State = $builderState
+            ExpectedModel = $builderExpected; ExpectedModelFault = $builderFault
         }
     }
 } else {
@@ -512,20 +617,23 @@ if ($Structure -eq 'v1') {
         codex = @{
             Cwd = $Project
             Argv = @('powershell', '-NoLogo', '-NoExit', '-Command',
-                "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev")
+                "`$env:PATH='$codexBin;'+`$env:PATH; codex --no-daemon -p trusted-dev$flatCodexModelFlag")
             Provider = 'codex'; Pod = $null; Slot = $null; Cloud = $false
+            ExpectedModel = $flatCodexModel; ExpectedModelFault = $codexModelFault
         }
         devin = @{
             Cwd = $DevinCwd
             Argv = @('devin', '--model', $devinModel, '--config', (Join-Path $devinState 'config.json'),
                 '--permission-mode', 'dangerous', '--export', (Join-Path $devinState 'transcript.json'))
             Provider = 'devin'; Pod = $null; Slot = $null; Cloud = $false
+            ExpectedModel = $devinModel; ExpectedModelFault = $null
         }
         opencode = @{
             Cwd = $Project
             Argv = @('powershell', '-NoLogo', '-NoExit', '-Command',
                 "`$env:OPENCODE_CONFIG='$opencodeConfig'; opencode -m $opencodeModel")
             Provider = 'opencode'; Pod = $null; Slot = $null; Cloud = $false
+            ExpectedModel = $opencodeModel; ExpectedModelFault = $null
         }
     }
     if (-not $devinInPlan) { $roles.Remove('devin') | Out-Null }
@@ -554,6 +662,21 @@ function Get-ProviderKind($Detail) {
     }
 }
 
+function Test-SeatProvider($Detail, [string]$Expected) {
+    if ((Get-ProviderKind $Detail) -eq $Expected) { return $true }
+    if ($null -ne $Detail.status) { return $false }
+    $argv = @(Get-RealSeatArgv $Detail.argv)
+    if ($Expected -eq 'devin') {
+        return $argv.Count -gt 0 -and [IO.Path]::GetFileNameWithoutExtension($argv[0]) -eq 'devin'
+    }
+    if ($argv.Count -ge 3 -and [IO.Path]::GetFileNameWithoutExtension($argv[0]) -in @('powershell', 'pwsh')) {
+        $commandIndex = [array]::IndexOf($argv, '-Command')
+        return $commandIndex -ge 0 -and $commandIndex + 1 -lt $argv.Count -and
+            $argv[$commandIndex + 1] -match "(?:^|;)\s*$Expected(?:\s|$)"
+    }
+    return $false
+}
+
 function Get-DevinArgvModel([string[]]$Argv) {
     $models = @()
     for ($i = 0; $i -lt $Argv.Count; $i++) {
@@ -567,6 +690,309 @@ function Get-DevinArgvModel([string[]]$Argv) {
     }
     if ($models.Count -ne 1 -or -not $models[0]) { return $null }
     return $models[0]
+}
+
+function Get-SeatModelsFromArgv([string[]]$Argv) {
+    $models = @()
+    for ($i = 0; $i -lt $Argv.Count; $i++) {
+        $token = [string]$Argv[$i]
+        if ($token -in @('--model', '-m')) {
+            if ($i + 1 -lt $Argv.Count -and $Argv[$i + 1] -and -not ([string]$Argv[$i + 1]).StartsWith('-')) {
+                $models += [string]$Argv[$i + 1]
+                $i++
+            }
+        } elseif ($token -like '--model=*') {
+            $models += $token.Substring('--model='.Length)
+        } else {
+            foreach ($match in [regex]::Matches($token, '(?:^|\s)(?:--model|-m)\s+([^\s]+)')) {
+                $models += [string]$match.Groups[1].Value
+            }
+        }
+    }
+    return @($models | Where-Object { $_ } | Select-Object -Unique)
+}
+
+function Get-SeatDetailModel($Detail) {
+    $models = @()
+    if ($Detail.argv) { $models += @(Get-SeatModelsFromArgv @(Get-RealSeatArgv $Detail.argv)) }
+    if ($Detail.foreground -and $Detail.foreground.argv) {
+        $models += @(Get-SeatModelsFromArgv @(Get-RealSeatArgv $Detail.foreground.argv))
+    }
+    $unique = @($models | Where-Object { $_ } | Select-Object -Unique)
+    if ($unique.Count -ne 1) { return $null }
+    return [string]$unique[0]
+}
+
+function Get-ModelFromScreen([string]$Text, [string]$Provider) {
+    if (-not $Text) { return $null }
+    $models = @()
+    $options = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
+    foreach ($pattern in @('swe-2-1-[a-z0-9]+(?:-[a-z0-9]+)*', 'gpt-\d+(?:\.\d+)?-[a-z0-9]+(?:-[a-z0-9]+)*', 'opencode-go/[a-z0-9][a-z0-9._-]*')) {
+        foreach ($match in [regex]::Matches($Text, $pattern, $options)) { $models += $match.Value.ToLowerInvariant() }
+    }
+    if ($Provider -eq 'devin') {
+        foreach ($match in [regex]::Matches($Text, 'SWE-2\.1\s+(XHigh|Max|High|Medium|Low)\b', $options)) {
+            $models += ('swe-2-1-' + $match.Groups[1].Value.ToLowerInvariant())
+        }
+    } elseif ($Provider -eq 'codex') {
+        foreach ($match in [regex]::Matches($Text, 'GPT-(\d+(?:\.\d+)?)\s+([A-Za-z][A-Za-z0-9]*)(?=\s+(?:low|medium|high|xhigh|max)\b|\s|$)', $options)) {
+            $models += ('gpt-' + $match.Groups[1].Value.ToLowerInvariant() + '-' + $match.Groups[2].Value.ToLowerInvariant())
+        }
+    }
+    $unique = @($models | Where-Object { $_ } | Select-Object -Unique)
+    if ($unique.Count -ne 1) { return $null }
+    return [string]$unique[0]
+}
+
+function Get-SeatActualModel($Detail) {
+    $actual = Get-SeatDetailModel $Detail
+    if ($actual) { return $actual }
+    $address = [string]$Detail.address
+    if (-not $address) { return $null }
+    $out = & $hostTools.hc read $address 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { return $null }
+    return Get-ModelFromScreen $out (Get-ProviderKind $Detail)
+}
+
+function Get-SeatModelOutcome([string]$Address, [string]$Name, $Spec) {
+    $expected = if ($Spec.ExpectedModel) { [string]$Spec.ExpectedModel } else { $null }
+    $fault = if ($Spec.ExpectedModelFault) { [string]$Spec.ExpectedModelFault } else { $null }
+    $actual = $null
+    $fresh = $null
+    $providerOk = $false
+    $sameCwd = $false
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    while ([DateTime]::UtcNow -le $deadline) {
+        $out = & $hostTools.hc get $Address --json 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) {
+            $fresh = try { $out | ConvertFrom-Json } catch { $null }
+            if ($fresh) {
+                $providerOk = Test-SeatProvider $fresh ([string]$Spec.Provider)
+                try { $sameCwd = (Resolve-Path $fresh.cwd).Path -eq $Spec.Cwd } catch { $sameCwd = $false }
+                if ($providerOk -and $sameCwd) {
+                    if (-not $expected) { break }
+                    $actual = Get-SeatActualModel $fresh
+                    if ($actual) { break }
+                    if ([string]$fresh.status.state -in @('done', 'idle')) { break }
+                }
+            }
+        }
+        if (-not $expected) { break }
+        Start-Sleep -Milliseconds 500
+    }
+    if (-not $providerOk -or -not $sameCwd) {
+        $seenProvider = if ($fresh) { Get-ProviderKind $fresh } else { '<unreadable>' }
+        $seenCwd = if ($fresh) { [string]$fresh.cwd } else { '<unreadable>' }
+        throw "$Name at $Address did not prove agent $($Spec.Provider) and folder $($Spec.Cwd) after start; saw agent $seenProvider folder $seenCwd."
+    }
+    $outcome = 'unverified'
+    $reason = $null
+    if ($expected -and $actual -and $actual -ceq $expected) {
+        $outcome = 'verified'
+    } elseif ($expected -and $actual) {
+        $outcome = 'wrong'
+    } elseif (-not $expected) {
+        $reason = 'no expected model configured'
+        if ($fault) { $reason += " ($fault)" }
+    } else {
+        $reason = 'model not readable'
+    }
+    return [pscustomobject]@{
+        Address = $Address; Name = $Name; Provider = [string]$Spec.Provider; Folder = [string]$Spec.Cwd
+        Expected = $expected; Actual = $actual; Outcome = $outcome; Reason = $reason; PolicyFault = $fault
+    }
+}
+
+function Write-ModelOutcomeSummary($Roles, $Live, [string]$Team) {
+    if ($DryRun) { return 0 }
+    $outcomes = @()
+    foreach ($role in $Roles.Keys) {
+        if (-not $Live.ContainsKey($role)) { throw "$Team-$role did not start and cannot be model-proven." }
+        $outcomes += Get-SeatModelOutcome ([string]$Live[$role]) "$Team-$role" $Roles[$role]
+    }
+    foreach ($item in $outcomes) {
+        if ($item.Outcome -eq 'verified') {
+            [Console]::WriteLine("verified $($item.Address) ($($item.Name)) agent=$($item.Provider) model=$($item.Expected) folder=$($item.Folder)")
+        } elseif ($item.Outcome -eq 'wrong') {
+            [Console]::WriteLine("wrong model $($item.Address) ($($item.Name)): expected $($item.Expected) actual $($item.Actual); seat left open")
+        } else {
+            [Console]::WriteLine("unverified model $($item.Address) ($($item.Name)): $($item.Reason); seat left open")
+        }
+    }
+    $wrong = @($outcomes | Where-Object { $_.Outcome -eq 'wrong' })
+    $faulted = @($outcomes | Where-Object { $_.PolicyFault })
+    if ($wrong.Count -gt 0 -or $faulted.Count -gt 0) {
+        $parts = @()
+        foreach ($item in $wrong) { $parts += "$($item.Name) expected $($item.Expected) actual $($item.Actual)" }
+        foreach ($item in $faulted) {
+            if ($item.Outcome -ne 'wrong') { $parts += "$($item.Name) (no expected model configured: $($item.PolicyFault))" }
+        }
+        [Console]::WriteLine("model errors: $($parts -join '; ')")
+        return 1
+    }
+    $unverified = @($outcomes | Where-Object { $_.Outcome -eq 'unverified' })
+    if ($unverified.Count -gt 0) {
+        $seatWord = if ($unverified.Count -eq 1) { 'seat' } else { 'seats' }
+        $parts = @($unverified | ForEach-Object { "$($_.Name) ($($_.Reason))" })
+        [Console]::WriteLine("ready, $($unverified.Count) $seatWord unverified: $($parts -join ', ')")
+        return 3
+    }
+    [Console]::WriteLine('ready: all seats verified')
+    return 0
+}
+
+function Complete-Launcher([int]$Code) {
+    if ($env:HC_TEAM_LAUNCHER_NOEXIT -eq '1') {
+        $global:HC_TEAM_LAUNCHER_EXIT_CODE = $Code
+    } else {
+        exit $Code
+    }
+}
+
+function Test-RestoredTerminal($Detail) {
+    # Only an explicit restored marker counts. A hand-opened terminal with the
+    # same shell shape is unknown and is left alone.
+    if ($Detail.PSObject.Properties['restored'] -and $Detail.restored -eq $true) { return $true }
+    foreach ($field in @('reason', 'template')) {
+        $value = [string]$Detail.$field
+        if ($value -match '^(restored|restart-restored|restored-after-restart)$') { return $true }
+    }
+    return $false
+}
+
+function Get-ProcessValue($Process, [string[]]$Names) {
+    foreach ($name in $Names) {
+        $property = @($Process.PSObject.Properties | Where-Object { $_.Name -eq $name } | Select-Object -First 1)
+        if ($property.Count -eq 1) { return $property[0].Value }
+    }
+    return $null
+}
+
+function Get-ProcessInventory($Detail) {
+    # Recorded fixtures carry process_list; live proof asks the operating system
+    # freshly on every proof. A cached list is never evidence for a close.
+    if ($Detail.PSObject.Properties['process_list'] -and $null -ne $Detail.process_list) { return @($Detail.process_list) }
+    try {
+        return @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, CommandLine)
+    } catch {
+        return @()
+    }
+}
+
+function Test-ProcessIdValue($Value) {
+    $number = 0
+    return [int]::TryParse([string]$Value, [ref]$number) -and $number -ge 0
+}
+
+function Test-SameLabeledSeat($Before, $After) {
+    if (-not $Before -or -not $After) { return $false }
+    foreach ($key in @('address', 'name', 'pid', 'created_ms', 'cwd', 'state')) {
+        if ([string]$Before.$key -ne [string]$After.$key) { return $false }
+    }
+    $beforeLabels = if ($Before.labels) { $Before.labels | ConvertTo-Json -Compress -Depth 10 } else { '' }
+    $afterLabels = if ($After.labels) { $After.labels | ConvertTo-Json -Compress -Depth 10 } else { '' }
+    return $beforeLabels -ceq $afterLabels
+}
+
+function Test-CpuLimitWrappedArgv($Argv) {
+    $parts = @($Argv | ForEach-Object { [string]$_ })
+    for ($index = 1; $index -lt $parts.Count; $index++) {
+        if ($parts[$index] -ne '--') { continue }
+        $before = @($parts[0..($index - 1)])
+        $helper = @($before | Where-Object { $_.ToLowerInvariant().EndsWith('cpu_limit.py') }).Count -gt 0 -and $before -contains 'start'
+        if ($helper) { return $true }
+    }
+    return $false
+}
+
+function Test-ShellLeaf($Detail) {
+    if ($Detail.state -ne 'live') { return $false }
+    $foreground = $Detail.foreground
+    if (-not $foreground) { return $false }
+    $rootPid = 0
+    $foregroundPid = 0
+    if (-not [int]::TryParse([string]$Detail.pid, [ref]$rootPid)) { return $false }
+    if (-not [int]::TryParse([string]$foreground.pid, [ref]$foregroundPid)) { return $false }
+    if ($rootPid -le 0) { return $false }
+    $name = [IO.Path]::GetFileNameWithoutExtension([string]$foreground.name).ToLowerInvariant()
+    if ($name -notin @('powershell', 'pwsh', 'cmd')) { return $false }
+    if ($rootPid -eq $foregroundPid) { return $true }
+    return Test-CpuLimitWrappedArgv $Detail.argv
+}
+
+function Test-EmptyShellProcess($Detail) {
+    # Positive proof that no child program is running: the terminal explicitly
+    # says it was restored, hc reports the shell itself as the foreground leaf,
+    # and a complete process list shows no descendant of the terminal root.
+    if (-not (Test-RestoredTerminal $Detail)) { return $false }
+    if (-not (Test-ShellLeaf $Detail)) { return $false }
+    $rootPid = 0
+    if (-not [int]::TryParse([string]$Detail.pid, [ref]$rootPid)) { return $false }
+    $state = [string]($Detail.status.state)
+    if ($state.ToLowerInvariant() -in @('working', 'busy', 'running')) { return $false }
+    $processes = Get-ProcessInventory $Detail
+    if ($processes.Count -eq 0) { return $false }
+    $rootSeen = $false
+    $children = @{}
+    foreach ($process in $processes) {
+        $childIdValue = Get-ProcessValue $process @('ProcessId', 'process_id', 'pid')
+        $parentValue = Get-ProcessValue $process @('ParentProcessId', 'parent_process_id', 'parentPid', 'parent_pid')
+        if (-not (Test-ProcessIdValue $childIdValue) -or -not (Test-ProcessIdValue $parentValue)) { return $false }
+        $childIdNumber = 0
+        $parentNumber = 0
+        [void][int]::TryParse([string]$childIdValue, [ref]$childIdNumber)
+        [void][int]::TryParse([string]$parentValue, [ref]$parentNumber)
+        if ($childIdNumber -le 0) { return $false }
+        if ($childIdNumber -eq $rootPid) { $rootSeen = $true }
+        $parent = [string]$parentNumber
+        if (-not $children.ContainsKey($parent)) { $children[$parent] = @() }
+        $children[$parent] += $process
+    }
+    if (-not $rootSeen) { return $false }
+    $stack = New-Object System.Collections.ArrayList
+    [void]$stack.Add([string]$rootPid)
+    $seen = @{}
+    while ($stack.Count -gt 0) {
+        $parent = [string]$stack[$stack.Count - 1]
+        $stack.RemoveAt($stack.Count - 1)
+        foreach($child in @($children[$parent])) {
+            $childPid = [string](Get-ProcessValue $child @('ProcessId', 'process_id', 'pid'))
+            if ($childPid -and -not $seen.ContainsKey($childPid)) {
+                $seen[$childPid] = $true
+                [void]$stack.Add($childPid)
+            }
+        }
+    }
+    if (-not (Test-CpuLimitWrappedArgv $Detail.argv)) { return $seen.Count -eq 0 }
+    if ($seen.Count -ne 1) { return $false }
+    $foregroundPidText = [string]$Detail.foreground.pid
+    if (-not $seen.ContainsKey($foregroundPidText)) { return $false }
+    $names = @()
+    foreach ($pidKey in $seen.Keys) {
+        foreach ($process in @($processes)) {
+            if ([string](Get-ProcessValue $process @('ProcessId', 'process_id', 'pid')) -eq $pidKey) {
+                $names += [IO.Path]::GetFileNameWithoutExtension([string](Get-ProcessValue $process @('Name', 'name'))).ToLowerInvariant()
+            }
+        }
+    }
+    $shellName = [IO.Path]::GetFileNameWithoutExtension([string]$Detail.foreground.name).ToLowerInvariant()
+    return $names.Count -eq 1 -and $names[0] -eq $shellName
+}
+
+function Test-EmptyShellScreen([string]$Text) {
+    # The last visible line must be an untouched shell prompt. Text after it may
+    # be a human command draft and is never wiped.
+    $lines = @($Text -split "`r?`n" | Where-Object { $_.Trim() })
+    if ($lines.Count -eq 0) { return $false }
+    $last = $lines[-1].TrimEnd()
+    return $last -match '^PS\s+[^>]+>$'
+}
+
+function Test-EmptyShell($Detail) {
+    if (-not (Test-EmptyShellProcess $Detail)) { return $false }
+    $out = & $hostTools.hc read $Detail.address 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0) { return $false }
+    return Test-EmptyShellScreen $out
 }
 
 # A -Lead that already holds a worker role would be silently stripped of it; refuse first.
@@ -596,6 +1022,7 @@ if ($Structure -eq 'v1') {
 }
 
 $live = @{}
+$emptyShellRestartRoles = @{}
 foreach ($role in $roles.Keys) {
     $name = "$Team-$role"
     $candidates = @($details.Values | Where-Object {
@@ -607,22 +1034,32 @@ foreach ($role in $roles.Keys) {
         $detail = $candidates[0]
         $spec = $roles[$role]
         $address = $detail.address
+        if (Test-ShellLeaf $detail) {
+            if (-not (Test-EmptyShell $detail)) {
+                throw "$address ($name) is a shell whose restored state, process tree, or prompt cannot be proven empty; leaving it untouched."
+            }
+            if (-not $DryRun) {
+                $freshOut = & $hostTools.hc get $address --json | Out-String
+                if ($LASTEXITCODE -ne 0) { throw "hc get $address failed during empty-shell proof." }
+                $fresh = try { $freshOut | ConvertFrom-Json } catch { throw "Invalid terminal details for $address during empty-shell proof." }
+                if (-not (Test-SameLabeledSeat $detail $fresh)) {
+                    throw "$address ($name) changed while its empty shell was being proven; refusing to close it."
+                }
+                if (-not (Test-EmptyShell $fresh)) {
+                    throw "$address ($name) changed while its empty shell was being proven; refusing to close it."
+                }
+            }
+            Invoke-SharedCloseGate $address 'empty-shell' | Out-Null
+            $details.Remove($address) | Out-Null
+            $emptyShellRestartRoles[$role] = $true
+            Write-Output "empty shell $address ($name) closed after process and prompt proof; $name will start again"
+            continue
+        }
         $sameCwd = $false
         try { $sameCwd = (Resolve-Path $detail.cwd).Path -eq $spec.Cwd } catch {}
         # status.app identifies the provider even when the terminal was opened by hand
         # and its argv is only the shell; a launcher-shaped argv is the fallback.
-        $provider = Get-ProviderKind $detail
-        $programOK = $provider -eq $spec.Provider
-        if (-not $programOK -and $null -eq $detail.status) {
-            $argv = @($detail.argv)
-            if ($spec.Provider -eq 'devin') {
-                $programOK = $argv.Count -gt 0 -and [IO.Path]::GetFileNameWithoutExtension($argv[0]) -eq 'devin'
-            } elseif ($argv.Count -ge 3 -and [IO.Path]::GetFileNameWithoutExtension($argv[0]) -in @('powershell', 'pwsh')) {
-                $commandIndex = [array]::IndexOf($argv, '-Command')
-                $programOK = $commandIndex -ge 0 -and $commandIndex + 1 -lt $argv.Count -and
-                    $argv[$commandIndex + 1] -match "(?:^|;)\s*$($spec.Provider)(?:\s|$)"
-            }
-        }
+        $programOK = Test-SeatProvider $detail ([string]$spec.Provider)
         if (-not $sameCwd -or -not $programOK) {
             throw "Conflicting live terminal $address ($name); expected cwd $($spec.Cwd), team=$Team, role=$role and program $($spec.Provider). Correct it before retrying."
         }
@@ -633,7 +1070,7 @@ foreach ($role in $roles.Keys) {
             throw "Conflicting live terminal $address ($name); expected slot=$($spec.Slot). Correct it before retrying."
         }
         if ($spec.Builder -and $spec.Provider -eq 'devin') {
-            $argv = @($detail.argv | ForEach-Object { [string]$_ })
+            $argv = @(Get-RealSeatArgv $detail.argv)
             $program = if ($argv.Count -gt 0) { [IO.Path]::GetFileNameWithoutExtension($argv[0]) } else { '' }
             $argvModel = Get-DevinArgvModel $argv
             if ($program -ne 'devin' -or $argvModel -cne $devinModel -or $argv -ccontains '--cloud') {
@@ -689,6 +1126,7 @@ if ($Structure -eq 'v1') {
         $sessionId = [string]$entry.session_id
         if (-not $sessionId -or $sessionId.StartsWith('-') -or $sessionId -match '\s') { throw "cloud worker slot $slotName has no valid provisioned session id." }
         if ($seenSessions.ContainsKey($sessionId)) { throw "cloud worker slot $slotName shares its session id with another slot." }
+        if ($entry.PSObject.Properties['model'] -and $entry.model) { $roles[$role].ExpectedModel = [string]$entry.model }
         $seenSessions[$sessionId] = $true
         $v1CloudSessions[$slotName] = $sessionId
     }
@@ -842,13 +1280,14 @@ if ($museService) {
     $musePython = Resolve-MusePython
     $hxRuntime = Resolve-HxRuntime
     $bootstrap = "import sys; sys.path.insert(0, sys.argv[1]); from hx.__main__ import main; raise SystemExit(main(['muse','watch']))"
+    $cpuLaunch = Get-CpuLimitedStart $museLaunchName @($musePython, '-I', '-B', '-c', $bootstrap, $hxRuntime)
     $runArgv = @('hc', 'run', '--bg', '--parent', $lead, '--name', $museLaunchName, '--cwd', $Project,
-        '--label', "team=$Team", '--label', 'role=muse', '--label', 'service=muse', '--json', '--',
-        $musePython, '-I', '-B', '-c', $bootstrap, $hxRuntime)
+        '--label', "team=$Team", '--label', 'role=muse', '--label', 'service=muse', '--json', '--') + $cpuLaunch.Argv
     $out = Invoke-Planned $runArgv
     $museService = if ($DryRun) { 't-new-muse' } else { ($out | Out-String | ConvertFrom-Json).address }
     if (-not $museService) { throw "hc run returned no address for $museLaunchName." }
     if (-not $DryRun) { Write-Output "muse watcher $museService started with parent $lead" }
+    Write-CpuLimitStartOutcome $museLaunchName $cpuLaunch.Record
 }
 
 if ($watcherOnly) { return }
@@ -895,13 +1334,15 @@ if ($Structure -eq 'v1') {
             $sessionId = [string]$freshSlot[0].session_id
             if (-not $sessionId -or $sessionId.StartsWith('-') -or $sessionId -match '\s') { throw "cloud worker slot $($spec.Slot) has no valid provisioned session id after reserve." }
             $script:PlannedSessionSecrets += $sessionId
+            $cpuLaunch = Get-CpuLimitedStart $name @('devin', '--cloud', '-r', $sessionId)
             $runArgv = @('hc', 'run', '--bg', '--outlive-parent', '--parent', $parentAddress, '--name', $name, '--cwd', $spec.Cwd,
                 '--label', "team=$Team", '--label', "role=$role", '--label', "pod=$($spec.Pod)", '--label', "slot=$($spec.Slot)",
-                '--json', '--', 'devin', '--cloud', '-r', $sessionId)
+                '--json', '--') + $cpuLaunch.Argv
             $out = Invoke-Planned $runArgv -RedactSession
             $live[$role] = if ($DryRun) { "t-new-$role" } else { ($out | Out-String | ConvertFrom-Json).address }
             if (-not $live[$role]) { throw "hc run returned no address for $name." }
             if (-not $DryRun) { Write-Output "started $($live[$role])" }
+            Write-CpuLimitStartOutcome $name $cpuLaunch.Record
             $v1PendingCloud[$role] = @{ Slot = $spec.Slot; Reservation = $reservation }
             continue
         }
@@ -920,6 +1361,10 @@ if ($Structure -eq 'v1') {
                     $spaceId = [string]$created.space
                     $shellTerminal = [string]$created.terminal
                 }
+                $setupId = $shellTerminal
+                if ($created -and $created.PSObject.Properties['setup_id'] -and $created.setup_id) { $setupId = [string]$created.setup_id }
+                elseif ($created -and $created.PSObject.Properties['id'] -and $created.id) { $setupId = [string]$created.id }
+                Invoke-Planned @('hc', 'label', $shellTerminal, 'purpose=setup', "setup_id=$setupId") | Out-Null
                 $v1SpaceIds[$spaceName] = $spaceId
                 $v1SpaceShells[$spaceName] = $shellTerminal
                 Write-Output "created space $spaceName"
@@ -944,11 +1389,13 @@ if ($Structure -eq 'v1') {
         $runArgv += @('--name', $name, '--cwd', $spec.Cwd,
             '--label', "team=$Team", '--label', "role=$role")
         if ($spec.Pod) { $runArgv += @('--label', "pod=$($spec.Pod)") }
-        $runArgv += @('--json', '--') + $spec.Argv
+        $cpuLaunch = Get-CpuLimitedStart $name @($spec.Argv)
+        $runArgv += @('--json', '--') + $cpuLaunch.Argv
         $out = Invoke-Planned $runArgv
         $live[$role] = if ($DryRun) { "t-new-$role" } else { ($out | Out-String | ConvertFrom-Json).address }
         if (-not $live[$role]) { throw "hc run returned no address for $name." }
         if (-not $DryRun) { Write-Output "started $($live[$role])" }
+        Write-CpuLimitStartOutcome $name $cpuLaunch.Record
     }
 
     $coordinatorTerminal = $live[$coordinatorRole]
@@ -1002,7 +1449,7 @@ if ($Structure -eq 'v1') {
                 Wait-AppPane $cloudTerminal
                 Write-Output "$($pod.Cloud) $cloudTerminal placed in right"
             }
-            Invoke-Planned @('herdr-app', 'do', 'terminal.kill', '--terminal', $shell) | Out-Null
+            Invoke-SharedCloseGate $shell 'setup' | Out-Null
             Write-Output "closed setup terminal $shell"
         } else {
             if ($rootTerminal -in $panes) {
@@ -1065,6 +1512,8 @@ if ($Structure -eq 'v1') {
     }
     if ($attachErrors.Count) { throw ($attachErrors -join [Environment]::NewLine) }
 
+    $modelExitCode = Write-ModelOutcomeSummary $roles $live $Team
+    Complete-Launcher $modelExitCode
     return
 }
 
@@ -1078,12 +1527,14 @@ foreach ($role in $roles.Keys) {
         Invoke-Planned @('hx', 'devin-rules', 'init', $name) | Out-Null
     }
     $spec = $roles[$role]
+    $cpuLaunch = Get-CpuLimitedStart $name @($spec.Argv)
     $runArgv = @('hc', 'run', '--bg', '--outlive-parent', '--name', $name, '--cwd', $spec.Cwd,
-        '--label', "team=$Team", '--label', "role=$role", '--json', '--') + $spec.Argv
+        '--label', "team=$Team", '--label', "role=$role", '--json', '--') + $cpuLaunch.Argv
     $out = Invoke-Planned $runArgv
     $live[$role] = if ($DryRun) { "t-new-$role" } else { ($out | Out-String | ConvertFrom-Json).address }
     if (-not $live[$role]) { throw "hc run returned no address for $name." }
     if (-not $DryRun) { Write-Output "started $($live[$role])" }
+    Write-CpuLimitStartOutcome $name $cpuLaunch.Record
 }
 
 foreach ($role in $roles.Keys) {
@@ -1115,3 +1566,6 @@ foreach ($role in $roles.Keys) {
     Wait-AppPane $terminal
     Write-Output "$role $terminal placed in $place"
 }
+
+$modelExitCode = Write-ModelOutcomeSummary $roles $live $Team
+Complete-Launcher $modelExitCode

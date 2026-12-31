@@ -1,0 +1,23 @@
+{
+  "agent": {
+    "model_name": "SWE-2.1 XHigh"
+  },
+  "steps": [
+    {
+      "step_id": 50,
+      "timestamp": "2026-12-30T17:07:00.484455+00:00",
+      "source": "agent",
+      "metrics": {
+        "prompt_tokens": 217711
+      }
+    },
+    {
+      "step_id": 51,
+      "timestamp": "2026-12-30T17:07:31.307452+00:00",
+      "source": "agent",
+      "metrics": {
+        "prompt_tokens": 54012
+      }
+    }
+  ]
+}

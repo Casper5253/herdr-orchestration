@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools" / "teamboard"))
+sys.path.insert(0, str(ROOT / "hx" / "teamboard"))
 sys.path.insert(0, str(ROOT))
 
 import collect as collect_mod
@@ -1109,7 +1109,7 @@ class CollectorCliAndReadOnly(PickupCase):
                 [
                     sys.executable,
                     "-I",
-                    str(ROOT / "tools" / "teamboard" / "collect.py"),
+                    str(ROOT / "hx" / "teamboard" / "collect.py"),
                     "--out",
                     str(out),
                     "--projects-root",
@@ -1140,7 +1140,7 @@ class CollectorCliAndReadOnly(PickupCase):
                 [
                     sys.executable,
                     "-I",
-                    str(ROOT / "tools" / "teamboard" / "collect.py"),
+                    str(ROOT / "hx" / "teamboard" / "collect.py"),
                     "--out",
                     str(inside),
                     "--projects-root",

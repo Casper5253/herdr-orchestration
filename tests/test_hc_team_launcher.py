@@ -12,6 +12,15 @@ REPO = Path(__file__).resolve().parents[1]
 POLICY = {
     "persistent_opencode_model": "deepseek-v4.1-flash",
     "codex_bin_dir": "~/Documents/Codex/CLI/codex/0.167.0/bin",
+    "codex": {"strong_model": "gpt-6.2-sol"},
+    "team_v1": {
+        "sol-orch": {"kind": "codex", "model": "gpt-6.2-sol", "effort": "medium", "space": "Leads"},
+        "astra-deep": {"kind": "codex", "model": "gpt-6.3-astra", "effort": "high", "space": "Leads"},
+        "sol1": {"kind": "codex", "space": "Pod 1", "cloud": "cloud1"},
+        "cloud1": {"kind": "devin", "space": "Pod 1", "slot": "DEVIN-CLOUD-02", "parent": "sol1"},
+        "sol2": {"kind": "codex", "space": "Pod 2", "cloud": "cloud2"},
+        "cloud2": {"kind": "devin", "space": "Pod 2", "slot": "DEVIN-CLOUD-01", "parent": "sol2"},
+    },
     "devin": {
         "enabled": True,
         "allowed_models": ["swe-2-1-xhigh"],
@@ -42,7 +51,55 @@ function hc {
         $roster = Get-Content -Raw $HcLsFile | ConvertFrom-Json
         $address = $args[1]
         $t = $roster.terminals | Where-Object { $_.address -eq $address }
+        if ($t) {
+            $count = 1
+            if ($t.PSObject.Properties['get_count'] -and $t.get_count) { $count = [int]$t.get_count + 1 }
+            if ($t.PSObject.Properties['get_count']) { $t.get_count = $count } else { $t | Add-Member -NotePropertyName get_count -NotePropertyValue $count }
+            if ($t.PSObject.Properties['mutate_pid_on_get'] -and $count -eq [int]$t.mutate_pid_on_get) {
+                $t.pid = 99999
+                if ($t.foreground) { $t.foreground.pid = 99999 }
+            }
+            if ($t.PSObject.Properties['mutate_label_on_get'] -and $count -eq [int]$t.mutate_label_on_get) {
+                $t.labels.role = 'other'
+            }
+            if ($t.PSObject.Properties['mutate_process_on_get'] -and $count -eq [int]$t.mutate_process_on_get) {
+                $t.process_list = @($t.process_list) + [pscustomobject]@{ ProcessId = 7777; ParentProcessId = 4321; Name = 'node.exe' }
+            }
+            $roster | ConvertTo-Json -Depth 30 | Set-Content $HcLsFile
+        }
         $t | ConvertTo-Json -Depth 20 -Compress
+        return
+    }
+    if ($args[0] -eq 'read') {
+        $roster = Get-Content -Raw $HcLsFile | ConvertFrom-Json
+        $address = $args[1]
+        $t = $roster.terminals | Where-Object { $_.address -eq $address }
+        if ($t.screen_text) { [string]$t.screen_text } else { '' }
+        return
+    }
+    if ($args[0] -eq 'label') {
+        $roster = Get-Content -Raw $HcLsFile | ConvertFrom-Json
+        $address = $args[1]
+        foreach ($t in @($roster.terminals | Where-Object { $_.address -eq $address })) {
+            if (-not $t.labels) { $t | Add-Member -NotePropertyName labels -NotePropertyValue ([pscustomobject]@{}) }
+            for ($i = 2; $i -lt $args.Count; $i++) {
+                $parts = ([string]$args[$i]) -split '=', 2
+                if ($parts.Count -eq 2) {
+                    if ($t.labels.PSObject.Properties[$parts[0]]) { $t.labels.($parts[0]) = $parts[1] }
+                    else { $t.labels | Add-Member -NotePropertyName $parts[0] -NotePropertyValue $parts[1] }
+                }
+            }
+        }
+        $roster | ConvertTo-Json -Depth 20 | Set-Content $HcLsFile
+        '{}'
+        return
+    }
+    if ($args[0] -eq 'kill') {
+        $roster = Get-Content -Raw $HcLsFile | ConvertFrom-Json
+        $address = $args[1]
+        foreach ($t in @($roster.terminals | Where-Object { $_.address -eq $address })) { $t.state = 'finished' }
+        $roster | ConvertTo-Json -Depth 20 | Set-Content $HcLsFile
+        '{}'
         return
     }
     if ($args.Count -ge 1 -and $args[0] -eq 'run') {
@@ -66,6 +123,46 @@ function hc {
             $n++
         } while (@($roster.terminals | Where-Object { $_.address -eq $address }).Count -gt 0)
         $n | Set-Content $CounterFile
+        $cwdIndex = [array]::IndexOf($args, '--cwd')
+        $cwd = if ($cwdIndex -ge 0) { [string]$args[$cwdIndex + 1] } else { '' }
+        $labels = @{}
+        for ($i = 0; $i -lt $args.Count - 1; $i++) {
+            if ($args[$i] -eq '--label') {
+                $parts = ([string]$args[$i + 1]) -split '=', 2
+                if ($parts.Count -eq 2) { $labels[$parts[0]] = $parts[1] }
+            }
+        }
+        $dash = [array]::IndexOf($args, '--')
+        $argv = @()
+        if ($dash -ge 0 -and $dash + 1 -lt $args.Count) { $argv = @($args[($dash + 1)..($args.Count - 1)] | ForEach-Object { [string]$_ }) }
+        $commandText = ($argv -join ' ')
+        if (($argv | Where-Object { [string]$_ -like '*cpu_limit.py' }) -and $argv -contains 'start') {
+            $recordIndex = [array]::IndexOf($argv, '--record')
+            if ($recordIndex -ge 0) {
+                $recordPath = [string]$argv[$recordIndex + 1]
+                $limitStatus = 'inside'
+                $limitWarning = $null
+                if (Test-Path $FaultFile) {
+                    $fault = Get-Content -Raw $FaultFile | ConvertFrom-Json
+                    if ($fault.query -eq 'cpu-limit-failed') { $limitStatus = 'unlimited'; $limitWarning = 'CPU limit assignment failed; starting unlimited outside the shared job: Windows error 5' }
+                }
+                New-Item -ItemType Directory -Force (Split-Path $recordPath) | Out-Null
+                @{ status = $limitStatus; warning = $limitWarning } | ConvertTo-Json -Compress | Set-Content -LiteralPath $recordPath -Encoding UTF8
+            }
+        }
+        $provider = 'unknown'
+        if ($commandText -match '(^|\s)codex(\s|$)') { $provider = 'codex' }
+        if ($commandText -match '(^|\s)opencode(\s|$)') { $provider = 'opencode' }
+        if ($commandText -match '(^|\s)devin(\s|$)') { $provider = 'devin' }
+        $shellPid = 5000 + $n
+        $terminal = [pscustomobject]@{
+            address = $address; name = $requestedName; state = 'live'; agent = $null
+            cwd = $cwd; argv = $argv; labels = [pscustomobject]$labels; pid = $shellPid; created_ms = 1000 + $n
+            status = [pscustomobject]@{ app = $provider; state = 'idle' }
+            foreground = [pscustomobject]@{ name = ($provider + '.exe'); pid = ($shellPid + 1); argv = $argv; cwd = $cwd }
+        }
+        $roster.terminals = @($roster.terminals) + $terminal
+        $roster | ConvertTo-Json -Depth 30 | Set-Content $HcLsFile
         '{"address":"' + $address + '","name":"new"}'
         return
     }
@@ -111,6 +208,50 @@ function hx {
     }
     throw "unexpected hx invocation: $($args -join ' ')"
 }
+function python {
+    ('[' + (ConvertTo-Json -Compress 'python') + ',' + (($args | ForEach-Object { ConvertTo-Json -Compress $_ }) -join ',') + ']') |
+        Add-Content -LiteralPath $Recording
+    if (($args | Where-Object { [string]$_ -like '*cpu_limit.py' }) -and $args -contains 'start') {
+        $recordIndex = [array]::IndexOf($args, '--record')
+        if ($recordIndex -ge 0) {
+            $recordPath = [string]$args[$recordIndex + 1]
+            $status = 'inside'
+            $warning = $null
+            if (Test-Path $FaultFile) {
+                $fault = Get-Content -Raw $FaultFile | ConvertFrom-Json
+                if ($fault.query -eq 'cpu-limit-failed') { $status = 'unlimited'; $warning = 'CPU limit assignment failed; starting unlimited outside the shared job: Windows error 5' }
+            }
+            New-Item -ItemType Directory -Force (Split-Path $recordPath) | Out-Null
+            @{ status = $status; warning = $warning } | ConvertTo-Json -Compress | Set-Content -LiteralPath $recordPath -Encoding UTF8
+        }
+        $global:LASTEXITCODE = 0
+        return
+    }
+    if ($args.Count -ge 2 -and $args[1] -eq 'close-address') {
+        if (Test-Path $FaultFile) {
+            $fault = Get-Content -Raw $FaultFile | ConvertFrom-Json
+            if ($fault.query -eq 'close-refusal') {
+                '{"outcome":"refused","address":"","name":null,"refusal_field":"fixture","detail":"fixture refusal"}'
+                $global:LASTEXITCODE = 2
+                return
+            }
+        }
+        $addressIndex = [array]::IndexOf($args, '--address')
+        $address = if ($addressIndex -ge 0) { [string]$args[$addressIndex + 1] } else { '' }
+        $pretend = $args -contains '--pretend'
+        if (-not $pretend -and $address) {
+            $roster = Get-Content -Raw $HcLsFile | ConvertFrom-Json
+            foreach ($t in @($roster.terminals | Where-Object { $_.address -eq $address })) { $t.state = 'finished' }
+            $roster | ConvertTo-Json -Depth 20 | Set-Content $HcLsFile
+            '{"outcome":"closed","address":"' + $address + '","name":null,"refusal_field":null,"detail":null}'
+        } else {
+            '{"outcome":"pretend","address":"' + $address + '","name":null,"refusal_field":null,"detail":null}'
+        }
+        $global:LASTEXITCODE = 0
+        return
+    }
+    throw "unexpected python invocation: $($args -join ' ')"
+}
 function devin {
     if (Test-Path $FaultFile) {
         $fault = Get-Content -Raw $FaultFile | ConvertFrom-Json
@@ -122,7 +263,10 @@ try {
     $launchParams = @{ Project = $Project; Team = $Team; DryRun = $Dry; Muse = $Muse; Lead = $Lead; DeepAstra = [bool]$DeepAstra }
     if ($Structure) { $launchParams.Structure = $Structure }
     if ($Pod1Project) { $launchParams.Pod1Project = $Pod1Project }
+    $env:HC_TEAM_LAUNCHER_NOEXIT = '1'
+    $global:HC_TEAM_LAUNCHER_EXIT_CODE = $null
     & $Launcher @launchParams
+    if ($null -ne $global:HC_TEAM_LAUNCHER_EXIT_CODE) { $global:__HC_RUNNER_CODE = [int]$global:HC_TEAM_LAUNCHER_EXIT_CODE }
 } catch { Write-Output $_.Exception.Message; $global:__HC_RUNNER_CODE = 1; return }
 """
 
@@ -132,6 +276,13 @@ def _powershell():
     if not exe:
         pytest.skip("PowerShell is required for the team launcher")
     return exe
+
+
+def _cpu_limit_inner(run_call):
+    helper_index = next((i for i, part in enumerate(run_call) if str(part).endswith("cpu_limit.py")), None)
+    assert helper_index is not None, run_call
+    separator = run_call.index("--", helper_index)
+    return run_call[separator + 1:]
 
 
 def _hc_ls(*members):
@@ -166,6 +317,27 @@ def _app_ls(*addresses):
     }
 
 
+def _empty_shell_member(address, name, cwd, screen_text, *, foreground_pid=4321, foreground_name="powershell.exe", root_pid=None):
+    role = name.rsplit("-", 1)[-1]
+    return {
+        "address": address, "name": name, "state": "live", "agent": None,
+        "cwd": str(cwd), "argv": ["powershell", "-NoLogo", "-NoExit", "-Command", "codex --no-daemon -p trusted-dev"],
+        "labels": {"team": "dev", "role": role}, "pid": root_pid or foreground_pid, "restored": True,
+        "foreground": {"name": foreground_name, "pid": foreground_pid, "argv": [foreground_name], "cwd": str(cwd)},
+        "process_list": [{"ProcessId": root_pid or foreground_pid, "ParentProcessId": 1, "Name": foreground_name}],
+        "screen_text": screen_text,
+    }
+
+
+def _close_gate_calls(calls, address=None, reason=None):
+    found = [c for c in calls if len(c) > 2 and c[0] == "python" and c[2] == "close-address"]
+    if address is not None:
+        found = [c for c in found if "--address" in c and c[c.index("--address") + 1] == address]
+    if reason is not None:
+        found = [c for c in found if "--reason" in c and c[c.index("--reason") + 1] == reason]
+    return found
+
+
 class Stage:
     def __init__(self, tmp_path, invoke=None):
         self.invoke = invoke
@@ -181,8 +353,10 @@ class Stage:
         runtime = self.home / ".hx-runtime" / "runtime-one"
         (runtime / "hx").mkdir(parents=True)
         (runtime / "hx" / "__main__.py").write_text("", encoding="utf-8")
+        self.close_gate = runtime / "hx" / "close_seat.py"
+        self.close_gate.write_bytes((REPO / "hx" / "close_seat.py").read_bytes())
         (self.home / ".hx-runtime" / "current").write_text(str(runtime) + "\n", encoding="utf-8")
-        team_dir = tmp_path / "team"
+        team_dir = self.team_dir = tmp_path / "team"
         team_dir.mkdir()
         launcher = team_dir / "Start-HerdrAppTeam.ps1"
         launcher.write_bytes((REPO / "team" / "Start-HerdrAppTeam.ps1").read_bytes())
@@ -190,6 +364,8 @@ class Stage:
             (REPO / "team" / "DevinModelGate.ps1").read_bytes())
         (team_dir / "Resolve-HxPolicy.ps1").write_bytes(
             (REPO / "team" / "Resolve-HxPolicy.ps1").read_bytes())
+        (team_dir / "cpu_limit.py").write_bytes(
+            (REPO / "team" / "cpu_limit.py").read_bytes())
         (team_dir / "devin-pane.config.json").write_bytes(
             (REPO / "team" / "devin-pane.config.json").read_bytes()
         )
@@ -239,8 +415,8 @@ class Stage:
                 role = t["name"].rsplit("-", 1)[-1]
                 t.setdefault("cwd", str(self.project))
                 t.setdefault("labels", {"team": "dev", "role": role})
-                t.setdefault("argv", ["devin"] if role == "devin" else [
-                    "powershell", "-Command", "codex --no-daemon -p trusted-dev"
+                t.setdefault("argv", ["devin", "--model", "swe-2-1-xhigh"] if role == "devin" else [
+                    "powershell", "-Command", "codex --no-daemon -p trusted-dev -m gpt-6.2-sol"
                     if role == "codex" else "opencode -m opencode-go/deepseek-v4.1-flash"])
         self._hc_ls.write_text(json.dumps(hc_roster), encoding="utf-8")
         if self._recording.exists():
@@ -399,6 +575,215 @@ def test_dry_run_all_live_starts_nothing(stage):
                      ["get", "t13", "--json"]]
 
 
+def test_empty_shell_is_closed_and_started_again_after_positive_proof(stage):
+    roster = _hc_ls()
+    roster["terminals"].append(_empty_shell_member(
+        "t9", "dev-codex", stage.project, "Microsoft Windows PowerShell\nPS C:\\project>\n"))
+
+    proc, calls = stage.run(roster, dry=False)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "empty shell t9 (dev-codex) closed after process and prompt proof" in proc.stdout
+    gate = next(c for c in _close_gate_calls(calls, "t9", "empty-shell"))
+    assert Path(gate[1]) == stage.close_gate
+    run = next(c for c in calls if c[0] == "run" and "--name" in c and c[c.index("--name") + 1] == "dev-codex")
+    assert calls.index(gate) < calls.index(run)
+    assert not [c for c in calls if c[0] == "kill"]
+    assert "started" in proc.stdout
+
+
+def test_every_dry_run_start_goes_through_the_one_cpu_limit_wrapper(stage):
+    proc, _ = stage.run(_hc_ls())
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    starts = [line.split() for line in proc.stdout.splitlines() if line.startswith("hc run ")]
+    assert len(starts) == 3
+    for parts in starts:
+        helper_index = next((i for i, part in enumerate(parts) if part.endswith("cpu_limit.py")), None)
+        assert helper_index is not None, parts
+        assert "start" in parts[:parts.index("--", helper_index)]
+        assert "--record" in parts[:parts.index("--", helper_index)]
+        assert parts[parts.index("--", helper_index) + 1] in {"powershell", "devin"}
+
+
+def test_cpu_limit_unlimited_warning_is_printed_for_the_started_seat(stage):
+    stage.fault.write_text(json.dumps({"query": "cpu-limit-failed"}), encoding="utf-8")
+    proc, _ = stage.run(_hc_ls(), dry=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "dev-codex cpu limit: CPU limit assignment failed; starting unlimited outside the shared job: Windows error 5" in proc.stdout
+
+
+def test_wrapped_empty_shell_is_closed_and_started_again_after_positive_proof(stage):
+    member = _empty_shell_member(
+        "t9", "dev-codex", stage.project, "PS C:\project>" + chr(10),
+        foreground_pid=4321, root_pid=4320)
+    member["argv"] = ["python", str(stage.team_dir / "cpu_limit.py"), "--state", str(stage.project / ".hx" / "cpu-limit"),
+                      "start", "--record", str(stage.project / ".hx" / "cpu-limit" / "record.json"), "--",
+                      "powershell", "-NoLogo", "-NoExit", "-Command", "codex --no-daemon -p trusted-dev"]
+    member["process_list"] = [
+        {"ProcessId": 4320, "ParentProcessId": 1, "Name": "python.exe"},
+        {"ProcessId": 4321, "ParentProcessId": 4320, "Name": "powershell.exe"},
+    ]
+    roster = _hc_ls()
+    roster["terminals"].append(member)
+
+    proc, calls = stage.run(roster, dry=False)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "empty shell t9 (dev-codex) closed after process and prompt proof" in proc.stdout
+    assert _close_gate_calls(calls, "t9", "empty-shell")
+
+
+def test_installed_launcher_fails_clearly_when_pinned_runtime_has_no_close_gate(stage):
+    stage.close_gate.unlink()
+    proc, calls = stage.run(_hc_ls(), dry=False)
+
+    assert proc.returncode != 0
+    assert "shared close gate is missing from the pinned hx runtime" in proc.stdout
+    assert not calls
+
+
+def test_close_gate_refusal_has_no_direct_kill_fallback(stage):
+    roster = _hc_ls()
+    roster["terminals"].append(_empty_shell_member(
+        "t9", "dev-codex", stage.project, "PS C:\project>" + chr(10)))
+    stage.fault.write_text(json.dumps({"query": "close-refusal"}))
+
+    proc, calls = stage.run(roster, dry=False)
+
+    assert proc.returncode != 0
+    assert "shared close gate refused t9" in proc.stdout
+    assert _close_gate_calls(calls, "t9", "empty-shell")
+    assert not [c for c in calls if c[0] in {"kill", "run"}]
+    assert not [c for c in calls if c[:2] == ["do", "terminal.kill"]]
+
+
+def test_empty_shell_with_text_at_prompt_is_never_closed(stage):
+    roster = _hc_ls()
+    roster["terminals"].append(_empty_shell_member(
+        "t9", "dev-codex", stage.project, "PS C:\\project> echo do-not-wipe\n"))
+
+    proc, calls = stage.run(roster, dry=False)
+
+    assert proc.returncode != 0
+    assert "restored state, process tree, or prompt cannot be proven empty" in proc.stdout
+    assert not [c for c in calls if c[0] in {"kill", "run"}]
+
+
+def test_empty_shell_restart_second_run_noop_and_proves_agent_model_folder(stage):
+    roster = _hc_ls()
+    roster["terminals"].append(_empty_shell_member(
+        "t9", "dev-devin", stage.project, "PS C:\\project>" + "\n"))
+
+    first, first_calls = stage.run(roster, dry=False)
+
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert "empty shell t9 (dev-devin) closed" in first.stdout
+    saved = json.loads(stage._hc_ls.read_text(encoding="utf-8"))
+    started = next(t for t in saved["terminals"] if t.get("name") == "dev-devin" and t.get("state") == "live")
+
+    second, second_calls = stage.run(saved, dry=False)
+
+    assert second.returncode == 0, second.stdout + second.stderr
+    proof = f"verified {started['address']} (dev-devin) agent=devin model=swe-2-1-xhigh folder={stage.project.resolve()}"
+    assert proof in first.stdout
+    assert not [c for c in second_calls if c[0] in {"kill", "run"}]
+
+
+def test_busy_shell_is_left_and_named(stage):
+    member = _empty_shell_member("t9", "dev-codex", stage.project, "PS C:\\project>" + "\n")
+    member["status"] = {"state": "working"}
+    roster = _hc_ls()
+    roster["terminals"].append(member)
+
+    proc, calls = stage.run(roster, dry=False)
+
+    assert proc.returncode != 0
+    assert "t9 (dev-codex)" in proc.stdout and "leaving it untouched" in proc.stdout
+    assert not [c for c in calls if c[0] == "kill"]
+
+
+def test_shell_changed_between_proofs_is_refused_and_named(stage):
+    for mutation in ("mutate_pid_on_get", "mutate_label_on_get"):
+        member = _empty_shell_member("t9", "dev-codex", stage.project, "PS C:\\project>" + "\n")
+        member[mutation] = 2
+        roster = _hc_ls()
+        roster["terminals"].append(member)
+
+        proc, calls = stage.run(roster, dry=False)
+
+        assert proc.returncode != 0
+        assert "t9 (dev-codex) changed" in proc.stdout and "refusing to close" in proc.stdout
+        assert not [c for c in calls if c[0] == "kill"]
+
+
+def test_unrestored_hand_opened_shell_is_left_and_named(stage):
+    member = _empty_shell_member("t9", "dev-codex", stage.project, "PS C:\\project>\n")
+    member.pop("restored")
+    roster = _hc_ls()
+    roster["terminals"].append(member)
+
+    proc, calls = stage.run(roster, dry=False)
+
+    assert proc.returncode != 0
+    assert "t9 (dev-codex)" in proc.stdout and "leaving it untouched" in proc.stdout
+    assert not [c for c in calls if c[0] == "kill"]
+
+
+def test_restored_shell_with_forgotten_test_server_is_left_and_named(stage):
+    member = _empty_shell_member("t9", "dev-codex", stage.project, "PS C:\\project>\n")
+    member["process_list"].append({"ProcessId": 7777, "ParentProcessId": 4321, "Name": "node.exe"})
+    roster = _hc_ls()
+    roster["terminals"].append(member)
+
+    proc, calls = stage.run(roster, dry=False)
+
+    assert proc.returncode != 0
+    assert "t9 (dev-codex)" in proc.stdout and "leaving it untouched" in proc.stdout
+    assert not [c for c in calls if c[0] == "kill"]
+
+
+def test_incomplete_process_inventory_is_never_closed(stage):
+    for rows in (
+        [{"ProcessId": 200, "ParentProcessId": 1, "Name": "other.exe"}],
+        [{"ProcessId": 200, "ParentProcessId": 1, "Name": "other.exe"}, {"ParentProcessId": 4321, "Name": "pidless.exe"}],
+    ):
+        member = _empty_shell_member("t9", "dev-codex", stage.project, r"PS C:\\project>\n")
+        member["process_list"] = rows
+        roster = _hc_ls()
+        roster["terminals"].append(member)
+
+        proc, calls = stage.run(roster, dry=False)
+
+        assert proc.returncode != 0
+        assert "t9 (dev-codex)" in proc.stdout and "leaving it untouched" in proc.stdout
+        assert not [c for c in calls if c[0] == "kill"]
+
+
+def test_bare_cmd_prompt_and_text_after_powershell_prompt_are_not_empty(stage):
+    for screen in (r"C:\project>\n", r"PS C:\\project> echo >\n"):
+        roster = _hc_ls()
+        roster["terminals"].append(_empty_shell_member("t9", "dev-codex", stage.project, screen))
+
+        proc, calls = stage.run(roster, dry=False)
+
+        assert proc.returncode != 0
+        assert "t9 (dev-codex)" in proc.stdout and "leaving it untouched" in proc.stdout
+        assert not [c for c in calls if c[0] == "kill"]
+
+
+def test_foreground_child_is_not_treated_as_an_empty_shell(stage):
+    stage.app_ls.write_text(json.dumps(_app_ls("t1", "t9")))
+    roster = _hc_ls()
+    roster["terminals"].append(_empty_shell_member(
+        "t9", "dev-codex", stage.project, "PS C:\\project>\n", foreground_pid=9988, foreground_name="codex.exe"))
+
+    proc, calls = stage.run(roster)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "already live t9" in proc.stdout
+    assert not [line for line in proc.stdout.splitlines() if line.startswith("hc kill ")]
+
+
 def test_dry_run_one_missing_role(stage):
     stage.app_ls.write_text(json.dumps(_app_ls("t1", "t9", "t13")))
     roster = _hc_ls(("t9", "dev-codex"), ("t13", "dev-opencode"))
@@ -436,7 +821,7 @@ def test_live_run_places_the_grid(stage):
     codex_command = runs[0][runs[0].index("-Command") + 1]
     assert "codex --no-daemon -p trusted-dev" in codex_command
     assert str(stage.home) in codex_command
-    devin_argv = runs[1][runs[1].index("--") + 1:]
+    devin_argv = _cpu_limit_inner(runs[1])
     assert devin_argv[:2] == ["devin", "--model"]
     assert devin_argv[devin_argv.index("--config") + 1].endswith("dev-devin\\config.json")
     assert devin_argv[devin_argv.index("--export") + 1].endswith("dev-devin\\transcript.json")
@@ -714,7 +1099,8 @@ def test_recovery_never_splits_an_opencode_lead(stage):
     ])
     stage.app_ls.write_text(json.dumps(_app_ls("t2h", "t26")))
     proc, calls = stage.run(roster, lead="t2h", dry=False)
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert "ready, 2 seats unverified" in proc.stdout
     keeps = [c for c in calls if c[:2] == ["do", "terminal.keep"]]
     assert keeps and all(c[-1] == "tab" for c in keeps)
     assert not [c for c in calls if c[:2] == ["do", "pane.focus"]]
@@ -807,16 +1193,19 @@ def _v1_worker(addr, name, role, provider, cwd, **labels):
     base.update(labels)
     argv = {
         "codex": ["powershell", "-NoLogo", "-NoExit", "-Command",
-                  "codex --no-daemon -p trusted-dev"],
+                  "codex --no-daemon -p trusted-dev -m gpt-6.2-sol"],
         "devin": ["devin", "--cloud", "-r", "fake-session-02-secret"],
         "opencode": ["powershell", "-NoLogo", "-NoExit", "-Command",
                      "opencode -m opencode-go/deepseek-v4.1-flash"],
     }[provider]
-    return {
+    member = {
         "address": addr, "name": name, "state": "live", "agent": provider,
         "cwd": str(cwd), "labels": base,
         "status": {"app": provider, "state": "done"}, "argv": argv, "cols": 80, "rows": 40,
     }
+    if provider == "devin" and "slot" in labels:
+        member["screen_text"] = "Cloud Free (powered by SWE-2.1 XHigh)"
+    return member
 
 
 def _v1_fresh_app(stage):
@@ -853,9 +1242,9 @@ def _v1_full_roster(stage):
 def _v1_attached_registry(stage):
     stage.set_registry(
         {"slot": "DEVIN-CLOUD-01", "session_id": "fake-session-01-secret",
-         "billing_mode": "free", "status": "attached", "terminal": "t11"},
+         "billing_mode": "free", "status": "attached", "terminal": "t11", "model": "swe-2-1-xhigh"},
         {"slot": "DEVIN-CLOUD-02", "session_id": "fake-session-02-secret",
-         "billing_mode": "free", "status": "attached", "terminal": "t9"},
+         "billing_mode": "free", "status": "attached", "terminal": "t9", "model": "swe-2-1-xhigh"},
     )
 
 
@@ -868,7 +1257,7 @@ def _v1_builder_policy(stage, builders=None):
     ]
     policy = json.loads(stage.policy.read_text(encoding="utf-8"))
     team = {
-        "sol-orch": {"kind": "codex", "model": "gpt-6.3-astra", "space": "Leads"},
+        "sol-orch": {"kind": "codex", "model": "gpt-6.2-sol", "space": "Leads"},
         "sol1": {"kind": "codex", "space": "Pod 1", "cloud": "cloud1"},
         "cloud1": {"kind": "devin", "space": "Pod 1", "slot": "DEVIN-CLOUD-02", "parent": "sol1"},
         "sol2": {"kind": "codex", "space": "Pod 2", "cloud": "cloud2"},
@@ -982,11 +1371,17 @@ def test_v1_dry_run_prints_full_layout_without_real_session_ids(stage):
         "herdr-app do terminal.keep --terminal t-new-sol2 --place right",
         "herdr-app do terminal.keep --terminal t-new-cloud2 --place right",
     ]
-    kills = [line for line in lines if line.startswith("herdr-app do terminal.kill")]
-    assert kills == [
-        "herdr-app do terminal.kill --terminal t-new-shell-sol1",
-        "herdr-app do terminal.kill --terminal t-new-shell-sol2",
+    assert not [line for line in lines if line.startswith("herdr-app do terminal.kill")]
+    setup_labels = [line for line in lines if line.startswith("hc label t-new-shell-")]
+    assert setup_labels == [
+        "hc label t-new-shell-sol1 purpose=setup setup_id=t-new-shell-sol1",
+        "hc label t-new-shell-sol2 purpose=setup setup_id=t-new-shell-sol2",
     ]
+    gates = [line for line in lines if " close-address --address t-new-shell-" in line]
+    assert len(gates) == 2
+    assert all("--reason setup --json" in line and line.endswith("--pretend") for line in gates)
+    assert any("--address t-new-shell-sol1" in line for line in gates)
+    assert any("--address t-new-shell-sol2" in line for line in gates)
     for slot, cloud in (("DEVIN-CLOUD-02", "cloud1"), ("DEVIN-CLOUD-01", "cloud2")):
         wait = f"hc wait t-new-{cloud} --timeout 10 --json"
         attach = f"hx cloud worker attach {slot} --terminal t-new-{cloud} --json --reservation dry-run-reservation"
@@ -1841,3 +2236,163 @@ def test_v1_launcher_sets_paste_burst_only_for_the_named_roles(stage, on):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     for role in ("sol-orch", "sol1", "sol2", "astra-deep"):
         assert ("-c tui.disable_paste_burst=true" in _run_line(proc.stdout.splitlines(), role)) == (role in on)
+
+
+def test_v1_restarted_sol_proves_codex_model_and_folder(stage):
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+    roster = _v1_full_roster(stage)
+    replacement = _empty_shell_member(
+        "t10", "dev-sol2", stage.project, "PS C:\\project>" + "\n")
+    replacement["labels"]["pod"] = "2"
+    roster["terminals"] = [
+        replacement if t.get("name") == "dev-sol2" else t
+        for t in roster["terminals"]
+    ]
+
+    first, _ = stage.run(roster, structure="v1", dry=False)
+
+    assert first.returncode == 0, first.stdout + first.stderr
+    saved = json.loads(stage._hc_ls.read_text(encoding="utf-8"))
+    started = next(t for t in saved["terminals"] if t.get("name") == "dev-sol2" and t.get("state") == "live")
+    proof = f"verified {started['address']} (dev-sol2) agent=codex model=gpt-6.2-sol folder={stage.project.resolve()}"
+    assert proof in first.stdout
+
+    second, second_calls = stage.run(saved, structure="v1", dry=False)
+
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert not [c for c in second_calls if c[0] in {"kill", "run"}]
+
+
+def test_close_reproof_uses_fresh_process_inventory(stage):
+    member = _empty_shell_member("t9", "dev-codex", stage.project, "PS C:\\project>" + "\n")
+    member["mutate_process_on_get"] = 2
+    roster = _hc_ls()
+    roster["terminals"].append(member)
+
+    proc, calls = stage.run(roster, dry=False)
+
+    assert proc.returncode != 0
+    assert "t9 (dev-codex) changed" in proc.stdout and "refusing to close" in proc.stdout
+    assert not [c for c in calls if c[0] == "kill"]
+
+
+def test_all_empty_flat_shells_restart_and_second_run_is_noop(stage):
+    rows = [
+        {"ProcessId": 4001, "ParentProcessId": 1, "Name": "powershell.exe"},
+        {"ProcessId": 4002, "ParentProcessId": 1, "Name": "powershell.exe"},
+        {"ProcessId": 4003, "ParentProcessId": 1, "Name": "powershell.exe"},
+    ]
+    roster = _hc_ls()
+    for address, name, pid in (("t9", "dev-codex", 4001), ("t11", "dev-devin", 4002), ("t13", "dev-opencode", 4003)):
+        member = _empty_shell_member(
+            address, name, stage.project, "PS C:\project>" + "\n",
+            foreground_pid=pid, root_pid=pid)
+        member["process_list"] = [dict(row) for row in rows]
+        roster["terminals"].append(member)
+
+    first, _ = stage.run(roster, dry=False)
+
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert first.stdout.count("empty shell") == 3
+    assert "agent=devin model=swe-2-1-xhigh" in first.stdout
+    assert "agent=opencode model=opencode-go/deepseek-v4.1-flash" in first.stdout
+    saved = json.loads(stage._hc_ls.read_text(encoding="utf-8"))
+
+    second, second_calls = stage.run(saved, dry=False)
+
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert not [c for c in second_calls if c[0] in {"kill", "run"}]
+
+
+def _full_v1_live_run(stage):
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+    return stage.run(_v1_full_roster(stage), structure="v1", dry=False, muse=False)
+
+
+def test_model_outcome_verified_prints_ready_and_exits_zero(stage):
+    proc, _ = _full_v1_live_run(stage)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "ready: all seats verified" in proc.stdout
+    assert "verified t7 (dev-sol-orch) agent=codex model=gpt-6.2-sol" in proc.stdout
+    assert "verified t9 (dev-cloud1) agent=devin model=swe-2-1-xhigh" in proc.stdout
+
+
+def test_model_outcome_wrong_names_seat_leaves_it_open_and_exits_one(stage):
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+    roster = _v1_full_roster(stage)
+    sol2 = next(t for t in roster["terminals"] if t.get("name") == "dev-sol2")
+    sol2["argv"][-1] = sol2["argv"][-1].replace("gpt-6.2-sol", "gpt-6-luna")
+
+    proc, calls = stage.run(roster, structure="v1", dry=False, muse=False)
+
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "model errors: dev-sol2 expected gpt-6.2-sol actual gpt-6-luna" in proc.stdout
+    assert "verified t10 (dev-sol2)" not in proc.stdout
+    assert not [c for c in calls if c[0] in {"kill", "run"}]
+    assert not _close_gate_calls(calls)
+
+
+def test_model_outcome_unreadable_actual_is_unverified_and_exits_three(stage):
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+    roster = _v1_full_roster(stage)
+    sol2 = next(t for t in roster["terminals"] if t.get("name") == "dev-sol2")
+    sol2["argv"][-1] = sol2["argv"][-1].replace(" -m gpt-6.2-sol", "")
+
+    proc, _ = stage.run(roster, structure="v1", dry=False, muse=False)
+
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert "ready, 1 seat unverified: dev-sol2 (model not readable)" in proc.stdout
+    assert "verified t10 (dev-sol2)" not in proc.stdout
+
+
+def test_model_outcome_missing_expected_policy_model_is_a_policy_fault(stage):
+    policy = json.loads(stage.policy.read_text(encoding="utf-8"))
+    del policy["codex"]["strong_model"]
+    stage.policy.write_text(json.dumps(policy), encoding="utf-8")
+
+    proc, _ = _full_v1_live_run(stage)
+
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "policy.codex.strong_model is not set" in proc.stdout
+    assert "no expected model configured" in proc.stdout
+
+
+def test_cloud_uncertain_screen_is_unverified_and_never_printed_verified(stage):
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    _v1_attached_registry(stage)
+    roster = _v1_full_roster(stage)
+    for terminal in roster["terminals"]:
+        if terminal.get("labels", {}).get("role") in {"cloud1", "cloud2"}:
+            terminal["screen_text"] = "Cloud Free (powered by SWE-2.1)"
+
+    proc, _ = stage.run(roster, structure="v1", dry=False, muse=False)
+
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert "ready, 2 seats unverified" in proc.stdout
+    assert "dev-cloud1 (model not readable)" in proc.stdout
+    assert "verified t9 (dev-cloud1)" not in proc.stdout
+
+
+def test_cloud_without_registry_model_is_unverified_and_resume_carries_no_model(stage):
+    stage.app_ls.write_text(json.dumps(_v1_full_app(stage)))
+    stage.set_registry(
+        {"slot": "DEVIN-CLOUD-01", "session_id": "fake-session-01-secret",
+         "billing_mode": "free", "status": "attached", "terminal": "t11"},
+        {"slot": "DEVIN-CLOUD-02", "session_id": "fake-session-02-secret",
+         "billing_mode": "free", "status": "attached", "terminal": "t9"},
+    )
+    roster = _v1_full_roster(stage)
+
+    proc, calls = stage.run(roster, structure="v1", dry=False, muse=False)
+
+    assert proc.returncode == 3, proc.stdout + proc.stderr
+    assert "dev-cloud1 (no expected model configured)" in proc.stdout
+    assert "verified t9 (dev-cloud1)" not in proc.stdout
+    cloud = next(t for t in roster["terminals"] if t.get("name") == "dev-cloud1")
+    assert "--model" not in cloud["argv"]
+    assert not [c for c in calls if c[0] in {"kill", "run"}]

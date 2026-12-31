@@ -1007,6 +1007,7 @@ def test_live_codex_failure_falls_back_to_session_log_with_age(tmp_path, policy,
 
 
 def test_codex_usage_reports_true_live_cache_age_and_window_states(tmp_path, policy, now, monkeypatch):
+    monkeypatch.setattr(usage.time, "monotonic", lambda: 10.0)
     rollout = tmp_path / "rollout.jsonl"
     _write_codex_weekly(rollout, _iso_z(now), 99.0, now + datetime.timedelta(days=6))
 

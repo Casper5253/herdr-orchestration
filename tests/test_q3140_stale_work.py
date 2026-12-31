@@ -27,7 +27,7 @@ import pytest
 from hx import host, say, say_intent, say_outbox, say_routing
 from screen_helpers import screen_text
 
-NOW = datetime.datetime(2026, 12, 27, 12, 0, 0, tzinfo=datetime.timezone.utc)
+NOW = datetime.datetime.now(datetime.timezone.utc)
 EMPTY_COMPOSER = {
     "codex": "\u276f \n\n  gpt-5.2-codex high \u00b7 91% context left",
     "opencode": "\u2503  \nBuild \u00b7 opencode",
@@ -341,7 +341,8 @@ def _drain_incident(hc, monkeypatch, *, acknowledge=True):
 
 
 def test_drain_queued_never_transports_stale_work_after_acknowledged_replacement(scenario, monkeypatch):
-    hc = scenario("drain-stale")
+    # Leave room for the outbox record ID and atomic write suffix on Windows.
+    hc = scenario("s")
     old, new = _drain_incident(hc, monkeypatch)
     assert _main(["say", "--drain-queued"]) == 0
     assert hc.calls == [], "the automatic drain transported the stale instruction"

@@ -16,7 +16,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Any
 
-from hx import checkpoint, host, ledger, opencode_db, reset_proof, team_structure, usage
+from hx import checkpoint, devin as devin_mod, host, ledger, opencode_db, reset_proof, team_structure, usage
 
 
 class _RetainContext(ValueError):
@@ -29,6 +29,13 @@ class _DeferredContext(ValueError):
 
 class _UnknownContext(ValueError):
     disposition = "unknown"
+
+
+def _reasoned(exc: ValueError, code: str, remedy: str | None = None) -> ValueError:
+    exc.reason_code = code
+    if remedy:
+        exc.remedy = remedy
+    return exc
 
 
 def _now() -> dt.datetime:
@@ -47,6 +54,99 @@ def _timestamp(value: Any) -> dt.datetime | None:
 _SCRATCH_DIRS = (".artifacts/", ".hx/outbox/")
 RESET_COMMANDS = reset_proof.CLEAR_COMMANDS
 POLL_INTERVAL_SECONDS = 0.25
+COMPACTION_POLL_SECONDS = 10.0
+COMPACTION_OPERATION_TIMEOUT_SECONDS = 900.0
+
+COMPACTION_PROOF_TABLE = {
+    "codex": {
+        "proof": "bound rollout compacted event followed by lower fresh token_count telemetry",
+        "fullness": "the next token_count after compaction",
+    },
+    "claude": {
+        "proof": "same-session lower fresh statusline context telemetry",
+        "fullness": "the next statusline context sample after compaction",
+    },
+    "devin": {
+        "proof": "lower fresh telemetry or a completion marker after observed compaction or a dated transcript summary",
+        "fullness": "the next inference prompt_tokens after compaction",
+    },
+    "opencode": {
+        "proof": "same-session lower fresh message token telemetry",
+        "fullness": "the next assistant message token sample after compaction",
+    },
+}
+
+
+class _CompactionStillRunning(Exception):
+    pass
+
+
+def _compaction_screen_signal(kind: Any, screen: Any) -> str | None:
+    """The newest compaction signal on a provider screen, when the provider has a proven one."""
+    if kind != "devin" or not isinstance(screen, str) or not screen:
+        return None
+    complete = screen.rfind("Context compacted")
+    working = screen.rfind("Compacting")
+    if complete >= 0 and complete > working:
+        return "complete"
+    if working >= 0:
+        return "working"
+    return None
+
+
+def _devin_transcript_summary_after(agent: host.Member, requested: dt.datetime | None) -> dt.datetime | None:
+    """The continuation summary Devin writes for a compaction, bound by time."""
+    if requested is None or agent.get("kind") != "devin":
+        return None
+    try:
+        doc = json.loads(_devin_transcript_path(agent).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return None
+    steps = doc.get("steps") if isinstance(doc, dict) else None
+    if not isinstance(steps, list):
+        return None
+    best = None
+    for step in steps:
+        if not isinstance(step, dict) or step.get("source") != "system":
+            continue
+        message = step.get("message")
+        if not isinstance(message, str) or not message.startswith(
+                "You are continuing work from a previous conversation thread"):
+            continue
+        stamp = _timestamp(step.get("timestamp"))
+        if stamp is not None and stamp > requested and (best is None or stamp < best):
+            best = stamp
+    return best
+
+
+def _compaction_completion_proof(agent: host.Member, sid: str, before: dict[str, Any],
+                                 after: dict[str, Any], started: dt.datetime,
+                                 screen: Any, saw_working: bool = False) -> dict[str, Any] | None:
+    """Proof that the provider finished compaction, before any recovery message is typed."""
+    kind = agent.get("kind")
+    signal = _compaction_screen_signal(kind, screen)
+    if agent.get("status") not in READY or signal == "working":
+        return None
+    before_value = before.get("utilisation")
+    if (_fresh(after, sid, _now(), after=started)
+            and isinstance(before_value, (int, float)) and not isinstance(before_value, bool)
+            and after["utilisation"] < before_value):
+        if kind == "codex":
+            marker = getattr(after, "compacted_at", None)
+            if marker is None or not started < marker <= _timestamp(after["sampled_at"]):
+                return None
+            return {"proof": COMPACTION_PROOF_TABLE["codex"]["proof"], "telemetry_pending": False}
+        return {"proof": "same-session lower fresh telemetry", "telemetry_pending": False}
+    if signal == "complete":
+        # An earlier compaction can still stand on the screen, and Devin writes its transcript only
+        # at the next turn (30 Dec: twelve minutes of work, then "unknown"). So the marker counts
+        # when this wait saw the compaction running first, or when the dated summary is there.
+        if _devin_transcript_summary_after(agent, started) is not None:
+            return {"proof": "devin screen completion marker and transcript continuation summary",
+                    "telemetry_pending": True}
+        if saw_working:
+            return {"proof": "devin screen: seen compacting, then compacted", "telemetry_pending": True}
+    return None
 
 
 def _recovery_identity(pending: dict[str, Any]) -> str:
@@ -420,7 +520,8 @@ def _hold_owner(name: str, policy: dict) -> str:
     return prefix + (spec.get("parent") or policy.get("lead_role", "lead"))
 
 
-def _seat_blocker(sessions: dict[str, Any], key: str, agent: host.Member) -> str | None:
+def _seat_blocker(sessions: dict[str, Any], key: str, agent: host.Member,
+                  operation_task: str | None = None) -> str | None:
     """Name the second reservation that keeps release_idle_hold from freeing this seat."""
     for other, row in sessions.items():
         if other == key or not isinstance(row, dict) or row.get("agent") != agent.get("name"):
@@ -429,6 +530,8 @@ def _seat_blocker(sessions: dict[str, Any], key: str, agent: host.Member) -> str
         # context operation, and releasing its task would not free it.
         if (row.get("state") == "held" and "token" not in row
                 and row.get("task_id") and row.get("project")):
+            if operation_task and row.get("task_id") == operation_task:
+                continue
             # The project field is the ledger path, <repo>/.hx/ledger.json.
             return (f"task {row['task_id']} still reserves this seat; close it, or run hx task release "
                     f"{row['task_id']} in {Path(row['project']).parent.parent}, then recover again")
@@ -985,6 +1088,7 @@ def _scan_codex_rollout(path: Path, session_id: str,
         sample: dict[str, Any] | None = None
         compacted_at = None
         awaiting_compaction_count = False
+        turn_started_at = None
         applied: dict[str, Any] | None = None
         fallback: dict[str, Any] | None = None
         for line in lines:
@@ -1008,6 +1112,9 @@ def _scan_codex_rollout(path: Path, session_id: str,
                 awaiting_compaction_count = True
                 compacted_at = _timestamp(event.get("timestamp"))
                 sample = _sample(session_id, None, None, event.get("timestamp"))
+                continue
+            if etype == "event_msg" and payload.get("type") == "task_started":
+                turn_started_at = event.get("timestamp") or turn_started_at
                 continue
             if etype == "event_msg" and payload.get("type") == "token_count":
                 info = payload.get("info")
@@ -1052,7 +1159,7 @@ def _scan_codex_rollout(path: Path, session_id: str,
     if not isinstance(meta, dict) or meta.get("id") != session_id:
         return None, order
     return {"path": path, "cwd": meta.get("cwd"), "sample": sample, "compacted_at": compacted_at,
-            "applied": applied, "fallback": fallback}, order
+            "turn_started_at": turn_started_at, "applied": applied, "fallback": fallback}, order
 
 
 def _codex_sample(agent: host.Member, session_id: str,
@@ -1069,6 +1176,8 @@ def _codex_sample(agent: host.Member, session_id: str,
         if newest_at is None or (sampled_at is not None and sampled_at > newest_at):
             sample.update(candidate)
             sample.compacted_at = entry.get("compacted_at")
+            if entry.get("turn_started_at"):
+                sample["turn_started_at"] = entry.get("turn_started_at")
             newest_at = sampled_at
     sample.rollout = observation
     return sample
@@ -1126,6 +1235,70 @@ def _codex_model_status(session_id: str, policy: dict[str, Any],
             "source": applied["source"] if applied else None}
 
 
+_DEVIN_NATIVE_CONTEXT_WINDOWS = {"swe-2-1-xhigh": 262144, "swe-2-1-max": 262144}
+
+
+def _devin_transcript_path(agent: host.Member) -> Path:
+    return devin_mod.state_dir() / str(agent.get("name") or "") / "transcript.json"
+
+
+def _devin_transcript_sample(agent: host.Member, policy: dict[str, Any], sid: str,
+                             footer_text: str) -> dict[str, Any] | None:
+    path = _devin_transcript_path(agent)
+    if not path.exists():
+        return None
+    unknown = {"session_id": sid, "utilisation": None, "sampled_at": None,
+               "source": "transcript", "at_least": True}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        mtime_ms = path.stat().st_mtime * 1000
+    except (OSError, ValueError, UnicodeError):
+        return unknown
+    created_ms = agent.get("created_ms")
+    if (isinstance(created_ms, (int, float)) and not isinstance(created_ms, bool)
+            and mtime_ms <= float(created_ms)):
+        return None
+    steps = doc.get("steps") if isinstance(doc, dict) else None
+    if not isinstance(steps, list):
+        return unknown
+    latest = None
+    for step in reversed(steps):
+        if not isinstance(step, dict):
+            continue
+        metrics = step.get("metrics")
+        if not isinstance(metrics, dict):
+            continue
+        prompt = metrics.get("prompt_tokens")
+        if isinstance(prompt, (int, float)) and not isinstance(prompt, bool) and prompt >= 0:
+            latest = (step, float(prompt))
+            break
+    if latest is None:
+        return None
+    step, prompt = latest
+    agent_doc = doc.get("agent") if isinstance(doc, dict) else None
+    model = devin_mod.model_id(agent_doc.get("model_name") if isinstance(agent_doc, dict) else None)
+    footer_usage = _parse_devin_footer(footer_text)
+    window = _DEVIN_NATIVE_CONTEXT_WINDOWS.get(model) if model else None
+    at_least = False
+    if window is None and footer_usage:
+        window = footer_usage[1]
+    if window is None and model:
+        window = policy.get("context_limits", {}).get(model)
+        at_least = window is not None
+    if window is None:
+        return unknown
+    sampled_at = step.get("timestamp") if isinstance(step.get("timestamp"), str) else None
+    if _timestamp(sampled_at) is None:
+        try:
+            sampled_at = dt.datetime.fromtimestamp(path.stat().st_mtime, dt.timezone.utc).isoformat()
+        except OSError:
+            sampled_at = None
+    sample = _sample(sid, prompt, window, sampled_at)
+    sample["source"] = "transcript"
+    sample["at_least"] = at_least
+    return sample
+
+
 def telemetry(agent: host.Member, policy: dict[str, Any]) -> dict[str, Any]:
     """Read only the provider session named by the host; never pick newest globally."""
     sid = _session(agent)
@@ -1147,9 +1320,15 @@ def telemetry(agent: host.Member, policy: dict[str, Any]) -> dict[str, Any]:
                 footer = _herdr_read(str(agent.get("name") or ""), lines=8)
             except (OSError, subprocess.SubprocessError):
                 return unknown
+            transcript = _devin_transcript_sample(agent, policy, sid, footer)
+            if transcript is not None:
+                return transcript
             parsed = _parse_devin_footer(footer)
             if parsed is not None:
-                return _sample(sid, parsed[0], parsed[1], _now().isoformat())
+                sample = _sample(sid, parsed[0], parsed[1], _now().isoformat())
+                sample["source"] = "footer"
+                sample["at_least"] = True
+                return sample
             return unknown
         elif agent.get("kind") == "opencode":
             shared_db = usage.default_opencode_db_path()
@@ -1165,8 +1344,11 @@ def telemetry(agent: host.Member, policy: dict[str, Any]) -> dict[str, Any]:
                 try:
                     with sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True) as conn:
                         rows = conn.execute("SELECT time_created, data FROM message WHERE session_id = ? ORDER BY time_created DESC", (sid,))
+                        turn_started_created = None
                         for created, raw in rows:
                             data = json.loads(raw)
+                            if data.get("role") == "user" and turn_started_created is None:
+                                turn_started_created = created
                             if data.get("role") != "assistant":
                                 continue
                             tokens = data.get("tokens") or {}
@@ -1176,7 +1358,10 @@ def telemetry(agent: host.Member, policy: dict[str, Any]) -> dict[str, Any]:
                             model = data.get("modelID")
                             limit = policy.get("context_limits", {}).get(model)
                             timestamp = dt.datetime.fromtimestamp(created / 1000, dt.timezone.utc).isoformat()
-                            return _sample(sid, tokens.get("input") + (tokens.get("cache") or {}).get("read", 0), limit, timestamp)
+                            sample = _sample(sid, tokens.get("input") + (tokens.get("cache") or {}).get("read", 0), limit, timestamp)
+                            if turn_started_created is not None:
+                                sample["turn_started_at"] = dt.datetime.fromtimestamp(turn_started_created / 1000, dt.timezone.utc).isoformat()
+                            return sample
                 except (OSError, sqlite3.Error):
                     continue
     except (OSError, ValueError, TypeError, sqlite3.Error):
@@ -1195,9 +1380,11 @@ def session_telemetry(agent: host.Member, policy: dict[str, Any]) -> tuple[str, 
 def _fresh(sample: dict[str, Any], sid: str, now: dt.datetime, after: dt.datetime | None = None) -> bool:
     timestamp = _timestamp(sample.get("sampled_at"))
     value = sample.get("utilisation")
+    turn_started = _timestamp(sample.get("turn_started_at"))
     return bool(
         sid and sample.get("session_id") == sid and timestamp
-        and 0 <= (now - timestamp).total_seconds() <= 3600
+        and (turn_started is None or timestamp >= turn_started)
+        and timestamp <= now
         and (after is None or timestamp > after)
         and isinstance(value, (int, float)) and math.isfinite(value) and value >= 0
     )
@@ -1473,14 +1660,14 @@ class Controller:
         tasks = [t for t in self.ledger.list_tasks() if t.get("owner") == name]
         unfinished_tasks = [t for t in tasks if t.get("status") not in ledger.Ledger.CLOSED_STATUSES]
         if unfinished_tasks and not allow_in_progress:
-            raise ValueError("agent has an unfinished task")
+            raise _reasoned(ValueError("agent has an unfinished task"), "task-unfinished", "close or reassign the stale hx task, or finish it before compacting")
         if len(unfinished_tasks) > 1:
-            raise ValueError("agent has multiple unfinished tasks")
+            raise _reasoned(ValueError("agent has multiple unfinished tasks"), "multiple-unfinished-tasks", "close or reassign every open hx task except the current one")
         if not tasks:
-            raise ValueError("no task registered for agent")
+            raise _reasoned(ValueError("no task registered for agent"), "task-unregistered", "register the current work with hx task add and write its checkpoint")
         task = unfinished_tasks[0] if unfinished_tasks else max(tasks, key=lambda t: t.get("updated", ""))
         if task_id and task["id"] != task_id:
-            raise ValueError("task is not the current task or most recent boundary for agent")
+            raise _reasoned(ValueError("task is not the current task or most recent boundary for agent"), "task-not-current", "name the current task or finish the old boundary before compacting")
         return task
 
     def _dirty_paths(self, workdir: Path, scratch: bool = False) -> set[str]:
@@ -1513,16 +1700,17 @@ class Controller:
         """
         workdir = Path(task.get("worktree") or self.ledger.repo_root)
         owned = {ledger._canonical_path(path) for path in task.get("files", [])}
-        if self._dirty_paths(workdir) - owned:
-            raise ValueError("worktree contains edits outside checkpoint task ownership")
+        dirty = self._dirty_paths(workdir) - owned
+        if dirty and task.get("worktree"):
+            raise _reasoned(ValueError("worktree contains edits outside checkpoint task ownership"), "worktree-ownership", "move the unowned edit into the correct task or clean the isolated worktree")
         if not agent.get("cwd"):
-            raise ValueError("cannot verify agent repository without pane cwd")
+            raise _reasoned(ValueError("cannot verify agent repository without pane cwd"), "pane-cwd-unknown", "restore the pane cwd binding, then rerun hx context decide")
         pane_cwd = Path(agent["cwd"])
         if ledger._canonical_path(pane_cwd) == ledger._canonical_path(workdir):
             return
         rc, root, error = checkpoint._run_git(["rev-parse", "--show-toplevel"], pane_cwd)
         if rc or not root.strip():
-            raise ValueError("cannot verify agent repository: " + error)
+            raise _reasoned(ValueError("cannot verify agent repository: " + error), "pane-repository-unverified", "repair git in the pane repository, then rerun hx context decide")
         pane_root = Path(root.strip())
         if ledger._canonical_path(pane_root) == ledger._canonical_path(workdir):
             return
@@ -1544,7 +1732,7 @@ class Controller:
                 for path in active.get("files", [])
             }
             if pane_dirty & open_owned:
-                raise ValueError("agent has dirty files owned by an open task in pane repository")
+                raise _reasoned(ValueError("agent has dirty files owned by an open task in pane repository"), "pane-open-task-dirty", "finish or checkpoint the open task that owns the dirty files")
 
     def _decide_lead(self, result: dict[str, Any], agent: host.Member, session_id: str | None,
                      task_id: str | None, work_item: str | None) -> dict[str, Any]:
@@ -1552,7 +1740,7 @@ class Controller:
         kind = agent.get("kind")
         # The lead seat can be any family; every provider recovers with /compact.
         if kind not in ("claude", "codex", "opencode", "devin"):
-            raise ValueError(f"no verified in-place recovery for a {kind} lead")
+            raise _reasoned(ValueError(f"no verified in-place recovery for a {kind} lead"), "lead-recovery-unverified", "use a lead provider with a verified in-place compaction recovery")
         sid = _session(agent) or session_id or ""
         sample = (_lead_telemetry(sid, self.policy) if kind == "claude"
                   else session_telemetry(agent, self.policy)[1])
@@ -1562,22 +1750,22 @@ class Controller:
                 sid, self.policy, getattr(sample, "rollout", None))
         result.setdefault("task_id", "lead")
         if not sid:
-            raise ValueError("provider session id unavailable; pass --session <session-id>")
+            raise _reasoned(ValueError("provider session id unavailable; pass --session <session-id>"), "provider-session-missing", "repair the provider session binding or pass the correct session id")
         settings = self.policy.get("context", {})
         if settings.get("lead_peer") and agent.get("status") not in READY:
-            raise _DeferredContext("lead is not idle")
+            raise _reasoned(_DeferredContext("lead is not idle"), "agent-busy", "wait for the current turn to finish, then rerun hx context decide")
         if not _fresh(sample, sid, _now()):
-            raise _UnknownContext("session telemetry unknown or stale")
+            raise _reasoned(_UnknownContext("session telemetry unknown or stale"), "telemetry-stale", "run one bounded turn or repair the provider session telemetry binding, then rerun hx context decide")
         item = self._lead_work_item(task_id, work_item)
         result["work_item"] = item
         with self.ledger._leases_lock():
             guard = (ledger._load_json(self.guard_path) or {}).get(name, {})
             task_guard = guard.get("tasks", {}).get(item, {})
             if task_guard.get("failed") or task_guard.get("count", 0) >= self.policy.get("context", {}).get("max_per_task", 2):
-                raise ValueError("task compaction loop guard")
+                raise _reasoned(ValueError("task compaction loop guard"), "task-compaction-loop-guard", "inspect the failed compaction guard and clear it only after the cause is fixed")
             last = _timestamp(guard.get("last_at"))
             if last and (_now() - last).total_seconds() < self.policy.get("context", {}).get("min_interval_min", 20) * 60:
-                raise _DeferredContext("minimum compaction interval")
+                raise _reasoned(_DeferredContext("minimum compaction interval"), "compaction-cooldown", "wait for the compaction guard interval or inspect the guard record")
         threshold = _boundary_threshold(settings, kind, settings.get(
             "claude_lead_threshold" if kind == "claude" else "pressure_threshold", 0.6))
         if sample["utilisation"] < threshold:
@@ -1586,7 +1774,7 @@ class Controller:
         with self.ledger._leases_lock():
             verdict = ledger.key_stream_reason(self.ledger._load_leases(), name, sid)
             if verdict is not None:
-                raise _DeferredContext(verdict[1])
+                raise _reasoned(_DeferredContext(verdict[1]), "key-stream-held", "wait for the held key stream operation or recover it before retrying")
             pending = ledger._load_json(self.recovery_path) or {}
             existing = pending.get(name)
             keep_id = (
@@ -1683,9 +1871,12 @@ class Controller:
                 result["model"] = _codex_model_status(
                     sid, self.policy, getattr(sample, "rollout", None))
             if agent.get("status") not in READY:
-                raise _DeferredContext("agent is not idle")
+                raise _reasoned(_DeferredContext("agent is not idle"), "agent-busy",
+                                "wait for the current turn to finish, then rerun hx context decide")
+            if agent.get("turn") == 0:
+                raise _reasoned(_RetainContext("empty, no turn yet"), "empty-seat")
             if not _fresh(sample, sid, _now()):
-                raise _UnknownContext("session telemetry unknown or stale")
+                raise _reasoned(_UnknownContext("session telemetry unknown or stale"), "telemetry-stale", "run one bounded turn or repair the provider session telemetry binding, then rerun hx context decide")
             if reset_pending(name, sid, self.policy, path=self.resets_path):
                 result["reset_pending"] = True
                 raise _RetainContext("recent reset; awaiting the new session's first sample")
@@ -1700,13 +1891,13 @@ class Controller:
                 if not isinstance(guard, dict):
                     guard = {}
                 if self._stale_after_compaction(sample, guard):
-                    raise _DeferredContext("post-compaction telemetry not fresh yet")
+                    raise _reasoned(_DeferredContext("post-compaction telemetry not fresh yet"), "post-compaction-sample-pending", "wait for the first provider measurement after compaction, then rerun hx context decide")
                 with self.ledger._leases_lock():
                     leases = self.ledger._load_leases()
                     if ledger.delivery_hold(leases, name):
-                        raise ValueError("delivery in flight")
+                        raise _reasoned(ValueError("delivery in flight"), "delivery-in-flight", "wait for the reserved delivery to finish, then rerun hx context decide")
                     if self._has_session_lease(leases.get("sessions", {}), sid, name):
-                        raise ValueError("session is leased; recovery required for compact-unknown")
+                        raise _reasoned(ValueError("session is leased; recovery required for compact-unknown"), "compact-unknown-lease", "run hx context recover for the leased session before trying another compaction")
                 if sample["utilisation"] < boundary:
                     raise _RetainContext("below boundary threshold")
                 result.update(action="compact-needed", reason="no hx task is registered; native compaction recommended after registering the work and checkpointing", steps=[
@@ -1714,6 +1905,32 @@ class Controller:
                     f"Write hx checkpoint write <task-id> with the current objective, decisions, errors, tests and next action, then run hx compact {name} --task <task-id>.",
                 ])
                 return result
+            if not pressure and sample["utilisation"] < boundary:
+                with self.ledger._leases_lock():
+                    leases = self.ledger._load_leases()
+                    if ledger.delivery_hold(leases, name):
+                        raise _reasoned(ValueError("delivery in flight"), "delivery-in-flight", "wait for the reserved delivery to finish, then rerun hx context decide")
+                    if self._has_session_lease(leases.get("sessions", {}), sid, name):
+                        raise _reasoned(ValueError("session is leased; recovery required for compact-unknown"), "compact-unknown-lease", "run hx context recover for the leased session before trying another compaction")
+                    guard = (ledger._load_json(self.guard_path) or {}).get(sid, {})
+                    if isinstance(guard, dict) and self._stale_after_compaction(sample, guard):
+                        raise _reasoned(_DeferredContext("post-compaction telemetry not fresh yet"), "post-compaction-sample-pending", "wait for the first provider measurement after compaction, then rerun hx context decide")
+                raise _RetainContext("below boundary threshold")
+            open_tasks = [t for t in self.ledger.list_tasks()
+                          if t.get("owner") == name and t.get("status") in ledger.Ledger.OPEN_STATUSES]
+            for open_task in open_tasks:
+                worktree = open_task.get("worktree")
+                if worktree and agent.get("cwd"):
+                    worktree_key = ledger._canonical_path(Path(worktree))
+                    cwd_key = ledger._canonical_path(Path(agent["cwd"]))
+                    root = worktree_key.rstrip("/\\")
+                    inside = cwd_key == root or cwd_key.startswith(root + "/")
+                    # Seats stand in the main checkout and work in a worktree, so the folder
+                    # alone cannot tell; a caller that names the task vouches for it.
+                    if not inside and open_task["id"] != task_id:
+                        raise _reasoned(ValueError(f"open task {open_task['id']} is not the seat's present work"),
+                                        "open-task-not-present",
+                                        f"close it if it is stale; if it is the present work, name it: --task {open_task['id']}")
             task = self._task(name, task_id, allow_in_progress=pressure)
             result["task_id"] = task["id"]
             mid_task = task.get("status") in ledger.Ledger.OPEN_STATUSES
@@ -1723,7 +1940,7 @@ class Controller:
                 leases = self.ledger._load_leases()
                 guards = ledger._load_json(self.guard_path) or {}
                 if ledger.delivery_hold(leases, name):
-                    raise ValueError("delivery in flight")
+                    raise _reasoned(ValueError("delivery in flight"), "delivery-in-flight", "wait for the reserved delivery to finish, then rerun hx context decide")
                 if _has_blocking_session_lease(
                     leases.get("sessions", {}),
                     sid,
@@ -1731,16 +1948,18 @@ class Controller:
                     task,
                     project=self.ledger._ledger_identity(),
                 ):
-                    raise ValueError("session is leased; recovery required for compact-unknown")
+                    raise _reasoned(ValueError("session is leased; recovery required for compact-unknown"), "compact-unknown-lease", "run hx context recover for the leased session before trying another compaction")
                 guard = guards.get(sid, {})
                 if self._stale_after_compaction(sample, guard):
-                    raise _DeferredContext("post-compaction telemetry not fresh yet")
+                    raise _reasoned(_DeferredContext("post-compaction telemetry not fresh yet"), "post-compaction-sample-pending", "wait for the first provider measurement after compaction, then rerun hx context decide")
                 task_guard = guard.get("tasks", {}).get(task["id"], {})
                 if task_guard.get("failed") or task_guard.get("count", 0) >= self.policy.get("context", {}).get("max_per_task", 2):
-                    raise ValueError("task compaction loop guard")
+                    raise _reasoned(ValueError("task compaction loop guard"), "task-compaction-loop-guard", "inspect the failed compaction guard and clear it only after the cause is fixed")
                 last = _timestamp(guard.get("last_at"))
                 if last and (_now() - last).total_seconds() < self.policy.get("context", {}).get("min_interval_min", 20) * 60:
-                    raise _DeferredContext("minimum compaction interval")
+                    raise _reasoned(_DeferredContext("minimum compaction interval"), "compaction-cooldown", "wait for the compaction guard interval or inspect the guard record")
+            if not pressure and sample["utilisation"] < boundary:
+                raise _RetainContext("below boundary threshold")
             if related and not pressure:
                 raise _RetainContext("next task continues the same work; retain warm context")
             if pressure:
@@ -1755,7 +1974,170 @@ class Controller:
         except (ValueError, OSError, KeyError, RuntimeError, ledger.LockTimeout, subprocess.SubprocessError) as exc:
             result["reason"] = str(exc)
             result["disposition"] = getattr(exc, "disposition", "refused")
+            result["reason_code"] = getattr(exc, "reason_code", "uncoded")
+            if getattr(exc, "remedy", None):
+                result["remedy"] = exc.remedy
         return result
+
+    def _compaction_screen(self, name: str) -> str:
+        try:
+            return _herdr_read(name, lines=30)
+        except Exception:
+            return ""
+
+    def _compaction_wait_budgets(self) -> tuple[float, float]:
+        settings = self.policy.get("context", {})
+        operation = float(settings.get(
+            "compact_operation_timeout_seconds", COMPACTION_OPERATION_TIMEOUT_SECONDS))
+        command = float(settings.get("compact_wait_seconds", operation))
+        return max(0.0, min(command, operation)), max(0.0, operation)
+
+    def _wait_for_compaction(self, name: str, sid: str, before: dict[str, Any],
+                             started: dt.datetime, saw_working: bool = False,
+                             ) -> tuple[host.Member, dict[str, Any], dict[str, Any]]:
+        command_wait, operation_wait = self._compaction_wait_budgets()
+        begin = time.monotonic()
+        return_deadline = begin + command_wait
+        operation_deadline = begin + operation_wait
+        idle_deadline = begin + IDLE_PROOF_DELAY
+        while True:
+            current = self._agent(name)
+            if _session(current) != sid:
+                raise ValueError("compaction completion not verified in same session with lower fresh telemetry")
+            screen = self._compaction_screen(name)
+            signal = _compaction_screen_signal(current.get("kind"), screen)
+            after = telemetry(current, self.policy)
+            saw_working = saw_working or signal == "working"
+            proof = _compaction_completion_proof(current, sid, before, after, started, screen, saw_working)
+            if proof is not None:
+                return current, after, proof
+            now = time.monotonic()
+            if now >= operation_deadline:
+                raise ValueError("compaction did not finish before the operation timeout")
+            if now >= return_deadline:
+                if saw_working and signal in {"working", "complete"}:
+                    raise _CompactionStillRunning("compaction still running")
+                raise ValueError("compaction completion not verified in same session with lower fresh telemetry")
+            if (current.get("status") in READY and now >= idle_deadline
+                    and signal != "working"):
+                raise ValueError("compaction completion not verified in same session with lower fresh telemetry")
+            time.sleep(COMPACTION_POLL_SECONDS)
+
+    def _restore_compaction(self, name: str, sid: str, token: str, path: Path,
+                            text: str, before: dict[str, Any], started: dt.datetime,
+                            after: dict[str, Any], proof: dict[str, Any],
+                            decision: dict[str, Any]) -> dict[str, Any]:
+        next_action = checkpoint._extract_section(text, "Next action")
+        lead = usage.lead_name(self.policy, usage.team_prefix(self.policy))
+        message = f"[team from {lead}] Context compacted. Read {path}; reply with {token} followed by the checkpoint Next action only."
+        ack_deadline = time.monotonic() + 300
+        current = self._agent(name)
+        if _session(current) != sid or current.get("status") not in READY:
+            raise ValueError("session changed or agent became busy before checkpoint recovery")
+        sent = _send_checked(name, message, wait=True, until=("idle", "done"), timeout_ms=300000)
+        interrupted = not sent["ended"] and sent["reason"] == "message"
+        if not sent["ended"] and not interrupted:
+            raise RuntimeError(sent["reason"] or "host did not confirm the acknowledgement turn ended")
+        current = self._agent(name)
+        reply = _herdr_read(name)
+        # The host's wait also ends when any message reaches the caller (30 Dec, live). That says
+        # nothing about the seat, so keep looking for its own acknowledgement until the same limit.
+        while (interrupted and time.monotonic() < ack_deadline
+               and _session(current) == sid and current.get("status") not in ("blocked", "error")
+               and not (current.get("status") in READY
+                        and _has_acknowledgement(reply, f"{token} {next_action}"))):
+            time.sleep(COMPACTION_POLL_SECONDS)
+            current = self._agent(name)
+            reply = _herdr_read(name)
+        if _session(current) != sid or current.get("status") not in READY or not _has_acknowledgement(reply, f"{token} {next_action}"):
+            raise ValueError("checkpoint next action acknowledgement not verified")
+        if proof.get("telemetry_pending"):
+            verify_deadline = time.monotonic() + float(
+                self.policy.get("context", {}).get("verification_timeout_seconds", 10))
+            while True:
+                current = self._agent(name)
+                after = telemetry(current, self.policy)
+                stamp = _timestamp(after.get("sampled_at"))
+                if (_session(current) == sid and stamp is not None and stamp >= started
+                        and after.get("session_id") == sid
+                        and after["utilisation"] < before["utilisation"]):
+                    break
+                if _session(current) != sid or time.monotonic() >= verify_deadline:
+                    raise ValueError("post-acknowledgement telemetry never measured the compacted window")
+                time.sleep(COMPACTION_POLL_SECONDS)
+        self._finish(sid, token, None, False,
+                     proof_sampled_at=after.get("sampled_at"))
+        return {**decision, "action": "compacted", "telemetry": after,
+                "before_utilisation": before["utilisation"],
+                "proof": proof["proof"],
+                "fullness": "known only after the next inference turn" if proof.get("telemetry_pending")
+                else "fresh same-session telemetry"}
+
+    def _mark_compaction_waiting(self, sid: str, token: str) -> None:
+        def mark(leases: dict[str, Any]) -> None:
+            lease = leases.get("sessions", {}).get(sid)
+            if isinstance(lease, dict) and lease.get("token") == token:
+                lease["phase"] = "waiting"
+                lease["saw_compacting"] = True
+                lease["waiting_since"] = _now().isoformat()
+        self.ledger.mutate_leases(mark)
+
+    def _waiting_compaction(self, name: str, task_id: str | None) -> tuple[host.Member, str, dict[str, Any]] | None:
+        with self.ledger._leases_lock():
+            sessions = copy.deepcopy(self.ledger._load_leases().get("sessions", {}))
+        if not any(isinstance(row, dict) and row.get("agent") == name
+                   and row.get("state") == "compacting"
+                   and row.get("phase") == "waiting"
+                   for row in sessions.values()):
+            return None
+        agent = self._agent(name)
+        live_sid = _session(agent)
+        if not live_sid:
+            return None
+        for key, lease in sessions.items():
+            if not isinstance(lease, dict) or lease.get("agent") != name:
+                continue
+            if lease.get("state") != "compacting" or lease.get("phase") != "waiting":
+                continue
+            if not lease.get("token") or str(lease.get("session_id") or key) != live_sid:
+                continue
+            if task_id and lease.get("task_id") != task_id:
+                continue
+            if not _lease_identity_matches(lease, agent):
+                continue
+            # Only one caller can take over a wait. A requested operation still has a caller.
+            def resume(leases):
+                current = leases.get("sessions", {}).get(key)
+                if current != lease:
+                    return False
+                current["phase"] = "requested"
+                return True
+
+            if self.ledger.mutate_leases(resume):
+                return agent, live_sid, lease
+        return None
+
+    def _continue_compaction(self, agent: host.Member, sid: str,
+                             lease: dict[str, Any]) -> dict[str, Any]:
+        name = str(agent.get("name") or "")
+        task_id = str(lease.get("task_id") or "")
+        token = str(lease.get("token") or "")
+        validation = checkpoint.validate_checkpoint(task_id, ledger=self.ledger)
+        if not validation["ok"]:
+            raise ValueError("checkpoint validation failed: " + "; ".join(validation["errors"]))
+        path = Path(validation["checkpoint"])
+        text = path.read_text(encoding="utf-8")
+        before = {"utilisation": lease.get("before_utilisation"),
+                  "sampled_at": lease.get("before_sampled_at")}
+        started = _timestamp(lease.get("requested_at"))
+        if started is None or not isinstance(before["utilisation"], (int, float)):
+            raise ValueError("the waiting compaction record is incomplete")
+        decision = {"action": "compact", "agent": name, "task_id": task_id,
+                    "session_id": sid, "resumed": True}
+        _current, after, proof = self._wait_for_compaction(
+            name, sid, before, started, saw_working=lease.get("saw_compacting") is True)
+        return self._restore_compaction(
+            name, sid, token, path, text, before, started, after, proof, decision)
 
     def _finish(self, sid: str, token: str, state: str | None, failed: bool,
                 proof_sampled_at: str | None = None) -> None:
@@ -1777,6 +2159,21 @@ class Controller:
 
         self.ledger.mutate_leases(finish)
 
+    def _release_unsent(self, sid: str, token: str, before: dict[str, Any]) -> None:
+        """Nothing was typed, so the attempt neither failed nor starts the cooldown."""
+        def release(leases: dict[str, Any]) -> None:
+            lease = leases.get("sessions", {}).get(sid)
+            if not lease or lease.get("token") != token:
+                raise RuntimeError("session lease lost; manual reconciliation required")
+            guards = ledger._load_json(self.guard_path) or {}
+            guard = guards[sid]
+            guard["last_at"] = before["last_at"]
+            guard["tasks"][lease["task_id"]]["count"] = before["count"]
+            ledger._atomic_write_json(self.guard_path, guards)
+            del leases["sessions"][sid]
+
+        self.ledger.mutate_leases(release)
+
     def _send_compaction(self, member: host.Member, saved: tuple[Path, str] | None) -> bool:
         if saved:
             try:
@@ -1788,6 +2185,19 @@ class Controller:
         return _send_slash(member, "/compact")
 
     def compact(self, name: str, task_id: str | None = None, related: bool = False) -> dict[str, Any]:
+        waiting = self._waiting_compaction(name, task_id)
+        if waiting is not None:
+            agent, waiting_sid, waiting_lease = waiting
+            try:
+                return self._continue_compaction(agent, waiting_sid, waiting_lease)
+            except _CompactionStillRunning as exc:
+                self._mark_compaction_waiting(waiting_sid, str(waiting_lease.get("token") or ""))
+                return {"action": "compact-running", "agent": name, "task_id": waiting_lease.get("task_id"),
+                        "session_id": waiting_sid, "reason": str(exc), "resumed": True}
+            except Exception as exc:
+                self._finish(waiting_sid, waiting_lease["token"], "compact-unknown", True)
+                return {"action": "compact-unknown", "agent": name, "task_id": waiting_lease.get("task_id"),
+                        "session_id": waiting_sid, "reason": str(exc), "resumed": True}
         decision = self.decide(name, task_id, related)
         if decision["action"] != "compact":
             return decision
@@ -1836,10 +2246,11 @@ class Controller:
                              "source": "guarded", "reserved_at": started.isoformat(),
                              "requested_at": started.isoformat(),
                              **lease_identity}
+            prior = {"last_at": guard.get("last_at"), "count": task_guard["count"]}
             guard["last_at"] = started.isoformat()
             task_guard["count"] += 1
             ledger._atomic_write_json(self.guard_path, guards)
-            return {"action": "reserved", "task": task}
+            return {"action": "reserved", "task": task, "guard_before": prior}
 
         try:
             reservation = self.ledger.mutate_leases_with_repo(reserve)
@@ -1897,87 +2308,20 @@ class Controller:
                         and turn > sent_turn))
                 if not turn_started:
                     raise RuntimeError("host did not accept the compaction keys")
-            settle_deadline = time.monotonic() + float(
-                self.policy.get("context", {}).get("compact_wait_seconds", 300))
-            idle_deadline = time.monotonic() + IDLE_PROOF_DELAY
-            # The turn must actually start: status leaves READY or the turn
-            if isinstance(sent_turn, int) and not isinstance(sent_turn, bool):
-                while True:
-                    current = self._agent(name)
-                    if _session(current) != sid:
-                        raise ValueError("session changed during compaction")
-                    if (current.get("status") not in READY
-                            or (isinstance(current.get("turn"), int)
-                                and current["turn"] > sent_turn)):
-                        break
-                    if time.monotonic() >= min(settle_deadline, idle_deadline):
-                        raise RuntimeError("compaction turn never started")
-                    time.sleep(0.5)
-            while current.get("status") not in READY:
-                after = telemetry(current, self.policy)
-                if (_session(current) == sid and _fresh(after, sid, _now())
-                        and after["utilisation"] < before["utilisation"]):
-                    break
-                if time.monotonic() >= settle_deadline:
-                    raise RuntimeError("compaction turn did not end before timeout")
-                time.sleep(0.5)
-                current = self._agent(name)
-            deadline = settle_deadline
-            deferred = False
-            while True:
-                current = self._agent(name)
-                after = telemetry(current, self.policy)
-                if (_session(current) == sid and current.get("status") in READY
-                        and _fresh(after, sid, _now(), after=started)
-                        and after["utilisation"] < before["utilisation"]):
-                    break
-                if _session(current) != sid:
-                    raise ValueError("compaction completion not verified in same session with lower fresh telemetry")
-                if (current.get("status") in READY and idle_deadline < deadline
-                        and time.monotonic() >= idle_deadline):
-                    # End as unknown. Do not send an early acknowledgement.
-                    raise ValueError("compaction completion not verified in same session with lower fresh telemetry")
-                if time.monotonic() >= deadline:
-                    # A compacted Devin pane can drop its Context field until the
-                    if not (current.get("kind") == "devin"
-                            and current.get("status") in READY
-                            and after.get("utilisation") is None):
-                        raise ValueError("compaction completion not verified in same session with lower fresh telemetry")
-                    deferred = True
-                    break
-                time.sleep(POLL_INTERVAL_SECONDS)
-            next_action = checkpoint._extract_section(text, "Next action")
-            lead = usage.lead_name(self.policy, usage.team_prefix(self.policy))
-            message = f"[team from {lead}] Context compacted. Read {path}; reply with {token} followed by the checkpoint Next action only."
-            sent = _send_checked(name, message, wait=True, until=("idle", "done"), timeout_ms=300000)
-            if not sent["ended"]:
-                raise RuntimeError(sent["reason"] or "host did not confirm the acknowledgement turn ended")
-            current = self._agent(name)
-            reply = _herdr_read(name)
-            if _session(current) != sid or current.get("status") not in READY or not _has_acknowledgement(reply, f"{token} {next_action}"):
-                raise ValueError("checkpoint next action acknowledgement not verified")
-            if deferred:
-                verify_deadline = time.monotonic() + float(
-                    self.policy.get("context", {}).get("verification_timeout_seconds", 10))
-                while True:
-                    current = self._agent(name)
-                    after = telemetry(current, self.policy)
-                    if (_session(current) == sid
-                            and _fresh(after, sid, _now(), after=started)
-                            and after["utilisation"] < before["utilisation"]):
-                        break
-                    if _session(current) != sid or time.monotonic() >= verify_deadline:
-                        raise ValueError("post-acknowledgement telemetry never proved the compaction")
-                    time.sleep(POLL_INTERVAL_SECONDS)
-            self._finish(sid, token, None, False,
-                         proof_sampled_at=after.get("sampled_at"))
-            return {**decision, "action": "compacted", "telemetry": after,
-                    "before_utilisation": before["utilisation"]}
+            _current, after, proof = self._wait_for_compaction(name, sid, before, started)
+            return self._restore_compaction(
+                name, sid, token, path, text, before, started, after, proof, decision)
+        except _CompactionStillRunning as exc:
+            self._mark_compaction_waiting(sid, token)
+            return {**decision, "action": "compact-running", "reason": str(exc), "owner": owner}
         except host.SendNotAttempted as exc:
-            self._finish(sid, token, None, True)
+            self._release_unsent(sid, token, reservation["guard_before"])
             return {**decision, "action": "keep", "reason": str(exc)}
         except BaseException as exc:
-            self._finish(sid, token, "compact-unknown" if submitted else None, True)
+            if submitted:
+                self._finish(sid, token, "compact-unknown", True)
+            else:
+                self._release_unsent(sid, token, reservation["guard_before"])
             if isinstance(exc, Exception):
                 return {**decision, "action": "compact-unknown" if submitted else "keep",
                         "reason": str(exc), "owner": owner}
@@ -2046,7 +2390,7 @@ class Controller:
                         raise ValueError("watch compaction loop guard")
                     last = _timestamp(guard.get("last_at"))
                     if last and (_now() - last).total_seconds() < self.policy.get("context", {}).get("min_interval_min", 20) * 60:
-                        raise _DeferredContext("minimum compaction interval")
+                        raise _reasoned(_DeferredContext("minimum compaction interval"), "compaction-cooldown", "wait for the compaction guard interval or inspect the guard record")
         except (ValueError, OSError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
             result["reason"] = str(exc)
             return result
@@ -2363,7 +2707,7 @@ class Controller:
                     return {"action": "keep",
                             "reason": "live session unknown and the held session may still be active"}
                 if agent.get("kind") == "devin" and lease.get("state") == "compact-unknown":
-                    return {"action": "keep", "reason": _seat_blocker(sessions, key, agent)
+                    return {"action": "keep", "reason": _seat_blocker(sessions, key, agent, lease.get("task_id"))
                             or "recovery requires an idle empty Devin pane"}
                 if lease.get("state") == "compact-unknown" or lease.get("phase") in (None, "requested"):
                     requested = _timestamp(lease.get("requested_at") or lease.get("reserved_at"))

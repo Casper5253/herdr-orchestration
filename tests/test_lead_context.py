@@ -149,8 +149,11 @@ def test_lead_requires_fresh_session_telemetry(lead, case):
             lead.status["context_window"] = {"used_percentage": 90}
         lead.path.write_text("invalid" if case == "invalid" else json.dumps(lead.status))
     result = lead.decide("test-claude")
-    assert result["action"] == "keep"
-    assert "telemetry unknown or stale" in result["reason"]
+    if case == "stale":
+        assert result["action"] == "self-compact"
+    else:
+        assert result["action"] == "keep"
+        assert "telemetry unknown or stale" in result["reason"]
 
 
 def test_lead_without_current_usage_can_convert_native_percentage(lead):

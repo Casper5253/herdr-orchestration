@@ -37,7 +37,7 @@ def controller(tmp_path, monkeypatch):
     c.sample = {"session_id": "sid", "utilisation": .7,
                 "sampled_at": context._now().isoformat()}
     monkeypatch.setattr(context, "agent_info", lambda name: copy.deepcopy(c.agent))
-    monkeypatch.setattr(context, "telemetry", lambda *a: dict(c.sample))
+    monkeypatch.setattr(context, "telemetry", lambda *a: copy.copy(c.sample))
 
     def send_checked(name, text, **kwargs):
         c.calls.append((name, text, kwargs))
@@ -48,7 +48,7 @@ def controller(tmp_path, monkeypatch):
         if command == "/compact":
             lease = json.loads(led.leases_path.read_text())["sessions"]["sid"]
             assert lease["state"] == "compacting"
-            c.sample.update(utilisation=.2, sampled_at=context._now().isoformat())
+            _codex_drop(c)
         return True
 
     monkeypatch.setattr(context, "_send_checked", send_checked)
@@ -56,6 +56,42 @@ def controller(tmp_path, monkeypatch):
     monkeypatch.setattr(context, "_herdr_read", lambda name, lines=60: (
         json.loads(led.leases_path.read_text())["sessions"]["sid"]["token"] + " Run acceptance."))
     return c
+
+
+def _codex_drop(controller):
+    marker = context._now()
+    controller.sample = context._ObservedSample(controller.sample, utilisation=.2,
+                                                 sampled_at=marker.isoformat())
+    controller.sample.compacted_at = marker
+
+
+@pytest.mark.parametrize("case", ["missing", "old", "after-sample", "working", "busy-before-recovery"])
+def test_codex_drop_alone_never_starts_recovery(controller, monkeypatch, case):
+    send = context._send_slash
+    observe = context.telemetry
+
+    def telemetry(*args):
+        sample = observe(*args)
+        if case == "busy-before-recovery" and controller.calls:
+            controller.agent["status"] = "working"
+        return sample
+
+    def compact(member, command):
+        send(member, command)
+        if case == "working":
+            controller.agent["status"] = "working"
+        elif case == "missing":
+            controller.sample.compacted_at = None
+        elif case in {"old", "after-sample"}:
+            offset = -60 if case == "old" else 60
+            controller.sample.compacted_at += dt.timedelta(seconds=offset)
+        return True
+
+    monkeypatch.setattr(context, "telemetry", telemetry)
+    monkeypatch.setattr(context, "_send_slash", compact)
+    result = controller.compact("hx-codex")
+    assert [call[1] for call in controller.calls] == ["/compact"]
+    assert result["action"] == "compact-unknown"
 
 
 def test_success_reserves_verifies_restores_and_releases(controller):
@@ -82,7 +118,7 @@ def test_decision_rejects_unsafe_agent(controller, change, reason):
 
 @pytest.mark.parametrize("sample", [
     {"session_id": "another"}, {"utilisation": None},
-    {"sampled_at": "2000-01-01T00:00:00+00:00"},
+    {"sampled_at": "2999-01-01T00:00:00+00:00"},
     {"utilisation": float("nan")}, {"sampled_at": "invalid"},
 ])
 def test_unknown_or_stale_never_compacts(controller, sample):
@@ -154,12 +190,135 @@ def test_pressure_compaction_keeps_task_loop_guard(controller):
     assert "loop guard" in result["reason"]
 
 
-def test_checkpoint_failure_sends_nothing_and_blocks_retry(controller, monkeypatch):
+def test_below_boundary_never_consults_historical_task_state(controller):
+    controller.ledger.set_status("t", "in_progress")
+    controller.sample["utilisation"] = .39
+    decision = controller.decide("hx-codex")
+    assert decision["action"] == "keep"
+    assert "below boundary threshold" in decision["reason"]
+
+
+def test_registered_in_progress_task_does_not_make_room_below_pressure(controller):
+    controller.ledger.set_status("t", "in_progress")
+    controller.sample["utilisation"] = .7
+    decision = controller.decide("hx-codex")
+    assert decision["action"] == "keep"
+    assert "unfinished task" in decision["reason"]
+
+
+def test_open_task_in_a_different_explicit_worktree_is_not_present(controller):
+    other = controller.ledger.repo_root / "other-worktree"
+    other.mkdir()
+    controller.ledger.update_task("t", worktree=str(other), files=[ledger._canonical_path(other / "owned.py")])
+    controller.ledger.set_status("t", "assigned")
+    controller.sample["utilisation"] = .8
+    decision = controller.decide("hx-codex")
+    assert decision["action"] == "keep"
+    assert decision["disposition"] == "refused"
+    assert "not the seat's present work" in decision["reason"]
+    assert "remedy" in decision
+    assert "Q" not in decision["remedy"] or "t" in decision["remedy"]
+
+
+def test_finished_task_with_foreign_main_checkout_dirt_makes_room(cross_repo):
+    controller, pane_root, statuses, calls = cross_repo
+    statuses[controller.ledger.repo_root] = " M docs/programmes/REGISTER.md\0?? .tmp-beauty.js\0"
+    decision = controller.decide("hx-codex")
+    assert decision["action"] == "compact"
+
+
+def test_isolated_task_worktree_unknown_dirt_still_blocks(cross_repo):
+    controller, pane_root, statuses, calls = cross_repo
+    task_root = controller.ledger.repo_root / "task-worktree"
+    task_root.mkdir()
+    controller.ledger.update_task("t", worktree=str(task_root),
+                                  files=[ledger._canonical_path(task_root / "owned.py")])
+    statuses[task_root] = "?? unrecorded.py\0"
+    result = controller.compact("hx-codex")
+    assert result["action"] == "keep"
+    assert "ownership" in result["reason"]
+
+
+def test_held_decision_names_one_remedy(controller):
+    controller.agent["status"] = "working"
+    decision = controller.decide("hx-codex")
+    assert decision["action"] == "keep"
+    assert decision["disposition"] == "defer"
+    assert decision["remedy"] == "wait for the current turn to finish, then rerun hx context decide"
+
+
+def test_idle_measurement_does_not_expire_by_wall_clock(controller):
+    controller.sample["utilisation"] = .5
+    controller.sample["sampled_at"] = (context._now() - dt.timedelta(hours=3)).isoformat()
+    decision = controller.decide("hx-codex")
+    assert decision["action"] == "compact"
+
+
+def test_measurement_before_the_last_turn_is_stale(controller):
+    controller.sample["utilisation"] = .5
+    controller.sample["sampled_at"] = (context._now() - dt.timedelta(minutes=10)).isoformat()
+    controller.sample["turn_started_at"] = (context._now() - dt.timedelta(minutes=2)).isoformat()
+    decision = controller.decide("hx-codex")
+    assert decision["disposition"] == "unknown"
+    assert "session telemetry unknown or stale" in decision["reason"]
+    assert decision["reason_code"] == "telemetry-stale"
+
+
+def test_zero_turn_seat_is_empty_not_broken(controller):
+    controller.agent["turn"] = 0
+    controller.agent["kind"] = "opencode"
+    del controller.agent["session_id"]
+    controller.sample = {"session_id": "", "utilisation": None, "sampled_at": None}
+    decision = controller.decide("hx-codex")
+    assert decision["action"] == "keep"
+    assert decision["reason"] == "empty, no turn yet"
+    assert decision["disposition"] == "keep"
+    assert decision["readiness"] == "ready"
+
+
+def test_held_decision_carries_reason_code_with_its_remedy(controller):
+    controller.agent["status"] = "working"
+    decision = controller.decide("hx-codex")
+    assert decision["reason_code"] == "agent-busy"
+    assert decision["remedy"] == "wait for the current turn to finish, then rerun hx context decide"
+
+
+def test_every_decision_refusal_reason_is_coded_at_its_raise_site():
+    import ast
+
+    tree = ast.parse((Path(__file__).parents[1] / "hx" / "context.py").read_text(encoding="utf-8"))
+    checked = {"_decide", "_decide_lead", "_task", "_check_worktrees"}
+    failures = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef) or node.name not in checked:
+            continue
+        for sub in ast.walk(node):
+            if not isinstance(sub, ast.Raise) or not isinstance(sub.exc, ast.Call):
+                continue
+            call = sub.exc
+            name = getattr(call.func, "id", "")
+            if name == "_RetainContext":
+                continue
+            if name in {"ValueError", "_DeferredContext", "_UnknownContext"}:
+                failures.append(f"{node.name}:{sub.lineno} bare {name}")
+                continue
+            if name == "_reasoned" and call.args:
+                inner = call.args[0]
+                inner_name = getattr(getattr(inner, "func", None), "id", "")
+                if inner_name != "_RetainContext" and len(call.args) < 3:
+                    failures.append(f"{node.name}:{sub.lineno} coded refusal without advice")
+    assert failures == []
+
+
+def test_checkpoint_failure_sends_nothing_and_allows_the_retry_it_asks_for(controller, monkeypatch):
     monkeypatch.setattr(checkpoint, "validate_checkpoint", lambda *a, **kw: {"ok": False, "errors": ["stale"]})
     assert "checkpoint validation failed" in controller.compact("hx-codex")["reason"]
     assert not controller.calls
     assert json.loads(controller.ledger.leases_path.read_text())["sessions"] == {}
-    assert "loop guard" in controller.decide("hx-codex")["reason"]
+    # 30 Dec: the refusal said "write a checkpoint and run it again", and the guard then refused that.
+    assert controller.decide("hx-codex")["action"] == "compact"
+    guard = json.loads(controller.guard_path.read_text(encoding="utf-8"))["sid"]
+    assert guard["last_at"] is None and guard["tasks"]["t"] == {"count": 0}
 
 
 def test_empty_authored_checkpoint_rejected(controller):
@@ -168,10 +327,10 @@ def test_empty_authored_checkpoint_rejected(controller):
     assert not controller.calls
 
 
-def test_unowned_edits_rejected(controller, monkeypatch):
-    monkeypatch.setattr(checkpoint, "_run_git", lambda *a: (0, " M other.py\0", ""))
-    assert "ownership" in controller.compact("hx-codex")["reason"]
-    assert not controller.calls
+def test_shared_checkout_unowned_edits_do_not_reject_boundary_compaction(cross_repo):
+    controller, pane_root, statuses, calls = cross_repo
+    statuses[controller.ledger.repo_root] = " M other.py\0"
+    assert controller.compact("hx-codex")["action"] == "compacted"
 
 
 @pytest.fixture
@@ -237,13 +396,11 @@ def test_dirty_open_task_in_pane_repository_blocks_compaction(cross_repo):
     assert not controller.calls
 
 
-def test_unknown_dirt_in_the_task_worktree_blocks_compaction(cross_repo):
+def test_unknown_dirt_in_the_shared_checkout_does_not_block_compaction(cross_repo):
     controller, pane_root, statuses, calls = cross_repo
     statuses[controller.ledger.repo_root] = "?? unrecorded.py\0"
     result = controller.compact("hx-codex")
-    assert result["action"] == "keep"
-    assert "ownership" in result["reason"]
-    assert not controller.calls
+    assert result["action"] == "compacted"
 
 
 def test_scratch_files_and_foreign_edits_do_not_block_compaction(cross_repo):
@@ -272,17 +429,19 @@ def test_owned_scratch_of_an_open_pane_task_still_blocks(cross_repo):
 
 
 @pytest.mark.parametrize("status", [" M .artifacts/kept.py\0", "?? src/.artifacts/new.py\0", "?? .hx/briefs/new.md\0"])
-def test_only_untracked_scratch_is_ignored(cross_repo, status):
+def test_shared_checkout_dirt_does_not_block_compaction(cross_repo, status):
     controller, pane_root, statuses, calls = cross_repo
     statuses[controller.ledger.repo_root] = status
     result = controller.compact("hx-codex")
-    assert result["action"] == "keep"
-    assert "ownership" in result["reason"]
+    assert result["action"] == "compacted"
 
 
 def test_cross_repo_dirt_is_rechecked_before_sending(cross_repo, monkeypatch):
     controller, pane_root, statuses, calls = cross_repo
-    task_root = controller.ledger.repo_root
+    task_root = controller.ledger.repo_root / "task-worktree"
+    task_root.mkdir()
+    controller.ledger.update_task("t", worktree=str(task_root),
+                                  files=[ledger._canonical_path(task_root / "owned.py")])
     assert controller.decide("hx-codex")["action"] == "compact"
     original_validate = checkpoint.validate_checkpoint
 
@@ -333,6 +492,8 @@ def test_timeout_holds_lease_until_safe_recovery(controller, monkeypatch):
     controller.agent["status"] = "idle"
     controller.sample["utilisation"] = .2
     assert controller.recover("hx-codex")["action"] == "recovered"
+    assert "below boundary threshold" in controller.decide("hx-codex")["reason"]
+    controller.sample["utilisation"] = .7
     assert "loop guard" in controller.decide("hx-codex")["reason"]
 
 
@@ -859,10 +1020,22 @@ def test_compaction_waits_for_the_post_send_settle(controller, monkeypatch):
     def info(name):
         if t[0] >= 20:
             controller.agent["status"] = "idle"
-            controller.sample.update(utilisation=.2, sampled_at=context._now().isoformat())
+            _codex_drop(controller)
         return copy.deepcopy(controller.agent)
     monkeypatch.setattr(context, "agent_info", info)
 
     result = controller.compact("hx-codex")
     assert result["action"] == "compacted"
     assert t[0] < 300
+
+
+def test_a_named_open_task_in_a_worktree_is_accepted_as_present(controller):
+    """30 Dec: seats stand in the main checkout, so every proper worktree job was refused."""
+    other = controller.ledger.repo_root / "other-worktree"
+    other.mkdir()
+    controller.ledger.update_task("t", worktree=str(other), files=[ledger._canonical_path(other / "owned.py")])
+    controller.ledger.set_status("t", "assigned")
+    controller.sample["utilisation"] = .8
+    assert "present work" not in (controller.decide("hx-codex", task_id="t").get("reason") or "")
+    unnamed = controller.decide("hx-codex")
+    assert "present work" in unnamed["reason"] and "--task t" in unnamed["remedy"]

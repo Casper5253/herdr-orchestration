@@ -404,6 +404,139 @@ def _auto_compact_from_argv(argv: list[str]) -> int | None:
     return value
 
 
+_SHELL_EXECUTABLES = {"powershell", "powershell.exe", "pwsh", "pwsh.exe"}
+
+
+def _argv_executable(argv: list[str]) -> str:
+    if not argv or not isinstance(argv[0], str):
+        return ""
+    return argv[0].replace("/", "\\").rsplit("\\", 1)[-1].lower()
+
+
+def _shell_command_text(argv: list[str]) -> str | None:
+    if _argv_executable(argv) not in _SHELL_EXECUTABLES:
+        return None
+    for index, word in enumerate(argv[1:], start=1):
+        if word.lower() == "-command" and index + 1 < len(argv):
+            return argv[index + 1]
+    return None
+
+
+def _shell_words(text: str) -> list[str]:
+    words = []
+    current = []
+    quote = None
+    for char in text:
+        if quote is not None:
+            if char == quote:
+                quote = None
+            else:
+                current.append(char)
+        elif char in {"'", '"'}:
+            quote = char
+        elif char.isspace() or char in ";|&":
+            if current:
+                words.append("".join(current))
+                current = []
+            if char in ";|&":
+                words.append(char)
+        else:
+            current.append(char)
+    if current:
+        words.append("".join(current))
+    return words
+
+
+def _auto_compact_from_shell_argv(argv: list[str]) -> int | None:
+    text = _shell_command_text(argv)
+    if not text:
+        return None
+    start = re.search(r"(?:^|;)\s*codex(?:\s|$)", text, re.IGNORECASE)
+    if start is None:
+        return None
+    words = _shell_words(text[start.end():])
+    value = None
+    for index, word in enumerate(words):
+        if word in {";", "|", "&"}:
+            break
+        assignment = None
+        if word in {"-c", "--config"} and index + 1 < len(words):
+            assignment = words[index + 1]
+        elif word.startswith("-c="):
+            assignment = word[3:]
+        elif word.startswith("--config="):
+            assignment = word[len("--config="):]
+        if assignment is None:
+            continue
+        key, separator, raw = assignment.strip("\"'").partition("=")
+        if separator and key == _AUTO_COMPACT_KEY:
+            value = _positive_limit(raw)
+    return value
+
+
+def _command_line_argv(command_line: Any) -> list[str]:
+    if not isinstance(command_line, str) or not command_line or os.name != "nt":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        shell32.CommandLineToArgvW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+        shell32.CommandLineToArgvW.restype = ctypes.POINTER(ctypes.c_wchar_p)
+        kernel32.LocalFree.argtypes = [wintypes.HANDLE]
+        kernel32.LocalFree.restype = wintypes.HANDLE
+        count = ctypes.c_int()
+        words = shell32.CommandLineToArgvW(command_line, ctypes.byref(count))
+        if not words:
+            return []
+        try:
+            return [str(words[index]) for index in range(count.value)]
+        finally:
+            kernel32.LocalFree(ctypes.cast(words, wintypes.HANDLE))
+    except Exception:
+        return []
+
+
+def _process_tree_rows(root_pid: Any) -> list[dict[str, Any]]:
+    if os.name != "nt" or type(root_pid) is not int or root_pid <= 0:
+        return []
+    script = r"""
+$root = %d
+$rows = New-Object System.Collections.Generic.List[object]
+$all = @(Get-CimInstance Win32_Process |
+  Select-Object ProcessId,ParentProcessId,Name,CommandLine)
+$seen = @{}
+function Add-Tree($parent) {
+  foreach ($row in $all) {
+    if ($row.ParentProcessId -eq $parent -and -not $seen.ContainsKey([int]$row.ProcessId)) {
+      $seen[[int]$row.ProcessId] = $true
+      $rows.Add([pscustomobject]@{pid=[int]$row.ProcessId; parent_pid=[int]$row.ParentProcessId;
+        name=[string]$row.Name; command_line=[string]$row.CommandLine}) | Out-Null
+      Add-Tree ([int]$row.ProcessId)
+    }
+  }
+}
+Add-Tree $root
+if ($rows.Count) { $rows | ConvertTo-Json -Compress -Depth 3 }
+""" % root_pid
+    try:
+        completed = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if completed.returncode != 0 or not completed.stdout.strip():
+        return []
+    try:
+        rows = json.loads(completed.stdout)
+    except ValueError:
+        return []
+    if isinstance(rows, dict):
+        rows = [rows]
+    return rows if isinstance(rows, list) else []
+
+
 def _member_process_compact_limit(detected: Any, member: dict[str, Any]) -> dict[str, Any]:
     reader = getattr(detected, "_detail", None) or getattr(detected, "detail", None)
     if not callable(reader):
@@ -412,15 +545,55 @@ def _member_process_compact_limit(detected: Any, member: dict[str, Any]) -> dict
         detail = reader(str(member.get("address") or ""))
     except Exception as exc:
         return {"observed": None, "source": None, "reason": f"live process detail unreadable: {exc}"}
-    foreground = detail.get("foreground") if isinstance(detail, dict) else None
+    if not isinstance(detail, dict):
+        return {"observed": None, "source": None, "reason": "live process detail unreadable"}
+    foreground = detail.get("foreground")
     argv = foreground.get("argv") if isinstance(foreground, dict) else None
     if (not isinstance(argv, list) or not argv
             or any(not isinstance(word, str) or not word for word in argv)):
         return {"observed": None, "source": None, "reason": "live foreground process argv unreadable"}
-    source = "process argv"
+
     observed = _auto_compact_from_argv(argv)
-    reason = None if observed is not None else "no auto-compact limit in the live process arguments"
-    return {"observed": observed, "source": source, "reason": reason}
+    if observed is not None:
+        return {"observed": observed, "source": "process argv", "reason": None}
+
+    root_argv = detail.get("argv")
+    root_observed = (_auto_compact_from_shell_argv(root_argv)
+                     if isinstance(root_argv, list) else None)
+    kind = host._foreground_kind({"argv": argv})
+    if kind == "codex":
+        if root_observed is not None:
+            return {"observed": None, "source": "process argv",
+                    "reason": "terminal shell carries an auto-compact limit but the live Codex process argv does not"}
+        return {"observed": None, "source": "process argv",
+                "reason": "no auto-compact limit in the live Codex process arguments"}
+
+    root_pid = detail.get("pid")
+    rows = _process_tree_rows(root_pid)
+    found = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        child_argv = _command_line_argv(row.get("command_line"))
+        if host._foreground_kind({"argv": child_argv}) != "codex":
+            continue
+        child_value = _auto_compact_from_argv(child_argv)
+        if child_value is not None:
+            found.append(child_value)
+    unique = sorted(set(found))
+    if len(unique) == 1:
+        return {"observed": unique[0], "source": "live descendant process argv", "reason": None}
+    if len(unique) > 1:
+        return {"observed": None, "source": "live descendant process argv", "conflict": True,
+                "reason": "conflicting live descendant Codex auto-compact limits"}
+
+    if root_observed is not None:
+        return {"observed": root_observed, "source": "terminal launch shell command", "reason": None}
+    foreground_observed = _auto_compact_from_shell_argv(argv)
+    if foreground_observed is not None:
+        return {"observed": foreground_observed, "source": "foreground shell command", "reason": None}
+    return {"observed": None, "source": "process argv",
+            "reason": "no live Codex descendant or terminal shell command carries an auto-compact limit"}
 
 
 def _settings_compact_limit(settings: Any) -> int | None:
@@ -483,12 +656,23 @@ def _codex_session_compact_limit(session_id: Any) -> dict[str, Any]:
     return {**best[1], "reason": None}
 
 
+def _provider_compact_limit(member: dict[str, Any]) -> dict[str, Any]:
+    kind = str(member.get("kind") or "")
+    return {
+        "status": "info",
+        "selected": None,
+        "observed": "provider-managed",
+        "source": None,
+        "reason": f"{kind}: hx knows no per-start numeric compaction limit",
+    }
+
+
 def _member_compact_limit(member: dict[str, Any], policy: dict[str, Any], detected: Any) -> dict[str, Any]:
     table = (policy.get("codex") or {}).get("auto_compact_token_limit_by_role") or {}
     selected = _positive_limit(table.get(str(member.get("role") or ""))) if isinstance(table, dict) else None
-    session = _codex_session_compact_limit(member.get("session_id"))
-    process = _member_process_compact_limit(detected, member)
-    reading = session if session["observed"] is not None else process
+    reading = _member_process_compact_limit(detected, member)
+    if reading["observed"] is None and not reading.get("conflict"):
+        reading = _codex_session_compact_limit(member.get("session_id"))
     observed = reading.get("observed")
     if selected is None:
         status = "unknown"
@@ -564,6 +748,8 @@ def _check_members(policy: dict[str, Any], roots: dict[str, Path],
         }
         if spec and member.get("kind") == "codex":
             out[name]["compact_limit"] = _member_compact_limit(member, policy, detected)
+        elif member.get("kind") in {"claude", "devin", "opencode"}:
+            out[name]["compact_limit"] = _provider_compact_limit(member)
     return {"status": "ok", "reason": None, "members": out}
 
 

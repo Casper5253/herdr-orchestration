@@ -19,7 +19,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 LIVE_SPARS = Path(r"C:/Users/caspe/Documents/Projects/.spars/2026-12-19")
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "tools" / "teamboard"))
+sys.path.insert(0, str(ROOT / "hx" / "teamboard"))
 
 import opinions
 import serve as serve_mod
@@ -426,7 +426,7 @@ def test_host_origin_cors_and_shared_script_contract(tmp_path: Path) -> None:
     write_synthetic_site(root)
     _, store, manifest = build_and_store(root, tmp_path / "opinions")
     page = next(p for p in manifest["pages"] if p["page_id"] == "idea-1-idea")
-    script_bytes = (ROOT / "tools" / "teamboard" / "spar-client.js").read_bytes()
+    script_bytes = (ROOT / "hx" / "teamboard" / "spar-client.js").read_bytes()
     with scratch_board(store, root) as port:
         status_js, headers_js, script = request(port, "GET", "/spar-client.js")
         assert status_js == 200
@@ -700,7 +700,7 @@ def test_default_board_start_registers_spars_under_installed_isolation(tmp_path,
     opinions_root = projects / 'herdr-orchestration' / '.hx' / 'spar-opinions'
     write_synthetic_site(spar_root)
     monkeypatch.setattr(Path, 'home', lambda: home)
-    monkeypatch.setattr(board_mod, 'serve_script', lambda: ROOT / 'tools' / 'teamboard' / 'serve.py')
+    monkeypatch.setattr(board_mod, 'serve_script', lambda: ROOT / 'hx' / 'teamboard' / 'serve.py')
     for key in ('HX_SPAR_ROOT', 'HX_SPARS_ROOT', 'HX_OPINIONS_ROOT', 'HX_OPINION_STORE_ROOT'):
         monkeypatch.delenv(key, raising=False)
     starts = []

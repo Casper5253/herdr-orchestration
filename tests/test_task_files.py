@@ -179,7 +179,7 @@ def test_decision_sees_the_new_ownership(
     )
 
     before = controller.decide("hx-codex")
-    assert "ownership" in before["reason"]
+    assert before["action"] == "compact"
 
     ledger.update_task_files("t1", add=["extra.py"])
 

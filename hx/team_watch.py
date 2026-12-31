@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from hx import context, devin, host, say, team_stalls, usage
+from hx import context, devin, host, notice_summary, say, team_stalls, usage
 
 SETTLED = frozenset({"idle", "done", "blocked", "error"})
 BUSY = frozenset({"working", "unknown"})
@@ -255,6 +255,13 @@ def watch(
 
     next_inspection = 0.0
     while True:
+        summaries = []
+        if own_name == lead and same_lead():
+            summaries = notice_summary.read(prefix, wall_clock(), wake=True)
+            if any(row["signals"] for row in summaries):
+                for row in summaries:
+                    emit(json.dumps(row))
+                return 1 if transport_failed else 0
         members = detected.team(prefix) or {}
         # A native slash command can leave the host turn and status unchanged.
         # Inspect holds independently of completion events and delivery retries.
@@ -392,8 +399,9 @@ def watch(
                     recovery["delivery"] = _deliver_pending(detected, name)
                 emit(json.dumps(recovery))
         retrying = _incident_retrying(incident_file, prefix, now_wall)
-        if event_seen and not retrying:
-            return 1 if transport_failed else 0
-        if deadline is not None and clock() >= deadline:
+        timed_out = deadline is not None and clock() >= deadline
+        if (event_seen and not retrying) or timed_out:
+            for row in summaries:
+                emit(json.dumps(row))
             return 1 if transport_failed or retrying else 0
         sleep(interval)

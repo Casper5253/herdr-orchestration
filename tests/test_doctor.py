@@ -863,11 +863,15 @@ def _compact_limit_policy(role="sol2", limit=160000):
     return policy
 
 
-def _compact_detail(address, argv):
-    return {
+def _compact_detail(address, argv, root_argv=None):
+    detail = {
         "address": address,
+        "pid": 999999,
         "foreground": {"name": "codex.exe", "argv": argv},
     }
+    if root_argv is not None:
+        detail["argv"] = root_argv
+    return detail
 
 
 class CompactFakeHost(FakeHost):
@@ -882,11 +886,11 @@ class CompactFakeHost(FakeHost):
 
 
 def _compact_check(*, argv=None, role="sol2", limit=160000, events=None,
-                   tmp_path=None, monkeypatch=None):
+                   tmp_path=None, monkeypatch=None, root_argv=None):
     member = _member(f"dev-{role}", kind="codex", sid="s1", address=f"t-{role}")
     details = {}
     if argv is not None:
-        details[f"t-{role}"] = _compact_detail(f"t-{role}", argv)
+        details[f"t-{role}"] = _compact_detail(f"t-{role}", argv, root_argv=root_argv)
     if events is not None:
         sessions = tmp_path / "codex-sessions"
         _codex_rollout(sessions, "s1", events)
@@ -939,7 +943,7 @@ def test_doctor_compact_limit_is_unknown_for_a_seat_restarted_by_hand():
 def test_doctor_compact_limit_reads_the_bound_session(tmp_path, monkeypatch):
     events = [
         _rollout_event("2026-11-22T02:44:37Z", "session_meta",
-                       {"id": "s1", "cwd": "C:\repo", "model": None}),
+                       {"id": "s1", "cwd": r"C:\repo", "model": None}),
         _rollout_event("2026-11-22T02:44:42Z", "event_msg", {
             "type": "thread_settings_applied",
             "thread_settings": {
@@ -956,6 +960,25 @@ def test_doctor_compact_limit_reads_the_bound_session(tmp_path, monkeypatch):
     assert check["status"] == "ok"
     assert check["observed"] == 160000
     assert "rollout" in check["source"]
+
+
+def test_doctor_compact_limit_prefers_the_live_process_over_older_rollout_settings(tmp_path, monkeypatch):
+    events = [
+        _rollout_event("2026-11-22T02:44:37Z", "session_meta",
+                       {"id": "s1", "cwd": r"C:\repo", "model": None}),
+        _rollout_event("2026-11-22T02:44:42Z", "event_msg", {
+            "type": "thread_settings_applied",
+            "thread_settings": {"model_auto_compact_token_limit": 160000},
+        }),
+    ]
+
+    check = _compact_check(
+        argv=["codex", "--no-daemon", "-c", "model_auto_compact_token_limit=80000"],
+        events=events, tmp_path=tmp_path, monkeypatch=monkeypatch)
+
+    assert check["status"] == "drift"
+    assert check["observed"] == 80000
+    assert "process" in check["source"]
 
 
 def test_doctor_compact_limit_reports_a_role_without_a_policy_line():
@@ -1004,7 +1027,7 @@ def test_invalid_utf8_rollout_is_unavailable_and_process_evidence_survives(tmp_p
     sessions = tmp_path / "codex-sessions"
     path = _codex_rollout(sessions, "s1", [
         _rollout_event("2026-11-22T02:44:37Z", "session_meta",
-                       {"id": "s1", "cwd": "C:\repo", "model": None}),
+                       {"id": "s1", "cwd": r"C:\repo", "model": None}),
     ])
     with path.open("ab") as stream:
         stream.write(b"\xff\xfe\n")
@@ -1024,7 +1047,7 @@ def test_auto_compact_session_uses_only_the_requested_bound_session(tmp_path, mo
     sessions = tmp_path / "codex-sessions"
     _codex_rollout(sessions, "other", [
         _rollout_event("2026-11-22T02:44:37Z", "session_meta",
-                       {"id": "other", "cwd": "C:\repo", "model": None}),
+                       {"id": "other", "cwd": r"C:\repo", "model": None}),
         _rollout_event("2026-11-22T02:44:42Z", "event_msg", {
             "type": "thread_settings_applied",
             "thread_settings": {"model_auto_compact_token_limit": 160000},
@@ -1058,3 +1081,84 @@ def test_auto_compact_collects_settings_only_while_bound_to_the_session(tmp_path
     monkeypatch.setenv("HX_CODEX_SESSIONS_DIR", str(sessions))
 
     assert doctor._codex_session_compact_limit("s1")["observed"] is None
+
+
+def test_doctor_compact_limit_reads_the_terminal_launch_shell_text():
+    shell = [
+        "powershell", "-NoLogo", "-NoExit", "-Command",
+        "$env:PATH='C:\\codex-bin;'+$env:PATH; codex --no-daemon -p trusted-dev "
+        "-m gpt-6.2-sol -c model_auto_compact_token_limit=160000 "
+        "-c mcp_servers.codedb.enabled=false",
+    ]
+
+    check = _compact_check(argv=shell, root_argv=shell)
+
+    assert check["status"] == "ok"
+    assert check["observed"] == 160000
+    assert "shell" in check["source"]
+
+
+def test_doctor_compact_limit_ignores_shell_prompt_text():
+    shell = [
+        "powershell", "-NoLogo", "-NoExit", "-Command",
+        "codex --no-daemon -m gpt-6.2-sol \"Explain -c model_auto_compact_token_limit=160000\"",
+    ]
+
+    check = _compact_check(argv=shell, root_argv=shell)
+
+    assert check["observed"] is None
+    assert check["status"] == "unknown"
+
+
+def test_doctor_compact_limit_reads_a_nested_live_codex_descendant(monkeypatch):
+    root_shell = [
+        "powershell", "-NoLogo", "-NoExit", "-Command",
+        "$env:PATH='C:\\codex-bin;'+$env:PATH; codex --no-daemon -p trusted-dev -m gpt-6.2-sol",
+    ]
+    script_shell = [
+        r"C:\windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ".artifacts/example/script.ps1",
+    ]
+    rows = [{
+        "pid": 99, "parent_pid": 88, "name": "codex.exe",
+        "command_line": "codex.exe resume 00000000-0000-4000-8000-000000000001 "
+                        "--no-daemon -p trusted-dev -m gpt-6.2-sol "
+                        "-c model_auto_compact_token_limit=160000",
+    }]
+    monkeypatch.setattr(doctor, "_process_tree_rows", lambda pid: rows)
+
+    check = _compact_check(argv=script_shell, root_argv=root_shell)
+
+    assert check["status"] == "ok"
+    assert check["observed"] == 160000
+    assert "descendant" in check["source"]
+
+
+def test_doctor_compact_limit_keeps_conflict_over_matching_session(monkeypatch):
+    rows = [
+        {"command_line": f"codex.exe --no-daemon -c model_auto_compact_token_limit={value}"}
+        for value in (80000, 160000)
+    ]
+    monkeypatch.setattr(doctor, "_process_tree_rows", lambda pid: rows)
+    monkeypatch.setattr(doctor, "_codex_session_compact_limit",
+                        lambda sid: {"observed": 160000, "source": "session"})
+
+    check = _compact_check(argv=["powershell", "-File", "worker.ps1"])
+
+    assert check["status"] == "unknown"
+    assert check["observed"] is None
+    assert "conflicting live descendant" in check["reason"]
+
+
+def test_doctor_compact_limit_marks_a_provider_without_a_start_limit():
+    member = _member("dev-opencode1", kind="opencode", sid="s1", address="t-opencode1")
+    policy = _compact_limit_policy()
+    policy["team_v1"]["opencode1"] = {"kind": "opencode", "parent": "sol1", "pod": "1"}
+    now = doctor.dt.datetime.now(doctor.dt.timezone.utc)
+
+    members = doctor._check_members(policy, {}, now, detected=CompactFakeHost({"dev-opencode1": member}))
+
+    compact = members["members"]["dev-opencode1"]["compact_limit"]
+    assert compact["status"] == "info"
+    assert compact["observed"] == "provider-managed"
+    assert "no per-start numeric compaction limit" in compact["reason"]

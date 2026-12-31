@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from hx import context, host, ledger, paths, say, say_intent, say_outbox, say_queue, usage
+from hx import context, host, ledger, notice_summary, paths, say, say_queue, usage
 
 DEFAULT_STALL_MINUTES = 30
 SCREEN_LINES = 240
@@ -133,12 +133,12 @@ def _load_state(path: Path) -> dict[str, Any]:
     if not isinstance(data, dict):
         return {"version": STATE_VERSION, "workers": {}}
     workers = data.get("workers")
-    urgent = data.get("urgent")
-    messages = data.get("messages")
-    return {"version": STATE_VERSION,
-            "workers": workers if isinstance(workers, dict) else {},
-            "urgent": urgent if isinstance(urgent, dict) else {},
-            "messages": messages if isinstance(messages, dict) else {}}
+    state = {"version": STATE_VERSION, "workers": workers if isinstance(workers, dict) else {}}
+    # Older scanners need these suppression records after a rollback.
+    for key in ("messages", "urgent"):
+        if isinstance(data.get(key), dict):
+            state[key] = data[key]
+    return state
 
 
 def _save_state(path: Path, state: dict[str, Any]) -> None:
@@ -530,312 +530,6 @@ def _alert_text(name: str, minutes: float, line: str) -> str:
     return _SPACES.sub(" ", text.replace("\n", " ")).strip()
 
 
-URGENT_WAIT_SECONDS = 5 * 60
-
-
-def _iso_epoch(value) -> float | None:
-    parsed = context._timestamp(value)
-    return parsed.timestamp() if parsed is not None else None
-
-
-def _urgent_waiting_records(outbox_root: Path, clock: float) -> list[dict[str, Any]]:
-    """Held urgent records whose sender-visible wait began at least five minutes ago."""
-    rows = []
-    try:
-        paths_in = sorted(outbox_root.glob("*/*.json"))
-    except OSError:
-        return rows
-    for path in paths_in:
-        record = say_outbox._read_record(path)
-        if not isinstance(record, dict) or record.get("now") is not True:
-            continue
-        if say_outbox._record_state(record) not in say_outbox.RETRYABLE_STATES:
-            continue
-        sender = record.get("sender")
-        target = record.get("target")
-        record_id = record.get("id")
-        if (not isinstance(sender, str) or not sender or not isinstance(target, str) or not target
-                or not isinstance(record_id, str) or record_id != path.stem
-                or record.get("sender_key") != path.parent.name):
-            continue
-        waiting_raw = (record.get("waiting_since") or record.get("queued_at")
-                       or say_outbox._history_first_held(record) or record.get("created_at"))
-        waiting_at = _iso_epoch(waiting_raw)
-        if waiting_at is None:
-            continue
-        waited = clock - waiting_at
-        if waited >= URGENT_WAIT_SECONDS:
-            rows.append({"id": record_id, "sender": sender, "target": target,
-                         "waiting_at": waiting_at, "minutes": waited / 60.0,
-                         "body": record.get("body"), "receipt": record.get("receipt"),
-                         "note": record.get("note"), "text": record.get("text"),
-                         "state": say_outbox._record_state(record)})
-    return rows
-
-
-def _valid_notice_record(path: Path, record: dict) -> bool:
-    return bool(isinstance(record.get("sender"), str) and record.get("sender")
-                and isinstance(record.get("target"), str) and record.get("target")
-                and isinstance(record.get("id"), str) and record.get("id") == path.stem
-                and record.get("sender_key") == path.parent.name)
-
-
-def _iter_notice_records(outbox_root: Path):
-    try:
-        paths_in = sorted(outbox_root.glob("*/*.json"))
-    except OSError:
-        return
-    for path in paths_in:
-        record = say_outbox._read_record(path)
-        if isinstance(record, dict) and _valid_notice_record(path, record):
-            yield path, record
-
-
-def _waiting_since(record: dict) -> float | None:
-    return _iso_epoch(record.get("waiting_since") or record.get("queued_at")
-                      or say_outbox._history_first_held(record) or record.get("created_at"))
-
-
-def _receiver_proved_arrival(detected: host.Host, members: dict[str, host.Member], record: dict) -> bool:
-    """Check the receiver's own evidence before telling a sender nothing arrived."""
-    receiver = members.get(str(record.get("target") or ""))
-    if receiver is None:
-        return False
-    try:
-        from hx import say_proof, say_receipts
-        observed = say_proof.observe(record, receiver)
-        if observed in {"submitted", "queued"}:
-            return True
-        kind = str(receiver.get("kind") or "")
-        if kind not in {"devin", "opencode"}:
-            return False
-        screen = str(detected.read(str(receiver["name"]), SCREEN_LINES))
-        text = str(record.get("text") or "")
-        return bool(text and (host._queue_holds(screen, kind, text)
-                              or say_receipts._history_message_count(
-                                  say_receipts._history_region(screen, kind), text) > 0))
-    except Exception:
-        return False
-
-
-def _one_line(text: object, limit: int = 100) -> str:
-    return _SPACES.sub(" ", str(text or "").replace("\n", " ")).strip()[:limit]
-
-
-def _scan_waiting_messages(detected: host.Host, members: dict[str, host.Member], outbox_roots: list[Path],
-                           message_state: dict[str, Any], clock: float, *, dry_run: bool,
-                           persist_state=None) -> list[dict[str, Any]]:
-    rows = []
-    for root in outbox_roots:
-        for path, record in _iter_notice_records(root):
-            state = say_outbox._record_state(record)
-            if state not in {"pending", "queued-busy", "uncertain", "accepted", "awaiting-input"}:
-                continue
-            scan_now = dt.datetime.fromtimestamp(clock, dt.timezone.utc)
-            expiry_reason = (say_intent._record_expiry_reason(record, now=scan_now)
-                             or say_intent._control_wait_expiry_reason(record, now=scan_now))
-            if expiry_reason is not None and not _receiver_proved_arrival(detected, members, record):
-                if not dry_run and say_outbox._claim(path) == "claimed":
-                    try:
-                        fresh = say_outbox._read_record(path)
-                        if (fresh == record and say_outbox._record_state(fresh) == state):
-                            say_outbox._write_state(
-                                path, "expired", note=expiry_reason,
-                                expiry_notice=say_outbox._expiry_notice(expiry_reason))
-                    except OSError:
-                        pass
-                    finally:
-                        say_outbox._release_claim(path)
-                rows.append({"type": "expired", "id": record["id"], "sender": record["sender"],
-                             "target": record["target"], "reason": expiry_reason,
-                             "alert": "would-expire" if dry_run else "expired"})
-                continue
-            if record.get("now") is True and state in say_outbox.RETRYABLE_STATES:
-                continue
-            waiting_at = _waiting_since(record)
-            if waiting_at is None or clock - waiting_at < URGENT_WAIT_SECONDS:
-                continue
-            key = str(record["id"])
-            waited = (clock - waiting_at) / 60.0
-            entry = message_state.get(key) if isinstance(message_state.get(key), dict) else {}
-            row = {"type": "waiting-message", "id": key, "sender": record["sender"],
-                   "target": record["target"], "minutes": round(waited, 1),
-                   "alerted": bool(entry.get("alerted"))}
-            if entry.get("alerted") or entry.get("outcome") == "sending":
-                row["alert"] = "already"
-            elif _receiver_proved_arrival(detected, members, record):
-                row["alert"] = "not-needed"
-                row["reason"] = "proven in the receiver's own evidence"
-                if not dry_run:
-                    message_state[key] = {"alerted": True, "alerted_at": clock,
-                                          "sender": record["sender"], "target": record["target"],
-                                          "outcome": "proven"}
-                    row["alerted"] = True
-            elif dry_run:
-                row["alert"] = "would-alert"
-            else:
-                member = members.get(str(record["sender"]))
-                if member is None or member.get("name") != record["sender"]:
-                    row.update(alert="pending", send_reason="sender seat missing or ambiguous")
-                else:
-                    seen = " ".join(part for part in (
-                        state,
-                        str(record.get("receipt") or ""),
-                        str(record.get("note") or "")) if part)
-                    text = (f"[hx] message {key} to {record['target']} is still unproven after "
-                            f"{int(waited)}m: {_one_line(record.get('body'), 90)}. Seen: {_one_line(seen, 90)}. "
-                            "check the receiver's own history first; resend only after proof it did not arrive.")
-                    message_state[key] = {"alerted": True, "alerted_at": clock,
-                                          "sender": record["sender"], "target": record["target"],
-                                          "outcome": "sending"}
-                    if persist_state is not None:
-                        persist_state()
-                    outcome, reason = send_member_notice(detected, member, text)
-                    row["alert"] = "sent" if outcome == "delivered" else outcome
-                    if reason:
-                        row["send_reason"] = reason
-                    if outcome in {"delivered", "accepted", "uncertain"}:
-                        message_state[key] = {"alerted": True, "alerted_at": clock,
-                                              "sender": record["sender"], "target": record["target"],
-                                              "outcome": outcome}
-                        row["alerted"] = True
-                    else:
-                        message_state.pop(key, None)
-                    if persist_state is not None:
-                        persist_state()
-            rows.append(row)
-    return rows
-
-
-def _expiry_notice_text(record: dict, notice: dict, *, sender_gone: bool) -> str:
-    target = str(record.get("target") or "")
-    role = target.rsplit("-", 1)[-1] if "-" in target else target
-    body = _one_line(record.get("body") or record.get("text"), 90)
-    reason = _one_line(notice.get("reason") or record.get("note") or "expired", 80)
-    gone = f" sender {record.get('sender')} is gone, so this goes to the lead." if sender_gone else ""
-    return (f"[hx] message {record.get('id')} to {target} was not delivered before expiry ({reason}): "
-            f"{body}.{gone} send it again with `hx say {role}` if it is still needed.")
-
-
-def _scan_expiry_notices(detected: host.Host, members: dict[str, host.Member], outbox_roots: list[Path],
-                         clock: float, *, lead_name: str, dry_run: bool) -> list[dict[str, Any]]:
-    rows = []
-    for root in outbox_roots:
-        for path, record in _iter_notice_records(root):
-            if say_outbox._record_state(record) != "expired":
-                continue
-            notice = record.get("expiry_notice")
-            if not isinstance(notice, dict):
-                notice = {"state": "needed", "reason": record.get("note") or "expired"}
-            key = str(record["id"])
-            state_name = str(notice.get("state") or "needed")
-            row = {"type": "expiry-notice", "id": key, "sender": record["sender"],
-                   "target": record["target"], "alerted": state_name != "needed"}
-            if state_name != "needed":
-                row["alert"] = "already"
-                rows.append(row)
-                continue
-            if dry_run:
-                row["alert"] = "would-alert"
-                rows.append(row)
-                continue
-            sender = members.get(str(record["sender"]))
-            recipient = sender
-            sender_gone = sender is None or sender.get("name") != record["sender"]
-            if sender_gone:
-                recipient = members.get(lead_name)
-            if recipient is None:
-                row.update(alert="pending", send_reason="sender and lead seats missing or ambiguous")
-                rows.append(row)
-                continue
-            if say_outbox._claim(path) != "claimed":
-                row.update(alert="pending", send_reason="notice state update in flight")
-                rows.append(row)
-                continue
-            try:
-                fresh = say_outbox._read_record(path)
-                fresh_notice = (fresh or {}).get("expiry_notice") if isinstance(fresh, dict) else None
-                if (fresh != record or (isinstance(fresh_notice, dict)
-                        and fresh_notice.get("state") != "needed")):
-                    row["alert"] = "already"
-                    rows.append(row)
-                    continue
-                sending = dict(notice)
-                sending.update({"state": "sending", "sending_at": clock})
-                say_outbox._write_state(path, "expired", expiry_notice=sending)
-                record = say_outbox._read_record(path) or record
-                notice = record.get("expiry_notice") if isinstance(record.get("expiry_notice"), dict) else sending
-            finally:
-                say_outbox._release_claim(path)
-            text = _expiry_notice_text(record, notice, sender_gone=sender_gone)
-            outcome, reason = send_member_notice(detected, recipient, text)
-            row["alert"] = "sent" if outcome == "delivered" else outcome
-            row["notice_target"] = recipient["name"]
-            if reason:
-                row["send_reason"] = reason
-            finished = dict(notice)
-            if outcome in {"delivered", "accepted", "uncertain"}:
-                finished.update({"state": "sent", "outcome": outcome, "sent_at": clock,
-                                 "notice_target": recipient["name"]})
-            else:
-                finished.update({"state": "needed", "outcome": outcome,
-                                 "last_attempt_at": clock})
-            try:
-                say_outbox._write_state(path, "expired", expiry_notice=finished)
-                row["alerted"] = outcome in {"delivered", "accepted", "uncertain"}
-            except OSError as exc:
-                row["alert"] = "pending"
-                row["send_reason"] = f"notice outcome could not be stored: {exc}"
-            rows.append(row)
-    return rows
-
-
-def _scan_urgent_waits(detected: host.Host, members: dict[str, host.Member], outbox_roots: list[Path],
-                       urgent_state: dict[str, Any], clock: float, *, dry_run: bool) -> list[dict[str, Any]]:
-    rows = []
-    waiting = [item for root in outbox_roots for item in _urgent_waiting_records(root, clock)]
-    for item in waiting:
-        key = item["id"]
-        entry = urgent_state.get(key) if isinstance(urgent_state.get(key), dict) else {}
-        row = {"type": "urgent-wait", "id": key, "sender": item["sender"],
-               "target": item["target"], "minutes": round(item["minutes"], 1),
-               "alerted": bool(entry.get("alerted"))}
-        if entry.get("alerted"):
-            row["alert"] = "already"
-        elif _receiver_proved_arrival(detected, members, item):
-            row["alert"] = "not-needed"
-            row["reason"] = "proven in the receiver's own evidence"
-            if not dry_run:
-                urgent_state[key] = {"alerted": True, "alerted_at": clock,
-                                     "sender": item["sender"], "target": item["target"],
-                                     "outcome": "proven"}
-                row["alerted"] = True
-        elif dry_run:
-            row["alert"] = "would-alert"
-        else:
-            member = members.get(item["sender"])
-            if member is None or member.get("name") != item["sender"]:
-                row.update(alert="pending", send_reason="sender seat missing or ambiguous")
-            else:
-                seen = " ".join(part for part in (
-                    str(item.get("state") or ""), str(item.get("receipt") or ""),
-                    str(item.get("note") or "")) if part)
-                text = (f"[hx] urgent correction {key} to {item['target']} is still unproven after "
-                        f"{int(item['minutes'])}m: {_one_line(item.get('body'), 90)}. Seen: {_one_line(seen, 90)}. "
-                        "check the receiver's own history first; resend only after proof it did not arrive.")
-                outcome, reason = send_member_notice(detected, member, text)
-                row["alert"] = "sent" if outcome == "delivered" else outcome
-                if reason:
-                    row["send_reason"] = reason
-                if outcome in {"delivered", "accepted", "uncertain"}:
-                    urgent_state[key] = {"alerted": True, "alerted_at": clock,
-                                         "sender": item["sender"], "target": item["target"],
-                                         "outcome": outcome}
-                    row["alerted"] = True
-        rows.append(row)
-    return rows
-
-
 def check(
     detected: host.Host,
     *,
@@ -860,8 +554,6 @@ def check(
                      else _incident_state_path())
     previous_state = _load_state(state_file)
     previous = previous_state.get("workers") or {}
-    urgent_state = dict(previous_state.get("urgent") or {})
-    message_state = dict(previous_state.get("messages") or {})
     members = detected.team(prefix)
     workers: dict[str, Any] = {}
     rows: list[dict[str, Any]] = []
@@ -878,8 +570,9 @@ def check(
         except subprocess.TimeoutExpired:
             screen = None
             note = "read timed out"
-            _append_log(log_file, {"at": _timestamp(clock),
-                                   "event": "read_timeout", "worker": name})
+            if not dry_run:
+                _append_log(log_file, {"at": _timestamp(clock),
+                                       "event": "read_timeout", "worker": name})
         except Exception:
             screen = None
             note = "screen unreadable"
@@ -1036,19 +729,14 @@ def check(
 
     roots = ([Path(outbox_root)] if outbox_root is not None
              else list(say_queue.roots(members)))
-    def persist_notice_state():
-        if not dry_run:
-            _save_state(state_file, {"version": STATE_VERSION, "workers": workers, "urgent": urgent_state,
-                                     "messages": message_state})
-
-    rows.extend(_scan_urgent_waits(detected, members, roots, urgent_state, clock, dry_run=dry_run))
-    rows.extend(_scan_waiting_messages(detected, members, roots, message_state, clock, dry_run=dry_run,
-                                       persist_state=persist_notice_state))
-    rows.extend(_scan_expiry_notices(detected, members, roots, clock, lead_name=lead, dry_run=dry_run))
     if not dry_run:
-        persist_notice_state()
+        previous_state["workers"] = workers
+        _save_state(state_file, previous_state)
     if not rows:
         rows.append({"team": prefix, "workers": 0, "note": "no live workers"})
+    summary = notice_summary.scan(state_file.parent, team_name, roots, clock, dry_run=dry_run)
+    if summary["messages"]:
+        rows.append(summary)
     return rows
 
 
@@ -1066,10 +754,12 @@ def run(team: str | None = None, *, dry_run: bool = False,
                      dry_run=dry_run)
         for row in rows:
             print(json.dumps(row))
-        _append_log(log_file, _run_record(started, "ok", team, dry_run, rows))
+        if not dry_run:
+            _append_log(log_file, _run_record(started, "ok", team, dry_run, rows))
         return 0
     except Exception as exc:
-        _append_log(log_file, _run_record(
-            started, "error", team, dry_run, error=str(exc)))
+        if not dry_run:
+            _append_log(log_file, _run_record(
+                started, "error", team, dry_run, error=str(exc)))
         print(json.dumps({"error": str(exc)}))
         return 1

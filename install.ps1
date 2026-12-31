@@ -17,20 +17,65 @@ $src = Join-Path $PSScriptRoot 'team'
 $home_ = $HomeDir
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 
-function Install-File($from, $to) {
+function Install-File($to, [byte[]]$bytes) {
     if ($script:DryRun) {
         Write-Host "would install $to"
         return
     }
+    New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+    $tmp = "$to.tmp-$stamp"
+    [IO.File]::WriteAllBytes($tmp, $bytes)
     if (Test-Path $to) { Copy-Item $to "$to.bak-$stamp" }
-    Copy-Item $from $to -Force
+    Move-Item -Force $tmp $to
     Write-Host "installed $to"
 }
 
-foreach ($file in (Get-Content -Raw (Join-Path $src 'install-files.json') | ConvertFrom-Json)) {
-    $target = Join-Path $home_ $file.target
-    if (-not $DryRun) { New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null }
-    Install-File (Join-Path $PSScriptRoot $file.source) $target
+# Read every source before stopping the guard or changing any installed file.
+$staged = foreach ($file in (Get-Content -Raw (Join-Path $src 'install-files.json') | ConvertFrom-Json)) {
+    @{
+        Target = Join-Path $home_ $file.target
+        Bytes = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $file.source))
+    }
+}
+
+# Retire the old per-seat laptop guard before the new shared cap can be activated.
+# The guard cooperatively lifts every cap when its stop file appears. A stale active
+# cap still refuses installation because the old guard may only be temporarily absent.
+$guardStateDir = Join-Path $home_ '.herdr-team\state'
+$guardStop = Join-Path $guardStateDir 'laptop-guard.stop'
+$guardState = Join-Path $guardStateDir 'laptop-guard.json'
+if ($DryRun) {
+    Write-Host "would stop and retire the legacy laptop guard"
+} else {
+    New-Item -ItemType Directory -Force $guardStateDir | Out-Null
+    [IO.File]::WriteAllText($guardStop, "retired by install.ps1 at $stamp`n", (New-Object Text.UTF8Encoding $false))
+    if (Test-Path $guardState) {
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        $lifted = $false
+        while ([DateTime]::UtcNow -lt $deadline) {
+            try {
+                $raw = Get-Content -LiteralPath $guardState -Raw
+                $state = $raw | ConvertFrom-Json
+            } catch {
+                # The guard may be in the middle of writing its last record.
+                Start-Sleep -Milliseconds 250
+                continue
+            }
+            $cap = $state.cap
+            $numeric = $cap -is [int] -or $cap -is [long] -or $cap -is [double] -or $cap -is [decimal]
+            if (-not $raw.TrimStart().StartsWith('{') -or -not $numeric) {
+                throw 'legacy laptop guard did not report a numeric cap'
+            }
+            if ($cap -eq 0) { $lifted = $true; break }
+            Start-Sleep -Milliseconds 250
+        }
+        if (-not $lifted) { throw 'legacy laptop guard did not lift its per-seat CPU caps after the stop file appeared' }
+    }
+    Write-Host 'legacy laptop guard retired; per-seat caps do not overlap the shared team job'
+}
+
+foreach ($file in $staged) {
+    Install-File $file.Target $file.Bytes
 }
 
 # Codex SessionStart binding hook: merge one entry into ~/.codex/hooks.json,
@@ -117,15 +162,7 @@ if (Test-Path $syncPy) {
 $bin = Join-Path $home_ '.local\bin'
 if (-not $DryRun) { New-Item -ItemType Directory -Force $bin | Out-Null }
 function Install-Text($to, $content) {
-    if ($script:DryRun) {
-        Write-Host "would install $to"
-        return
-    }
-    # Same backup rule as Install-File; write to a temp file first so a failed write never leaves a half wrapper.
-    $tmp = "$to.tmp-$stamp"
-    [IO.File]::WriteAllText($tmp, $content, (New-Object Text.UTF8Encoding $false))
-    if (Test-Path $to) { Copy-Item $to "$to.bak-$stamp" }
-    Move-Item -Force $tmp $to
+    Install-File $to ([Text.Encoding]::UTF8.GetBytes($content))
 }
 # The shims call one absolute Python: the WindowsApps python stub on PATH cannot run inside Codex's sandbox.
 $hxPython = $null

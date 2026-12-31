@@ -1,0 +1,4 @@
+› <hc from="t123 dev-sol2">Idle hand-off 11111111111111111111111111111111 (cloud finish) from
+  dev-cloud2 to dev-sol2 still has no observed new turn after 60 seconds. Inspect the existing hand-off. The original report was not resent.</hc>
+
+  GPT-6.2 medium · example

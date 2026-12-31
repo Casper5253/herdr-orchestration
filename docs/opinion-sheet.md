@@ -1,6 +1,6 @@
 # Opinion sheets
 
-`tools/teamboard/opinions.py` renders one same-origin opinion sheet per review and stores picks as agent-readable JSON. `tools/teamboard/spars.py` and `tools/teamboard/spar-client.js` add the optional static-spar integration described below. `hx board` and `serve.py` keep their existing behavior unless a caller explicitly configures an opinion store and spar root.
+`hx/teamboard/opinions.py` renders one same-origin opinion sheet per review and stores picks as agent-readable JSON. `hx/teamboard/spars.py` and `hx/teamboard/spar-client.js` add the optional static-spar integration described below. `hx board` and `serve.py` keep their existing behavior unless a caller explicitly configures an opinion store and spar root.
 
 ## Files and stable path
 
@@ -79,7 +79,7 @@ Only the current saved revision is checked or prefilled on reload. `other_text` 
 
 ## Static spar integration
 
-`tools/teamboard/spars.py` builds one manifest from the three card files (`cards.json`, `cards-setup.json`, `cards-ideas.json`) and their registered pages:
+`hx/teamboard/spars.py` builds one manifest from the three card files (`cards.json`, `cards-setup.json`, `cards-ideas.json`) and their registered pages:
 
 ```python
 import spars

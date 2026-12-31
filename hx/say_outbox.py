@@ -173,6 +173,44 @@ def _expiry_notice(reason: str | None) -> dict:
     return {"state": "needed", "reason": reason or "expired", "at": _now()}
 
 
+def _reset_path(path: Path) -> Path:
+    return path.with_suffix(".reset")
+
+
+def _reset_pending(path: Path, record: dict) -> bool:
+    return bool(record.get("notice_reset") or _reset_path(path).exists())
+
+
+def _settle_reset_notice(path: Path, record: dict) -> None:
+    """Apply a reset under the record claim without rewriting a later receipt."""
+    state = _record_state(record)
+    if state in RETRYABLE_STATES or (state not in FINISHED_STATES
+                                     and record.get("receipt") in ("queued", "staged", "awaiting-input")):
+        state = "cancelled"
+    if state in {"cancelled", "uncertain", "expired", "accepted"} and not record.get("notice_reset"):
+        _write_state(path, state, history_extra="team reset",
+                     notice_reset="target closed or cleared by team reset")
+    _reset_path(path).unlink(missing_ok=True)
+
+
+def _reset_mail(path: Path, record: dict) -> None:
+    """A busy writer owns the JSON. Leave a durable request beside its immutable ID."""
+    if _claim(path) != "claimed":
+        _atomic_write(_reset_path(path), "target closed or cleared by team reset\n")
+        return
+    try:
+        current = _read_record(path)
+        if current and current.get("target") == record.get("target"):
+            _settle_reset_notice(path, current)
+    finally:
+        _release_claim(path)
+
+
+def _notice_gate(root: Path):
+    # Serialize reset with the last eligibility check and the input operation.
+    return ledger.LeaseLock(root / ".notice-dispatch.lock")
+
+
 def _write_outbox(sender_key: str, sender: str, target: str, body: str, text: str,
                   *, task_id: str | None = None, session_id: str | None = None,
                   expires_at: str | None = None, supersedes: str | None = None,
@@ -569,6 +607,12 @@ def _claim(path: Path) -> str:
             handle.write(json.dumps({"pid": os.getpid(), "at": _now()}))
             handle.flush()
             os.fsync(handle.fileno())
+        # A normal queue retry can acquire the first claim after a reset.
+        if _reset_path(path).exists():
+            current = _read_record(path)
+            if current is None:
+                raise OSError("cannot reconcile reset with unreadable outbox record")
+            _settle_reset_notice(path, current)
     except Exception:
         _release_claim(path)
         raise

@@ -26,7 +26,8 @@ PACKAGES = {"pytest": "9.1.1", "pluggy": "1.7.0", "iniconfig": "2.3.1",
 
 def git(root, *args):
     return subprocess.check_output(
-        ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+        ["git", "-c", "core.excludesFile=", "-c", "user.name=Fixture",
+         "-c", "user.email=fixture@example.invalid", *args],
         cwd=root, text=True, stderr=subprocess.PIPE,
     ).strip()
 

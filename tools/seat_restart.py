@@ -14,6 +14,7 @@ from pathlib import Path
 
 from hx import host, team_structure, usage
 from hx.say_composer import exact_exit_note, release_exit_note
+from tools import team_reset
 
 READY_TIMEOUT_SECONDS = 60.0
 NOTE_TIMEOUT_SECONDS = 8.0
@@ -30,7 +31,7 @@ class RunnerHcHost(host.HcHost):
         self.runner = runner
 
     def _run(self, *args, timeout=30, stdin_text=None, env=None):
-        return self.runner(["hc", *args], timeout=timeout)
+        return self.runner(["hc", *args], timeout=timeout, stdin_text=stdin_text, env=env)
 
 
 def _json(completed, what):
@@ -43,26 +44,20 @@ def _json(completed, what):
 
 
 def _roster(hc):
-    data = _json(hc._run("ls", "--json"), "hc ls")
-    rows = data.get("terminals") if isinstance(data, dict) else None
-    if not isinstance(rows, list):
-        raise ValueError("hc ls returned no terminal roster")
+    """Full live terminal.list rows plus detail agreement; never the lossy hc ls projection."""
+    rows = hc._live_rows()
     detailed = []
     for row in rows:
-        if not isinstance(row, dict) or row.get("state") != "live":
-            continue
         address = row.get("address")
-        if not isinstance(address, str) or not address:
-            raise ValueError("hc ls returned a live terminal without an address")
         detail = hc._detail(address)
         if detail.get("address") != address or detail.get("state") != "live":
             raise ValueError(f"hc get did not return the live terminal {address}")
-        for field in ("name", "parent", "cwd"):
-            if field in row and str(row.get(field) or "") != str(detail.get(field) or ""):
+        for field in ("name", "parent", "cwd", "pid", "created_ms", "generation", "session_id", "turn"):
+            if field in row and field in detail and row.get(field) != detail.get(field):
                 raise ValueError(f"hc get mismatch for terminal {address}: {field}")
         if _status(row) != _status(detail):
             raise ValueError(f"hc get mismatch for terminal {address}: status")
-        detailed.append(detail)
+        detailed.append(row)
     return detailed
 
 
@@ -227,6 +222,55 @@ def _require_empty_input(hc, address, role, kind):
         raise ValueError(f"{role} input box is not visibly empty; restart is refused")
 
 
+
+def _parent_proof_value(source, field, source_name):
+    if field not in source:
+        raise team_reset.close_gate.CloseRefusal(
+            field, f"parent proof failed: parent {field} missing in {source_name}")
+    value = source[field]
+    valid = True
+    if field in {"pid", "turn"}:
+        valid = type(value) is int and value > 0
+    elif field == "created_ms":
+        valid = type(value) in {int, float} and value > 0
+    if not valid:
+        raise team_reset.close_gate.CloseRefusal(
+            field, f"parent proof failed: parent {field} unreadable in {source_name}")
+    return value
+
+
+def _parent_close_proof(parent_row, parent_address):
+    """Extra close-time proof that the remembered parent is still the same live terminal."""
+    def prove(hc, _expected, _snapshot):
+        try:
+            rows = hc._live_rows()
+            matches = [row for row in rows if row.get("address") == parent_address]
+            if len(matches) != 1:
+                raise ValueError(f"parent roster row count is {len(matches)}")
+            fresh_row = matches[0]
+            fresh_detail = hc._detail(parent_address)
+            _require_final_identity(fresh_row, fresh_detail, parent_address, "parent")
+            _require_final_identity(parent_row, fresh_detail, parent_address, "parent")
+            for field in ("pid", "created_ms", "turn"):
+                original = _parent_proof_value(parent_row, field, "the original decision roster")
+                roster_value = _parent_proof_value(fresh_row, field, "the fresh roster")
+                detail_value = _parent_proof_value(fresh_detail, field, "the fresh detail")
+                if original != roster_value or original != detail_value:
+                    raise team_reset.close_gate.CloseRefusal(
+                        field, f"parent proof failed: parent {field} changed or roster/detail mismatch")
+            original_labels = {k: v for k, v in _labels(parent_row).items() if k != "herdr.seen"}
+            fresh_labels = {k: v for k, v in _labels(fresh_detail).items() if k != "herdr.seen"}
+            if original_labels != fresh_labels:
+                raise ValueError("parent labels changed")
+            if fresh_detail.get("state") != "live":
+                raise ValueError("parent is not live")
+        except team_reset.close_gate.CloseRefusal:
+            raise
+        except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            raise team_reset.close_gate.CloseRefusal("parent", f"parent proof failed: {exc}") from exc
+    return prove
+
+
 def _run_argv(role, team, labels, parent, cwd, program):
     argv = ["hc", "run", "--bg", "--outlive-parent", "--parent", parent,
             "--name", f"{team}-{role}", "--cwd", str(cwd)]
@@ -298,6 +342,7 @@ def restart(role, cwd, *, dry_run=False, runner=default_runner, policy=None, hom
     spec = builders[role]
 
     hc = RunnerHcHost(runner)
+    inventory_provider = getattr(runner, "process_inventory", None) or team_reset.process_inventory
     rows = _roster(hc)
     row = _find_seat(rows, role)
     address = str(row.get("address") or "")
@@ -318,6 +363,11 @@ def restart(role, cwd, *, dry_run=False, runner=default_runner, policy=None, hom
     _require_parent_detail(parent_row, parent_detail, parent, spec)
 
     _require_empty_input(hc, address, role, str(spec["kind"]))
+    try:
+        close_expected = team_reset.capture_close_decision(
+            hc, {"address": address}, "idle", roster_rows=rows, inventory_provider=inventory_provider)
+    except team_reset.close_gate.CloseRefusal as exc:
+        raise ValueError(f"{role} close decision refused at {exc.field}: {exc.message}") from exc
 
     app = _app_state(runner)
     place = _tab_place(app, address, parent)
@@ -336,15 +386,12 @@ def restart(role, cwd, *, dry_run=False, runner=default_runner, policy=None, hom
     if init_argv:
         _checked(runner, init_argv, "devin rules initialization")
 
-    before_close = _final_detail(hc, address, f"{role} seat")
-    _require_worker_detail(row, before_close, address, role, spec)
-    before_parent = _final_detail(hc, parent, f"parent {spec['parent']}")
-    _require_parent_detail(parent_row, before_parent, parent, spec)
-    _require_empty_input(hc, address, role, str(spec["kind"]))
-
-    close = runner(["hc", "kill", address], timeout=30)
-    if close.returncode != 0:
-        raise ValueError(f"could not close {role}: {close.stderr or close.stdout}")
+    close_result = team_reset.close_seat(
+        hc, {"address": address, "close_expected": close_expected}, "restart",
+        retry_state={"used": False}, inventory_provider=inventory_provider,
+        extra_proof=_parent_close_proof(parent_row, parent))
+    if str(close_result).startswith("FAILED"):
+        raise ValueError(f"could not close {role}: {close_result}")
 
     if not _wait_closed(hc, address, sleep=sleep, monotonic=monotonic):
         raise RuntimeError(f"old seat {address} did not finish closing; no replacement was started. "

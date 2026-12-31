@@ -28,7 +28,6 @@ from hx import bg
 HOST = "127.0.0.1"
 PORT = 4190
 REFRESH_SECONDS = 15
-CHECKOUT_SERVE = Path("Documents/Projects/herdr-orchestration/tools/teamboard/serve.py")
 
 RESET = "\x1b[0m"
 BOLD = "\x1b[1m"
@@ -48,13 +47,7 @@ def serve_script() -> Path:
     env = os.environ.get("HX_BOARD_SERVE")
     if env:
         return Path(env)
-    local = Path(__file__).resolve().parent.parent / "tools" / "teamboard" / "serve.py"
-    if local.is_file():
-        return local
-    checkout = Path.home() / CHECKOUT_SERVE
-    if checkout.is_file():
-        return checkout
-    return local
+    return Path(__file__).resolve().parent / "teamboard" / "serve.py"
 
 
 def server_running(url: str, timeout: float = 1.5) -> bool:

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Sequence
 
-from hx import spawn, usage
+from hx import memory_limit, spawn, usage
 
 TAIL_LINES = 40
 RECEIPT_VERSION = 2
@@ -73,7 +73,7 @@ def worktree_status(root: Path) -> str:
     return _git(root, "status", "--porcelain", "--untracked-files=no") or _git(
         root, "ls-files", "--others", "--exclude-standard", "--directory",
         "--", ".", *_UNTRACKED_STATE_EXCLUDES,
-    ) or _git(root, "ls-files", "--others", "--exclude-standard", "--", _BRIEFS)
+    ) or _git(root, "ls-files", "--others", "--", _BRIEFS)
 
 
 def working_tree(root: Path) -> str:
@@ -89,11 +89,11 @@ def working_tree(root: Path) -> str:
         _git(root, "add", "-u", env=env)
         untracked = _git(root, "ls-files", "--others", "--exclude-standard", "-z",
                          "--", ".", *_UNTRACKED_STATE_EXCLUDES)
-        untracked += _git(root, "ls-files", "--others", "--exclude-standard", "-z",
+        untracked += _git(root, "ls-files", "--others", "-z",
                           "--", _BRIEFS)
         paths = [path for path in untracked.split(chr(0)) if path]
         if paths:
-            _git(root, "add", "--pathspec-from-file=-", "--pathspec-file-nul",
+            _git(root, "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul",
                  env=env, input=chr(0).join(paths))
         return _git(root, "write-tree", env=env)
 
@@ -466,46 +466,61 @@ def _execute(command: Sequence[str], *, cwd: Path | None = None,
     start_dir = Path(cwd) if cwd is not None else Path.cwd()
     output = sys.stdout if stream is None else stream
     tail: list[str] = []
+    limited = None
     try:
-        process = spawn.Popen(
-            argv, cwd=str(start_dir), stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-            errors="replace", bufsize=1,
-        )
-    except OSError as exc:
-        message = f"{label}: could not run {argv[0]}: {exc}"
-        print(message, file=sys.stderr)
-        return 127, [message]
-
-    assert process.stdout is not None
-    with process.stdout:
         try:
-            for line in process.stdout:
-                _write_output(output, line)
-                output.flush()
-                tail.append(line.rstrip("\n"))
-                if len(tail) > TAIL_LINES:
-                    tail.pop(0)
-            return process.wait(), tail
-        except BaseException:
-            # Keep consuming the pipe until the real child finishes. Closing it
-            # early can break the child, and unread output can block its exit.
-            while True:
-                try:
-                    for _ in process.stdout:
-                        pass
-                    break
-                except KeyboardInterrupt:
-                    continue
-                except OSError:
-                    break
-            while True:
-                try:
-                    process.wait()
-                    break
-                except KeyboardInterrupt:
-                    continue
-            raise
+            limited = memory_limit.start_memory_limited(
+                argv, cwd=str(start_dir), stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                errors="replace", bufsize=1, popen=spawn.Popen,
+            )
+            process = limited.process
+        except memory_limit.MemoryLimitError as exc:
+            message = f"{label}: refused, {exc}"
+            print(message, file=sys.stderr)
+            return 126, [message]
+        except OSError as exc:
+            message = f"{label}: could not run {argv[0]}: {exc}"
+            print(message, file=sys.stderr)
+            return 127, [message]
+
+        assert process.stdout is not None
+        with process.stdout:
+            try:
+                for line in process.stdout:
+                    _write_output(output, line)
+                    output.flush()
+                    tail.append(line.rstrip("\n"))
+                    if len(tail) > TAIL_LINES:
+                        tail.pop(0)
+                code = process.wait()
+                note = memory_limit.memory_pressure_note(limited.job, code, "\n".join(tail))
+                if note:
+                    print(f"{label}: {note}", file=sys.stderr)
+                    tail.append(note)
+                return code, tail
+            except BaseException:
+                # Keep consuming the pipe until the real child finishes. Closing it
+                # early can break the child, and unread output can block its exit.
+                while True:
+                    try:
+                        for _ in process.stdout:
+                            pass
+                        break
+                    except KeyboardInterrupt:
+                        continue
+                    except OSError:
+                        break
+                while True:
+                    try:
+                        process.wait()
+                        break
+                    except KeyboardInterrupt:
+                        continue
+                raise
+    finally:
+        if limited is not None:
+            limited.close()
 
 
 def run(command: Sequence[str], *, cwd: Path | None = None,

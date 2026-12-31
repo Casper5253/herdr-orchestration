@@ -125,9 +125,16 @@ def test_pretend_silent_server_process_tree_is_ended(monkeypatch, tmp_path):
         time.sleep(0.02)
     assert child.exists()
     pid = child.read_text(encoding="ascii").strip()
-    import subprocess
-    listed = subprocess.run(["tasklist", "/FI", "PID eq " + pid], capture_output=True, text=True)
-    assert pid not in listed.stdout
+    deadline = time.monotonic() + 2
+    while True:
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, f"Synthetic child {pid} still listed after termination"
+        listed = subprocess.run(
+            ["tasklist", "/FI", "PID eq " + pid], capture_output=True, text=True,
+            check=True, timeout=remaining)
+        if pid not in listed.stdout:
+            break
+        time.sleep(0.02)
 
 
 def _snapshot(codex_used, opencode_month, claude_week, now=NOW):

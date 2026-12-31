@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools" / "teamboard"))
+sys.path.insert(0, str(ROOT / "hx" / "teamboard"))
 
 import opinions
 import serve as serve_mod

@@ -661,6 +661,28 @@ _HC_CLI_NAMES = {
 }
 
 
+def cpu_limit_inner_argv(argv: Any) -> list[str] | None:
+    """Return the real command behind the shared CPU-limit wrapper, if wrapped."""
+    if not isinstance(argv, list) or any(not isinstance(part, str) for part in argv):
+        return None
+    for index, part in enumerate(argv):
+        if part != "--":
+            continue
+        before = argv[:index]
+        helper = any(item.lower().endswith("cpu_limit.py") for item in before) and "start" in before
+        if helper:
+            inner = argv[index + 1:]
+            return inner if inner else None
+    return list(argv)
+
+
+def _argv_executable(argv: Any) -> str:
+    inner = cpu_limit_inner_argv(argv)
+    if not inner:
+        return ""
+    return inner[0]
+
+
 def _foreground_kind(foreground: Any) -> str:
     """The provider whose real CLI runs as a terminal's live foreground, else unknown.
 
@@ -670,10 +692,13 @@ def _foreground_kind(foreground: Any) -> str:
     if not isinstance(foreground, dict):
         return "unknown"
     name = foreground.get("name")
-    if not isinstance(name, str) or not name:
-        argv = foreground.get("argv")
-        name = argv[0] if isinstance(argv, list) and argv and isinstance(argv[0], str) else ""
-    base = re.split(r"[\\/]", name)[-1].strip().lower()
+    if isinstance(name, str) and name:
+        base = re.split(r"[\\/]", name)[-1].strip().lower()
+        direct = _HC_CLI_NAMES.get(base)
+        if direct is not None:
+            return direct
+    argv_name = _argv_executable(foreground.get("argv"))
+    base = re.split(r"[\\/]", argv_name)[-1].strip().lower()
     return _HC_CLI_NAMES.get(base, "unknown")
 
 
@@ -1445,8 +1470,8 @@ def _devin_process(raw: dict[str, Any]) -> tuple[str, str | None, str]:
     foreground = raw.get("foreground")
     if not isinstance(foreground, dict) or _foreground_kind(foreground) != "devin":
         return "unknown", None, "unknown"
-    argv = foreground.get("argv")
-    if not isinstance(argv, list) or not argv or any(not isinstance(word, str) for word in argv):
+    argv = cpu_limit_inner_argv(foreground.get("argv"))
+    if not argv:
         return "unknown", None, "unknown"
     permission_mode = _devin_permission_mode(argv)
     options = argv[1:argv.index("--")] if "--" in argv else argv[1:]
@@ -1490,7 +1515,7 @@ def hc_member(raw: dict[str, Any], *, parents: dict[int, int] | None = None,
     state = str(status_raw.get("state") or "")
     session, session_reason = _hc_binding(raw, parents, msys)
     foreground = raw.get("foreground")
-    argv = foreground.get("argv") if isinstance(foreground, dict) else None
+    argv = cpu_limit_inner_argv(foreground.get("argv")) if isinstance(foreground, dict) else None
     model = argv_option(argv, "-m", "--model") if isinstance(argv, list) and kind in {"codex", "opencode"} else None
     if kind == "opencode" and model:
         model = model.removeprefix("opencode-go/")

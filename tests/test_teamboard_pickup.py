@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "teamboard"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hx" / "teamboard"))
 import collect
 
 SESSION = "12345678-1111-2222-3333-123456789abc"

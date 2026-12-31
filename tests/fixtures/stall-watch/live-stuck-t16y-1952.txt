@@ -1,0 +1,5 @@
+  ↓ Back to bottom · esc
+› <hc from="t123 dev-example">[team from dev-example] Long report ready.
+  Read C:\example\notice.json.</hc>
+
+  GPT-6.2 medium · example

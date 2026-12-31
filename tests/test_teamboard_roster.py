@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "teamboard"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "hx" / "teamboard"))
 import collect
 
 ROSTER = [

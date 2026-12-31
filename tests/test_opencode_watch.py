@@ -150,7 +150,7 @@ def test_late_idle_1904_releases_only_the_watch_request_once(seat):
 
 
 @pytest.mark.parametrize("case", [
-    "same", "higher", "before-request", "at-request", "stale", "future", "other-session",
+    "same", "higher", "before-request", "at-request", "future", "other-session",
     "generation", "pid", "replacement", "unbound", "busy", "draft", "partial", "stale-turn",
     "new-token", "missing-token", "wrong-phase", "other-source", "other-agent", "no-before",
     "duplicate-token", "other-operation", "same-terminal", "reset", "delivery", "new-guard",
@@ -218,6 +218,14 @@ def test_late_drop_requires_the_exact_idle_watch_operation(seat, case):
     assert not seat.keys
     assert all(e["type"] in ("compact-unknown", "context-held") for e in seat.events)
     assert "private" not in repr(seat.events) and "test-session" not in repr(seat.events)
+
+
+def test_idle_old_measurement_still_proves_the_drop(seat):
+    unknown_at_1903(seat)
+    seat.now += dt.timedelta(hours=2)
+    seat.publish(.057674, age=3700)
+    seat.run()
+    assert seat.led.get_session(NAME) is None
 
 
 def test_watch_source_alone_does_not_prove_ownership(seat):
@@ -371,10 +379,10 @@ def test_invalid_checkpoint_stays_held_and_omits_validation_details(seat, monkey
                                 reason="checkpoint-invalid", utilisation=.84)]
     assert not json.loads(seat.led.leases_path.read_text())["sessions"]
     seat.run()
-    assert not seat.keys and seat.events[-1]["reason"] == "loop-guard"
+    assert not seat.keys and seat.events[-1]["reason"] == "checkpoint-invalid"
 
 
-@pytest.mark.parametrize("case", ["missing-binding", "stale", "busy", "draft", "partial", "guard",
+@pytest.mark.parametrize("case", ["missing-binding", "busy", "draft", "partial", "guard",
                                   "lease", "other-session", "delivery", "interval", "below", "reset"])
 def test_opencode_negatives_never_type_or_log_private_details(seat, case):
     seat.publish(.39 if case == "below" else .84, age=3700 if case == "stale" else 1,

@@ -46,6 +46,10 @@ def test_fresh_home_installs_the_binding_entry(home: Path) -> None:
     assert "codex_session_binding.py" in command and command.startswith("python")
     assert block["hooks"][0]["timeout"] == 10
     assert (home / ".herdr-team" / "Start-HerdrAppTeam.ps1").exists()
+    assert (home / ".herdr-team" / "cpu_limit.py").exists()
+    assert (home / ".herdr-team" / "stall_watch.py").exists()
+    assert (home / ".herdr-team" / "state" / "laptop-guard.stop").exists()
+    assert "legacy laptop guard retired" in result.stdout
     assert (home / ".local" / "bin" / "hx.cmd").exists()
 
 
@@ -116,3 +120,33 @@ def test_a_linked_worktree_never_installs_into_the_real_home(tmp_path: Path, lin
         capture_output=True, text=True)
     assert result.returncode != 0
     assert ("linked worktree" in result.stderr) is linked
+
+
+@pytest.mark.parametrize("cap", [0, 0.0])
+def test_install_waits_for_a_running_legacy_guard_to_lift_caps(home: Path, cap) -> None:
+    state_dir = home / ".herdr-team" / "state"
+    state_dir.mkdir(parents=True)
+    (state_dir / "laptop-guard.json").write_text(json.dumps({"cap": cap}), encoding="utf-8")
+    result = _install(home)
+    assert result.returncode == 0, result.stderr
+    assert "legacy laptop guard retired" in result.stdout
+    assert result.stdout.index("legacy laptop guard retired") < result.stdout.index("installed ")
+
+
+@pytest.mark.parametrize("record", [
+    {"cap": 45}, {}, {"cap": None}, {"cap": False}, {"cap": ""},
+    {"cap": "0"}, {"cap": [0]}, [{"cap": 0}],
+])
+def test_install_refuses_when_legacy_guard_does_not_lift_caps(home: Path, record) -> None:
+    state_dir = home / ".herdr-team" / "state"
+    state_dir.mkdir(parents=True)
+    launcher = state_dir.parent / "Start-HerdrAppTeam.ps1"
+    launcher.write_bytes(b"previous launcher")
+    (state_dir / "laptop-guard.json").write_text(json.dumps(record), encoding="utf-8")
+    result = _install(home)
+    assert result.returncode != 0
+    assert ("did not lift" if record == {"cap": 45} else "numeric cap") in result.stderr + result.stdout
+    assert launcher.read_bytes() == b"previous launcher"
+    assert not list(launcher.parent.glob("*.bak-*"))
+    assert not (launcher.parent / "Start-HerdrTeam.ps1").exists()
+    assert not (home / ".local").exists()

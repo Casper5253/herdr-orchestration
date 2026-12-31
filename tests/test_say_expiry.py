@@ -561,3 +561,68 @@ def test_awaiting_input_expires_by_its_own_expiry(fake, tmp_path):
     assert data["state"] == "expired"
     assert data["expiry_notice"]["state"] == "needed"
     assert fake.sent == []
+
+
+def test_q3528_reset_suppresses_old_expiry_but_preserves_new_work(fake, tmp_path):
+    from hx import team_stalls
+    from tools import team_reset
+
+    outbox = tmp_path / ".hx" / "outbox"
+    old = _record(tmp_path, target="dev-opencode", state="expired", created_at=_ago(hours=9),
+                  expiry_notice={"state": "needed", "reason": "expired before reset"})
+    team_reset.cancel_mail([outbox], {"dev-opencode"})
+    new = _record(tmp_path, target="dev-opencode", state="uncertain", created_at=_ago(minutes=6))
+    team_stalls.check(fake, team="dev", policy={"team_prefix": "dev-", "lead_role": "lead"},
+                      outbox_root=outbox, state_path=tmp_path / "state.json",
+                      incident_state_path=tmp_path / "incidents.json", log_path=tmp_path / "log")
+    assert not fake.sent
+    snapshot = json.loads((tmp_path / "team-notices-dev.json").read_bytes())
+    entries = snapshot["groups"][0]["entries"]
+    assert [entry["id"] for entry in entries] == [new.stem, old.stem]
+    assert entries[1]["hold"] == "team reset"
+    saved = json.loads(old.read_text(encoding="utf-8"))
+    assert saved["state"] == "expired" and saved["notice_reset"] and not saved["delivered"]
+
+
+def test_q3528_reset_marks_busy_claims_in_summary_only(fake, tmp_path):
+    from hx import say_outbox, team_stalls
+    from tools import team_reset
+
+    outbox = tmp_path / ".hx" / "outbox"
+    paths = [_record(tmp_path, target="dev-opencode", state=state, created_at=_ago(hours=9))
+             for state in ("uncertain", "expired", "queued-busy")]
+    for path in paths:
+        assert say_outbox._claim(path) == "claimed"
+    try:
+        team_reset.cancel_mail([outbox], {"dev-opencode"})
+        assert [say_outbox._read_record(path)["state"] for path in paths] == [
+            "uncertain", "expired", "queued-busy"]
+    finally:
+        for path in paths:
+            say_outbox._release_claim(path)
+    before = {path: path.read_bytes() for path in outbox.glob("*/*")}
+    team_stalls.check(fake, team="dev", policy={"team_prefix": "dev-", "lead_role": "lead"},
+                      outbox_root=outbox, state_path=tmp_path / "state.json",
+                      incident_state_path=tmp_path / "incidents.json", log_path=tmp_path / "log")
+    assert not fake.sent
+    assert {path: path.read_bytes() for path in outbox.glob("*/*")} == before
+    snapshot = json.loads((tmp_path / "team-notices-dev.json").read_bytes())
+    entries = snapshot["groups"][0]["entries"]
+    assert {e["state"] for e in entries} == {"uncertain", "expired", "queued-busy"}
+    assert all(e["hold"] == "team reset" for e in entries)
+
+
+def test_q3528_retry_after_busy_reset_cannot_send_old_work(fake, tmp_path):
+    from hx import say_outbox
+    from tools import team_reset
+
+    path = _record(tmp_path, target="dev-opencode", created_at=_ago(seconds=10))
+    assert say_outbox._claim(path) == "claimed"
+    try:
+        team_reset.cancel_mail([path.parent.parent], {"dev-opencode"})
+    finally:
+        say_outbox._release_claim(path)
+    say.retry_pending()
+    assert not fake.sent
+    assert _state(path) == "cancelled"
+    assert say_outbox._read_record(path)["notice_reset"]

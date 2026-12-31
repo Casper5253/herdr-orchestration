@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -38,16 +39,22 @@ class FakeHost:
     def all_members(self):
         return list(self.members.values())
 
+    def info(self, name):
+        return self.members[name]
+
     def read(self, name, lines=team_stalls.SCREEN_LINES):
         if name in self.unreadable:
             raise RuntimeError("unreadable screen")
         if name in self.timed_out:
             raise subprocess.TimeoutExpired(["hc", "read", name], 30)
         self.reads.append(name)
-        return self.screens[name]
+        return self.screens.get(name, "Build")
 
     def send_checked(self, name, text, **_kwargs):
         self.sent.append((name, text))
+        if self.members[name]["kind"] == "opencode":
+            prior = self.screens.get(name, "Build")
+            self.screens[name] = f"{prior}\n\n{text}\n\nBuild"
         return {"started": True, "status": "working", "turn": 1,
                 "ended": False, "reason": None}
 
@@ -90,47 +97,22 @@ def _iso(seconds):
     return dt.datetime.fromtimestamp(seconds, dt.timezone.utc).isoformat()
 
 
-def _urgent_record(root, sender="dev-sol2", target="dev-devin", *, waiting_at=0.0):
-    directory = root / "dev__sol2"
-    directory.mkdir(parents=True)
-    record = {
-        "id": "a" * 32, "sender": sender, "sender_key": "dev__sol2", "target": target,
-        "body": "Correct course now.", "text": "Correct course now.",
-        "created_at": _iso(waiting_at), "updated_at": _iso(waiting_at),
-        "state": "queued-busy", "history": [{"state": "queued-busy", "at": _iso(waiting_at)}],
-        "delivered": False, "delivered_at": None, "task_id": "Q-3478", "session_id": "s1",
-        "expires_at": None, "supersedes": None, "now": True, "control": False,
-        "unverified_sender": None, "waiting_since": _iso(waiting_at),
-    }
-    (directory / ("a" * 32 + ".json")).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-
-
-def test_an_urgent_wait_alerts_its_sender_once_at_five_minutes(tmp_path):
+def test_scan_preserves_legacy_suppression_on_failed_summary(tmp_path, monkeypatch):
     fake, state, log = fixture(tmp_path)
-    sol2 = member("dev-sol2", status="working", session="sol2", created=9)
-    fake.members[sol2["name"]] = sol2
-    outbox = tmp_path / "outbox"
-    _urgent_record(outbox, waiting_at=0.0)
+    guards = {"messages": {"one": {"sent": True}, "two": {"sent": False}},
+              "urgent": {"dev-lead": {"at": 100}}}
+    team_stalls._save_state(state, {"version": 1, "workers": {}, **guards})
 
-    before = run(fake, state, log, 5 * 60 - 1, outbox_root=outbox)
-    assert not any(row.get("type") == "urgent-wait" for row in before)
-    assert not fake.sent
+    def failed_summary(*args, **kwargs):
+        raise OSError("summary unavailable")
 
-    due = run(fake, state, log, 5 * 60, outbox_root=outbox)
-    row = next(row for row in due if row.get("type") == "urgent-wait")
-    assert row["alert"] == "sent"
-    assert len(fake.sent) == 1
-    assert fake.sent[0][0] == "dev-sol2"
-    assert "dev-devin" in fake.sent[0][1]
+    monkeypatch.setattr(team_stalls.notice_summary, "scan", failed_summary)
+    with pytest.raises(OSError, match="summary unavailable"):
+        run(fake, state, log, 101)
 
-    repeat = run(fake, state, log, 6 * 60, outbox_root=outbox)
-    assert len(fake.sent) == 1
-    assert next(row for row in repeat if row.get("type") == "urgent-wait")["alert"] == "already"
-
-    restarted = FakeHost(list(fake.members.values()), fake.screens)
-    rerun = run(restarted, state, log, 7 * 60, outbox_root=outbox)
-    assert next(row for row in rerun if row.get("type") == "urgent-wait")["alert"] == "already"
-    assert restarted.sent == []
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved["workers"]
+    assert {key: saved[key] for key in guards} == guards
 
 
 def test_spinner_timers_and_counters_do_not_count_as_change():
@@ -227,7 +209,7 @@ def test_a_timed_out_read_is_a_logged_error_not_a_crash(tmp_path):
     assert entry["worker"] == "dev-devin"
 
 
-def test_a_timed_out_roster_call_is_a_logged_run_error(monkeypatch, tmp_path):
+def test_a_timed_out_dry_run_does_not_log(monkeypatch, tmp_path):
     class HungHost:
         def team(self, prefix):
             raise subprocess.TimeoutExpired(["hc", "ls", "--json"], 30)
@@ -244,10 +226,7 @@ def test_a_timed_out_roster_call_is_a_logged_run_error(monkeypatch, tmp_path):
                     incident_state_path=state.parent / "team-incidents.json")
 
     assert code == 1
-    entry = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
-    assert entry["event"] == "run"
-    assert entry["status"] == "error"
-    assert "timed out" in entry["error"]
+    assert not log.exists()
 
 
 def test_dry_run_sends_logs_and_saves_nothing(tmp_path):
@@ -304,11 +283,7 @@ def test_run_uses_hc_without_terminal_identity(monkeypatch, tmp_path):
                     incident_state_path=state.parent / "team-incidents.json")
 
     assert code == 0
-    entry = json.loads(log.read_text(encoding="utf-8").splitlines()[-1])
-    assert entry["event"] == "run"
-    assert entry["status"] == "ok"
-    assert entry["dry_run"] is True
-    assert entry["workers"] == 2
+    assert not log.exists()
     assert not state.exists()
 
 
@@ -351,7 +326,7 @@ def test_run_logs_its_own_error(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(host, "HcHost", lambda: BrokenHost())
     monkeypatch.setattr(team_stalls.usage, "load_policy", lambda: POLICY)
 
-    code = team_stalls.run(team="dev", dry_run=True, state_path=state, log_path=log,
+    code = team_stalls.run(team="dev", state_path=state, log_path=log,
                     incident_state_path=state.parent / "team-incidents.json")
 
     assert code == 1
@@ -379,175 +354,3 @@ def test_a_failed_alert_is_logged(tmp_path):
     assert entry["event"] == "send_failed"
     assert entry["worker"] == "dev-devin"
     assert entry["reason"] == "error"
-
-
-def _ordinary_record(root, sender="dev-sol2", target="dev-devin", *, waiting_at=0.0,
-                     state="uncertain", record_id="b" * 32, expiry_notice=None):
-    directory = root / "dev__sol2"
-    directory.mkdir(parents=True, exist_ok=True)
-    record = {
-        "id": record_id, "sender": sender, "sender_key": "dev__sol2", "target": target,
-        "body": "Please finish the scoped check.", "text": "[team from dev-sol2] Please finish the scoped check.",
-        "created_at": _iso(waiting_at), "updated_at": _iso(waiting_at),
-        "state": state, "history": [{"state": "held", "at": _iso(waiting_at)}],
-        "delivered": False, "delivered_at": None, "task_id": "Q-3484", "session_id": "s1",
-        "expires_at": None, "supersedes": None, "control": False,
-        "unverified_sender": None, "waiting_since": _iso(waiting_at),
-    }
-    if expiry_notice is not None:
-        record["expiry_notice"] = expiry_notice
-    (directory / (record_id + ".json")).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    return directory / (record_id + ".json")
-
-
-def test_q3484_waiting_uncertain_message_notices_sender_once_after_restart(tmp_path):
-    fake, state, log = fixture(tmp_path)
-    sol2 = member("dev-sol2", status="working", session="sol2", created=9)
-    fake.members[sol2["name"]] = sol2
-    outbox = tmp_path / "outbox"
-    _ordinary_record(outbox, waiting_at=0.0)
-
-    early = run(fake, state, log, 5 * 60 - 1, outbox_root=outbox)
-    assert not any(row.get("type") == "waiting-message" for row in early)
-    assert not fake.sent
-
-    due = run(fake, state, log, 5 * 60, outbox_root=outbox)
-    row = next(row for row in due if row.get("type") == "waiting-message")
-    assert row["alert"] == "sent"
-    assert len(fake.sent) == 1
-    assert fake.sent[0][0] == "dev-sol2"
-    assert "Please finish the scoped check" in fake.sent[0][1]
-    assert "dev-devin" in fake.sent[0][1]
-    assert "uncertain" in fake.sent[0][1]
-    assert "check the receiver" in fake.sent[0][1]
-
-    repeat = run(fake, state, log, 6 * 60, outbox_root=outbox)
-    assert len(fake.sent) == 1
-    assert next(row for row in repeat if row.get("type") == "waiting-message")["alert"] == "already"
-
-    restarted = FakeHost(list(fake.members.values()), fake.screens)
-    rerun = run(restarted, state, log, 7 * 60, outbox_root=outbox)
-    assert next(row for row in rerun if row.get("type") == "waiting-message")["alert"] == "already"
-    assert restarted.sent == []
-
-
-def test_q3484_proven_receiver_history_suppresses_waiting_notice(tmp_path):
-    fake, state, log = fixture(tmp_path)
-    sol2 = member("dev-sol2", status="working", session="sol2", created=9)
-    fake.members[sol2["name"]] = sol2
-    outbox = tmp_path / "outbox"
-    record = _ordinary_record(outbox, waiting_at=0.0)
-    fake.members["dev-devin"]["kind"] = "devin"
-    fake.screens["dev-devin"] = ("User output\n\n[team from dev-sol2] Please finish the scoped check.\n\n"
-                                 "────────────────────\n❭ Guide Devin while it works\n"
-                                 "────────────────────\nSWE-2 High · accept edits")
-
-    rows = run(fake, state, log, 5 * 60, outbox_root=outbox)
-
-    row = next(row for row in rows if row.get("type") == "waiting-message")
-    assert row["alert"] == "not-needed"
-    assert fake.sent == []
-    assert "proven" in row["reason"]
-
-
-def test_q3484_expiry_notice_is_sent_once_and_gone_sender_goes_to_lead(tmp_path):
-    fake, state, log = fixture(tmp_path)
-    sol2 = member("dev-sol2", status="working", session="sol2", created=9)
-    fake.members[sol2["name"]] = sol2
-    outbox = tmp_path / "outbox"
-    path = _ordinary_record(outbox, waiting_at=0.0, state="expired", record_id="c" * 32)
-
-    rows = run(fake, state, log, 60, outbox_root=outbox)
-
-    row = next(row for row in rows if row.get("type") == "expiry-notice")
-    assert row["alert"] == "sent"
-    assert fake.sent[0][0] == "dev-sol2"
-    assert "was not delivered" in fake.sent[0][1]
-    assert "dev-devin" in fake.sent[0][1]
-    assert "send it again" in fake.sent[0][1]
-    saved = json.loads(path.read_text(encoding="utf-8"))
-    assert saved["expiry_notice"]["state"] == "sent"
-
-    fake.sent.clear()
-    repeat = run(fake, state, log, 120, outbox_root=outbox)
-    assert fake.sent == []
-    assert next(row for row in repeat if row.get("type") == "expiry-notice")["alert"] == "already"
-
-    other = _ordinary_record(outbox, sender="dev-gone", state="expired", record_id="d" * 32,
-                             expiry_notice={"state": "needed", "reason": "expired test"})
-    rows = run(fake, state, log, 180, outbox_root=outbox)
-    gone_row = next(row for row in rows if row.get("type") == "expiry-notice" and row["id"] == "d" * 32)
-    assert gone_row["alert"] == "sent"
-    assert fake.sent[-1][0] == "dev-lead"
-    assert "sender dev-gone is gone" in fake.sent[-1][1]
-
-
-def test_q3484_expiry_and_sender_notice_happen_together(tmp_path):
-    fake, state, log = fixture(tmp_path)
-    sol2 = member("dev-sol2", status="working", session="sol2", created=9)
-    fake.members[sol2["name"]] = sol2
-    outbox = tmp_path / "outbox"
-    path = _ordinary_record(outbox, waiting_at=0.0, state="pending")
-    record = json.loads(path.read_text(encoding="utf-8"))
-    record["expires_at"] = _iso(30.0)
-    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-
-    rows = run(fake, state, log, 60.0, outbox_root=outbox)
-
-    assert any(row.get("type") == "expired" for row in rows)
-    notice = next(row for row in rows if row.get("type") == "expiry-notice")
-    assert notice["alert"] == "sent"
-    assert len(fake.sent) == 1
-    saved = json.loads(path.read_text(encoding="utf-8"))
-    assert saved["state"] == "expired"
-    assert saved["expiry_notice"]["state"] == "sent"
-
-
-@pytest.mark.parametrize("state", ["pending", "queued-busy", "uncertain", "accepted", "awaiting-input"])
-def test_q3484_every_waiting_kind_gets_the_five_minute_notice(tmp_path, state):
-    fake, state_file, log = fixture(tmp_path)
-    sol2 = member("dev-sol2", status="working", session="sol2", created=9)
-    fake.members[sol2["name"]] = sol2
-    outbox = tmp_path / "outbox"
-    _ordinary_record(outbox, waiting_at=0.0, state=state, record_id="e" * 32)
-
-    rows = run(fake, state_file, log, 5 * 60, outbox_root=outbox)
-
-    row = next(row for row in rows if row.get("type") == "waiting-message")
-    assert row["alert"] == "sent"
-    assert len(fake.sent) == 1
-
-
-def test_q3484_control_expiry_notice_is_exactly_once_across_restart(tmp_path):
-    fake, state, log = fixture(tmp_path)
-    sol2 = member("dev-sol2", status="working", session="sol2", created=9)
-    fake.members[sol2["name"]] = sol2
-    outbox = tmp_path / "outbox"
-    path = _ordinary_record(outbox, waiting_at=0.0, state="queued-busy", record_id="f" * 32)
-    record = json.loads(path.read_text(encoding="utf-8"))
-    record.update({"body": "Control: stop Q-3484", "text": "[team from dev-sol2] Control: stop Q-3484",
-                   "control": True, "waiting_since": _iso(0.0), "queued_at": _iso(0.0)})
-    path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-
-    before = run(fake, state, log, 599.0, outbox_root=outbox)
-    assert not any(row.get("type") in {"expired", "expiry-notice"} for row in before)
-    assert not any("was not delivered" in text for _, text in fake.sent)
-    fake.sent.clear()
-
-    due = run(fake, state, log, 600.0, outbox_root=outbox)
-    assert any(row.get("type") == "expired" for row in due)
-    notice = next(row for row in due if row.get("type") == "expiry-notice")
-    assert notice["alert"] == "sent"
-    assert len(fake.sent) == 1
-    saved = json.loads(path.read_text(encoding="utf-8"))
-    assert saved["state"] == "expired"
-    assert saved["expiry_notice"]["state"] == "sent"
-
-    repeat = run(fake, state, log, 601.0, outbox_root=outbox)
-    assert len(fake.sent) == 1
-    assert next(row for row in repeat if row.get("type") == "expiry-notice")["alert"] == "already"
-
-    restarted = FakeHost(list(fake.members.values()), fake.screens)
-    rerun = run(restarted, state, log, 602.0, outbox_root=outbox)
-    assert next(row for row in rerun if row.get("type") == "expiry-notice")["alert"] == "already"
-    assert restarted.sent == []

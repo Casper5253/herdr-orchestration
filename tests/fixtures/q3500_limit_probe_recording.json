@@ -1,0 +1,28 @@
+{
+  "transcript": [
+    {
+      "cmd": [
+        "hc",
+        "get",
+        "t1"
+      ],
+      "stdout": "{\"argv\": [\"python\", \"team/cpu_limit.py\", \"start\", \"--\", \"python\", \"probe_agent.py\"], \"pid\": 100, \"exit_code\": 42}"
+    }
+  ],
+  "evidence": {
+    "record": {
+      "pid": 101,
+      "status": "inside"
+    },
+    "ready.json": {
+      "pid": 101
+    },
+    "input.json": {
+      "line": "hello-probe",
+      "inside_shared": true
+    },
+    "ctrl-c.json": {
+      "inside_shared": true
+    }
+  }
+}

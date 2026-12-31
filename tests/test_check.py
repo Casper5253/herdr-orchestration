@@ -31,7 +31,7 @@ _GIT_ENV = {
 
 def git(root, *args):
     return subprocess.run(
-        ["git", *args], cwd=root, check=True, text=True, capture_output=True, env=_GIT_ENV,
+        ["git", "-c", "core.excludesFile=", *args], cwd=root, check=True, text=True, capture_output=True, env=_GIT_ENV,
         creationflags=_NO_WINDOW)
 
 
@@ -45,7 +45,10 @@ def repo(tmp_path_factory):
         if ignore_hx not in seeds:
             parent = tmp_path_factory.mktemp("check-seed")
             seeds[ignore_hx] = _seed_repo(parent, ignore_hx=ignore_hx)
-        return shutil.copytree(seeds[ignore_hx], tmp_path / "repo")
+        # Windows receipts contain a revision, command slug and temporary suffix.
+        # Keep the repository under the same run root without the long test name.
+        destination = tmp_path_factory.mktemp("r") / "repo"
+        return shutil.copytree(seeds[ignore_hx], destination)
 
     return copy_repo
 

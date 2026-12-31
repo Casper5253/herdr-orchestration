@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -69,6 +70,33 @@ def reviewed_export(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "_export", export)
     monkeypatch.setattr(runtime, "_self_check", lambda install, cwd: None)
     return source, tmp_path / "runtime"
+
+
+def test_export_contains_launcher_dependencies(tmp_path: Path, runtime_seed: Path) -> None:
+    install = tmp_path / "install"
+    install.mkdir()
+    repo = runtime_seed / "src"
+    runtime._export(repo, _git(repo, "rev-parse", "HEAD"), install, tmp_path)
+
+    required = {
+        "policy.json", "hx/__main__.py", "hx/host.py", "hx/reset_proof.py",
+        "team/Start-HerdrAppTeam.ps1", "team/Resolve-HxPolicy.ps1",
+        "team/DevinModelGate.ps1", "team/cpu_limit.py",
+        "hooks/codex_session_binding.py", "team/boundary.json",
+        "hx/teamboard/serve.py", "hx/teamboard/collect.py",
+        "hx/teamboard/pickup.py", "hx/teamboard/opinions.py",
+        "hx/teamboard/spars.py", "hx/teamboard/jotarium_adapter.py",
+        "hx/teamboard/spar-client.js",
+    }
+    launcher = (install / "team/Start-HerdrAppTeam.ps1").read_text(encoding="utf-8")
+    gate = re.search(r"'([^']+\\close_seat\.py)'", launcher)
+    assert gate is not None
+    required.add(gate[1].replace("\\", "/"))
+    manifest = json.loads((install / "team/install-files.json").read_text(encoding="utf-8"))
+    required.update(entry["source"] for entry in manifest)
+    missing = sorted(path for path in required if not (install / path).is_file())
+    assert not missing, f"Missing from installed runtime: {missing}"
+    runtime._self_check(install, tmp_path)
 
 
 def test_team_skills_use_only_the_pinned_hx_entry_point() -> None:

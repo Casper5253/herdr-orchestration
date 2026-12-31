@@ -8,7 +8,7 @@ import sys
 
 from hx import __version__
 from hx import fresh_check
-from hx import balance, bg, board, boundary, busy_minutes, check, checkpoint, cloud, cloud_env, cloud_worker, context, coordinator, devin, doctor, host, jotarium, ledger, muse, next as next_mod, ocrun, opencode_db, pace, profile, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
+from hx import balance, bg, board, boundary, busy_minutes, check, checkpoint, cloud, cloud_env, cloud_worker, context, coordinator, devin, doctor, host, jotarium, ledger, look, memory_watch, muse, next as next_mod, ocrun, opencode_db, pace, profile, quiet, route, runtime, say, task_index, team_structure, team_stalls, team_watch, test_quality, usage, worktree
 
 
 def _add_usage_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -66,7 +66,7 @@ def _add_say_parser(subparsers: argparse._SubParsersAction) -> None:
     parser.add_argument("--cancel", metavar="ID",
                         help="Cancel one held pending or queued-busy outbox record.")
     parser.add_argument("--list", action="store_true", dest="list_only",
-                        help="List pending and uncertain records without sending or changing them.")
+                        help="Read the last scheduled summary, or inspect one record with --pending ID.")
     parser.add_argument("--dry-run", action="store_true", dest="dry_run",
                         help="Classify retryable records without sending or changing them; prints expire, keep and resend counts.")
     parser.add_argument("--outbox-root", metavar="PATH",
@@ -424,6 +424,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "next",
         help="Print the next unit of work that does not need the creator.",
     )
+    look_parser = subparsers.add_parser("look", help="Read-only incremental view of another agent's window.")
+    look_parser.add_argument("seat", help="teammate seat name or role")
+    look_parser.set_defaults(func=lambda args: look.command(args.seat))
+
     balance_parser = subparsers.add_parser("balance", help="Heavy/light dispatch advice and stuck-worker watchdog.")
     balance_parser.add_argument("--json", action="store_true", dest="as_json")
     balance_parser.set_defaults(func=lambda args: balance.command(as_json=args.as_json))
@@ -465,6 +469,14 @@ def _build_parser() -> argparse.ArgumentParser:
     watch_parser.add_argument("--interval", type=float, default=1.0, help="Roster rescan period in seconds.")
     watch_parser.add_argument("--timeout", type=float, default=None, help="Seconds to watch before exiting quietly.")
     watch_parser.set_defaults(func=lambda args: _team_watch(args))
+    memory_parser = team_sub.add_parser(
+        "memory-watch",
+        help="Measure free memory and seat trees; warn or stop only the largest proven command tree.")
+    memory_parser.add_argument("--team", default="dev", help="Team name (default dev).")
+    memory_parser.add_argument("--interval", type=float, default=2.0, help="Measurement period in seconds.")
+    memory_parser.add_argument("--timeout", type=float, default=None, help="Seconds to watch before exiting quietly.")
+    memory_parser.add_argument("--once", action="store_true", help="Measure once and exit.")
+    memory_parser.set_defaults(func=lambda args: _memory_watch(args))
     stalls_parser = team_sub.add_parser(
         "stalls",
         help="One-shot stall check: alert the lead when a working worker's screen has not changed for stall_minutes.",
@@ -526,6 +538,10 @@ def _boundary(args: argparse.Namespace) -> None:
 
 def _team_watch(args: argparse.Namespace) -> int:
     return team_watch.watch(args.team, interval=args.interval, timeout=args.timeout)
+
+
+def _memory_watch(args: argparse.Namespace) -> int:
+    return memory_watch.watch(args.team, interval=args.interval, timeout=args.timeout, once=args.once)
 
 
 def _compact(args: argparse.Namespace) -> None:
@@ -703,8 +719,9 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"hx: {exc}", file=sys.stderr)
             return 1
-    if args_list and args_list[0] in {"route", "ocrun", "doctor", "profile", "check", "heavy", "next", "muse", "test-quality", "opencode-db", "devin-rules"}:
+    if args_list and args_list[0] in {"route", "ocrun", "doctor", "profile", "check", "heavy", "next", "muse", "test-quality", "opencode-db", "devin-rules", "quiet"}:
         handler = {
+            "quiet": quiet.main,
             "route": route.main,
             "ocrun": ocrun.main,
             "devin-rules": devin.devin_rules_main,

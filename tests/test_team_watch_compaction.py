@@ -18,6 +18,7 @@ POLICY = {
 
 @pytest.fixture(autouse=True)
 def isolated_watch_notices(monkeypatch, tmp_path):
+    monkeypatch.setattr(team_watch.notice_summary, "read", lambda *args, **kwargs: [])
     monkeypatch.setattr(team_watch.team_stalls, "_incident_state_path",
                         lambda: tmp_path / "team-incidents.json")
     monkeypatch.setattr(team_watch.say, "notify", lambda target, text, **_: ("delivered", None))

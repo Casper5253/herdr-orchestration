@@ -1114,6 +1114,43 @@ def test_outbox_records_are_written_atomically(fake: FakeHc, tmp_path: Path) -> 
     assert json.loads(_outbox(tmp_path)[0].read_text(encoding="utf-8"))["state"] == "delivered"
 
 
+def test_q3500_probe_recording_unwraps_the_direct_agent():
+    fixture = Path(__file__).parent / "fixtures" / "q3500_limit_probe_recording.json"
+    recording = json.loads(fixture.read_text(encoding="utf-8"))
+    detail = json.loads(next(step["stdout"] for step in recording["transcript"]
+                             if step["cmd"][:2] == ["hc", "get"]))
+
+    inner = host.cpu_limit_inner_argv(detail["argv"])
+    assert inner is not None
+    assert inner[0] == "python"
+    assert inner[1].endswith("probe_agent.py")
+    evidence = recording["evidence"]
+    assert evidence["record"]["pid"] == evidence["ready.json"]["pid"]
+    assert evidence["input.json"]["line"] == "hello-probe"
+    assert evidence["input.json"]["inside_shared"] is True
+    assert evidence["ctrl-c.json"]["inside_shared"] is True
+    assert evidence["record"]["status"] == "inside"
+    assert detail["exit_code"] == 42
+
+
+def test_cpu_limit_wrapped_devin_foreground_reads_the_real_cloud_program():
+    wrapped = ["python.exe", r"C:\repo\team\cpu_limit.py", "--state", r"C:\repo\.hx\cpu-limit",
+               "start", "--record", r"C:\repo\.hx\cpu-limit\launch.json", "--",
+               "devin.exe", "--cloud", "-r", "secret-session"]
+    raw = {
+        "address": "t82", "labels": {"team": "dev", "role": "cloud1"},
+        "status": {"state": "idle"},
+        "foreground": {"name": "python.exe", "argv": wrapped},
+    }
+
+    member = host.hc_member(raw)
+
+    assert member["kind"] == "devin"
+    assert member["process_mode"] == "cloud"
+    assert member["devin_resume_fingerprint"]
+    assert "secret-session" not in json.dumps(member)
+
+
 @pytest.mark.parametrize("foreground,expected", [
     ({"name": "devin.exe", "argv": ["C:\\devin\\devin.exe", "--cloud", "-r", "secret-session"]}, "cloud"),
     ({"name": "devin.exe", "argv": ["devin.exe", "--cloud", "--resume=secret-session"]}, "cloud"),

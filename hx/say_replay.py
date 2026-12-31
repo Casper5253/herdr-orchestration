@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import re
 import sys
 import time
 from pathlib import Path
 
-from hx import context, host, paths, say_intent, say_outbox, say_proof, say_routing
+from hx import context, host, notice_summary, paths, say_intent, say_outbox, say_proof, say_routing
 
 
 class ProvablyUnsentReason(str):
@@ -184,14 +185,33 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
     if not sender_member:
         raise ValueError("hx say has no live sender identity; pending records were kept")
     sender = sender_member["name"]
+    if list_only and record_id is None:
+        lead = say_routing._is_lead(sender_member, say_routing._policy())
+        rows = notice_summary.read(sender_member["team"], time.time(), sender=None if lead else sender)
+        for row in rows:
+            print(json.dumps(row))
+        if not rows:
+            print("No outstanding messages in the last scan.")
+        return int(any(row["status"] != "current" or
+                       any(e["state"] == "uncertain" for e in row["entries"]) for row in rows))
     key = say_outbox._sender_key(sender_member)
     scan_cache: dict = {}
     scan_root = (paths.hx_dir() / "outbox").resolve()
-    records = say_outbox.records_for(
-        key, _entries=say_outbox._cached_sender_entries(key, scan_cache, scan_root))
+    entries = say_outbox._cached_sender_entries(key, scan_cache, scan_root)
+    records = say_outbox.records_for(key, _entries=entries)
     if record_id is not None:
         records = [(path, record, state) for path, record, state in records
                    if str((record or {}).get("id") or path.stem) == record_id]
+        if not records and list_only:
+            finished = [record for path, record in entries if path.stem == record_id and record
+                        and record.get("id") == record_id and record.get("sender") == sender
+                        and record.get("sender_key") == key
+                        and say_outbox._record_state(record) in say_outbox.FINISHED_STATES]
+            if len(finished) == 1:
+                record = finished[0]
+                print(f"{record_id} -> {record.get('target')}: {say_outbox._record_state(record)} "
+                      f"({say_outbox._state_line(record)})")
+                return 0
         if not records and (archived := say_outbox.archived_record(key, record_id)):
             path, record = archived
             print(f"{record_id} -> {record.get('target')}: {say_outbox._record_state(record)} (archived at {path})")
@@ -326,8 +346,8 @@ def retry_pending(*, record_id: str | None = None, list_only: bool = False, dry_
         print(f"{len(kept_uncertain)} older uncertain records kept; "
               f"hx say --pending --list to show them")
     inbound = 0
-    if is_lead:
-        if list_only or dry_run:
+    if is_lead and not list_only:
+        if dry_run:
             inbound = _list_inbound_reports_for_lead(
                 sender_member, dry_run=dry_run, counts=counts if dry_run else None)
         else:

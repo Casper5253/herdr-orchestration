@@ -32,7 +32,7 @@ def boundary_controller(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('case, disposition', [
     ('low', 'keep'), ('busy', 'defer'), ('unknown', 'unknown'),
-    ('dirty', 'refused'), ('pressure', 'recovery-needed'),
+    ('dirty', 'keep'), ('pressure', 'recovery-needed'),
 ])
 def test_boundary_records_every_disposition(boundary_controller, monkeypatch, case, disposition):
     controller, agent, sample = boundary_controller

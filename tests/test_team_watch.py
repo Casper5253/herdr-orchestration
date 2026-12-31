@@ -45,6 +45,7 @@ class FakeController:
 
 @pytest.fixture(autouse=True)
 def isolated_incident_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(team_watch.notice_summary, "read", lambda *args, **kwargs: [])
     path = tmp_path / "team-incidents.json"
     monkeypatch.setattr(team_watch.team_stalls, "_incident_state_path", lambda: path)
     monkeypatch.setattr(team_watch.say, "notify", lambda target, text, **_: ("delivered", None))
@@ -530,4 +531,3 @@ def test_an_idle_replacement_is_a_new_baseline_not_old_work_completing():
     assert events[0]["address"] == "t99"
     assert events[0]["turn"] == 9
     assert decisions == [("dev-codex", "t99", 9, 99)]
-

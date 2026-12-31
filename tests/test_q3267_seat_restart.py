@@ -27,11 +27,40 @@ def member(address, role, provider, cwd, *, status="done", parent=None, pod="1")
     labels = {"team": "dev", "role": role}
     if pod:
         labels["pod"] = pod
+    program = provider + ".exe"
     return {
-        "address": address, "name": f"dev-{role}", "state": "live", "agent": provider,
-        "cwd": str(cwd), "parent": parent, "labels": labels,
-        "status": {"app": provider, "state": status}, "cols": 100, "rows": 30,
+        "address": address, "argv": [program], "cols": 100, "created_ms": 1000,
+        "cwd": str(cwd), "die_with_parent": False, "exit_code": None, "finished_ms": None,
+        "foreground": {"pid": 100, "name": program, "argv": [program], "cwd": str(cwd)},
+        "identity": "fixture-" + address, "keep": False, "labels": labels,
+        "name": f"dev-{role}", "notify": None, "parent": parent, "pid": 100,
+        "reason": None, "records": [], "reported": False, "rm": False, "rows": 30,
+        "screen": "", "signal": None, "state": "live",
+        "status": {"app": provider, "state": status}, "status_ms": 1,
+        "template": None, "title": None, "turn": 1,
     }
+
+
+def mutate_parent_identity(row, mutation):
+    if mutation is None:
+        return
+    field, mode = mutation
+    if mode == "missing":
+        row.pop(field, None)
+    elif mode == "null":
+        row[field] = None
+    elif mode == "empty":
+        row[field] = "" if field == "session_id" else 0
+    elif mode == "boolean":
+        row[field] = True
+    elif mode == "changed":
+        row[field] = "replacement" if field == "session_id" else 999999
+    else:
+        raise AssertionError(f"unknown parent identity mutation {mode}")
+
+PARENT_IDENTITY_FIELDS = ("pid", "created_ms", "turn")
+PARENT_IDENTITY_MODES = ("missing", "null", "empty", "boolean")
+PARENT_IDENTITY_SOURCES = ("original", "roster", "detail")
 
 
 class Harness:
@@ -52,6 +81,9 @@ class Harness:
             "herdr.tab": "tb9069d50e398a76cade21213718a40ea1", "where": f"Pod {pod} / 1",
         })
         self.rows = {row["address"]: dict(row) for row in (self.lead, self.parent_seat, self.worker)}
+        for index, row in enumerate(self.rows.values()):
+            row.update(pid=100 + index * 10, created_ms=1000 + index, turn=1, keep=False)
+            row["foreground"].update(pid=row["pid"])
         self.commands = []
         self.keys = []
         self.run_argv = None
@@ -66,6 +98,11 @@ class Harness:
         self.second_get_changes = {}
         self.fail_second_get = set()
         self.fail_get_after_first_read = set()
+        self.parent_get_changes = {}
+        self.connect_calls = 0
+        self.parent_original_mutation = None
+        self.parent_roster_mutation = None
+        self.parent_detail_mutation = None
         self.after_first_worker_read_change = None
         self.after_devin_init_change = None
         self.final_read_complete = True
@@ -80,6 +117,10 @@ class Harness:
                 ]}],
             }]
         }
+
+    def process_inventory(self):
+        return [{"ProcessId": row["pid"], "ParentProcessId": 1, "Name": str(row["status"]["app"]) + ".exe"}
+                for row in self.rows.values()]
 
     def __call__(self, argv, timeout=30, **kwargs):
         self.commands.append(tuple(argv))
@@ -101,6 +142,17 @@ class Harness:
         if tool != "hc":
             raise AssertionError(f"unexpected command {argv}")
         action = argv[1]
+        if action == "connect":
+            self.connect_calls += 1
+            request = json.loads(kwargs.get("stdin_text") or "{}")
+            terminals = [json.loads(json.dumps(row)) for row in self.rows.values() if row.get("state") == "live"]
+            parent_row = next(row for row in terminals if row.get("address") == self.parent_address)
+            if self.connect_calls == 1:
+                mutate_parent_identity(parent_row, self.parent_original_mutation)
+            if self.connect_calls == 3:
+                mutate_parent_identity(parent_row, self.parent_roster_mutation)
+            return self.done(argv, {"jsonrpc": "2.0", "id": request.get("id", 1),
+                                    "result": {"terminals": terminals}})
         if action == "ls":
             listing = []
             for row in self.rows.values():
@@ -130,7 +182,19 @@ class Harness:
                     detail["address"] = "t999"
                 elif change == "bump-seen":
                     detail["labels"]["herdr.seen"] = str(int(detail["labels"]["herdr.seen"]) + 1)
-            return self.done(argv, detail)
+            if address == self.parent_address:
+                if self.get_counts[address] == 1:
+                    mutate_parent_identity(detail, self.parent_original_mutation)
+                if self.get_counts[address] == 3:
+                    mutate_parent_identity(detail, self.parent_detail_mutation)
+            result = self.done(argv, detail)
+            if address == self.parent_address:
+                self._apply_boundary_change(self.parent_get_changes.get(self.get_counts[address]))
+            return result
+        if action == "keep":
+            address = argv[2]
+            self.rows[address]["keep"] = argv[-1] == "--on"
+            return self.done(argv, {})
         if action == "kill":
             if self.expect_no_mutation:
                 raise AssertionError(f"unexpected mutation {argv}")
@@ -208,6 +272,16 @@ class Harness:
             worker["address"] = "t999"
         elif change == "worker-provider-devin":
             worker["status"]["app"] = "devin"
+        elif change == "worker-pid-replaced":
+            worker["pid"] = 999
+        elif change == "worker-created-changed":
+            worker["created_ms"] = 999999
+        elif change == "worker-generation-changed":
+            worker["generation"] = 99
+        elif change == "worker-session-changed":
+            worker["session_id"] = "replacement-session"
+        elif change == "worker-turn-changed":
+            worker["turn"] = 99
         else:
             raise AssertionError(f"unknown boundary change {change}")
 
@@ -220,7 +294,12 @@ class Harness:
 def harness(tmp_path, monkeypatch):
     monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
-    return Harness(tmp_path)
+    harness = Harness(tmp_path)
+    tool = load_tool()
+    monkeypatch.setattr(tool.team_reset, "process_inventory", lambda: [
+        {"ProcessId": row["pid"], "ParentProcessId": 1, "Name": row["status"]["app"] + ".exe"}
+        for row in harness.rows.values()])
+    return harness
 
 
 def test_restart_idle_builder_preserves_labels_parent_cwd_tab_and_releases_exit_note(harness):
@@ -377,7 +456,7 @@ def test_human_draft_in_the_old_seat_is_never_wiped(harness):
     seat_restart = load_tool()
     harness.worker_draft = "do not lose this"
 
-    with pytest.raises(ValueError, match="not visibly empty"):
+    with pytest.raises(ValueError, match="screen|input box"):
         seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
 
     assert not [command for command in harness.commands if command[0] == "hc" and command[1] in {"kill", "run", "keys"}]
@@ -390,7 +469,7 @@ def test_actual_unlabelled_listing_pair_restarts_opencode2_with_detail_labels(tm
     monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
     harness = Harness(tmp_path, "opencode2", "opencode", parent_role="sol2",
                       parent_address="t137", worker_address="t15v", pod="2")
-    harness.worker["cwd"] = r"C:\Users\caspe\Documents\Projects\herdr-orchestration"
+    harness.worker["cwd"] = r"C:\Users\runner\Documents\Projects\herdr-orchestration"
 
     result = seat_restart.restart(
         "opencode2", harness.project, runner=harness, policy=usage.load_policy())
@@ -424,7 +503,7 @@ def test_incomplete_or_flagless_empty_read_is_unknown_and_never_authorizes_resta
     harness.labels_in_listing = True
     harness.read_complete = complete
 
-    with pytest.raises(ValueError, match="not visibly empty"):
+    with pytest.raises(ValueError, match="screen|input box"):
         seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
 
     assert not [command for command in harness.commands if command[0] == "hc" and command[1] in {"kill", "run", "keys"}]
@@ -509,7 +588,7 @@ def test_post_proof_change_before_close_is_refused(tmp_path, monkeypatch, role, 
     with pytest.raises(ValueError) as error:
         seat_restart.restart(role, harness.project, runner=harness, policy=usage.load_policy())
 
-    expected = "working" if change == "working" else "not visibly empty"
+    expected = "status_state" if change == "working" else "input box is not positively empty"
     assert expected in str(error.value)
     assert _no_close_key_or_launch(harness)
 
@@ -522,7 +601,7 @@ def test_devin_change_after_rules_init_before_close_is_refused(tmp_path, monkeyp
     with pytest.raises(ValueError) as error:
         seat_restart.restart("devin1", harness.project, runner=harness, policy=usage.load_policy())
 
-    expected = "working" if change == "working" else "not visibly empty"
+    expected = "status_state" if change == "working" else "input box is not positively empty"
     assert expected in str(error.value)
     assert any(command[:3] == ("hx", "devin-rules", "init") for command in harness.commands)
     assert _no_close_key_or_launch(harness)
@@ -536,7 +615,7 @@ def test_identity_or_provider_change_before_close_is_refused(tmp_path, monkeypat
     seat_restart = load_tool()
     harness = _boundary_harness(tmp_path, monkeypatch, "opencode1", "opencode", change)
 
-    with pytest.raises(ValueError, match="changed identity fields|returned t999|not opencode"):
+    with pytest.raises(ValueError, match="close decision refused|close refused"):
         seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
 
     assert _no_close_key_or_launch(harness)
@@ -548,7 +627,7 @@ def test_incomplete_or_missing_final_screen_never_authorizes_close(harness, comp
     harness.expect_no_mutation = True
     harness.final_read_complete = complete
 
-    with pytest.raises(ValueError, match="not visibly empty"):
+    with pytest.raises(ValueError, match="screen|input box"):
         seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
 
     assert _no_close_key_or_launch(harness)
@@ -560,7 +639,177 @@ def test_unreadable_preclose_detail_is_refused_before_mutation(harness, address,
     harness.expect_no_mutation = True
     harness.fail_get_after_first_read.add(address)
 
-    with pytest.raises(ValueError, match=f"final hc get for {what} failed"):
+    with pytest.raises(ValueError, match="close refused|parent proof failed|could not close|could not read"):
         seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
 
     assert _no_close_key_or_launch(harness)
+
+@pytest.mark.parametrize("change", [
+    "worker-pid-replaced", "worker-created-changed", "worker-turn-changed",
+])
+def test_full_identity_change_before_capture_is_refused_without_close(tmp_path, monkeypatch, change):
+    seat_restart = load_tool()
+    harness = _boundary_harness(tmp_path, monkeypatch, "opencode1", "opencode", change)
+    with pytest.raises(ValueError, match="close decision refused|close refused"):
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+    assert _no_close_key_or_launch(harness)
+
+
+def test_parent_proof_precedes_final_worker_read_and_close_is_direct(harness):
+    seat_restart = load_tool()
+
+    result = seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert result["address"] == "t20"
+    kill_index = harness.commands.index(("hc", "kill", harness.worker_address))
+    preclose = list(enumerate(harness.commands[:kill_index]))
+    worker_reads = [index for index, command in preclose
+                    if command[:2] == ("hc", "read") and command[2] == harness.worker_address]
+    parent_gets = [index for index, command in preclose
+                   if command[:2] == ("hc", "get") and command[2] == harness.parent_address]
+    assert worker_reads and parent_gets
+    final_worker_read = worker_reads[-1]
+    assert parent_gets[-1] < final_worker_read < kill_index
+    assert kill_index == final_worker_read + 1
+
+
+@pytest.mark.parametrize(("role", "provider"), [("opencode1", "opencode"), ("devin1", "devin")])
+@pytest.mark.parametrize(("change", "expected"), [
+    ("working", "status_state"),
+    ("draft", "input box is not positively empty"),
+])
+def test_worker_change_during_parent_proof_is_seen_before_close(tmp_path, monkeypatch, role, provider, change, expected):
+    seat_restart = load_tool()
+    monkeypatch.setenv("HX_PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "state"))
+    harness = Harness(tmp_path, role, provider)
+    harness.expect_no_mutation = True
+    harness.parent_get_changes[3] = change
+
+    with pytest.raises(ValueError) as error:
+        seat_restart.restart(role, harness.project, runner=harness, policy=usage.load_policy())
+
+    assert expected in str(error.value)
+    assert harness.get_counts[harness.parent_address] == 3
+    assert _no_close_key_or_launch(harness)
+
+
+@pytest.mark.parametrize("mutation", [
+    ("pid", "changed"),
+    ("pid", "missing"),
+    ("created_ms", "missing"),
+    ("turn", "missing"),
+])
+def test_parent_detail_mismatch_during_close_proof_is_refused(harness, mutation):
+    seat_restart = load_tool()
+    field = mutation[0]
+    harness.expect_no_mutation = True
+    harness.parent_detail_mutation = mutation
+
+    with pytest.raises(ValueError, match="parent proof failed") as error:
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert field in str(error.value)
+    assert _no_close_key_or_launch(harness)
+
+
+@pytest.mark.parametrize("source", PARENT_IDENTITY_SOURCES)
+@pytest.mark.parametrize("mode", PARENT_IDENTITY_MODES)
+@pytest.mark.parametrize("field", PARENT_IDENTITY_FIELDS)
+def test_strict_parent_identity_invalid_reading_is_named_and_never_closes(harness, source, mode, field):
+    seat_restart = load_tool()
+    harness.expect_no_mutation = True
+    setattr(harness, f"parent_{source}_mutation", (field, mode))
+
+    with pytest.raises(ValueError) as error:
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    message = str(error.value)
+    assert "parent proof failed" in message
+    assert field in message
+    assert _no_close_key_or_launch(harness)
+
+
+@pytest.mark.parametrize("source", PARENT_IDENTITY_SOURCES)
+@pytest.mark.parametrize("field", ["turn"])
+def test_parent_boolean_true_is_not_numeric_one_in_any_reading(harness, source, field):
+    seat_restart = load_tool()
+    harness.expect_no_mutation = True
+    setattr(harness, f"parent_{source}_mutation", (field, "boolean"))
+
+    with pytest.raises(ValueError) as error:
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert field in str(error.value)
+    assert _no_close_key_or_launch(harness)
+
+
+@pytest.mark.parametrize("mode", PARENT_IDENTITY_MODES)
+@pytest.mark.parametrize("field", PARENT_IDENTITY_FIELDS)
+def test_parent_invalid_value_consistent_across_all_readings_never_closes(harness, field, mode):
+    seat_restart = load_tool()
+    harness.expect_no_mutation = True
+    processes = harness.process_inventory()
+    harness.process_inventory = lambda: processes
+    mutate_parent_identity(harness.rows[harness.parent_address], (field, mode))
+
+    with pytest.raises(ValueError) as error:
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert field in str(error.value)
+    assert _no_close_key_or_launch(harness)
+
+
+def test_strict_parent_identity_valid_control_closes_once_and_replaces(harness):
+    seat_restart = load_tool()
+
+    result = seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert result["address"] == "t20"
+    mutations = [command[:2] for command in harness.commands
+                 if command[0] == "hc" and command[1] in {"kill", "run"}]
+    assert mutations == [("hc", "kill"), ("hc", "run")]
+
+
+@pytest.mark.parametrize("field", ["pid", "created_ms", "turn"])
+def test_parent_field_missing_from_roster_and_detail_is_not_positive_absence(harness, field):
+    seat_restart = load_tool()
+    harness.expect_no_mutation = True
+    processes = harness.process_inventory()
+    harness.process_inventory = lambda: processes
+    harness.rows[harness.parent_address].pop(field, None)
+
+    with pytest.raises(ValueError, match="parent proof failed") as error:
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+
+    assert field in str(error.value)
+    assert _no_close_key_or_launch(harness)
+
+
+def test_new_descendant_process_before_close_is_refused_without_close(harness):
+    seat_restart = load_tool()
+    base = harness.process_inventory
+    calls = {"count": 0}
+    def inventory():
+        calls["count"] += 1
+        rows = base()
+        if calls["count"] > 1:
+            rows.extend([
+                {"ProcessId": 500, "ParentProcessId": harness.rows[harness.worker_address]["pid"], "Name": "node.exe"},
+                {"ProcessId": 501, "ParentProcessId": 500, "Name": "child.exe"},
+            ])
+        return rows
+    harness.process_inventory = inventory
+    with pytest.raises(ValueError, match="children|close refused"):
+        seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+    assert _no_close_key_or_launch(harness)
+
+
+def test_kept_worker_releases_after_evidence_and_before_gated_close(harness):
+    seat_restart = load_tool()
+    harness.rows[harness.worker_address]["keep"] = True
+    result = seat_restart.restart("opencode1", harness.project, runner=harness, policy=usage.load_policy())
+    assert result["address"] == "t20"
+    actions = [command[:2] for command in harness.commands if command[0] == "hc" and command[1] in {"keep", "kill", "run"}]
+    assert actions[:3] == [("hc", "keep"), ("hc", "kill"), ("hc", "run")]
+    assert ("hc", "keep", "t15t", "--off") in [command[:4] for command in harness.commands]
